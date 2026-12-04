@@ -290,7 +290,7 @@ fn nix_node_with_a_project_local_flake() {
     let lock = LockFile::load(&p.root.join("xin.lock")).unwrap();
     let (_, entry) = lock.entries().next().unwrap();
     assert!(entry.used_by.contains("tools/shout"));
-    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains(r#""flake":"./tools/shout""#));
+    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains(r#""flake": "./tools/shout""#));
 
     let e = p.eval(g, &[]);
     assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Unchanged, .. }));

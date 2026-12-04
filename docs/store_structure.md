@@ -26,6 +26,7 @@ design doc or the code, those win.
 ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
+├── gc.lock                              exists while `xin gc` runs (D-41)
 │
 ├── s/<sh>/<hex>.json                     snapshots: one per `xin build` (D-38)
 ├── refs/HEAD                            the latest snapshot
@@ -54,6 +55,9 @@ of their own (base32) hash.
 | `blob_` | one file's content | manifests (`"h"`) |
 | `log_` | a log file's bytes | execution records |
 | `lock_` | a TOFU spec (the unpinned input) | `xin.lock` (in the project, not in the store) |
+
+**JSON layout:** `d/` recipes and `s/` snapshots are canonical JSON on one line, because their
+id is the hash of the file. Every other JSON file is pretty-printed, deterministically (D-40).
 
 The core indirection: a **job** has an IH. Building it produces **objects** with OHs, and a
 **realisation** maps IH → {output name → OH}. Downstream jobs hash the OH of their inputs, not
@@ -205,5 +209,14 @@ These directories are created by `xin store init` but nothing writes to them yet
 ## Removing things
 
 Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
-other processes hold leases. Use `xin failed gc` for kept failures. Object GC is two-phase
-(rename to `.trash-*` within the shard, then the owner sweeps) and has no command yet (§6.2).
+other processes hold leases. Use `xin failed gc` for kept failures.
+
+`xin gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
+snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,
+today, the last earlier day with changes, and the earliest and median build of each of the
+30 days with changes before that. It removes unused `roots/nix` links and all of `failed/`, and
+lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
+Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
+then the owner sweeps it (also on every open). Realisations and all records stay. GC needs
+the store to itself: it refuses while other processes have it open, and builds that start
+meanwhile wait for it.

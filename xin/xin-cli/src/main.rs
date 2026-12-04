@@ -84,6 +84,25 @@ enum Cmd {
     /// Inspect and update the lock file (TOFU pins, D-23).
     #[command(subcommand)]
     Lock(LockCmd),
+    /// Collect garbage: delete objects no kept snapshot needs, release unused Nix roots,
+    /// and remove all failed attempts (D-41). Snapshots kept: HEAD, bookmarks, today, the
+    /// last earlier day with changes, and the earliest and median build of each earlier
+    /// day with changes (see --days).
+    Gc {
+        /// Only show what would be deleted.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Also delete unused objects that were copied in by `ingest`. Their source may
+        /// have changed since, so they can be irreplaceable.
+        #[arg(long)]
+        remove_ingested: bool,
+        /// How many earlier days with changes keep their earliest and median build.
+        #[arg(long, default_value_t = 30)]
+        days: usize,
+        /// List every kept snapshot.
+        #[arg(short, long)]
+        verbose: bool,
+    },
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
@@ -225,17 +244,21 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
             }
         }
+        Cmd::Gc { dry_run, remove_ingested, days, verbose } => {
+            let s = Store::open(&store_path, None)?;
+            gc(&s, &store_path, dry_run, remove_ingested, days, verbose)?;
+        }
         Cmd::Lock(LockCmd::List { lock }) => {
             let l = LockFile::load(&lock)?;
             for (_, e) in l.entries() {
                 let used: Vec<&str> = e.used_by.iter().map(String::as_str).collect();
                 println!(
-                    "{}\n    pin  {}\n    used by {}  (pinned {} UTC)",
-                    String::from_utf8_lossy(&e.spec.encode()),
-                    String::from_utf8_lossy(&e.pin.encode()),
+                    "# used by {}, pinned {} UTC",
                     if used.is_empty() { "-".to_owned() } else { used.join(", ") },
                     log::utc(e.first_pinned * 1000)
                 );
+                let entry = Value::object([("spec", e.spec.clone()), ("pin", e.pin.clone())]);
+                print!("{}", String::from_utf8_lossy(&entry.pretty()));
             }
         }
         Cmd::Lock(LockCmd::Update { jobs, lock }) => {
@@ -452,7 +475,7 @@ fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
 fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
     let dir = s.root().join("x").join(ih.digest.sharded_path());
     for e in fs::read_dir(dir).ok()?.flatten() {
-        let Ok(Value::Object(m)) = Value::decode_canonical(&fs::read(e.path()).ok()?) else { continue };
+        let Ok(Value::Object(m)) = Value::decode_lenient(&fs::read(e.path()).ok()?) else { continue };
         if m.get("failed") != Some(&Value::str(rel)) {
             continue;
         }
@@ -467,6 +490,96 @@ fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
         });
     }
     None
+}
+
+/// The project root of a store at `<root>/.xin/store`.
+fn project_of(store: &std::path::Path) -> Option<PathBuf> {
+    let abs = fs::canonicalize(store).ok()?;
+    let xin = abs.parent()?;
+    (abs.file_name()? == "store" && xin.file_name()? == ".xin").then(|| xin.parent().map(PathBuf::from)).flatten()
+}
+
+fn human(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < units.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", units[u]) }
+}
+
+fn gc(s: &Store, store_path: &std::path::Path, dry_run: bool, remove_ingested: bool, days: usize, verbose: bool) -> Res<()> {
+    let extra_roots = match project_of(store_path) {
+        Some(root) => xin_graph::results::linked_objects(&root)?,
+        None => {
+            eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive");
+            Vec::new()
+        }
+    };
+    let r = s.gc(&xin_store::GcOptions {
+        dry_run,
+        remove_ingested,
+        active_days: days,
+        extra_roots,
+    })?;
+    let would = if dry_run { "would be " } else { "" };
+    println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
+    if verbose {
+        for (t, snap, why) in &r.kept {
+            let why: Vec<&str> = why
+                .iter()
+                .map(|k| match k {
+                    xin_store::Keep::Head => "HEAD",
+                    xin_store::Keep::Bookmark => "bookmark",
+                    xin_store::Keep::Today => "today",
+                    xin_store::Keep::LastActiveDay => "last day with changes",
+                    xin_store::Keep::Earliest => "earliest of its day",
+                    xin_store::Keep::Median => "median of its day",
+                })
+                .collect();
+            println!("  {} UTC  {}  {}", log::utc(*t), &snap.to_string()[..17], why.join(", "));
+        }
+    }
+    println!(
+        "objects:   {} live, {} {would}deleted ({})",
+        r.live_objects,
+        r.deleted.len(),
+        human(r.freed_bytes())
+    );
+    if !r.dead_ingests.is_empty() {
+        let total: u64 = r.dead_ingests.iter().map(|d| d.bytes).sum();
+        if remove_ingested {
+            println!("ingested data {would}deleted ({}):", human(total));
+        } else {
+            println!(
+                "\nWARNING: {} ingested object(s) ({}) are no longer used, but were copied into the store:\n\
+                 if their source has changed since, this is the only copy. Kept; --remove-ingested deletes them.",
+                r.dead_ingests.len(),
+                human(total)
+            );
+        }
+        for d in &r.dead_ingests {
+            let (path, first) = d.sources.iter().max_by_key(|(_, t)| *t).cloned().unwrap_or_default();
+            println!(
+                "  {}  {:>9}  {} (ingested {} UTC{})",
+                &d.oh.to_string()[..15],
+                human(d.bytes),
+                String::from_utf8_lossy(&path),
+                log::utc(first * 1000),
+                if d.sources.len() > 1 { format!(", +{} more source(s)", d.sources.len() - 1) } else { String::new() }
+            );
+        }
+    }
+    if !r.nix_released.is_empty() {
+        println!("nix roots: {} {would}released (`nix-collect-garbage` may then delete them):", r.nix_released.len());
+        for n in &r.nix_released {
+            println!("  /nix/store/{n}");
+        }
+    }
+    println!("failed:    {} attempt(s) {would}removed", r.failed_removed);
+    Ok(())
 }
 
 #[cfg(test)]

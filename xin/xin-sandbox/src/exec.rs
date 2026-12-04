@@ -413,7 +413,7 @@ fn prepare(
         }
         described.insert(name.clone(), json);
     }
-    fs::write(xin_etc.join("inputs.json"), Value::Object(described).encode())?;
+    fs::write(xin_etc.join("inputs.json"), Value::Object(described).pretty())?;
     fs::write(xin_etc.join("rerun"), shell_script(&job.argv))?;
     env.push(("XIN_INPUTS".into(), INPUTS_FILE.into()));
     env.push(("XIN_ROOT".into(), format!("/xin-{nonce}/o").into()));

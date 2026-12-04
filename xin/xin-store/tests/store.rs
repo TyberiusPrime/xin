@@ -69,7 +69,7 @@ fn unknown_header_version_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     let h = s.root().join("xin-store.json");
-    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\":1", "\"xin_store\":2");
+    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 1", "\"xin_store\": 2");
     fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
     assert!(matches!(Store::open(s.root(), None), Err(StoreError::BadHeader { .. })));
@@ -94,12 +94,12 @@ fn commit_directory_object() {
     for p in [&o, &o.join("sub"), &o.join("data.tsv"), &o.join("sub/link")] {
         assert_eq!(mtime(p), NORMALIZED_MTIME, "{}", p.display());
     }
-    // Manifest: canonical, deterministic, names the object.
+    // Manifest: deterministic (pretty-printed, D-40), names the object.
     let m = fs::read(s.manifest_path(&c.oh)).unwrap();
-    let v = Value::decode_canonical(&m).unwrap();
+    let v = Value::decode_lenient(&m).unwrap();
     let Value::Object(map) = &v else { panic!() };
     assert_eq!(map["oh"], Value::str(c.oh.to_string()));
-    assert_eq!(m, store::manifest_value(&c.node, &c.refs, &c.nix_refs).encode());
+    assert_eq!(m, store::manifest_value(&c.node, &c.refs, &c.nix_refs).pretty());
     assert!(tmp_is_empty(&s));
 }
 
@@ -194,8 +194,8 @@ fn references_and_closure_invariant() {
     fs::write(p.join("big"), &big).unwrap();
     let c = s.commit(&{ st }, &spec).unwrap();
     assert_eq!(c.refs, [dep.digest].into());
-    let m = String::from_utf8(fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap();
-    assert!(m.contains(&format!("\"refs\":[\"{dep}\"]")));
+    let Value::Object(m) = Value::decode_lenient(&fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap() else { panic!() };
+    assert_eq!(m["refs"], Value::Array(vec![Value::str(dep.to_string())]));
 
     // Referencing something not in the store violates D-10.
     let st = s.stage().unwrap();
@@ -464,4 +464,96 @@ fn snapshots_history_bookmarks() {
 
     let cfg = s.put_bytes_object(b"{\"xin\":1}").unwrap();
     assert_eq!(fs::read(s.object_path(&cfg)).unwrap(), b"{\"xin\":1}");
+}
+
+#[test]
+fn gc_keeps_what_snapshots_need() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let claim = |marker: &str, refs: &[Id]| -> (Id, Id) {
+        let st = s.stage().unwrap();
+        let p = st.payload();
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("data.tsv"), marker).unwrap();
+        for (i, r) in refs.iter().enumerate() {
+            symlink(format!("../../{}/data.tsv", r.digest.sharded_path()), p.join(format!("ref{i}"))).unwrap();
+        }
+        let spec = ScanSpec {
+            candidates: refs.iter().map(|r| r.digest).collect(),
+            ..Default::default()
+        };
+        let oh = s.commit(&st, &spec).unwrap().oh;
+        let ih = s.put_recipe(&Value::object([("v", Value::Int(1)), ("m", Value::str(marker))])).unwrap();
+        s.claim(&ih, &[("out".to_owned(), oh)].into(), None).unwrap();
+        (ih, oh)
+    };
+    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let (ih_live, live) = claim("live", &[dep]);
+    let (ih_old, old) = claim("old", &[]);
+    let data = tmp.path().join("raw.txt");
+    fs::write(&data, "raw data\n").unwrap();
+    let (ingested, _) = s.ingest(&data).unwrap();
+    let graph = s.put_bytes_object(b"{\"xin\":1}").unwrap();
+    let job = |ih: Id, oh: Id| Value::object([("state", Value::str("built")), ("ih", Value::id(ih)), ("outputs", Value::object([("out", Value::id(oh))]))]);
+    let snap = s
+        .put_snapshot(&Value::object([
+            ("v", Value::Int(1)),
+            ("graph", Value::id(graph)),
+            ("config_before", Value::Null),
+            ("config_after", Value::Null),
+            ("jobs", Value::object([("a", job(ih_live, live))])),
+        ]))
+        .unwrap();
+    s.advance_head(&snap).unwrap();
+    // A kept failure and an unused Nix root.
+    fs::create_dir_all(s.root().join(format!("failed/{}/1-x/out", ih_old.digest.to_hex()))).unwrap();
+    let nix_root = s.root().join("roots/nix/0123456789abcdfghijklmnpqrsvwxyz-unused");
+    fs::create_dir_all(nix_root.parent().unwrap()).unwrap();
+    symlink("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-unused", &nix_root).unwrap();
+
+    // Another process with the store open: no GC.
+    let other = Store::open(s.root(), None).unwrap();
+    assert!(matches!(s.gc(&GcOptions::default()), Err(StoreError::InUse(1))));
+    drop(other);
+
+    let dry = s.gc(&GcOptions { dry_run: true, ..Default::default() }).unwrap();
+    assert_eq!(dry.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![old]);
+    assert_eq!(dry.dead_ingests.iter().map(|d| d.oh).collect::<Vec<_>>(), vec![ingested]);
+    assert_eq!(dry.dead_ingests[0].sources[0].0, data.as_os_str().as_encoded_bytes());
+    assert_eq!(dry.kept.len(), 1);
+    assert!(s.has_object(&old), "a dry run deletes nothing");
+
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.deleted.len(), 1);
+    assert_eq!(r.live_objects, 3, "live, its dependency, the graph");
+    assert_eq!(r.nix_released, vec!["0123456789abcdfghijklmnpqrsvwxyz-unused".to_owned()]);
+    assert_eq!(r.failed_removed, 1);
+    assert!(!s.has_object(&old) && !s.object_path(&old).exists());
+    assert!(s.has_object(&live) && s.has_object(&dep) && s.has_object(&graph) && s.has_object(&ingested));
+    assert!(fs::symlink_metadata(&nix_root).is_err());
+    assert!(s.list_failed().unwrap().is_empty());
+    assert!(!s.root().join(xin_store::gc::GC_LOCK).exists());
+    // The realisation survives: a later build of `old` is a rebuild, not a new job.
+    assert!(s.lookup(&ih_old).unwrap().is_some());
+
+    let r = s.gc(&GcOptions { remove_ingested: true, ..Default::default() }).unwrap();
+    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![ingested]);
+    assert!(!s.has_object(&ingested));
+    // Its ingest cache entry no longer short-cuts: ingesting copies again.
+    assert_eq!(s.ingest(&data).unwrap(), (ingested, Ingested::Copied));
+
+    // A gc.lock left by a crashed GC on this host doesn't block opening the store.
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stale = Value::object([
+        ("host", Value::str(host.trim())),
+        ("boot_id", Value::str(boot.trim())),
+        ("pid", Value::Int(999_999_999)),
+        ("since", Value::Int(0)),
+    ]);
+    fs::write(s.root().join(xin_store::gc::GC_LOCK), stale.pretty()).unwrap();
+    let again = Store::open(s.root(), None).unwrap();
+    assert!(again.writable());
+    drop(again);
+    s.gc(&GcOptions::default()).unwrap();
 }

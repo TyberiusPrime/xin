@@ -499,8 +499,9 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
   "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d]`. A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
-- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view), GC roots, and
-  collapsing TOFU-only steps in the history display.
+- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view) and
+  collapsing TOFU-only steps in the history display. Which snapshots keep their outputs alive:
+  D-41.
 - The project store's history is one file per entry, `refs/history/<ts>-<snap>`. It is not an
   append-only log file, because `O_APPEND` isn't atomic on NFS. `refs/HEAD` and bookmarks are written to
   `tmp/` and renamed into place (the last writer wins, which is right for a pointer). `refs/HEAD`
@@ -514,7 +515,7 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   However, in watch mode a snapshot is created for every change, and if all of them kept their outputs alive, GC
   could never delete anything. Only **HEAD, bookmarks, and a recent window of history** act as GC
   roots for outputs. The window is user policy. **GC only runs on command, never automatically.**
-  The default window is deferred until GC is designed (Q-14). Older snapshots can still be rebuilt, since their recipes and
+  The default window is activity-based (D-41, resolving Q-14). Older snapshots can still be rebuilt, since their recipes and
   realisations are kept.
 
 ### 4.7a Trust on first use (TOFU) and before/after capture
@@ -1034,7 +1035,6 @@ adds nothing once a generator exists.
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling;
-  - result links as GC roots;
   - **remote stores and runtime closures:** when a remote store has a realisation, it should
     also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
     whole closure can start before the downstream jobs ask for them.
@@ -1063,6 +1063,20 @@ are well-tested tools, and the fetchers stay declarative (no user code).
 - Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
   content-defined resumable downloads, fetching through a remote store first.
 
+### 7.4b How xin writes JSON
+**D-40. One pretty form for all JSON that isn't content-addressed.** `Value::pretty()`
+(`xin-store/src/canon.rs`) is the only writer for that JSON. It is deterministic: keys in
+canonical (RFC 8785) order, canonical string escaping, two-space indent, `[]`/`{}` for empty
+values, and a final newline. It covers the store header, manifests (`m/`), claims (`r/`),
+execution records (`x/`), Nix import records (`n/`), `p/` ingest entries, leases, the ingest
+cache, `xin.lock`, the jobs' `$XIN_INPUTS`, and JSON printed by the CLI.
+- **Exception:** a record whose id *is* the hash of its file bytes stays in canonical form
+  (D-24): recipes in `d/` (`b3sum` = IH) and snapshots in `s/` (`snap_`). Lock keys and conflict
+  file names are hashes of canonical encodings, but they are never written as JSON.
+- Readers of pretty files parse leniently (any layout, same value rules: no floats, safe
+  integers). Readers of `d/` and `s/` still require the canonical bytes.
+- `xin.lock` is still deterministic and sorted by key (D-23), now one indented block per entry.
+
 ### 7.5 From an object to its logs
 **D-37. The "produced by" index `p/`.** Manifests can't say where an object came from (they are
 deterministic), and `r/` only maps IH → OH. So every claim also creates
@@ -1087,6 +1101,40 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
   `size` from the manifests. Both are already in the format.
 - Deleting an object never deletes its realisation (D-1). The realisation is what lets us skip
   the object entirely later.
+
+**D-41. `xin gc`, first version: reachability from an activity-based window** (implemented:
+`xin-store/src/gc.rs`; project stores only, no ranking yet).
+- **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *all* snapshots of today; *all* of the
+  last earlier day with changes; and for each of the 30 (`--days`) earlier days with changes,
+  that day's earliest and median changing snapshot. Days are local calendar days, but only days
+  with changes count, so a month of holiday doesn't empty the window. A snapshot *changes*
+  something if the graph or the lock differ from the previous snapshot, or if a job's success,
+  outputs or Nix path differ from what that job last had.
+- **Live:**
+  - the outputs, Nix paths and recipe inputs/base (`d/`) of every job in a kept snapshot;
+  - the graph and lock objects of *every* snapshot, which are tiny and needed to rebuild it;
+  - the result view's targets (`xin-results/`);
+  - all closed over manifest `refs` and `nix_refs`. Copied Nix imports count as objects.
+- **Deleted:** every other object in `o/` (two-phase: manifest, rename to `.trash-*`, sweep).
+  Realisations, recipes, run records, logs, snapshots, `p/` and `n/` records stay. A collected
+  output is rebuilt (or re-fetched from its pin) on demand. A nondeterministic job then
+  produces a conflict (D-4), as it should.
+- **Ingested copies are protected:** a dead object whose only producers are ingests may be the
+  last copy of data whose source has changed. `xin gc` lists them with their source paths and
+  deletes them only with `--remove-ingested`. (Ingests that merely point at data, D-18 external
+  sources, will be collected freely once they exist.)
+- **Fetched objects are disposable**: the pin lets them be re-fetched. If upstream vanishes,
+  they are gone. Teaching bookmarks what to protect (the build closure versus the runtime
+  closure) is for later.
+- **Nix:** a `roots/nix/<path>` link is removed when its Nix closure has no live path. Nix's own
+  GC may then collect it; xin never runs it.
+- **`failed/` is emptied.**
+- **Exclusive:** GC creates `gc.lock` (`O_EXCL`, with lease info), *then* checks for other
+  live leases and refuses if there are any. `Store::open` takes its lease *first*, then waits
+  while a live `gc.lock` exists. So either the GC sees the lease, or the opener sees the lock. A
+  stale `gc.lock` of a dead process on this host is ignored. `--dry-run` takes no lock.
+- Later: ranking by cost to reproduce divided by size, with a size target; shared stores with
+  `roots/<project>.json` and temp roots instead of exclusivity.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
@@ -1116,6 +1164,7 @@ remote execution.
 - ~~Q-6~~ Names are arbitrary bytes; nothing is enforced about encoding or case (§4.3).
 - ~~Q-12~~ Conflicts block downstream jobs until acknowledged (D-22).
 - ~~Q-13~~ TOFU pins go into a lock file keyed by the unpinned spec (D-23).
+- ~~Q-14~~ The history window that keeps outputs alive is activity-based: today, the last day with changes, then the earliest and median build of each of 30 earlier days with changes (D-41).
 - ~~Recipe serialization~~ RFC 8785 JSON, b64 for non-UTF-8 bytes, no floats, integers within ±2^53 (D-24).
 - ~~Hash prefixes~~ Typed `oh_`/`ih_`/`blob_`/`snap_`/`log_`/`lock_` in values, bare hex in paths (D-25).
 
@@ -1126,7 +1175,6 @@ remote execution.
   This depends on the graph-definition language, which doesn't exist yet.
 - **Q-11** How do input configurations compose? (Parked. Nickel is the candidate for the higher-level
   language. Flakes are the negative example; write down *why* before designing.)
-- **Q-14** (deferred until GC) What is the default history window that roots outputs? It's user policy either way.
 - **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
   can acknowledge a known-nondeterministic tool once?
 - **Q-16** (parked) A "download within the sandbox" kind: credentials, proxies, user-written fetchers.

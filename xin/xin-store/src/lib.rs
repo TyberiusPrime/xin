@@ -3,6 +3,7 @@
 //! `docs/design.md`; the golden vectors in `tests/vectors/` freeze the hashing rules.
 
 pub mod canon;
+pub mod gc;
 pub mod hash;
 pub mod history;
 pub mod ingest;
@@ -13,6 +14,7 @@ pub mod store;
 pub mod tree;
 
 pub use canon::{CanonError, Value};
+pub use gc::{GcOptions, GcReport, Keep};
 pub use hash::{Digest, HashKind, Id, IdError};
 pub use history::HistoryEntry;
 pub use ingest::Ingested;

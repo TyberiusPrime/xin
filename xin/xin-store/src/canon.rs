@@ -114,6 +114,18 @@ impl Value {
         out
     }
 
+    /// The one way xin writes JSON that isn't content-addressed (D-40): records, the lock
+    /// file, files for jobs, command output. Deterministic (keys in canonical order, the
+    /// canonical string escaping), two-space indentation, a final newline. Only records
+    /// whose id is the hash of the file's bytes (`d/` recipes, `s/` snapshots) stay
+    /// canonical ([`Value::encode`]).
+    pub fn pretty(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        pretty_into(self, 0, &mut out);
+        out.push(b'\n');
+        out
+    }
+
     /// Canonical bytes and the typed id (plain BLAKE3 of those bytes).
     pub fn encode_with_id(&self, kind: HashKind) -> (Vec<u8>, Id) {
         let bytes = self.encode();
@@ -185,10 +197,8 @@ fn encode_into(v: &Value, out: &mut Vec<u8>) {
             out.push(b']');
         }
         Value::Object(m) => {
-            let mut entries: Vec<(&String, &Value)> = m.iter().collect();
-            entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
             out.push(b'{');
-            for (i, (k, x)) in entries.into_iter().enumerate() {
+            for (i, (k, x)) in sorted_entries(m).into_iter().enumerate() {
                 if i > 0 {
                     out.push(b',');
                 }
@@ -198,6 +208,49 @@ fn encode_into(v: &Value, out: &mut Vec<u8>) {
             }
             out.push(b'}');
         }
+    }
+}
+
+/// Object members in canonical order: by UTF-16 code units (RFC 8785 §3.2.3).
+fn sorted_entries(m: &BTreeMap<String, Value>) -> Vec<(&String, &Value)> {
+    let mut entries: Vec<(&String, &Value)> = m.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+    entries
+}
+
+fn pretty_into(v: &Value, depth: usize, out: &mut Vec<u8>) {
+    let indent = |out: &mut Vec<u8>, d: usize| out.extend(std::iter::repeat_n(b' ', 2 * d));
+    match v {
+        Value::Array(a) if !a.is_empty() => {
+            out.extend_from_slice(b"[\n");
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.extend_from_slice(b",\n");
+                }
+                indent(out, depth + 1);
+                pretty_into(x, depth + 1, out);
+            }
+            out.push(b'\n');
+            indent(out, depth);
+            out.push(b']');
+        }
+        Value::Object(m) if !m.is_empty() => {
+            out.extend_from_slice(b"{\n");
+            for (i, (k, x)) in sorted_entries(m).into_iter().enumerate() {
+                if i > 0 {
+                    out.extend_from_slice(b",\n");
+                }
+                indent(out, depth + 1);
+                encode_str(k, out);
+                out.extend_from_slice(b": ");
+                pretty_into(x, depth + 1, out);
+            }
+            out.push(b'\n');
+            indent(out, depth);
+            out.push(b'}');
+        }
+        // Scalars, `[]` and `{}`: as in the canonical form.
+        _ => encode_into(v, out),
     }
 }
 
@@ -232,6 +285,18 @@ mod tests {
 
     fn canon(json: &str) -> String {
         String::from_utf8(Value::decode_lenient(json.as_bytes()).unwrap().encode()).unwrap()
+    }
+
+    #[test]
+    fn pretty_is_deterministic_and_parses_back() {
+        let v = Value::decode_lenient(br#"{"b":[1,{"y":null,"x":"a\nb"}],"a":{},"c":[]}"#).unwrap();
+        let p = String::from_utf8(v.pretty()).unwrap();
+        assert_eq!(
+            p,
+            "{\n  \"a\": {},\n  \"b\": [\n    1,\n    {\n      \"x\": \"a\\nb\",\n      \"y\": null\n    }\n  ],\n  \"c\": []\n}\n"
+        );
+        assert_eq!(Value::decode_lenient(p.as_bytes()).unwrap(), v);
+        assert_eq!(Value::Int(3).pretty(), b"3\n");
     }
 
     #[test]

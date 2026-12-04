@@ -53,7 +53,7 @@ impl Store {
                     ("fingerprint", Value::str(fp.to_hex())),
                     ("oh", Value::id(oh)),
                 ])
-                .encode(),
+                .pretty(),
             )?;
         }
         Ok((oh, Ingested::Copied))
@@ -61,7 +61,7 @@ impl Store {
 }
 
 fn read_cache(path: &Path, fp: &Digest) -> Option<Id> {
-    let Value::Object(m) = Value::decode_canonical(&fs::read(path).ok()?).ok()? else { return None };
+    let Value::Object(m) = Value::decode_lenient(&fs::read(path).ok()?).ok()? else { return None };
     match (m.get("fingerprint"), m.get("oh")) {
         (Some(Value::Str(f)), Some(Value::Str(oh))) if *f == fp.to_hex() => Id::parse_as(HashKind::Oh, oh).ok(),
         _ => None,

@@ -254,7 +254,7 @@ impl Store {
         }
         // The header is written last: a directory without one is not a store.
         let tmp = root.join("tmp").join(format!(".header-{}", random_hex(8)));
-        write_file(&tmp, &header.to_value().encode(), header.read.file_mode())?;
+        write_file(&tmp, &header.to_value().pretty(), header.read.file_mode())?;
         let dst = root.join(HEADER);
         fs::rename(&tmp, &dst)?;
         fsync_dir(root)?;
@@ -289,6 +289,13 @@ impl Store {
         // Best-effort recovery before taking our own lease, so we never see ourselves.
         store.recover();
         store.lease = store.take_lease().ok();
+        // A running GC (D-41) needs the store to itself. Lease first, then check the
+        // lock (GC does the reverse), so one of us always sees the other.
+        while store.lease.is_some() && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some() {
+            store.drop_lease();
+            crate::gc::wait_for_gc(root);
+            store.lease = store.take_lease().ok();
+        }
         Ok(store)
     }
 
@@ -390,7 +397,7 @@ impl Store {
         if !mpath.exists() {
             let manifest = manifest_value(&node, &refs, &nix_refs);
             let tmp = stage.dir.join("manifest.json");
-            write_file(&tmp, &manifest.encode(), policy.file_mode())?;
+            write_file(&tmp, &manifest.pretty(), policy.file_mode())?;
             let mdir = mpath.parent().expect("sharded path");
             self.ensure_dir(mdir)?;
             fs::rename(&tmp, &mpath)?;
@@ -538,7 +545,7 @@ impl Store {
             ("exec", exec.map_or(Value::Null, Value::str)),
             ("sig", Value::Null),
         ])
-        .encode();
+        .pretty();
 
         let tmp = lease.tmp.join(format!("claim-{}", random_hex(8)));
         write_file(&tmp, &record, self.header.read.file_mode())?;
@@ -587,7 +594,7 @@ impl Store {
             ("path", Value::bytes(src.as_os_str().as_bytes())),
             ("first_seen", Value::Int(unix_now())),
         ]);
-        self.index_producer(oh, &name, &rec.encode())
+        self.index_producer(oh, &name, &rec.pretty())
     }
 
     /// What produced `oh` (D-37): the jobs (by IH) whose claims name it, and the paths
@@ -615,7 +622,7 @@ impl Store {
                         path: e.path(),
                         why: why.to_owned(),
                     };
-                    let Value::Object(m) = Value::decode_canonical(&fs::read(e.path())?)? else {
+                    let Value::Object(m) = Value::decode_lenient(&fs::read(e.path())?)? else {
                         return Err(corrupt("not an object"));
                     };
                     let path = m.get("path").ok_or_else(|| corrupt("path"))?.as_bytes()?;
@@ -650,7 +657,7 @@ impl Store {
             .into_iter()
             .map(|n| {
                 let rel = format!("{rel_dir}/{n}");
-                let v = Value::decode_canonical(&fs::read(self.root.join(&rel))?)?;
+                let v = Value::decode_lenient(&fs::read(self.root.join(&rel))?)?;
                 Ok((rel, v))
             })
             .collect()
@@ -722,7 +729,7 @@ impl Store {
             path = other.join("m").join(format!("{}.json", oh.digest.sharded_path()));
         }
         let data = fs::read(&path)?;
-        let Value::Object(m) = Value::decode_canonical(&data)? else {
+        let Value::Object(m) = Value::decode_lenient(&data)? else {
             return Err(StoreError::Corrupt {
                 path,
                 why: "not an object".into(),
@@ -767,7 +774,7 @@ impl Store {
         let dst = self.nix_record_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
         let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
-        write_file(&tmp, &rec.to_value().encode(), self.header.read.file_mode())?;
+        write_file(&tmp, &rec.to_value().pretty(), self.header.read.file_mode())?;
         fs::rename(&tmp, &dst)?;
         Ok(())
     }
@@ -779,7 +786,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let rec = NixImport::from_value(&Value::decode_canonical(&data)?)
+        let rec = NixImport::from_value(&Value::decode_lenient(&data)?)
             .map_err(|why| StoreError::Corrupt { path, why })?;
         Ok(Some(rec))
     }
@@ -848,7 +855,7 @@ impl Store {
     /// Store an execution record (§4.6). Returns its path relative to the store root.
     pub fn put_exec_record(&self, ih: &Id, record: &Value) -> Result<String> {
         let rel = format!("x/{}/{}-{}.json", ih.digest.sharded_path(), unix_now(), random_hex(4));
-        self.put_immutable(&self.root.join(&rel), &record.encode())?;
+        self.put_immutable(&self.root.join(&rel), &record.pretty())?;
         Ok(rel)
     }
 
@@ -905,7 +912,7 @@ impl Store {
     fn take_lease(&self) -> Result<Lease> {
         let name = random_hex(16);
         let file = self.root.join("roots/tmp").join(&name);
-        let info = lease_info().encode();
+        let info = lease_info().pretty();
         write_file(&file, &info, 0o640)?;
         let tmp = self.root.join("tmp").join(&name);
         if let Err(e) = fs::create_dir(&tmp) {
@@ -943,7 +950,6 @@ impl Store {
     /// (we can't check them) and live ones of this host.
     pub fn other_leases(&self) -> usize {
         let ours = self.lease.as_ref().map(|l| l.file.clone());
-        let (host, boot) = (hostname(), boot_id());
         let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) else { return 0 };
         it.flatten()
             .filter(|e| Some(e.path()) != ours)
@@ -952,12 +958,16 @@ impl Store {
                 else {
                     return true;
                 };
-                let same_host = m.get("host") == Some(&Value::str(&host));
-                let alive = m.get("boot_id") == Some(&Value::str(&boot))
-                    && matches!(m.get("pid"), Some(Value::Int(p)) if Path::new(&format!("/proc/{p}")).exists());
-                !same_host || alive
+                !lease_is_dead(&m)
             })
             .count()
+    }
+
+    fn drop_lease(&mut self) {
+        if let Some(l) = self.lease.take() {
+            let _ = force_remove(&l.tmp);
+            let _ = fs::remove_file(&l.file);
+        }
     }
 
     /// Delete the whole store (`xin store rm`). Refuses while other processes hold a
@@ -974,21 +984,21 @@ impl Store {
 
     /// Recovery on open (D-27 step 5): dead leases of this host, our own trash.
     fn recover(&self) {
-        let host = hostname();
-        let boot = boot_id();
         if let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) {
             for e in it.flatten() {
                 let Ok(data) = fs::read(e.path()) else { continue };
                 let Ok(Value::Object(m)) = Value::decode_lenient(&data) else { continue };
-                let same_host = m.get("host") == Some(&Value::str(&host));
-                let alive = m.get("boot_id") == Some(&Value::str(&boot))
-                    && matches!(m.get("pid"), Some(Value::Int(p)) if Path::new(&format!("/proc/{p}")).exists());
-                if same_host && !alive {
+                if lease_is_dead(&m) {
                     let _ = force_remove(&self.root.join("tmp").join(e.file_name()));
                     let _ = fs::remove_file(e.path());
                 }
             }
         }
+        self.sweep_trash();
+    }
+
+    /// Physical reclaim (§6.2 phase 2): delete the `.trash-*` entries we own.
+    pub(crate) fn sweep_trash(&self) {
         let uid = unsafe { libc::getuid() };
         if let Ok(shards) = fs::read_dir(self.root.join("o")) {
             for shard in shards.flatten() {
@@ -1006,10 +1016,7 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        if let Some(l) = &self.lease {
-            let _ = force_remove(&l.tmp);
-            let _ = fs::remove_file(&l.file);
-        }
+        self.drop_lease();
     }
 }
 
@@ -1022,7 +1029,7 @@ fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Id>>
         path: path.to_owned(),
         why: why.to_owned(),
     };
-    let v = Value::decode_canonical(data)?;
+    let v = Value::decode_lenient(data)?;
     let Value::Object(m) = v else { return Err(corrupt("not an object")) };
     let Some(Value::Object(outs)) = m.get("outputs") else {
         return Err(corrupt("missing outputs"));
@@ -1180,7 +1187,16 @@ fn boot_id() -> String {
     read_trimmed("/proc/sys/kernel/random/boot_id")
 }
 
-fn lease_info() -> Value {
+/// A lease (or `gc.lock`) of this host whose process is gone. Other hosts' leases
+/// can't be checked and never count as dead.
+pub(crate) fn lease_is_dead(m: &BTreeMap<String, Value>) -> bool {
+    let same_host = m.get("host") == Some(&Value::str(hostname()));
+    let alive = m.get("boot_id") == Some(&Value::str(boot_id()))
+        && matches!(m.get("pid"), Some(Value::Int(p)) if Path::new(&format!("/proc/{p}")).exists());
+    same_host && !alive
+}
+
+pub(crate) fn lease_info() -> Value {
     Value::object([
         ("host", Value::str(hostname())),
         ("boot_id", Value::str(boot_id())),

@@ -150,10 +150,10 @@ impl LockFile {
         before - self.entries.len()
     }
 
-    /// The deterministic serialization.
+    /// The deterministic serialization: entries sorted by key, pretty-printed (D-40).
     pub fn render(&self) -> Vec<u8> {
-        let mut out = b"{\"v\":1,\"entries\":[\n".to_vec();
-        for (i, (key, e)) in self.entries.iter().enumerate() {
+        let mut entries = Vec::new();
+        for (key, e) in &self.entries {
             let kind = match &e.spec {
                 Value::Object(m) => m.get("kind").cloned().unwrap_or(Value::Null),
                 _ => Value::Null,
@@ -166,14 +166,9 @@ impl LockFile {
                 ("used_by", Value::Array(e.used_by.iter().map(Value::str).collect())),
                 ("first_pinned", Value::Int(e.first_pinned)),
             ]);
-            out.extend(entry.encode());
-            if i + 1 < self.entries.len() {
-                out.push(b',');
-            }
-            out.push(b'\n');
+            entries.push(entry);
         }
-        out.extend(b"]}\n");
-        out
+        Value::object([("v", Value::Int(1)), ("entries", Value::Array(entries))]).pretty()
     }
 
     /// Write atomically (temp file + rename next to it).
@@ -200,7 +195,8 @@ mod tests {
         l.pin(&spec("a"), Value::str("pin-a"), Some("job1"));
         l.save().unwrap();
         let text = fs::read(&path).unwrap();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 4, "one line per entry");
+        assert!(text.starts_with(b"{\n  \"entries\": [\n"), "pretty-printed");
+        assert_eq!(Value::decode_lenient(&text).unwrap().pretty(), text, "the one pretty form");
 
         let mut again = LockFile::load(&path).unwrap();
         assert_eq!(again.get(&spec("a")).unwrap().pin, Value::str("pin-a"));

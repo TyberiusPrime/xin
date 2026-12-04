@@ -30,6 +30,10 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
   `python3 tools/xin_ref.py xin/xin-store/tests/vectors` (needs Python `blake3`).
 - **Hashed records** are built with `xin_store::Value` and encoded canonically (D-24).
   No floats in hashed records.
+- **All other JSON xin writes or prints goes through `Value::pretty()`** (D-40): records,
+  `xin.lock`, files for jobs, CLI output. Only files whose name is the hash of their bytes
+  (`d/` recipes, `s/` snapshots) use `Value::encode()`. Read pretty files with
+  `decode_lenient`. No `serde_json::to_string*` and no hand-built JSON.
 - **Before finishing**: `cargo test` and `cargo clippy --all-targets` in `xin/`, with
   zero warnings.
 - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user

@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use fs_err as fs;
-use xin_store::Store;
+use xin_store::{Digest, HashKind, Id, Store};
 
 use crate::eval::{Evaluation, Status};
 use crate::format::{Graph, Node};
@@ -86,6 +86,29 @@ fn remove_link(link: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// The objects the result view of the project at `root` links to (GC roots, D-41).
+pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
+    let mut links = Vec::new();
+    collect_links(&root.join(RESULTS_DIR), &mut links)?;
+    let mut out = Vec::new();
+    for l in links {
+        let target = fs::read_link(&l)?;
+        let parts: Vec<String> = target.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        // …/o/<sh>/<hex>[/…]: the last `o` followed by a shard and a hash.
+        let found = (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
+            (parts[i] == "o" && parts[i + 2].starts_with(&parts[i + 1]))
+                .then(|| Digest::from_hex(&parts[i + 2]).ok())
+                .flatten()
+        });
+        if let Some(d) = found {
+            out.push(Id::new(HashKind::Oh, d));
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 fn collect_links(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
