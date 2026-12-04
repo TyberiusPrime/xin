@@ -232,7 +232,7 @@ declaration, with its own record schema, identity rule and execution path:
 | `fetch`, pinned | yes | none | expected hash(es) and unpack mode (D-17) | xin's built-in fetcher, outside the sandbox |
 | `fetch`, unpinned (TOFU) | yes | none | URL spec = lock key (D-23) | same; the result is pinned into the lock |
 | `ingest` | n/a | a local path | its OH | nothing runs: hash and reflink/copy (D-18) |
-| `nix` | n/a | a Nix store path | the store path | nothing runs: import (D-14) |
+| `nix` | Nix's | a flake (+ attr or expr) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
@@ -316,7 +316,7 @@ identity.
   refs/                     mutable named pointers (project stores: history, HEAD)
   roots/                    GC roots registered by projects using this store
   glue/                     machine-local stub symlinks (§5.3); never copied, never served
-  n/<nix-basename>.json     Nix imports: Nix store path → xin OH (§6.4)
+  n/<sh>/<nix-basename>.json  Nix imports, sharded by the Nix hash (§6.4)
   ext/<sh>/<oh>.json        pinned external sources (§4.8); project stores only
   b/<sh>/<blobhash>         blob store (remote/packed representation, §6.3), optional
   tmp/                      staging; same filesystem as o/, so rename is atomic
@@ -749,24 +749,74 @@ stores.
 **D-14.** Tools come from Nix for now. A recipe refers to `/nix/store/<hash>-python3-…` by its
 Nix store path, and that path is part of IH. The Nix path is the identity, because that is what
 Nix's own references use. xin keeps such paths alive by *importing* them. Each import is
-recorded per path in `n/<nix-basename>.json`:
+recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two characters of the Nix hash):
 ```json
-{ "v": 1, "store_path": "/nix/store/<h>-python3-3.12.8", "nar_hash": "sha256:…",
+{ "v": 1, "store_path": "/nix/store/<h>-python3-3.12.8", "nar_hash": "sha256-…", "nar_size": 123,
   "nix_refs": ["/nix/store/…", …], "sigs": ["cache.nixos.org-1:…"],
   "mode": "copied", "oh": "<xin OH of the verbatim tree>" }
 ```
+`nar_hash` is Nix's SRI form; `nix_refs` are the direct references without the path itself.
 - **`copied`:** a verbatim copy of the tree is stored as an ordinary xin object. It is lossless,
   because Nix's file model (files, exec bit, symlinks, dirs) is a subset of D-7's. In the sandbox
   it is bind-mounted back at its *original* `/nix/store/...` path, so it needs neither the host's
   Nix nor its store. Absolute `/nix/store` references inside are expected and allowed (D-9.3). It
   is not subject to Nix GC.
-- **`rooted`:** this is the cheap mode. Nothing is copied. xin registers an indirect Nix GC root
-  that points into the xin store. If the xin store moves, that root dangles, so `xin attach` has
+- **`rooted`:** this is the cheap mode and the default (D-35). Nothing is copied. xin registers an indirect Nix GC root
+  at `roots/nix/<nix-basename>` in the xin store, one per *requested* path (Nix keeps the rest of
+  its closure alive). If the xin store moves, that root dangles, so `xin attach` has
   to re-register it.
 - **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
   with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
   trusted-user rights if the narinfo signatures (`sigs`) were kept, which is why they are stored.
-- A Nix import always brings in its whole Nix closure (`nix_refs`).
+- A Nix import always brings in its whole Nix closure (`nix_refs`): one record per path, so
+  environments that share most of their closure (two Python environments on the same nixpkgs)
+  share those records, and copies, roots and pushes work per path.
+
+**D-35. `nix` nodes.** A `nix` node asks Nix for store paths; xin never builds Nix derivations.
+- **Forms.** A node names a **flake** (`github:NixOS/nixpkgs/<rev>`, `path:./tools/aligner`,
+  `git+file:…`) and either
+  - an **`attr`**: an installable fragment (`hello`, `packages.x86_64-linux.tool`, `curl^bin`);
+    none means the flake's default package; or
+  - an **`expr`**: a Nix function applied to the flake's package set (`legacyPackages.<system>`,
+    else `packages.<system>`), e.g. `pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])`.
+  
+  Existing flakes can be used as they are. A pinned nixpkgs is just a flake reference with a
+  revision; nixpkgs as a xin `fetch` object comes with fetch jobs.
+- **Resolution is TOFU** (D-23). The lock key is the spec `{kind: nix, flake, attr|expr, system}`. The pin is
+  `{locked, source_nar_hash, paths}`: the locked flake URL, the NAR hash of the flake's source
+  (which covers its `flake.lock`) and the resulting store paths.
+  - **Remote refs** are answered from the pin, without evaluation, until the entry is updated.
+  - **Local flakes** (`path:`, `git+file:`, a plain path) are re-checked on every resolve: their
+    source hash is cheap to compute (`nix flake metadata`). A changed hash, from editing the flake or its
+    `flake.lock`, means re-evaluation and a new pin. That is a local edit and not upstream drift, so it is not an error.
+  - Evaluation runs with `--no-update-lock-file`: a flake whose `flake.lock` is missing or stale
+    is an error. Otherwise the result would depend on upstream state.
+  - A pin whose paths are gone from the host (Nix GC) is rebuilt from the locked flake. A
+    different result is a hard error (`PinMismatch`).
+- **Granularity.** Change tracking is per node: each environment (each tool, each Python env) is its own
+  node, and a build job's IH contains only the top-level paths it uses, so changing one
+  environment rebuilds only its users. Storage is per store path (D-14).
+- **Nix paths are ordinary inputs.** In the recipe, an input (or a list/labelled element, D-33)
+  is `"oh_…"` for a xin object or `"/nix/store/…"` for a Nix path. `$in_<name>` is the absolute
+  store path; that is fine, because `/nix/store` is fixed (D-9.3). There is no separate `$nix_*` namespace.
+- **`PATH` is explicit.** The recipe's `path` lists input names. Their `bin/` directories go on
+  `PATH` in that order, before the base environment's. Nothing else is on `PATH`, and the job's `env` can't
+  override it. Nix setup hooks don't apply: use self-contained, wrapped environments
+  (`withPackages`, `buildEnv`, `rWrapper`).
+- **Only the closure is mounted:** each path of the job's Nix closure is bind-mounted read-only at
+  its own `/nix/store/…` path, and nothing else of `/nix/store`. The closure is the Nix inputs, the
+  base, and the `nix_refs` of every xin object in the build closure, followed through the import records.
+  A path that isn't imported into the store fails the job before it starts.
+- **Runtime references:** outputs are scanned for the 32-character hash parts of the Nix closure,
+  as Nix does it. Hits go into the manifest's `nix_refs`. Committing an object whose `nix_refs`
+  aren't imported fails (closure invariant, D-10). Downstream jobs get those paths mounted
+  without declaring them.
+- **The base environment may be a Nix path** (D-16), e.g. `buildEnv { paths = [ bash coreutils ]; }`
+  from the pinned nixpkgs. Then `/bin/sh` points to its `bin/sh`, and `/xin-base` doesn't exist. The
+  ingested static busybox remains for bootstrapping without Nix.
+- **Not yet:** `copied` imports and the `xin lock` commands (explain, promote, update);
+  overriding a flake's `nixpkgs` input with the project's (`--override-input`), opt-in; a
+  warning when two `path` entries provide the same command.
 
 **D-16. The base environment is explicit.** Nothing is ambient in the sandbox. The "default
 busybox" is a named object that the graph library adds to the recipe by default. It is
@@ -908,8 +958,10 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   each stub to its target and bind-mounts the target directory at the sibling position, because absolute stub
   targets don't exist inside the sandbox. A stub's closure is read from the manifest in the store it points
   into.
-- **The base environment** (D-16) is one object, mounted at `/xin-base`. Its `bin/` is the whole
-  `PATH`, and `/bin/sh` is a symlink to `/xin-base/bin/sh` (the ambient shebang path).
+- **The base environment** (D-16) is a xin object mounted at `/xin-base`, or a Nix path (D-35).
+  Its `bin/` comes last on `PATH`, and `/bin/sh` is a symlink to its `bin/sh` (the ambient shebang path).
+- **Nix inputs** (D-35) are absolute `/nix/store/…` paths in `$in_<name>`. Entries in
+  `$XIN_INPUTS` are `{"kind": "xin"|"nix", "path": …}`, in the input's shape.
 - **bwrap's own root** (a tmpfs) is remounted read-only after setup. The only memory-backed
   writable place is `/dev/shm`. `$HOME` (`/homeless`) is not writable.
 - **Thread variables** (`XIN_CORES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`) are set when

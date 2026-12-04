@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fs_err as fs;
 
 use xin_store::{
-    Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, ScanSpec, Stage, Store, StoreError, Value,
+    Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value,
 };
 
 use crate::bwrap::{self, SandboxSpec};
@@ -49,61 +49,135 @@ fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
 
 type Result<T, E = ExecError> = std::result::Result<T, E>;
 
+/// Something a job depends on: a xin object or an imported Nix store path (D-35).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ref {
+    Object(Id),
+    Nix(NixPath),
+}
+
+impl From<Id> for Ref {
+    fn from(id: Id) -> Self {
+        Ref::Object(id)
+    }
+}
+
+impl From<NixPath> for Ref {
+    fn from(p: NixPath) -> Self {
+        Ref::Nix(p)
+    }
+}
+
+impl Ref {
+    /// In the recipe: `"oh_…"` or `"/nix/store/…"` (the store path is the identity, D-14).
+    fn to_value(&self) -> Value {
+        match self {
+            Ref::Object(id) => Value::id(*id),
+            Ref::Nix(p) => Value::str(p.as_str()),
+        }
+    }
+
+    fn from_value(v: &Value) -> Result<Self> {
+        match v {
+            Value::Str(s) if s.starts_with('/') => {
+                Ok(Ref::Nix(NixPath::new(s).map_err(|e| ExecError::Invalid(e.to_string()))?))
+            }
+            Value::Str(s) => Ok(Ref::Object(
+                Id::parse_as(HashKind::Oh, s).map_err(|e| ExecError::Invalid(e.to_string()))?,
+            )),
+            _ => Err(ExecError::Invalid("an input must be an oh_ id or a Nix store path".into())),
+        }
+    }
+
+    /// The path as seen from the job's cwd: relative for xin objects (§5.2), absolute
+    /// for Nix paths (fixed and content-addressed, D-9.3).
+    fn sandbox_path(&self) -> OsString {
+        match self {
+            Ref::Object(id) => bwrap::relative_object_path(&id.digest.sharded_path()),
+            Ref::Nix(p) => p.as_str().into(),
+        }
+    }
+
+    /// Its `bin/` as an absolute path, for `PATH`.
+    fn bin_dir(&self, nonce: &str) -> String {
+        match self {
+            Ref::Object(id) => format!("/xin-{nonce}/o/{}/bin", id.digest.sharded_path()),
+            Ref::Nix(p) => format!("{p}/bin"),
+        }
+    }
+
+    fn describe(&self) -> Value {
+        let kind = match self {
+            Ref::Object(_) => "xin",
+            Ref::Nix(_) => "nix",
+        };
+        Value::object([("kind", Value::str(kind)), ("path", Value::bytes(self.sandbox_path().as_bytes()))])
+    }
+}
+
 /// One named input of a build job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// `$in_<name>` is the object's path.
-    One(Id),
+    /// `$in_<name>` is the path.
+    One(Ref),
     /// `$in_<name>` is the paths in order, space-separated. Order is part of IH.
-    List(Vec<Id>),
+    List(Vec<Ref>),
     /// `$in_<name>` is the paths in label order, `$in_<name>_labels` the labels.
-    Labelled(BTreeMap<String, Id>),
+    Labelled(BTreeMap<String, Ref>),
 }
 
 impl Input {
-    pub fn ids(&self) -> Vec<Id> {
+    pub fn one(r: impl Into<Ref>) -> Self {
+        Input::One(r.into())
+    }
+
+    pub fn list<R: Into<Ref>>(rs: impl IntoIterator<Item = R>) -> Self {
+        Input::List(rs.into_iter().map(Into::into).collect())
+    }
+
+    pub fn labelled<R: Into<Ref>>(rs: impl IntoIterator<Item = (String, R)>) -> Self {
+        Input::Labelled(rs.into_iter().map(|(k, r)| (k, r.into())).collect())
+    }
+
+    pub fn refs(&self) -> Vec<Ref> {
         match self {
-            Input::One(id) => vec![*id],
+            Input::One(r) => vec![r.clone()],
             Input::List(v) => v.clone(),
-            Input::Labelled(m) => m.values().copied().collect(),
+            Input::Labelled(m) => m.values().cloned().collect(),
         }
     }
 
     fn to_value(&self) -> Value {
         match self {
-            Input::One(id) => Value::id(*id),
-            Input::List(v) => Value::Array(v.iter().map(|x| Value::id(*x)).collect()),
-            Input::Labelled(m) => Value::object(m.iter().map(|(k, v)| (k.clone(), Value::id(*v)))),
+            Input::One(r) => r.to_value(),
+            Input::List(v) => Value::Array(v.iter().map(Ref::to_value).collect()),
+            Input::Labelled(m) => Value::object(m.iter().map(|(k, v)| (k.clone(), v.to_value()))),
         }
     }
 
     fn from_value(v: &Value) -> Result<Self> {
-        let id = |v: &Value| match v {
-            Value::Str(s) => Id::parse_as(HashKind::Oh, s).map_err(|e| ExecError::Invalid(e.to_string())),
-            _ => Err(ExecError::Invalid("input must be an oh_ id".into())),
-        };
         Ok(match v {
-            Value::Str(_) => Input::One(id(v)?),
-            Value::Array(a) => Input::List(a.iter().map(id).collect::<Result<_>>()?),
-            Value::Object(m) => Input::Labelled(m.iter().map(|(k, v)| Ok((k.clone(), id(v)?))).collect::<Result<_>>()?),
+            Value::Str(_) => Input::One(Ref::from_value(v)?),
+            Value::Array(a) => Input::List(a.iter().map(Ref::from_value).collect::<Result<_>>()?),
+            Value::Object(m) => Input::Labelled(
+                m.iter().map(|(k, v)| Ok((k.clone(), Ref::from_value(v)?))).collect::<Result<_>>()?,
+            ),
             _ => return Err(ExecError::Invalid("bad input value".into())),
         })
     }
 
-    /// The paths as seen from the job's cwd, with the value for `$XIN_INPUTS`.
+    /// The value of `$in_<name>`, and the description for `$XIN_INPUTS`.
     fn render(&self) -> (OsString, Value) {
-        let rel = |id: &Id| bwrap::relative_object_path(&id.digest.sharded_path());
-        let join = |ids: &mut dyn Iterator<Item = &Id>| {
-            let parts: Vec<Vec<u8>> = ids.map(|i| rel(i).into_vec()).collect();
+        let join = |rs: &mut dyn Iterator<Item = &Ref>| {
+            let parts: Vec<Vec<u8>> = rs.map(|r| r.sandbox_path().into_vec()).collect();
             OsString::from_vec(parts.join(&b' '))
         };
-        let as_str = |id: &Id| Value::bytes(rel(id).as_bytes());
         match self {
-            Input::One(id) => (rel(id), as_str(id)),
-            Input::List(v) => (join(&mut v.iter()), Value::Array(v.iter().map(as_str).collect())),
+            Input::One(r) => (r.sandbox_path(), r.describe()),
+            Input::List(v) => (join(&mut v.iter()), Value::Array(v.iter().map(Ref::describe).collect())),
             Input::Labelled(m) => (
                 join(&mut m.values()),
-                Value::object(m.iter().map(|(k, v)| (k.clone(), as_str(v)))),
+                Value::object(m.iter().map(|(k, v)| (k.clone(), v.describe()))),
             ),
         }
     }
@@ -112,11 +186,13 @@ impl Input {
 /// The hashed part of a `build` job (D-2, D-30).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildJob {
-    /// Base environment object (D-16): provides `bin/sh` etc.
-    pub base: Id,
+    /// Base environment (D-16): provides `bin/sh` etc. A xin object or a Nix path.
+    pub base: Ref,
     pub argv: Vec<Vec<u8>>,
     pub env: BTreeMap<String, Vec<u8>>,
     pub inputs: BTreeMap<String, Input>,
+    /// Inputs whose `bin/` goes on `PATH`, in this order, before the base environment.
+    pub path: Vec<String>,
     /// Output names. Exposed as `$out_<name>`; the job's cwd is the first output.
     pub outputs: Vec<String>,
     pub salt: String,
@@ -130,7 +206,7 @@ impl BuildJob {
             ("kind", Value::str("build")),
             ("platform", Value::str(PLATFORM)),
             ("sandbox", Value::str(bwrap::PROFILE)),
-            ("base", Value::id(self.base)),
+            ("base", self.base.to_value()),
             (
                 "builder",
                 Value::object([
@@ -142,6 +218,7 @@ impl BuildJob {
                 ]),
             ),
             ("inputs", Value::object(self.inputs.iter().map(|(k, v)| (k.clone(), v.to_value())))),
+            ("path", Value::Array(self.path.iter().map(Value::str).collect())),
             ("outputs", Value::Array(self.outputs.iter().map(Value::str).collect())),
             ("salt", Value::str(&self.salt)),
         ])
@@ -163,21 +240,25 @@ impl BuildJob {
         let Some(Value::Object(env)) = builder.get("env") else { return Err(bad("env")) };
         let Some(Value::Object(inputs)) = m.get("inputs") else { return Err(bad("inputs")) };
         let Some(Value::Array(outputs)) = m.get("outputs") else { return Err(bad("outputs")) };
+        let Some(Value::Array(path)) = m.get("path") else { return Err(bad("path")) };
+        let names = |a: &[Value], what: &str| {
+            a.iter()
+                .map(|o| match o {
+                    Value::Str(s) => Ok(s.clone()),
+                    _ => Err(bad(what)),
+                })
+                .collect::<Result<Vec<_>>>()
+        };
         Ok(BuildJob {
-            base: Id::parse_as(HashKind::Oh, &str_of("base")?).map_err(|e| bad(&e.to_string()))?,
+            base: Ref::from_value(m.get("base").ok_or_else(|| bad("base"))?)?,
             argv: argv.iter().map(|a| a.as_bytes().map_err(|e| bad(&e.to_string()))).collect::<Result<_>>()?,
             env: env
                 .iter()
                 .map(|(k, v)| Ok((k.clone(), v.as_bytes().map_err(|e| bad(&e.to_string()))?)))
                 .collect::<Result<_>>()?,
             inputs: inputs.iter().map(|(k, v)| Ok((k.clone(), Input::from_value(v)?))).collect::<Result<_>>()?,
-            outputs: outputs
-                .iter()
-                .map(|o| match o {
-                    Value::Str(s) => Ok(s.clone()),
-                    _ => Err(bad("output name")),
-                })
-                .collect::<Result<_>>()?,
+            path: names(path, "path entry")?,
+            outputs: names(outputs, "output name")?,
             salt: str_of("salt")?,
         })
     }
@@ -200,6 +281,14 @@ impl BuildJob {
                 return Err(ExecError::Invalid(format!("invalid label {l:?} ([A-Za-z0-9._-]+)")));
             }
         }
+        for (i, n) in self.path.iter().enumerate() {
+            if !self.inputs.contains_key(n) {
+                return Err(ExecError::Invalid(format!("path entry {n:?} is not an input")));
+            }
+            if self.path[..i].contains(n) {
+                return Err(ExecError::Invalid(format!("duplicate path entry {n:?}")));
+            }
+        }
         let mut seen = BTreeSet::new();
         for n in &self.outputs {
             if !seen.insert(n) {
@@ -212,8 +301,9 @@ impl BuildJob {
         Ok(())
     }
 
-    fn input_ids(&self) -> impl Iterator<Item = Id> + '_ {
-        self.inputs.values().flat_map(Input::ids).chain([self.base])
+    /// Everything the job depends on directly: inputs and base.
+    fn all_refs(&self) -> Vec<Ref> {
+        self.inputs.values().flat_map(Input::refs).chain([self.base.clone()]).collect()
     }
 }
 
@@ -268,6 +358,7 @@ pub struct Outcome {
 struct Prepared {
     spec: SandboxSpec,
     closure: BTreeSet<Id>,
+    nix_closure: BTreeSet<NixPath>,
     _scratch: Stage,
     _etc: Stage,
 }
@@ -281,12 +372,27 @@ fn prepare(
     argv: Vec<OsString>,
     interactive: bool,
 ) -> Result<Prepared> {
-    for oh in job.input_ids() {
-        if !store.available(&oh) {
-            return Err(ExecError::Invalid(format!("{oh} is not available in this store")));
+    let refs = job.all_refs();
+    let mut objects = Vec::new();
+    let mut nix_roots = Vec::new();
+    for r in refs {
+        match r {
+            Ref::Object(oh) if store.available(&oh) => objects.push(oh),
+            Ref::Object(oh) => return Err(ExecError::Invalid(format!("{oh} is not available in this store"))),
+            Ref::Nix(p) if store.nix_available(&p) => nix_roots.push(p),
+            Ref::Nix(p) => {
+                return Err(ExecError::Invalid(format!(
+                    "Nix path {p} is not imported into this store (resolve its nix node first)"
+                )));
+            }
         }
     }
-    let closure = store.closure(job.input_ids())?;
+    let closure = store.closure(objects)?;
+    // Runtime Nix dependencies of xin objects come along too.
+    for oh in &closure {
+        nix_roots.extend(store.nix_refs(oh)?);
+    }
+    let nix_closure = store.nix_closure(nix_roots)?;
     let scratch = dir_stage(store)?;
     let etc = dir_stage(store)?;
     for (name, content) in bwrap::etc_files() {
@@ -328,10 +434,29 @@ fn prepare(
         .iter()
         .map(|oh| Ok((store.mount_source(oh)?, oh.digest.sharded_path())))
         .collect::<Result<_>>()?;
+    let nix = nix_closure
+        .iter()
+        .map(|p| Ok((store.nix_mount_source(p)?, p.as_str().to_owned())))
+        .collect::<Result<_>>()?;
+    let mut path: Vec<String> =
+        job.path.iter().flat_map(|n| job.inputs[n].refs()).map(|r| r.bin_dir(nonce)).collect();
+    let (base, bin_sh) = match &job.base {
+        Ref::Object(oh) => {
+            path.push("/xin-base/bin".into());
+            (Some(store.mount_source(oh)?), "/xin-base/bin/sh".to_owned())
+        }
+        Ref::Nix(p) => {
+            path.push(format!("{p}/bin"));
+            (None, format!("{p}/bin/sh"))
+        }
+    };
     let spec = SandboxSpec {
         nonce: nonce.to_owned(),
         objects,
-        base: Some(store.mount_source(&job.base)?),
+        base,
+        bin_sh: Some(bin_sh),
+        nix,
+        path: path.join(":"),
         outputs,
         scratch: scratch.payload(),
         etc: etc.payload(),
@@ -342,6 +467,7 @@ fn prepare(
     Ok(Prepared {
         spec,
         closure,
+        nix_closure,
         _scratch: scratch,
         _etc: etc,
     })
@@ -420,6 +546,7 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
         forbidden.extend(hints.forbidden.iter().cloned());
         let scan = ScanSpec {
             candidates: prep.closure.iter().map(|oh| oh.digest).collect(),
+            nix: prep.nix_closure.iter().map(|p| (p.hash_part(), p.clone())).collect(),
             forbidden,
         };
         for (name, st) in &out_stages {
@@ -699,16 +826,19 @@ mod tests {
     #[test]
     fn recipe_roundtrip() {
         let oh = |s: &[u8]| Id::new(HashKind::Oh, Digest::of(s));
+        let tool = NixPath::new("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool").unwrap();
         let job = BuildJob {
-            base: oh(b"base"),
+            base: oh(b"base").into(),
             argv: vec![b"/bin/sh".to_vec(), vec![0xff]],
             env: [("A".to_string(), b"1".to_vec())].into(),
             inputs: [
-                ("one".to_string(), Input::One(oh(b"1"))),
-                ("list".to_string(), Input::List(vec![oh(b"2"), oh(b"1")])),
-                ("lab".to_string(), Input::Labelled([("s1".to_string(), oh(b"3"))].into())),
+                ("one".to_string(), Input::one(oh(b"1"))),
+                ("list".to_string(), Input::List(vec![oh(b"2").into(), tool.clone().into()])),
+                ("lab".to_string(), Input::labelled([("s1".to_string(), oh(b"3"))])),
+                ("tool".to_string(), Input::one(tool)),
             ]
             .into(),
+            path: vec!["tool".into()],
             outputs: vec!["out".into(), "plots".into()],
             salt: "x".into(),
         };

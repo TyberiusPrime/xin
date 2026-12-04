@@ -1,0 +1,169 @@
+# xin store structure
+
+An overview of the on-disk layout of a xin store. The normative text is `docs/design.md`
+(decisions are referenced as D-n). The hashing rules are frozen by
+`xin/xin-store/tests/vectors/`. This document only describes; where it disagrees with the
+design doc or the code, those win.
+
+## At a glance
+
+```
+<store-root>/
+├── xin-store.json                       header; written last, so a directory without it is not a store
+│
+├── o/<sh>/<oh>                          objects: a directory tree or a single file, read-only
+├── m/<sh>/<oh>.json                     manifests; the commit marker of the object
+│
+├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH
+├── r/<sh>/<ih>.json                     canonical realisation claim (IH → outputs)
+├── r/<sh>/<ih>.alt/<hash>.json          alternate claims with different outputs
+├── r/<sh>/<ih>.conflict                 empty conflict marker (nondeterminism)
+├── x/<sh>/<ih>/<ts>-<rand>.json         execution records: one per attempt, including failures
+├── l/<sh>/<hex>                         logs (stdout/stderr), content-addressed
+│
+├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
+├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
+├── roots/tmp/<rand>                     leases of processes that have the store open
+│
+├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
+├── tmp/<rand>/…                         staging areas, one per lease
+│
+├── glue/   s/   refs/   acks/   ext/   b/   cache/      created, but not used yet
+```
+
+`<sh>` is the shard: the first two characters of the hash, so 256 shard directories per
+kind and no "millions of entries in one directory". In paths, hashes are bare lowercase hex,
+64 characters (BLAKE3-256). In records they carry a typed prefix: `oh_…`, `ih_…`, `blob_…`,
+`log_…`, `snap_…`, `lock_…` (D-25). Nix paths are sharded by the first two characters
+of their own (base32) hash.
+
+## The identifiers
+
+| Id | What is hashed | Where it shows up |
+|---|---|---|
+| **OH** (`oh_`) | an object's Merkle tree (D-7): names, file content, exec bit, symlink targets | `o/`, `m/`, recipe inputs, realisation outputs |
+| **IH** (`ih_`) | the canonical bytes of the resolved recipe (D-24) | `d/`, `r/`, `x/`, `failed/` |
+| `blob_` | one file's content | manifests (`"h"`) |
+| `log_` | a log file's bytes | execution records |
+| `lock_` | a TOFU spec (the unpinned input) | `xin.lock` (in the project, not in the store) |
+
+The core indirection: a **job** has an IH. Building it produces **objects** with OHs, and a
+**realisation** maps IH → {output name → OH}. Downstream jobs hash the OH of their inputs, not
+the IH, so a rebuild that produces the same bytes stops there (early cutoff).
+
+## Header — `xin-store.json`
+
+```json
+{"created":1796380200,"encoding":"hex","hash":"blake3-256","kind":"materialized",
+ "read":"group","shard_chars":2,"shared":false,"store_id":"<uuid>","xin_store":1}
+```
+- `store_id` identifies the store when it moves: projects keep name → id plus a path hint.
+- `read`: `group` (files 0440, dirs/executables 0550) or `world` (0444/0555) (D-26).
+- Opening refuses unknown versions, hashes, encodings or shard widths.
+
+## Objects and manifests — `o/`, `m/`
+
+- An object is a **directory tree** or a **single file**, stored verbatim. Everything is
+  read-only, and mtimes are normalized to 1980-01-01 (315532800). Ownership, xattrs and ACLs are not part of
+  the object (D-26).
+- **An object exists if and only if its manifest exists.** A directory in `o/` without a manifest is a
+  leftover from a crash, and the next writer of the same object repairs it.
+- The manifest is deterministic: a pure function of the object's bytes and the scan rules.
+  ```json
+  {"v":1,"oh":"oh_…","size":1234,"files":3,
+   "tree":{"t":"d","e":[["counts.tsv",{"t":"f","x":false,"size":1234,"h":"blob_…"}],
+                        ["link",{"t":"l","to":"counts.tsv"}]]},
+   "refs":["oh_…"],
+   "nix_refs":["/nix/store/…-greet"],
+   "abs_refs":[]}
+  ```
+  - `refs`: other xin objects whose hash occurs in the content (the runtime closure edges).
+  - `nix_refs`: Nix store paths whose hash part occurs in the content (D-35).
+  - `abs_refs`: allowed ambient absolute paths (D-9.4). Always empty so far.
+  - Names and symlink targets that are not UTF-8 are written as `{"b64": "…"}` (D-24).
+- **References between objects are relative**: `../../<sh>/<oh>/…` from an object's top level.
+  Every object sits at the same depth, so these paths work in any store and in the sandbox.
+- **Closure invariant** (D-10): every `ref` resolves to a sibling in the same `o/`, either a real
+  object or a **glue stub** (`o/<sh>/<oh>` → a symlink into another store). Every `nix_ref` must
+  have an import record in `n/`.
+
+## Jobs — `d/`, `r/`, `x/`, `l/`
+
+- **`d/<sh>/<ih>.json`** holds the recipe exactly as hashed, so `b3sum` of the file is the IH.
+  For a build job:
+  ```json
+  {"v":1,"kind":"build","platform":"x86_64-linux","sandbox":"xin-sandbox-1",
+   "base":"oh_…",                                  // or "/nix/store/…"
+   "builder":{"argv":["/bin/sh","-ec","…"],"env":{}},
+   "inputs":{"reads":"oh_…",                       // one
+             "samples":["oh_…","oh_…"],            // list (order matters)
+             "lab":{"s1":"oh_…"},                  // labelled
+             "py":"/nix/store/…-python3-env"},     // Nix path
+   "path":["py"],                                  // inputs whose bin/ goes on PATH
+   "outputs":["out"],"salt":""}
+  ```
+- **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
+  The first writer wins (`link(2)`). A later build with *different* outputs goes to
+  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs until it is acknowledged (D-4, D-22).
+- **`x/<sh>/<ih>/<ts>-<rand>.json`** has one record per attempt: status (`ok`, `exit`, `signal`,
+  `oom`, `timeout`, `commit`), host, uid, xin version, requested and used resources (cgroup v2: CPU,
+  peak memory, IO, pids, OOM kills), log ids, outputs, the `failed/` location, and captured
+  absolute paths (up to 100 with excerpts, plus a total).
+- **`l/<sh>/<hex>`** holds stdout and stderr, content-addressed. Uncompressed for now (zstd is planned).
+
+## Nix — `n/`, `roots/nix/`
+
+- **`n/<sh>/<nix-basename>.json`**: one record per imported Nix store path (D-14):
+  ```json
+  {"v":1,"store_path":"/nix/store/…-msg","nar_hash":"sha256-…","nar_size":128,
+   "nix_refs":[],"sigs":[],"mode":"rooted","oh":null}
+  ```
+  `mode` is `rooted` (the content stays in the host's `/nix/store`) or `copied` (a xin object `oh`;
+  not implemented yet). A closure is the transitive `nix_refs`, so environments that share
+  dependencies share records.
+- **`roots/nix/<nix-basename>`**: symlinks registered as indirect Nix GC roots, one per
+  *requested* path. Nix keeps the rest of the closure alive.
+- What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store (D-23, D-35).
+
+## Process state — `roots/tmp/`, `tmp/`, `failed/`
+
+- **`roots/tmp/<rand>`**: a lease `{host, boot_id, pid, since}` for each process that has the
+  store open for writing. On opening, leases of dead processes on the same host are removed.
+- **`tmp/<rand>/`**: that lease's staging areas. Builds write their outputs here (bind-mounted into
+  the sandbox), so a commit is a same-filesystem `rename`. `tmp/` is always inside the store.
+- **`failed/<ih-hex>/<attempt>/<output>`**: the outputs of a failed attempt, made writable again.
+  `xin failed list | gc [--keep N] | enter <ih-prefix>` (D-34).
+
+## How an object gets in (D-28)
+
+1. The job writes into `tmp/<lease>/<stage>/`.
+2. **Seal**: one pass that rejects special files, normalizes modes and mtimes, hashes and scans for
+   references (xin and Nix) and captured absolute paths (sandbox root, store root, …).
+3. **Closure check** against `o/` and `n/`.
+4. `syncfs`.
+5. **Place**: `rename` the directory to `o/<sh>/<oh>` (already there means a duplicate, which is fine), or
+   `link` a single file.
+6. **Commit**: rename the manifest to `m/<sh>/<oh>.json`.
+
+Then the execution record goes to `x/`, and on success the claim goes to `r/`. Readers can rely on
+*objects → manifests → realisation*: nothing points at something that wasn't committed first.
+
+## Not used yet
+
+These directories are created by `xin store init` but nothing writes to them yet:
+
+| Dir | Planned for |
+|---|---|
+| `glue/` | registry of glue stubs (the stubs themselves live in `o/`) (§5.3) |
+| `s/` | snapshots: project state per run, `config_before/after` (§4.7) |
+| `refs/`, `refs/history`, `refs/bookmarks` | HEAD, history, bookmarks (project stores) |
+| `acks/` | conflict acknowledgements (D-22) |
+| `ext/` | pinned external sources (§4.8) |
+| `b/` | blob representation for remote stores (§6.3) |
+| `cache/` | rebuildable indices, never authoritative |
+
+## Removing things
+
+Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
+other processes hold leases. Use `xin failed gc` for kept failures. Object GC is two-phase
+(rename to `.trash-*` within the shard, then the owner sweeps) and has no command yet (§6.2).

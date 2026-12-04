@@ -1,0 +1,210 @@
+//! The lock file `xin.lock` (D-23): TOFU pins keyed by the unpinned spec.
+//!
+//! Format: one JSON document, one canonical entry per line, sorted by key, so diffs
+//! and merge conflicts stay local:
+//! ```text
+//! {"v":1,"entries":[
+//! {"first_pinned":…,"key":"lock_…","kind":"nix","pin":{…},"spec":{…},"used_by":[…]},
+//! …
+//! ]}
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fs_err as fs;
+
+use crate::canon::{CanonError, Value};
+use crate::hash::{HashKind, Id};
+
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{path}: {source}")]
+    Canon { path: PathBuf, source: CanonError },
+    #[error("{path}: corrupt lock file: {why}")]
+    Corrupt { path: PathBuf, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockEntry {
+    /// The unpinned spec; its hash is the key. Contains `"kind"`.
+    pub spec: Value,
+    pub pin: Value,
+    /// Job ids that used this entry (annotation, not part of the key).
+    pub used_by: BTreeSet<String>,
+    /// Unix seconds when the current pin was made.
+    pub first_pinned: i64,
+}
+
+#[derive(Debug)]
+pub struct LockFile {
+    path: PathBuf,
+    entries: BTreeMap<Id, LockEntry>,
+}
+
+impl LockFile {
+    /// Load `path`; a missing file is an empty lock.
+    pub fn load(path: &Path) -> Result<Self, LockError> {
+        let mut lock = LockFile {
+            path: path.to_owned(),
+            entries: BTreeMap::new(),
+        };
+        let data = match fs::read(path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(lock),
+            Err(e) => return Err(e.into()),
+        };
+        let corrupt = |why: &str| LockError::Corrupt {
+            path: path.to_owned(),
+            why: why.to_owned(),
+        };
+        let doc = Value::decode_lenient(&data).map_err(|source| LockError::Canon {
+            path: path.to_owned(),
+            source,
+        })?;
+        let Value::Object(top) = doc else { return Err(corrupt("not an object")) };
+        if top.get("v") != Some(&Value::Int(1)) {
+            return Err(corrupt("unsupported version"));
+        }
+        let Some(Value::Array(entries)) = top.get("entries") else { return Err(corrupt("no entries")) };
+        for e in entries {
+            let Value::Object(m) = e else { return Err(corrupt("entry is not an object")) };
+            let (Some(spec), Some(pin)) = (m.get("spec"), m.get("pin")) else {
+                return Err(corrupt("entry without spec or pin"));
+            };
+            let key = Self::key(spec);
+            if m.get("key") != Some(&Value::id(key)) {
+                return Err(corrupt(&format!("key does not match the spec (expected {key})")));
+            }
+            let used_by = match m.get("used_by") {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|x| match x {
+                        Value::Str(s) => Ok(s.clone()),
+                        _ => Err(corrupt("used_by")),
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => BTreeSet::new(),
+            };
+            let first_pinned = match m.get("first_pinned") {
+                Some(Value::Int(t)) => *t,
+                _ => 0,
+            };
+            lock.entries.insert(
+                key,
+                LockEntry {
+                    spec: spec.clone(),
+                    pin: pin.clone(),
+                    used_by,
+                    first_pinned,
+                },
+            );
+        }
+        Ok(lock)
+    }
+
+    /// The lock key of a spec: `lock_` + BLAKE3 of its canonical encoding.
+    pub fn key(spec: &Value) -> Id {
+        spec.encode_with_id(HashKind::Lock).1
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn get(&self, spec: &Value) -> Option<&LockEntry> {
+        self.entries.get(&Self::key(spec))
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&Id, &LockEntry)> {
+        self.entries.iter()
+    }
+
+    /// Record `pin` for `spec`. Keeps `first_pinned` if the pin is unchanged.
+    pub fn pin(&mut self, spec: &Value, pin: Value, used_by: Option<&str>) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let e = self.entries.entry(Self::key(spec)).or_insert_with(|| LockEntry {
+            spec: spec.clone(),
+            pin: pin.clone(),
+            used_by: BTreeSet::new(),
+            first_pinned: now,
+        });
+        if e.pin != pin {
+            e.pin = pin;
+            e.first_pinned = now;
+        }
+        if let Some(j) = used_by {
+            e.used_by.insert(j.to_owned());
+        }
+    }
+
+    /// The deterministic serialization.
+    pub fn render(&self) -> Vec<u8> {
+        let mut out = b"{\"v\":1,\"entries\":[\n".to_vec();
+        for (i, (key, e)) in self.entries.iter().enumerate() {
+            let kind = match &e.spec {
+                Value::Object(m) => m.get("kind").cloned().unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
+            let entry = Value::object([
+                ("key", Value::id(*key)),
+                ("kind", kind),
+                ("spec", e.spec.clone()),
+                ("pin", e.pin.clone()),
+                ("used_by", Value::Array(e.used_by.iter().map(Value::str).collect())),
+                ("first_pinned", Value::Int(e.first_pinned)),
+            ]);
+            out.extend(entry.encode());
+            if i + 1 < self.entries.len() {
+                out.push(b',');
+            }
+            out.push(b'\n');
+        }
+        out.extend(b"]}\n");
+        out
+    }
+
+    /// Write atomically (temp file + rename next to it).
+    pub fn save(&self) -> Result<(), LockError> {
+        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let tmp = self.path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        fs::write(&tmp, self.render())?;
+        fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xin.lock");
+        let mut l = LockFile::load(&path).unwrap();
+        let spec = |f: &str| Value::object([("kind", Value::str("nix")), ("flake", Value::str(f))]);
+        l.pin(&spec("b"), Value::str("pin-b"), Some("job2"));
+        l.pin(&spec("a"), Value::str("pin-a"), Some("job1"));
+        l.save().unwrap();
+        let text = fs::read(&path).unwrap();
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 4, "one line per entry");
+
+        let mut again = LockFile::load(&path).unwrap();
+        assert_eq!(again.get(&spec("a")).unwrap().pin, Value::str("pin-a"));
+        assert_eq!(again.render(), text, "deterministic");
+        let t0 = again.get(&spec("a")).unwrap().first_pinned;
+        again.pin(&spec("a"), Value::str("pin-a"), Some("job3"));
+        let e = again.get(&spec("a")).unwrap();
+        assert_eq!((e.first_pinned, e.used_by.len()), (t0, 2));
+
+        // A tampered key is detected.
+        let bad = String::from_utf8(text).unwrap().replacen("lock_", "lock_0", 1);
+        fs::write(&path, bad).unwrap();
+        assert!(LockFile::load(&path).is_err());
+    }
+}

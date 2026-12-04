@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::canon::{CanonError, Value};
-use crate::hash::{Digest, HashKind, Id, IdError};
+use crate::hash::{Digest, HashKind, Id, IdError, SHARD_CHARS};
+use crate::nix::{ImportMode, NixImport, NixPath};
 use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
 
@@ -54,6 +55,8 @@ pub enum StoreError {
     Capture { captures: Vec<Capture>, total: u64 },
     #[error("object references {0}, which is not committed in this store (closure invariant, D-10)")]
     MissingRef(Id),
+    #[error("object references Nix path {0}, which is not imported into this store (D-35)")]
+    NixNotImported(NixPath),
     #[error("realisation output {0} is not committed in this store")]
     OutputNotCommitted(Id),
     #[error("{path}: corrupt record: {why}")]
@@ -98,7 +101,7 @@ impl Header {
             ("kind", Value::str("materialized")),
             ("hash", Value::str("blake3-256")),
             ("encoding", Value::str("hex")),
-            ("shard_chars", Value::Int(crate::hash::SHARD_CHARS as i64)),
+            ("shard_chars", Value::Int(SHARD_CHARS as i64)),
             ("read", Value::str(self.read.as_str())),
             ("shared", Value::Bool(self.shared)),
             ("created", Value::Int(self.created)),
@@ -127,7 +130,7 @@ impl Header {
                 return Err(bad(&format!("{k} must be {want:?}")));
             }
         }
-        if m.get("shard_chars") != Some(&Value::Int(crate::hash::SHARD_CHARS as i64)) {
+        if m.get("shard_chars") != Some(&Value::Int(SHARD_CHARS as i64)) {
             return Err(bad("unsupported shard_chars"));
         }
         let read = ReadPolicy::parse(get_str("read")?).ok_or_else(|| bad("bad read policy"))?;
@@ -154,6 +157,7 @@ pub struct Committed {
     pub oh: Id,
     pub node: Node,
     pub refs: BTreeSet<Digest>,
+    pub nix_refs: BTreeSet<NixPath>,
     /// The object was already in the store; our staged copy was discarded.
     pub already_present: bool,
 }
@@ -321,7 +325,7 @@ impl Store {
         let policy = self.header.read;
 
         // 2. Seal.
-        let (node, ScanResult { refs, captures, captures_total }) = seal::seal(&payload, policy, scan)?;
+        let (node, ScanResult { refs, nix_refs, captures, captures_total }) = seal::seal(&payload, policy, scan)?;
         if !captures.is_empty() {
             return Err(StoreError::Capture {
                 captures,
@@ -335,6 +339,11 @@ impl Store {
             let rid = Id::new(HashKind::Oh, *r);
             if !self.available(&rid) {
                 return Err(StoreError::MissingRef(rid));
+            }
+        }
+        for p in &nix_refs {
+            if !self.nix_available(p) {
+                return Err(StoreError::NixNotImported(p.clone()));
             }
         }
 
@@ -367,7 +376,7 @@ impl Store {
         // (it repairs a crash between steps 5 and 6).
         let mpath = self.manifest_path(&oh);
         if !mpath.exists() {
-            let manifest = manifest_value(&node, &refs);
+            let manifest = manifest_value(&node, &refs, &nix_refs);
             let tmp = stage.dir.join("manifest.json");
             write_file(&tmp, &manifest.encode(), policy.file_mode())?;
             let mdir = mpath.parent().expect("sharded path");
@@ -379,6 +388,7 @@ impl Store {
             oh,
             node,
             refs,
+            nix_refs,
             already_present,
         })
     }
@@ -598,9 +608,9 @@ impl Store {
         }
     }
 
-    /// The direct xin references of a committed object (its manifest's `refs`). For a
-    /// glue stub, the manifest is read from the store the stub points into.
-    pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
+    /// A committed object's manifest. For a glue stub, it is read from the store the
+    /// stub points into.
+    fn read_manifest(&self, oh: &Id) -> Result<(PathBuf, BTreeMap<String, Value>)> {
         let mut path = self.manifest_path(oh);
         if !path.exists()
             && let Some(other) = self.glue_store_root(oh)
@@ -608,22 +618,107 @@ impl Store {
             path = other.join("m").join(format!("{}.json", oh.digest.sharded_path()));
         }
         let data = fs::read(&path)?;
-        let corrupt = |why: &str| StoreError::Corrupt {
-            path: path.clone(),
-            why: why.to_owned(),
-        };
         let Value::Object(m) = Value::decode_canonical(&data)? else {
-            return Err(corrupt("not an object"));
+            return Err(StoreError::Corrupt {
+                path,
+                why: "not an object".into(),
+            });
         };
-        let Some(Value::Array(refs)) = m.get("refs") else {
-            return Err(corrupt("missing refs"));
-        };
-        refs.iter()
-            .map(|r| match r {
-                Value::Str(s) => Ok(Id::parse_as(HashKind::Oh, s)?),
-                _ => Err(corrupt("ref is not a string")),
+        Ok((path, m))
+    }
+
+    /// The direct xin references of a committed object (its manifest's `refs`).
+    pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
+        let (path, m) = self.read_manifest(oh)?;
+        manifest_strings(&path, &m, "refs")?
+            .iter()
+            .map(|s| Ok(Id::parse_as(HashKind::Oh, s)?))
+            .collect()
+    }
+
+    /// The Nix paths a committed object references (its manifest's `nix_refs`).
+    pub fn nix_refs(&self, oh: &Id) -> Result<Vec<NixPath>> {
+        let (path, m) = self.read_manifest(oh)?;
+        manifest_strings(&path, &m, "nix_refs")?
+            .iter()
+            .map(|s| {
+                NixPath::new(s).map_err(|e| StoreError::Corrupt {
+                    path: path.clone(),
+                    why: e.to_string(),
+                })
             })
             .collect()
+    }
+
+    /// `n/<sh>/<basename>.json`, sharded by the first characters of the Nix hash.
+    pub fn nix_record_path(&self, p: &NixPath) -> PathBuf {
+        let b = p.basename();
+        self.root.join("n").join(&b[..SHARD_CHARS]).join(format!("{b}.json"))
+    }
+
+    /// Record an imported Nix path (D-14). Replaces an existing record, so a path can
+    /// move from `rooted` to `copied`.
+    pub fn put_nix_import(&self, rec: &NixImport) -> Result<()> {
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        let dst = self.nix_record_path(&rec.path);
+        self.ensure_dir(dst.parent().expect("sharded path"))?;
+        let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
+        write_file(&tmp, &rec.to_value().encode(), self.header.read.file_mode())?;
+        fs::rename(&tmp, &dst)?;
+        Ok(())
+    }
+
+    pub fn nix_import(&self, p: &NixPath) -> Result<Option<NixImport>> {
+        let path = self.nix_record_path(p);
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let rec = NixImport::from_value(&Value::decode_canonical(&data)?)
+            .map_err(|why| StoreError::Corrupt { path, why })?;
+        Ok(Some(rec))
+    }
+
+    /// Imported, and its content is where the import mode says.
+    pub fn nix_available(&self, p: &NixPath) -> bool {
+        match self.nix_import(p) {
+            Ok(Some(NixImport { mode: ImportMode::Rooted, .. })) => p.as_path().exists(),
+            Ok(Some(NixImport { mode: ImportMode::Copied(oh), .. })) => self.available(&oh),
+            _ => false,
+        }
+    }
+
+    /// The host directory to bind-mount at `p` in the sandbox.
+    pub fn nix_mount_source(&self, p: &NixPath) -> Result<PathBuf> {
+        match self.nix_import(p)? {
+            Some(NixImport { mode: ImportMode::Copied(oh), .. }) => self.mount_source(&oh),
+            Some(_) => Ok(p.as_path().to_owned()),
+            None => Err(StoreError::NixNotImported(p.clone())),
+        }
+    }
+
+    /// The Nix closure of `roots`, from the import records.
+    pub fn nix_closure(&self, roots: impl IntoIterator<Item = NixPath>) -> Result<BTreeSet<NixPath>> {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<NixPath> = roots.into_iter().collect();
+        while let Some(p) = todo.pop() {
+            if seen.contains(&p) {
+                continue;
+            }
+            let rec = self.nix_import(&p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
+            todo.extend(rec.refs);
+            seen.insert(p);
+        }
+        Ok(seen)
+    }
+
+    /// Where the indirect Nix GC root for `p` lives: `roots/nix/<basename>` (D-14).
+    /// Creates `roots/nix/` if needed.
+    pub fn nix_root_link(&self, p: &NixPath) -> Result<PathBuf> {
+        let dir = self.root.join("roots/nix");
+        self.ensure_dir(&dir)?;
+        Ok(dir.join(p.basename()))
     }
 
     /// The runtime closure of `roots`: the roots plus everything reachable via `refs`.
@@ -822,8 +917,24 @@ fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Id>>
         .collect()
 }
 
+fn manifest_strings(path: &Path, m: &BTreeMap<String, Value>, key: &str) -> Result<Vec<String>> {
+    let corrupt = |why: String| StoreError::Corrupt {
+        path: path.to_owned(),
+        why,
+    };
+    let Some(Value::Array(a)) = m.get(key) else {
+        return Err(corrupt(format!("missing {key}")));
+    };
+    a.iter()
+        .map(|x| match x {
+            Value::Str(s) => Ok(s.clone()),
+            _ => Err(corrupt(format!("{key}: not a string"))),
+        })
+        .collect()
+}
+
 /// The manifest (§4.4): a pure function of the object and its references.
-pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>) -> Value {
+pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<NixPath>) -> Value {
     fn tree(n: &Node) -> Value {
         match n {
             Node::File { exec, size, blob, .. } => Value::object([
@@ -859,7 +970,7 @@ pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>) -> Value {
             "refs",
             Value::Array(refs.iter().map(|d| Value::id(Id::new(HashKind::Oh, *d))).collect()),
         ),
-        ("nix_refs", Value::Array(vec![])),
+        ("nix_refs", Value::Array(nix_refs.iter().map(|p| Value::str(p.as_str())).collect())),
         ("abs_refs", Value::Array(vec![])),
     ])
 }

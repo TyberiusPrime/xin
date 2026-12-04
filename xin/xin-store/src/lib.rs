@@ -4,12 +4,16 @@
 
 pub mod canon;
 pub mod hash;
+pub mod lock;
+pub mod nix;
 pub mod seal;
 pub mod store;
 pub mod tree;
 
 pub use canon::{CanonError, Value};
 pub use hash::{Digest, HashKind, Id, IdError};
+pub use lock::{LockEntry, LockError, LockFile};
+pub use nix::{ImportMode, NixImport, NixPath};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
 pub use store::{ClaimOutcome, Committed, InitOptions, Realisation, Stage, Store, StoreError};
 pub use tree::{Node, TreeError, hash_path};

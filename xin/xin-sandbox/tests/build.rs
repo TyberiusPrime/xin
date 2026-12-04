@@ -7,12 +7,12 @@
 
 use std::collections::BTreeMap;
 use fs_err as fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use xin_sandbox::*;
-use xin_store::{ClaimOutcome, Id, InitOptions, Store, Value};
+use xin_store::{ClaimOutcome, Id, InitOptions, LockFile, NixPath, Store, Value};
 
 /// Returns true if the caller should run the test body (we are inside a scope).
 fn scoped(name: &str) -> bool {
@@ -27,7 +27,7 @@ fn scoped(name: &str) -> bool {
     let st = Command::new("systemd-run")
         .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
         .arg(exe)
-        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .args([name, "--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
         .env("XIN_IN_SCOPE", "1")
         .status()
         .expect("systemd-run");
@@ -63,10 +63,11 @@ fn env() -> Env {
 
 fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJob {
     BuildJob {
-        base: e.base,
+        base: e.base.into(),
         argv: vec![b"/bin/sh".to_vec(), b"-ec".to_vec(), script.as_bytes().to_vec()],
         env: BTreeMap::new(),
-        inputs: inputs.iter().map(|(n, id)| (n.to_string(), Input::One(*id))).collect(),
+        inputs: inputs.iter().map(|(n, id)| (n.to_string(), Input::one(*id))).collect(),
+        path: vec![],
         outputs: outputs.iter().map(|s| s.to_string()).collect(),
         salt: String::new(),
     }
@@ -242,17 +243,17 @@ fn list_and_labelled_inputs() {
         &[],
         &["out"],
     );
-    job.inputs.insert("samples".into(), Input::List(vec![c, a, b]));
+    job.inputs.insert("samples".into(), Input::list([c, a, b]));
     job.inputs
-        .insert("lab".into(), Input::Labelled([("s2".into(), b), ("s1".into(), a)].into()));
+        .insert("lab".into(), Input::labelled([("s2".into(), b), ("s1".into(), a)]));
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "list"), "c\na\nb\n", "list order is kept");
     assert_eq!(read_out(&e, &out, "lab"), "a\nb\n", "labelled inputs in label order");
     assert_eq!(read_out(&e, &out, "labels"), "s1 s2\n");
-    let rel = |id: Id| format!("../../{}", id.digest.sharded_path());
+    let rel = |id: Id| format!("{{\"kind\":\"xin\",\"path\":\"../../{}\"}}", id.digest.sharded_path());
     let expect = format!(
-        "{{\"lab\":{{\"s1\":\"{}\",\"s2\":\"{}\"}},\"samples\":[\"{}\",\"{}\",\"{}\"]}}",
+        "{{\"lab\":{{\"s1\":{},\"s2\":{}}},\"samples\":[{},{},{}]}}",
         rel(a), rel(b), rel(c), rel(a), rel(b)
     );
     assert_eq!(read_out(&e, &out, "inputs.json"), expect);
@@ -417,4 +418,214 @@ fn background_processes_do_not_survive() {
     std::thread::sleep(Duration::from_millis(600));
     assert!(!e.store.object_path(&out).join("late").exists());
     assert_eq!(xin_store::hash_path(&e.store.object_path(&out)).unwrap().oh(), out);
+}
+
+// ---- nix nodes (D-35) ----
+
+/// Nix tests need a Nix daemon and `XIN_BOOTSTRAP` inside `/nix/store` (the test flake
+/// takes busybox from there, so it needs neither nixpkgs nor network).
+fn nix_ok(name: &str) -> bool {
+    let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
+    if std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !bb.starts_with("/nix/store/") || !nix::available() {
+        eprintln!("{name}: skipped (needs Nix and XIN_BOOTSTRAP in /nix/store; or XIN_SKIP_NIX_TESTS)");
+        return false;
+    }
+    true
+}
+
+const TEST_FLAKE: &str = r#"{
+  inputs.bb = { url = "path:@BB@"; flake = false; };
+  outputs = { self, bb }: let
+    system = "x86_64-linux";
+    sh = name: cmd: derivation { inherit name system; builder = "${bb}/bin/busybox"; args = [ "sh" "-c" cmd ]; PATH = "${bb}/bin"; };
+    msg = sh "msg" "echo @MESSAGE@ > $out";
+  in {
+    packages.${system} = {
+      inherit msg;
+      default = sh "greet" ''
+        busybox mkdir -p $out/bin
+        printf '#!/bin/sh\nread x < ${msg}; echo "$x"\n' > $out/bin/greet
+        busybox chmod +x $out/bin/greet
+      '';
+      base = sh "base" ''
+        busybox mkdir -p $out/bin
+        for a in sh echo cat ls; do busybox ln -s ${bb}/bin/busybox $out/bin/$a; done
+      '';
+    };
+  };
+}
+"#;
+
+/// Write the test flake into `dir` and lock it. Packages: `default` (bin/greet, which
+/// reads `msg`, so its closure is {greet, msg}), `msg`, and `base` (a tiny base env).
+fn test_flake(dir: &Path, message: &str) -> String {
+    let bb = PathBuf::from(std::env::var("XIN_BOOTSTRAP").unwrap());
+    let bb = bb.parent().unwrap().parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("flake.nix"),
+        TEST_FLAKE.replace("@BB@", bb.to_str().unwrap()).replace("@MESSAGE@", message),
+    )
+    .unwrap();
+    let flake = format!("path:{}", dir.display());
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock", &flake])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    flake
+}
+
+fn nix_job(e: &Env, script: &str, tools: &[(&str, &NixPath)]) -> BuildJob {
+    let mut job = sh(e, script, &[], &["out"]);
+    for (name, p) in tools {
+        job.inputs.insert(name.to_string(), Input::one((*p).clone()));
+        job.path.push(name.to_string());
+    }
+    job
+}
+
+#[test]
+fn nix_tool_on_path_with_its_closure_only() {
+    if !nix_ok("nix_tool_on_path_with_its_closure_only") || !scoped("nix_tool_on_path_with_its_closure_only") {
+        return;
+    }
+    let e = env();
+    let dir = e._tmp.path().join("flake");
+    let flake = test_flake(&dir, "hello-from-nix");
+    let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
+    let spec = NixSpec::attr(&flake, None);
+    let r = resolve(&e.store, &mut lock, &spec, Some("tools.greet")).unwrap();
+    assert_eq!(r.how, How::Resolved);
+    let [greet] = &r.paths[..] else { panic!("{:?}", r.paths) };
+    assert!(greet.basename().ends_with("-greet"));
+
+    // Imported and rooted: one record per closure path, one GC root for the top.
+    let rec = e.store.nix_import(greet).unwrap().unwrap();
+    let [msg] = &rec.refs[..] else { panic!("{:?}", rec.refs) };
+    assert!(e.store.nix_import(msg).unwrap().is_some());
+    let root = e.store.root().join("roots/nix").join(greet.basename());
+    assert_eq!(fs::read_link(&root).unwrap(), greet.as_path());
+
+    let job = nix_job(&e, "greet > said; echo $in_greet > where; ls /nix/store > visible; cat $XIN_INPUTS > inputs", &[("greet", greet)]);
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let out = built(&o).0["out"];
+    assert_eq!(read_out(&e, &out, "said"), "hello-from-nix\n");
+    assert_eq!(read_out(&e, &out, "where"), format!("{greet}\n"));
+    let mut want = [greet.basename(), msg.basename()];
+    want.sort();
+    assert_eq!(read_out(&e, &out, "visible"), want.join("\n") + "\n", "only the closure is mounted");
+    assert_eq!(read_out(&e, &out, "inputs"), format!("{{\"greet\":{{\"kind\":\"nix\",\"path\":\"{greet}\"}}}}"));
+    // `where` names greet and `visible` both basenames: runtime Nix references.
+    let mut refs = vec![greet.clone(), msg.clone()];
+    refs.sort();
+    assert_eq!(e.store.nix_refs(&out).unwrap(), refs);
+
+    // A downstream job gets that runtime dependency mounted without declaring it.
+    let down = sh(&e, "p=$(cat $in_up/where); $p/bin/greet > again", &[("up", out)], &["out"]);
+    let o2 = run_build(&e.store, &e.sup, &down, &Hints::default()).unwrap();
+    assert_eq!(read_out(&e, &built(&o2).0["out"], "again"), "hello-from-nix\n");
+
+    // The recipe records the store path, so IH follows the Nix path.
+    let recipe = fs::read_to_string(e.store.root().join("d").join(format!("{}.json", o.ih.digest.sharded_path()))).unwrap();
+    assert!(recipe.contains(&format!("\"greet\":\"{greet}\"")), "{recipe}");
+}
+
+#[test]
+fn nix_lock_pins_and_local_flakes_are_rechecked() {
+    if !nix_ok("nix_lock_pins_and_local_flakes_are_rechecked") || !scoped("nix_lock_pins_and_local_flakes_are_rechecked") {
+        return;
+    }
+    let e = env();
+    let dir = e._tmp.path().join("flake");
+    let lock_path = e._tmp.path().join("xin.lock");
+    let flake = test_flake(&dir, "first");
+    let spec = NixSpec::attr(&flake, Some("msg"));
+
+    let mut lock = LockFile::load(&lock_path).unwrap();
+    let first = resolve(&e.store, &mut lock, &spec, Some("j")).unwrap();
+    assert_eq!(first.how, How::Resolved);
+    lock.save().unwrap();
+
+    // Unchanged local flake: re-checked (source hash), not re-evaluated.
+    let mut lock = LockFile::load(&lock_path).unwrap();
+    let again = resolve(&e.store, &mut lock, &spec, Some("j")).unwrap();
+    assert_eq!((again.how, &again.paths), (How::Unchanged, &first.paths));
+
+    // Editing the flake changes its source hash: re-resolved and re-pinned.
+    test_flake(&dir, "second");
+    let changed = resolve(&e.store, &mut lock, &spec, Some("j")).unwrap();
+    assert_eq!(changed.how, How::Resolved);
+    assert_ne!(changed.paths, first.paths);
+    assert_eq!(fs::read_to_string(changed.paths[0].as_path()).unwrap(), "second\n");
+    lock.save().unwrap();
+    let text = fs::read_to_string(&lock_path).unwrap();
+    assert!(text.contains(changed.paths[0].as_str()) && !text.contains(first.paths[0].as_str()), "{text}");
+
+    // A remote (non-local) ref is answered from its pin without asking Nix.
+    let remote = NixSpec::attr("github:example/does-not-exist", Some("x"));
+    lock.pin(
+        &remote.value(),
+        Value::object([
+            ("locked", Value::str("github:example/does-not-exist/0000")),
+            ("source_nar_hash", Value::str("sha256-x")),
+            ("paths", Value::Array(vec![Value::str(changed.paths[0].as_str())])),
+        ]),
+        None,
+    );
+    let pinned = resolve(&e.store, &mut lock, &remote, None).unwrap();
+    assert_eq!((pinned.how, &pinned.paths), (How::Pinned, &changed.paths));
+}
+
+#[test]
+fn nix_base_environment() {
+    if !nix_ok("nix_base_environment") || !scoped("nix_base_environment") {
+        return;
+    }
+    let e = env();
+    let flake = test_flake(&e._tmp.path().join("flake"), "unused");
+    let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
+    let base = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, Some("base")), None).unwrap().paths[0].clone();
+    let mut job = sh(&e, "echo $PATH > path; ls /bin/sh /xin-base > ls 2>&1 || true", &[], &["out"]);
+    job.base = base.clone().into();
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let out = built(&o).0["out"];
+    assert_eq!(read_out(&e, &out, "path"), format!("{base}/bin\n"));
+    let ls = read_out(&e, &out, "ls");
+    assert!(ls.contains("/bin/sh") && ls.contains("/xin-base: No such file"), "{ls}");
+}
+
+#[test]
+fn nix_paths_must_be_imported() {
+    if !nix_ok("nix_paths_must_be_imported") || !scoped("nix_paths_must_be_imported") {
+        return;
+    }
+    let e = env();
+    // XIN_BOOTSTRAP's own store path exists on the host, but was never imported here.
+    let bb = PathBuf::from(std::env::var("XIN_BOOTSTRAP").unwrap());
+    let p = NixPath::new(bb.parent().unwrap().parent().unwrap().to_str().unwrap()).unwrap();
+    let job = nix_job(&e, "true", &[("bb", &p)]);
+    let err = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err();
+    assert!(err.to_string().contains("not imported"), "{err}");
+}
+
+/// The real thing: tools and a base environment from pinned nixpkgs.
+#[test]
+#[ignore = "needs network or a warm Nix cache, evaluates nixpkgs (~1 min)"]
+fn nix_from_nixpkgs() {
+    if !nix_ok("nix_from_nixpkgs") || !scoped("nix_from_nixpkgs") {
+        return;
+    }
+    let e = env();
+    let nixpkgs = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b";
+    let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
+    let base = NixSpec::expr(nixpkgs, "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils ]; }");
+    let base = resolve(&e.store, &mut lock, &base, None).unwrap().paths[0].clone();
+    let hello = resolve(&e.store, &mut lock, &NixSpec::attr(nixpkgs, Some("hello")), None).unwrap().paths[0].clone();
+    let mut job = nix_job(&e, "hello > said; bash --version | head -1 > bash", &[("hello", &hello)]);
+    job.base = base.into();
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let out = built(&o).0["out"];
+    assert_eq!(read_out(&e, &out, "said"), "Hello, world!\n");
+    assert!(read_out(&e, &out, "bash").starts_with("GNU bash"));
 }

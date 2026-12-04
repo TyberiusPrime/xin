@@ -8,9 +8,9 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 use fs_err as fs;
-use xin_sandbox::Supervisor;
+use xin_sandbox::{NixSpec, Supervisor};
 use xin_sandbox::cgroup::CgroupError;
-use xin_store::{Id, InitOptions, Store, Value};
+use xin_store::{Id, InitOptions, LockFile, Store, Value};
 
 #[derive(Parser)]
 #[command(name = "xin", version, about = "A scientific build & workflow system")]
@@ -30,6 +30,30 @@ enum Cmd {
     /// Inspect kept failed builds (D-34).
     #[command(subcommand)]
     Failed(FailedCmd),
+    /// Nix nodes (D-35).
+    #[command(subcommand)]
+    Nix(NixCmd),
+}
+
+#[derive(Subcommand)]
+enum NixCmd {
+    /// Resolve a flake attribute or an expression to Nix store paths: answer from the
+    /// lock file if possible, otherwise evaluate, build and pin. Imports the result
+    /// into the store (rooted).
+    Resolve {
+        /// Flake reference, e.g. `github:NixOS/nixpkgs/<rev>` or `path:./tools/x`.
+        flake: String,
+        /// Attribute of the flake (default: its default package).
+        #[arg(long, conflicts_with = "expr")]
+        attr: Option<String>,
+        /// A function applied to the flake's package set, e.g.
+        /// `pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])`.
+        #[arg(long)]
+        expr: Option<String>,
+        /// The lock file.
+        #[arg(long, default_value = "xin.lock")]
+        lock: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -100,6 +124,20 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
             s.destroy(force)?;
             println!("removed {summary}");
+        }
+        Cmd::Nix(NixCmd::Resolve { flake, attr, expr, lock }) => {
+            let s = Store::open(&cli.store, None)?;
+            let spec = match &expr {
+                Some(e) => NixSpec::expr(&flake, e),
+                None => NixSpec::attr(&flake, attr.as_deref()),
+            };
+            let mut l = LockFile::load(&lock)?;
+            let r = xin_sandbox::resolve(&s, &mut l, &spec, None)?;
+            l.save()?;
+            eprintln!("{:?} ({})", r.how, r.locked);
+            for p in &r.paths {
+                println!("{p}");
+            }
         }
         Cmd::Failed(FailedCmd::List) => {
             let s = Store::open(&cli.store, None)?;

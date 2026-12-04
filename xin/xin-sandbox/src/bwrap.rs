@@ -20,9 +20,15 @@ pub struct SandboxSpec {
     pub nonce: String,
     /// Read-only objects: (host path, `<sh>/<hex>` below `/xin-<nonce>/o/`).
     pub objects: Vec<(PathBuf, String)>,
-    /// The base environment (D-16): host path of an object mounted at `/xin-base`.
-    /// Its `bin/` is on `PATH` and `/bin/sh` points to `bin/sh` in it.
+    /// A base environment that is a xin object (D-16): host path, mounted at `/xin-base`.
     pub base: Option<PathBuf>,
+    /// Target of the `/bin/sh` symlink (in the base environment).
+    pub bin_sh: Option<String>,
+    /// Nix store paths (the job's Nix closure): (host path, path in the sandbox).
+    /// Each is bind-mounted at its own `/nix/store/…` path, nothing else of the store.
+    pub nix: Vec<(PathBuf, String)>,
+    /// `PATH`: the job's tool inputs in order, then the base environment's `bin/`.
+    pub path: String,
     /// Writable outputs: (name, host path), mounted at `/xin-<nonce>/o/_out/<name>`.
     pub outputs: Vec<(String, PathBuf)>,
     /// Writable scratch on disk, mounted at `/tmp` (never tmpfs: jobs write terabytes).
@@ -69,7 +75,6 @@ pub fn profile_env() -> Vec<(&'static str, &'static str)> {
         ("LC_ALL", "C"),
         ("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH),
         ("TMPDIR", "/tmp"),
-        ("PATH", "/xin-base/bin"),
         ("GIT_CONFIG_COUNT", "1"),
         ("GIT_CONFIG_KEY_0", "safe.directory"),
         ("GIT_CONFIG_VALUE_0", "*"),
@@ -115,7 +120,12 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     a.extend([s("--bind"), p(&spec.scratch), s("/tmp")]);
     if let Some(base) = &spec.base {
         a.extend([s("--ro-bind"), p(base), s("/xin-base")]);
-        a.extend([s("--symlink"), s("/xin-base/bin/sh"), s("/bin/sh")]);
+    }
+    for (host, at) in &spec.nix {
+        a.extend([s("--ro-bind"), p(host), s(at)]);
+    }
+    if let Some(sh) = &spec.bin_sh {
+        a.extend([s("--symlink"), s(sh), s("/bin/sh")]);
     }
     for (host, rel) in &spec.objects {
         a.extend([s("--ro-bind"), p(host), s(&format!("{root}/o/{rel}"))]);
@@ -132,8 +142,9 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     for (k, v) in &fixed {
         a.extend([s("--setenv"), s(k), s(v)]);
     }
+    a.extend([s("--setenv"), s("PATH"), s(&spec.path)]);
     for (k, v) in &spec.env {
-        if fixed.iter().any(|(fk, _)| OsStr::new(fk) == k) {
+        if k == "PATH" || fixed.iter().any(|(fk, _)| OsStr::new(fk) == k) {
             continue;
         }
         a.extend([s("--setenv"), k.clone(), v.clone()]);
@@ -157,10 +168,17 @@ mod tests {
             nonce: "abc".into(),
             objects: vec![("/st/o/af/af00".into(), "af/af00".into())],
             base: Some("/st/o/11/1100".into()),
+            bin_sh: Some("/xin-base/bin/sh".into()),
+            nix: vec![("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into(), "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into())],
+            path: "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin".into(),
             outputs: vec![("out".into(), "/st/tmp/l/s1/obj".into()), ("plots".into(), "/st/tmp/l/s2/obj".into())],
             scratch: "/st/tmp/l/s3/obj".into(),
             etc: "/st/tmp/l/s4/obj".into(),
-            env: vec![("in_reads".into(), "../../af/af00".into()), ("TZ".into(), "Europe/Berlin".into())],
+            env: vec![
+                ("in_reads".into(), "../../af/af00".into()),
+                ("TZ".into(), "Europe/Berlin".into()),
+                ("PATH".into(), "/evil".into()),
+            ],
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
         }
@@ -184,6 +202,9 @@ mod tests {
             "--chdir /xin-abc/o/_out/out",
             "--setenv SOURCE_DATE_EPOCH 315532800",
             "--setenv in_reads ../../af/af00",
+            "--ro-bind /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool",
+            "--symlink /xin-base/bin/sh /bin/sh",
+            "--setenv PATH /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin",
             "-- /bin/sh -c true",
         ] {
             assert!(a.contains(needle), "missing {needle:?} in {a}");
@@ -192,7 +213,7 @@ mod tests {
         assert!(!a.contains("tmpfs"), "no tmpfs anywhere (D-31)");
         assert!(a.contains("--remount-ro / --chdir"));
         // Job env may not override the fixed profile.
-        assert!(!a.contains("Europe/Berlin"));
+        assert!(!a.contains("Europe/Berlin") && !a.contains("/evil"));
     }
 
     #[test]

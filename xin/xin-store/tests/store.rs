@@ -99,7 +99,7 @@ fn commit_directory_object() {
     let v = Value::decode_canonical(&m).unwrap();
     let Value::Object(map) = &v else { panic!() };
     assert_eq!(map["oh"], Value::str(c.oh.to_string()));
-    assert_eq!(m, store::manifest_value(&c.node, &c.refs).encode());
+    assert_eq!(m, store::manifest_value(&c.node, &c.refs, &c.nix_refs).encode());
     assert!(tmp_is_empty(&s));
 }
 
@@ -180,7 +180,7 @@ fn references_and_closure_invariant() {
     let missing = Node::file(false, b"never committed").oh();
     let spec = ScanSpec {
         candidates: [dep.digest, missing.digest].into(),
-        forbidden: vec![],
+        ..Default::default()
     };
 
     // A reference in a symlink target and one in file content, across a chunk border.
@@ -209,8 +209,8 @@ fn captured_absolute_path_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     let spec = ScanSpec {
-        candidates: Default::default(),
         forbidden: vec![Forbidden::new("sandbox root", b"/xin-1a2b3c".to_vec())],
+        ..Default::default()
     };
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
@@ -339,4 +339,44 @@ fn destroy_store() {
     drop(other);
     s.destroy(false).unwrap();
     assert!(!root.exists(), "read-only objects are removed too");
+}
+
+#[test]
+fn nix_refs_need_imports_and_are_recorded() {
+    use xin_store::{ImportMode, NixImport, NixPath};
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let p = |b: &str| NixPath::new(&format!("/nix/store/{b}")).unwrap();
+    let (tool, lib) = (p("rcykw2a14017igsv3jnkvd66dyb8krn6-tool"), p("shlmbv0gl2pdannqp2ngdpjh3i69isma-lib"));
+    let spec = ScanSpec {
+        nix: [(tool.hash_part(), tool.clone()), (lib.hash_part(), lib.clone())].into(),
+        ..Default::default()
+    };
+    let script = format!("#!/bin/sh\nexec {tool}/bin/tool\n");
+    let job_output = || {
+        let st = s.stage().unwrap();
+        fs::create_dir(st.payload()).unwrap();
+        fs::write(st.payload().join("run.sh"), &script).unwrap();
+        st
+    };
+
+    // Not imported: the closure check fails.
+    match s.commit(&job_output(), &spec) {
+        Err(StoreError::NixNotImported(x)) => assert_eq!(x, tool),
+        other => panic!("{other:?}"),
+    }
+
+    // Import both as copies (rooted would need the host's /nix/store).
+    let record = |path: &NixPath, refs: Vec<NixPath>| {
+        let copy = s.commit(&{ stage_dir(&s, path.basename()) }, &ScanSpec::default()).unwrap().oh;
+        NixImport { path: path.clone(), nar_hash: "sha256-x".into(), nar_size: 1, refs, sigs: vec![], mode: ImportMode::Copied(copy) }
+    };
+    s.put_nix_import(&record(&lib, vec![])).unwrap();
+    s.put_nix_import(&record(&tool, vec![lib.clone()])).unwrap();
+    assert!(s.nix_available(&tool));
+    assert_eq!(s.nix_closure([tool.clone()]).unwrap(), [tool.clone(), lib.clone()].into());
+
+    let c = s.commit(&job_output(), &spec).unwrap();
+    assert_eq!(c.nix_refs, [tool.clone()].into(), "only what the content mentions");
+    assert_eq!(s.nix_refs(&c.oh).unwrap(), vec![tool]);
 }

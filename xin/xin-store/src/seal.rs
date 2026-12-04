@@ -2,7 +2,7 @@
 //! special files, normalizes metadata, hashes (D-7) and scans for references and
 //! captured paths (§5.2). File content is read exactly once.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::Permissions;
 use std::io::{self, Read};
@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::hash::Digest;
+use crate::nix::{NIX_HASH_LEN, NixPath, is_nix_base32};
 use crate::tree::{Node, TreeError, check_name};
 
 /// mtime of every committed file, directory and symlink: 1980-01-01T00:00:00Z (D-26).
@@ -72,6 +73,9 @@ pub struct ScanSpec {
     /// Object hashes that may be referenced: the build closure. Each occurrence of
     /// one of these (as 64 hex characters) in content or symlink targets is a reference.
     pub candidates: HashSet<Digest>,
+    /// Nix store paths that may be referenced (the build's Nix closure), by hash part.
+    /// Found the way Nix finds references: by the 32-character hash part.
+    pub nix: HashMap<[u8; NIX_HASH_LEN], NixPath>,
     /// Byte strings that must not occur: the sandbox nonce, physical store roots, the
     /// project root, `$HOME`, … (§5.2).
     pub forbidden: Vec<Forbidden>,
@@ -114,6 +118,7 @@ pub struct Capture {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanResult {
     pub refs: BTreeSet<Digest>,
+    pub nix_refs: BTreeSet<NixPath>,
     /// The first [`MAX_CAPTURES`] captures.
     pub captures: Vec<Capture>,
     /// Total number of captures found, including those not recorded.
@@ -236,7 +241,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn feed(&mut self, chunk: &[u8], rel: &Path, res: &mut ScanResult) {
-        if self.spec.candidates.is_empty() && self.spec.forbidden.is_empty() {
+        if self.spec.candidates.is_empty() && self.spec.nix.is_empty() && self.spec.forbidden.is_empty() {
             return;
         }
         let mut window = std::mem::take(&mut self.carry);
@@ -245,6 +250,9 @@ impl<'a> Scanner<'a> {
 
         if !self.spec.candidates.is_empty() {
             scan_hex(&window, &self.spec.candidates, &mut res.refs);
+        }
+        if !self.spec.nix.is_empty() {
+            scan_nix(&window, &self.spec.nix, &mut res.nix_refs);
         }
         for f in &self.spec.forbidden {
             if f.bytes.is_empty() {
@@ -301,6 +309,29 @@ fn scan_hex(buf: &[u8], candidates: &HashSet<Digest>, refs: &mut BTreeSet<Digest
     }
 }
 
+/// Every 32-character window of Nix base32 is checked against the candidates' hash parts.
+fn scan_nix(buf: &[u8], candidates: &HashMap<[u8; NIX_HASH_LEN], NixPath>, refs: &mut BTreeSet<NixPath>) {
+    let mut i = 0;
+    while i < buf.len() {
+        if !is_nix_base32(buf[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < buf.len() && is_nix_base32(buf[i]) {
+            i += 1;
+        }
+        if i - start >= NIX_HASH_LEN {
+            for w in start..=(i - NIX_HASH_LEN) {
+                let part: &[u8; NIX_HASH_LEN] = buf[w..w + NIX_HASH_LEN].try_into().expect("window");
+                if let Some(p) = candidates.get(part) {
+                    refs.insert(p.clone());
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +353,7 @@ mod tests {
         let spec = ScanSpec {
             candidates: [d].into(),
             forbidden: vec![Forbidden::new("sandbox root", b"/xin-NONCE".to_vec())],
+            ..Default::default()
         };
         let hex = d.to_hex();
         let mut res = ScanResult::default();
@@ -340,8 +372,8 @@ mod tests {
     #[test]
     fn captures_are_capped_but_counted() {
         let spec = ScanSpec {
-            candidates: Default::default(),
             forbidden: vec![Forbidden::new("home", b"/home/u".to_vec())],
+            ..Default::default()
         };
         let mut res = ScanResult::default();
         let mut sc = Scanner::new(&spec);
@@ -351,5 +383,21 @@ mod tests {
         assert_eq!(res.captures_total, 300);
         assert_eq!(res.captures.len(), MAX_CAPTURES);
         assert_eq!(res.captures[1].offset, 12 + 2);
+    }
+
+    #[test]
+    fn nix_refs_by_hash_part() {
+        let p = NixPath::new("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-greet").unwrap();
+        let q = NixPath::new("/nix/store/shlmbv0gl2pdannqp2ngdpjh3i69isma-msg").unwrap();
+        let spec = ScanSpec {
+            nix: [(p.hash_part(), p.clone()), (q.hash_part(), q.clone())].into(),
+            ..Default::default()
+        };
+        let mut res = ScanResult::default();
+        let mut sc = Scanner::new(&spec);
+        // Split across chunks; a bare hash part (no /nix/store prefix) counts too, as in Nix.
+        sc.feed(b"#!/bin/sh\nexec /nix/store/rcykw2a14017ig", Path::new("f"), &mut res);
+        sc.feed(b"sv3jnkvd66dyb8krn6-greet/bin/greet; zz", Path::new("f"), &mut res);
+        assert_eq!(res.nix_refs, [p].into());
     }
 }
