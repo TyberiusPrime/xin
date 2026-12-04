@@ -5,7 +5,9 @@ multi-store, iterative). The design lives in `docs/design.md`: decisions are num
 D-n, open questions Q-n. Record new decisions there and refer to them by number in code.
 
 Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
-`xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs and `nix` nodes), `xin-cli` (the `xin` binary).
+`xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs and `nix` nodes),
+`xin-graph` (the JSON graph format and its evaluation, D-36), `xin-cli` (the `xin` binary).
+Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
 
 ## Ground rules for the crates
 
@@ -29,7 +31,7 @@ Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
   No floats in hashed records.
 - **Before finishing**: `cargo test` and `cargo clippy --all-targets` in `xin/`, with
   zero warnings.
-- **Sandbox tests** (`xin-sandbox/tests/build.rs`) need bubblewrap, a systemd user
+- **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user
   session with cgroup delegation and `XIN_BOOTSTRAP` (a static busybox; set by the dev
   shell). Each test re-executes itself in a delegated scope via `scoped()`. Set
   `XIN_SKIP_SANDBOX_TESTS=1` where that's unavailable. The Nix tests also need a Nix

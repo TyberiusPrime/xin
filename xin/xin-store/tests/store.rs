@@ -380,3 +380,35 @@ fn nix_refs_need_imports_and_are_recorded() {
     assert_eq!(c.nix_refs, [tool.clone()].into(), "only what the content mentions");
     assert_eq!(s.nix_refs(&c.oh).unwrap(), vec![tool]);
 }
+
+#[test]
+fn ingest_copies_and_caches() {
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let data = tmp.path().join("data");
+    fs::create_dir_all(data.join("sub")).unwrap();
+    fs::write(data.join("a.tsv"), "1\t2\n").unwrap();
+    fs::write(data.join("sub/run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(data.join("sub/run.sh"), Permissions::from_mode(0o755)).unwrap();
+    symlink("../a.tsv", data.join("sub/link")).unwrap();
+
+    let (oh, how) = s.ingest(&data).unwrap();
+    assert_eq!(how, Ingested::Copied);
+    assert_eq!(oh, xin_store::hash_path(&data).unwrap().oh(), "same hash as the original tree");
+    let obj = s.object_path(&oh);
+    assert_eq!(fs::read_link(obj.join("sub/link")).unwrap(), Path::new("../a.tsv"));
+    assert!(fs::metadata(obj.join("sub/run.sh")).unwrap().permissions().mode() & 0o100 != 0);
+    // Not a hardlink of the user's file.
+    assert_ne!(fs::metadata(obj.join("a.tsv")).unwrap().ino(), fs::metadata(data.join("a.tsv")).unwrap().ino());
+
+    assert_eq!(s.ingest(&data).unwrap(), (oh, Ingested::Cached));
+    fs::write(data.join("a.tsv"), "1\t3\n").unwrap();
+    let (oh2, how2) = s.ingest(&data).unwrap();
+    assert_eq!(how2, Ingested::Copied);
+    assert_ne!(oh2, oh);
+
+    // A single file.
+    let (f, _) = s.ingest(&data.join("a.tsv")).unwrap();
+    assert_eq!(fs::read_to_string(s.object_path(&f)).unwrap(), "1\t3\n");
+}

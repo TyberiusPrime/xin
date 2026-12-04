@@ -67,7 +67,7 @@ pub enum StoreError {
     Id(#[from] IdError),
 }
 
-type Result<T, E = StoreError> = std::result::Result<T, E>;
+pub(crate) type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitOptions {
@@ -809,6 +809,20 @@ impl Store {
             return Err(e.into());
         }
         Ok(Lease { file, tmp })
+    }
+
+    /// Replace a file below `cache/` (rebuildable data, never authoritative).
+    pub(crate) fn write_cache_entry(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        let mut dir = PathBuf::new();
+        for c in path.parent().expect("cache path").strip_prefix(&self.root).expect("in store").components() {
+            dir.push(c);
+            self.ensure_dir(&self.root.join(&dir))?;
+        }
+        let tmp = lease.tmp.join(format!("cache-{}", random_hex(8)));
+        write_file(&tmp, bytes, 0o640)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     /// Number of objects (including glue stubs) in `o/`.

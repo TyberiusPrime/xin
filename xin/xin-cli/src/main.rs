@@ -15,15 +15,25 @@ use xin_store::{Id, InitOptions, LockFile, Store, Value};
 #[derive(Parser)]
 #[command(name = "xin", version, about = "A scientific build & workflow system")]
 struct Cli {
-    /// The store to operate on.
-    #[arg(long, global = true, default_value = ".xin/store")]
-    store: PathBuf,
+    /// The store to operate on [default: `.xin/store` in the project root (for
+    /// `build`) or in the current directory].
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Build a graph (D-36): ingest and resolve its leaves, build what isn't in the
+    /// store yet, and link the outputs into `xin-results/<job id>/<output>`.
+    Build {
+        /// The graph file; its directory is the project root.
+        #[arg(short, long, default_value = "xin.json")]
+        file: PathBuf,
+        /// Job ids to build (with what they need); default: all.
+        targets: Vec<String>,
+    },
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
@@ -103,14 +113,19 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Res<ExitCode> {
+    if let Cmd::Build { file, targets } = &cli.cmd {
+        return build(cli.store.clone(), file, targets);
+    }
+    let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
+        Cmd::Build { .. } => unreachable!("handled above"),
         Cmd::Store(StoreCmd::Init { path }) => {
-            let path = path.unwrap_or(cli.store);
+            let path = path.unwrap_or(store_path.clone());
             let s = Store::init(&path, InitOptions::default())?;
             println!("created store {} at {}", s.header().store_id, path.display());
         }
         Cmd::Store(StoreCmd::Rm { path, yes, force }) => {
-            let path = path.unwrap_or(cli.store);
+            let path = path.unwrap_or(store_path.clone());
             let s = Store::open(&path, None)?;
             let summary = format!(
                 "store {} at {} ({} objects)",
@@ -126,7 +141,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             println!("removed {summary}");
         }
         Cmd::Nix(NixCmd::Resolve { flake, attr, expr, lock }) => {
-            let s = Store::open(&cli.store, None)?;
+            let s = Store::open(&store_path, None)?;
             let spec = match &expr {
                 Some(e) => NixSpec::expr(&flake, e),
                 None => NixSpec::attr(&flake, attr.as_deref()),
@@ -140,7 +155,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Failed(FailedCmd::List) => {
-            let s = Store::open(&cli.store, None)?;
+            let s = Store::open(&store_path, None)?;
             let all = s.list_failed()?;
             if all.is_empty() {
                 println!("no kept failures");
@@ -151,18 +166,77 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Failed(FailedCmd::Gc { keep }) => {
-            let s = Store::open(&cli.store, None)?;
+            let s = Store::open(&store_path, None)?;
             println!("removed {} failed attempt(s)", s.gc_failed(keep)?);
         }
         Cmd::Failed(FailedCmd::Enter { attempt }) => {
             let sup = supervisor()?;
-            let s = Store::open(&cli.store, None)?;
+            let s = Store::open(&store_path, None)?;
             let attempt = resolve_attempt(&s, &attempt)?;
             let status = xin_sandbox::enter_failed(&s, &sup, &attempt, None)?;
             return Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> Res<ExitCode> {
+    use xin_graph::Status;
+    let text = fs::read_to_string(file)?;
+    let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let root = fs::canonicalize(file)?.parent().expect("file has a parent").to_owned();
+    let sup = supervisor()?;
+    let store = match store {
+        Some(p) => Store::open(&p, None)?,
+        None => {
+            let p = root.join(".xin/store");
+            if p.join(xin_store::store::HEADER).exists() {
+                Store::open(&p, None)?
+            } else {
+                eprintln!("xin: creating the project store {}", p.display());
+                fs::create_dir_all(&p)?;
+                Store::init(&p, InitOptions::default())?
+            }
+        }
+    };
+    let cx = xin_graph::Context {
+        store: &store,
+        sup: &sup,
+        root: &root,
+        lock: &root.join("xin.lock"),
+    };
+    let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
+    let eval = xin_graph::evaluate(&cx, &graph, targets, &mut |id, st| {
+        let line = match st {
+            Status::Ingested { oh, how } => format!("ingested  {id}  {}{}", short(oh), if *how == xin_store::Ingested::Cached { " (unchanged)" } else { "" }),
+            Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
+            Status::Cached { .. } => format!("cached    {id}"),
+            Status::Built { wall, claim, ih, .. } => {
+                let conflict = match claim {
+                    xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
+                    _ => String::new(),
+                };
+                format!("built     {id}  {:.1}s{conflict}", wall.as_secs_f64())
+            }
+            Status::Failed { why, kept, .. } => match kept {
+                Some(k) => format!("FAILED    {id}: {why}\n          inspect with: xin failed enter {}", k.split('/').nth(1).map_or("", |h| &h[..12])),
+                None => format!("FAILED    {id}: {why}"),
+            },
+            Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
+            Status::Skipped { because } => format!("skipped   {id}: {because}"),
+        };
+        println!("{line}");
+    })?;
+    let upd = xin_graph::results::update(&root, &store, &graph, &eval)?;
+    let bad = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
+    println!(
+        "{} node(s), {} failed; {} result link(s) in {}/",
+        eval.nodes.len(),
+        bad,
+        upd.linked,
+        xin_graph::results::RESULTS_DIR
+    );
+    Ok(if bad == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// Take over our delegated cgroup scope, re-executing via systemd-run if we're not in

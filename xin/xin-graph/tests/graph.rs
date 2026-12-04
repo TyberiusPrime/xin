@@ -1,0 +1,277 @@
+//! Evaluating graphs end to end: ingest, nix, builds, caching, early cutoff, failures,
+//! the result view. Same requirements as `xin-sandbox/tests/build.rs` (bubblewrap,
+//! delegated cgroups, `XIN_BOOTSTRAP`); `XIN_SKIP_SANDBOX_TESTS=1` skips.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fs_err as fs;
+use xin_graph::results::{self, RESULTS_DIR};
+use xin_graph::{Context, Evaluation, Status, evaluate, parse};
+use xin_sandbox::{How, Supervisor};
+use xin_store::{Ingested, InitOptions, LockFile, Store};
+
+fn scoped(name: &str) -> bool {
+    if std::env::var_os("XIN_IN_SCOPE").is_some() {
+        return true;
+    }
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        eprintln!("{name}: skipped (XIN_SKIP_SANDBOX_TESTS)");
+        return false;
+    }
+    let st = Command::new("systemd-run")
+        .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
+        .arg(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
+        .env("XIN_IN_SCOPE", "1")
+        .status()
+        .expect("systemd-run");
+    assert!(st.success(), "{name} failed inside its scope");
+    false
+}
+
+/// A project directory with a busybox base environment (as a directory to ingest).
+struct Project {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    store: Store,
+    sup: Supervisor,
+}
+
+fn project() -> Project {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    let bin = root.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let bb = std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP");
+    fs::copy(&bb, bin.join("busybox")).unwrap();
+    for a in ["sh", "echo", "cat", "wc", "ls", "tr"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::create_dir_all(root.join("data")).unwrap();
+    let store = Store::init(&root.join(".xin/store"), InitOptions::default()).unwrap();
+    let sup = Supervisor::enter().unwrap();
+    Project {
+        _tmp: tmp,
+        root,
+        store,
+        sup,
+    }
+}
+
+impl Project {
+    fn eval(&self, graph: &str, targets: &[&str]) -> Evaluation {
+        let g = parse(graph).unwrap();
+        let cx = Context {
+            store: &self.store,
+            sup: &self.sup,
+            root: &self.root,
+            lock: &self.root.join("xin.lock"),
+        };
+        let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
+        let e = evaluate(&cx, &g, &targets, &mut |_, _| {}).unwrap();
+        results::update(&self.root, &self.store, &g, &e).unwrap();
+        e
+    }
+
+    fn result(&self, id: &str, file: &str) -> String {
+        fs::read_to_string(self.root.join(RESULTS_DIR).join(id).join("out").join(file)).unwrap()
+    }
+}
+
+fn status<'a>(e: &'a Evaluation, id: &str) -> &'a Status {
+    &e.nodes.iter().find(|(n, _)| n == id).unwrap_or_else(|| panic!("{id} not evaluated")).1
+}
+
+fn kind(s: &Status) -> &'static str {
+    match s {
+        Status::Ingested { how: Ingested::Copied, .. } => "ingested",
+        Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
+        Status::Resolved { .. } => "resolved",
+        Status::Cached { .. } => "cached",
+        Status::Built { .. } => "built",
+        Status::Failed { .. } => "failed",
+        Status::Blocked { .. } => "blocked",
+        Status::Skipped { .. } => "skipped",
+    }
+}
+
+fn kinds(e: &Evaluation) -> Vec<(String, &'static str)> {
+    e.nodes.iter().map(|(id, s)| (id.clone(), kind(s))).collect()
+}
+
+fn v(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
+    pairs.iter().map(|(a, b)| (a.to_string(), *b)).collect()
+}
+
+const PIPELINE: &str = r#"{
+  "xin": 1,
+  "defaults": {"base": "tools/base"},
+  "nodes": {
+    "tools/base": {"kind": "ingest", "path": "base"},
+    "raw": {"kind": "ingest", "path": "data/samples.txt"},
+    "count": {"kind": "build", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"},
+    "report": {"kind": "build", "inputs": {"count": "count"}, "script": "echo lines: $(cat $in_count/n) > report.txt"}
+  }
+}"#;
+
+#[test]
+fn pipeline_caches_and_cuts_off_early() {
+    if !scoped("pipeline_caches_and_cuts_off_early") {
+        return;
+    }
+    let p = project();
+    let data = p.root.join("data/samples.txt");
+    fs::write(&data, "a\nb\nc\n").unwrap();
+
+    let e = p.eval(PIPELINE, &[]);
+    assert!(e.ok());
+    assert_eq!(
+        kinds(&e),
+        v(&[("raw", "ingested"), ("tools/base", "ingested"), ("count", "built"), ("report", "built")])
+    );
+    assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
+    // The result link is relative, into the project store.
+    let link = fs::read_link(p.root.join(RESULTS_DIR).join("report/out")).unwrap();
+    assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
+
+    // Nothing changed: everything is answered from the store.
+    let e = p.eval(PIPELINE, &[]);
+    for (id, want) in [("raw", "ingest-cached"), ("tools/base", "ingest-cached"), ("count", "cached"), ("report", "cached")] {
+        assert_eq!(kind(status(&e, id)), want, "{id}");
+    }
+
+    // Different data, same line count: count reruns, its output is identical, so
+    // report is a cache hit (early cutoff).
+    fs::write(&data, "x\ny\nz\n").unwrap();
+    let e = p.eval(PIPELINE, &[]);
+    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count")), kind(status(&e, "report"))), ("ingested", "built", "cached"));
+
+    fs::write(&data, "1\n2\n3\n4\n").unwrap();
+    let e = p.eval(PIPELINE, &[]);
+    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(p.result("report", "report.txt"), "lines: 4\n");
+}
+
+#[test]
+fn failures_stop_dependents_only() {
+    if !scoped("failures_stop_dependents_only") {
+        return;
+    }
+    let p = project();
+    let graph = |flaky: &str| {
+        format!(
+            r#"{{"xin": 1, "defaults": {{"base": "base"}}, "nodes": {{
+              "base": {{"kind": "ingest", "path": "base"}},
+              "flaky": {{"kind": "build", "script": "{flaky}"}},
+              "after": {{"kind": "build", "inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}},
+              "other": {{"kind": "build", "script": "echo fine > f"}}
+            }}}}"#
+        )
+    };
+    let e = p.eval(&graph("echo ok > f"), &[]);
+    assert!(e.ok());
+    assert_eq!(p.result("after", "f"), "ok\n");
+
+    let e = p.eval(&graph("echo partial > f; exit 3"), &[]);
+    assert!(!e.ok());
+    let Status::Failed { why, kept, .. } = status(&e, "flaky") else { panic!() };
+    assert_eq!(why, "exit code 3");
+    assert!(kept.as_deref().is_some_and(|k| k.starts_with("failed/")));
+    assert!(matches!(status(&e, "after"), Status::Skipped { because } if because == "flaky did not succeed"));
+    assert_eq!(kind(status(&e, "other")), "cached");
+    // No stale results next to a failure.
+    for id in ["flaky", "after"] {
+        assert!(!p.root.join(RESULTS_DIR).join(id).exists(), "{id}");
+    }
+    assert_eq!(p.result("other", "f"), "fine\n");
+}
+
+#[test]
+fn targets_and_removed_nodes() {
+    if !scoped("targets_and_removed_nodes") {
+        return;
+    }
+    let p = project();
+    let g = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
+      "base": {"kind": "ingest", "path": "base"},
+      "a": {"kind": "build", "script": "echo a > f"},
+      "b": {"kind": "build", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"},
+      "c": {"kind": "build", "script": "echo c > f"}
+    }}"#;
+    let e = p.eval(g, &["b"]);
+    let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(ids, ["base", "a", "b"]);
+    assert!(!p.root.join(RESULTS_DIR).join("c").exists());
+
+    p.eval(g, &[]);
+    assert_eq!(p.result("c", "f"), "c\n");
+    // Building a subset keeps the other results.
+    p.eval(g, &["a"]);
+    assert_eq!(p.result("c", "f"), "c\n");
+    // A node removed from the graph loses its result link.
+    let without_c = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
+      "base": {"kind": "ingest", "path": "base"},
+      "a": {"kind": "build", "script": "echo a > f"},
+      "b": {"kind": "build", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"}
+    }}"#;
+    p.eval(without_c, &[]);
+    assert!(!p.root.join(RESULTS_DIR).join("c").exists());
+    assert_eq!(p.result("b", "f"), "a\n");
+}
+
+const TEST_FLAKE: &str = r#"{
+  inputs.bb = { url = "path:@BB@"; flake = false; };
+  outputs = { self, bb }: let
+    system = "x86_64-linux";
+    sh = name: cmd: derivation { inherit name system; builder = "${bb}/bin/busybox"; args = [ "sh" "-c" cmd ]; PATH = "${bb}/bin"; };
+  in {
+    packages.${system}.default = sh "shout" ''
+      busybox mkdir -p $out/bin
+      printf '#!/bin/sh\nread x; echo "$x!!"\n' > $out/bin/shout
+      busybox chmod +x $out/bin/shout
+    '';
+  };
+}
+"#;
+
+#[test]
+fn nix_node_with_a_project_local_flake() {
+    let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
+    if !bb.starts_with("/nix/store/") || !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+        eprintln!("skipped: needs Nix");
+        return;
+    }
+    if !scoped("nix_node_with_a_project_local_flake") {
+        return;
+    }
+    let p = project();
+    let flake = p.root.join("tools/shout");
+    fs::create_dir_all(&flake).unwrap();
+    let bb_dir = Path::new(&bb).parent().unwrap().parent().unwrap();
+    fs::write(flake.join("flake.nix"), TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap())).unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let g = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
+      "base": {"kind": "ingest", "path": "base"},
+      "tools/shout": {"kind": "nix", "flake": "./tools/shout"},
+      "loud": {"kind": "build", "inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}
+    }}"#;
+    let e = p.eval(g, &[]);
+    assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "tools/shout"));
+    assert_eq!(p.result("loud", "f"), "hey!!\n");
+
+    // Pinned in the project's lock file, keyed by the reference as written.
+    let lock = LockFile::load(&p.root.join("xin.lock")).unwrap();
+    let (_, entry) = lock.entries().next().unwrap();
+    assert!(entry.used_by.contains("tools/shout"));
+    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains(r#""flake":"./tools/shout""#));
+
+    let e = p.eval(g, &[]);
+    assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Unchanged, .. }));
+    assert_eq!(kind(status(&e, "loud")), "cached");
+}

@@ -990,6 +990,35 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   **and contains no other processes**. Otherwise it re-executes itself via
   `systemd-run --user --scope -p Delegate=yes`.
 
+### 7.4 The graph and its evaluation
+**D-36. The graph is a JSON document** (`xin.json`, specified in `docs/graph_format.md`). It is the
+interface between the layer that composes jobs (Nickel via `nickel export`, scripts, by hand)
+and xin. xin reads JSON, so the composition layer can change without touching xin. Generators
+pretty-print with sorted keys, so the graph diffs well. TOML was rejected: it is awkward for nested graph data and
+adds nothing once a generator exists.
+- **Nodes** by job id (§3.7), of kind `build`, `ingest` or `nix`. **References** are strings: `job:output`,
+  or literal `oh_…` / `/nix/store/…`. Inputs have the D-33 shapes. `defaults.base` supplies D-16's
+  base environment. Parsing is strict: unknown fields, dangling references and cycles are
+  errors, reported with node and field.
+- **The project root** is the graph file's directory. It holds `.xin/store` (the default project store,
+  created on first build), `xin.lock` (D-23) and the result view `xin-results/`.
+- **Evaluation** happens in dependency order (deterministic, by job id). Leaves are ingested (D-18, with a
+  stat cache in `cache/ingest/`) or resolved (D-35). For a build node, IH is computed from its
+  resolved recipe, followed by a lookup: realised with all outputs present → cache hit; conflicted → blocked
+  (D-22); else build. A failure skips the node's dependents and nothing else. Resource requests are
+  hints. The project root and `$HOME` are forbidden in outputs (§5.2).
+- **The result view** is `xin-results/<job id>/<output>`, relative symlinks into the store. Links of
+  failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
+  worse than none.
+- **Later:**
+  - snapshots of each evaluation (§4.7), and the lock's `used_by` pruning on write;
+  - parallel scheduling;
+  - result links as GC roots;
+  - `fetch` nodes;
+  - **remote stores and runtime closures:** when a remote store has a realisation, it should
+    also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
+    whole closure can start before the downstream jobs ask for them.
+
 ## 8. Garbage collection (format implications only)
 - Classes: **precious** (recipes, realisations, execution records, logs, snapshots, sources,
   config) and **disposable** (job outputs).

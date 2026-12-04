@@ -433,6 +433,20 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "fs-err",
+ "xin-graph",
+ "xin-sandbox",
+ "xin-store",
+]
+
+[[package]]
+name = "xin-graph"
+version = "0.1.0"
+dependencies = [
+ "fs-err",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "xin-sandbox",
  "xin-store",
 ]

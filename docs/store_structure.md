@@ -26,9 +26,10 @@ design doc or the code, those win.
 ├── roots/tmp/<rand>                     leases of processes that have the store open
 │
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
+├── cache/ingest/<hash of path>.json     stat cache for ingested data (rebuildable)
 ├── tmp/<rand>/…                         staging areas, one per lease
 │
-├── glue/   s/   refs/   acks/   ext/   b/   cache/      created, but not used yet
+├── glue/   s/   refs/   acks/   ext/   b/              created, but not used yet
 ```
 
 `<sh>` is the shard: the first two characters of the hash, so 256 shard directories per
@@ -134,6 +135,13 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
 - **`failed/<ih-hex>/<attempt>/<output>`**: the outputs of a failed attempt, made writable again.
   `xin failed list | gc [--keep N] | enter <ih-prefix>` (D-34).
 
+- **`cache/ingest/`** maps an ingested path to its OH, with a fingerprint of the stat data
+  (size, mtime, ctime, inode, mode) of every entry. Any difference means re-reading. Deleting
+  `cache/` is always safe.
+
+The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
+`xin-results/<job id>/<output>` (relative symlinks into `o/`). See `docs/graph_format.md`.
+
 ## How an object gets in (D-28)
 
 1. The job writes into `tmp/<lease>/<stage>/`.
@@ -160,7 +168,6 @@ These directories are created by `xin store init` but nothing writes to them yet
 | `acks/` | conflict acknowledgements (D-22) |
 | `ext/` | pinned external sources (§4.8) |
 | `b/` | blob representation for remote stores (§6.3) |
-| `cache/` | rebuildable indices, never authoritative |
 
 ## Removing things
 

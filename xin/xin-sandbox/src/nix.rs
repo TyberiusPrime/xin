@@ -4,7 +4,7 @@
 //! and in its own; xin only consumes the resulting store paths.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use xin_store::{ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value};
@@ -55,6 +55,9 @@ pub struct NixSpec {
     /// `path:./tools/aligner`, `git+file:///…`, …
     pub flake: String,
     pub select: Select,
+    /// Directory that relative flake references are resolved against (the project
+    /// root). Not part of the lock key: the reference is keyed as written.
+    pub dir: Option<PathBuf>,
 }
 
 impl NixSpec {
@@ -62,6 +65,7 @@ impl NixSpec {
         NixSpec {
             flake: flake.to_owned(),
             select: Select::Attr(attr.map(str::to_owned)),
+            dir: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl NixSpec {
         NixSpec {
             flake: flake.to_owned(),
             select: Select::Expr(expr.to_owned()),
+            dir: None,
         }
     }
 
@@ -125,11 +130,11 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
     let resolved = match pinned {
         Some(p) if !spec.is_local() => Resolved { how: How::Pinned, ..p },
         _ => {
-            let (url, nar_hash) = flake_metadata(&spec.flake)?;
+            let (url, nar_hash) = flake_metadata(spec.dir.as_deref(), &spec.flake)?;
             match pinned {
                 Some(p) if p.source_nar_hash == nar_hash => Resolved { how: How::Unchanged, ..p },
                 _ => Resolved {
-                    paths: build(&url, &spec.select)?,
+                    paths: build(spec.dir.as_deref(), &url, &spec.select)?,
                     locked: url,
                     source_nar_hash: nar_hash,
                     how: How::Resolved,
@@ -140,7 +145,7 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
     // A pin is only a record of what Nix said; make sure the paths really exist (they
     // may have been garbage-collected) by building the locked flake again.
     if resolved.how != How::Resolved && !resolved.paths.iter().all(|p| p.as_path().exists()) {
-        let got = build(&resolved.locked, &spec.select)?;
+        let got = build(spec.dir.as_deref(), &resolved.locked, &spec.select)?;
         if got != resolved.paths {
             return Err(NixError::PinMismatch {
                 flake: spec.flake.clone(),
@@ -249,8 +254,11 @@ fn json(cmd: &mut Command) -> Result<Value> {
 /// The locked URL and source NAR hash of a flake. `--no-update-lock-file`: a flake
 /// whose `flake.lock` is missing entries or out of date is an error, not silently
 /// re-locked (that would make the result depend on upstream state).
-fn flake_metadata(flake: &str) -> Result<(String, String)> {
+fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String, String)> {
     let mut cmd = nix_cmd();
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
     cmd.args(["flake", "metadata", "--json", "--no-update-lock-file", flake]);
     let v = json(&mut cmd)?;
     let bad = |why: &str| NixError::Parse {
@@ -280,8 +288,11 @@ fn nix_string(s: &str) -> String {
 }
 
 /// Evaluate and build the selection from the locked flake; the output paths.
-fn build(locked: &str, select: &Select) -> Result<Vec<NixPath>> {
+fn build(dir: Option<&Path>, locked: &str, select: &Select) -> Result<Vec<NixPath>> {
     let mut cmd = nix_cmd();
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
     cmd.args(["build", "--no-link", "--json", "--no-update-lock-file"]);
     match select {
         Select::Attr(None) => {
