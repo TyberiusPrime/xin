@@ -1,0 +1,315 @@
+//! Store creation, opening, the commit protocol and realisation claims.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
+
+use xin_store::*;
+
+fn new_store(dir: &Path) -> Store {
+    Store::init(&dir.join("store"), InitOptions::default()).unwrap()
+}
+
+/// Stage a small directory object with the given marker content.
+fn stage_dir(store: &Store, marker: &str) -> Stage {
+    let st = store.stage().unwrap();
+    let p = st.payload();
+    fs::create_dir_all(p.join("sub")).unwrap();
+    fs::write(p.join("data.tsv"), marker).unwrap();
+    fs::write(p.join("sub/run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(p.join("sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("../data.tsv", p.join("sub/link")).unwrap();
+    st
+}
+
+fn mode(p: &Path) -> u32 {
+    fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+}
+
+fn mtime(p: &Path) -> i64 {
+    fs::symlink_metadata(p).unwrap().mtime()
+}
+
+fn tmp_is_empty(store: &Store) -> bool {
+    // Only our own (empty) lease directory may remain.
+    fs::read_dir(store.root().join("tmp"))
+        .unwrap()
+        .all(|e| fs::read_dir(e.unwrap().path()).unwrap().next().is_none())
+}
+
+#[test]
+fn init_and_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let id = s.header().store_id.clone();
+    assert!(s.writable());
+    drop(s);
+
+    let s = Store::open(&tmp.path().join("store"), Some(&id)).unwrap();
+    assert_eq!(s.header().read, ReadPolicy::Group);
+    assert!(!s.header().shared);
+
+    assert!(matches!(
+        Store::open(&tmp.path().join("store"), Some("other")),
+        Err(StoreError::WrongStore { .. })
+    ));
+    assert!(matches!(Store::open(tmp.path(), None), Err(StoreError::NotAStore(_))));
+    assert!(matches!(
+        Store::init(&tmp.path().join("store"), InitOptions::default()),
+        Err(StoreError::NotEmpty(_))
+    ));
+}
+
+#[test]
+fn unknown_header_version_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let h = s.root().join("xin-store.json");
+    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\":1", "\"xin_store\":2");
+    fs::set_permissions(&h, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(&h, text).unwrap();
+    assert!(matches!(Store::open(s.root(), None), Err(StoreError::BadHeader { .. })));
+}
+
+#[test]
+fn commit_directory_object() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s.commit(stage_dir(&s, "a"), &ScanSpec::default()).unwrap();
+    assert!(!c.already_present);
+    assert!(s.has_object(&c.oh));
+
+    let o = s.object_path(&c.oh);
+    // The committed tree hashes to its name.
+    assert_eq!(hash_path(&o).unwrap().oh(), c.oh);
+    // D-26 normalization: read-only everywhere, group-readable, mtime 1980.
+    assert_eq!(mode(&o), 0o550);
+    assert_eq!(mode(&o.join("sub")), 0o550);
+    assert_eq!(mode(&o.join("data.tsv")), 0o440);
+    assert_eq!(mode(&o.join("sub/run.sh")), 0o550);
+    for p in [&o, &o.join("sub"), &o.join("data.tsv"), &o.join("sub/link")] {
+        assert_eq!(mtime(p), NORMALIZED_MTIME, "{}", p.display());
+    }
+    // Manifest: canonical, deterministic, names the object.
+    let m = fs::read(s.manifest_path(&c.oh)).unwrap();
+    let v = Value::decode_canonical(&m).unwrap();
+    let Value::Object(map) = &v else { panic!() };
+    assert_eq!(map["oh"], Value::str(c.oh.to_string()));
+    assert_eq!(m, store::manifest_value(&c.node, &c.refs).encode());
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn commit_file_and_empty_dir_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), "single file").unwrap();
+    let c = s.commit(st, &ScanSpec::default()).unwrap();
+    assert_eq!(c.oh, Node::file(false, b"single file").oh());
+    assert!(s.object_path(&c.oh).is_file());
+
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), "single file").unwrap();
+    assert!(s.commit(st, &ScanSpec::default()).unwrap().already_present);
+
+    let st = s.stage().unwrap();
+    fs::create_dir(st.payload()).unwrap();
+    let c = s.commit(st, &ScanSpec::default()).unwrap();
+    assert!(s.object_path(&c.oh).is_dir());
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn identical_commit_is_discarded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let a = s.commit(stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
+    let b = s.commit(stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
+    assert_eq!(a.oh, b.oh);
+    assert!(b.already_present);
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn concurrent_identical_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = new_store(tmp.path()).root().to_owned();
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let s = Store::open(&root, None).unwrap();
+                let c = s.commit(stage_dir(&s, "race"), &ScanSpec::default()).unwrap();
+                (c.oh, c.already_present)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(results.iter().all(|(oh, _)| *oh == results[0].0));
+    assert_eq!(results.iter().filter(|(_, present)| !present).count(), 1);
+    let s = Store::open(&root, None).unwrap();
+    assert!(s.has_object(&results[0].0));
+}
+
+#[test]
+fn crash_between_place_and_manifest_is_repaired() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s.commit(stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    let mpath = s.manifest_path(&c.oh);
+    let original = fs::read(&mpath).unwrap();
+    fs::remove_file(&mpath).unwrap(); // simulate: object placed, manifest never written
+    assert!(!s.has_object(&c.oh));
+
+    let again = s.commit(stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    assert!(again.already_present);
+    assert_eq!(fs::read(&mpath).unwrap(), original);
+}
+
+#[test]
+fn references_and_closure_invariant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let dep = s.commit(stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let missing = Node::file(false, b"never committed").oh();
+    let spec = ScanSpec {
+        candidates: [dep.digest, missing.digest].into(),
+        forbidden: vec![],
+    };
+
+    // A reference in a symlink target and one in file content, across a chunk border.
+    let st = s.stage().unwrap();
+    let p = st.payload();
+    fs::create_dir(&p).unwrap();
+    let rel = format!("../../{}/data.tsv", dep.digest.sharded_path());
+    symlink(&rel, p.join("dep-link")).unwrap();
+    let mut big = vec![b'.'; (1 << 20) - 20];
+    big.extend_from_slice(rel.as_bytes());
+    fs::write(p.join("big"), &big).unwrap();
+    let c = s.commit(st, &spec).unwrap();
+    assert_eq!(c.refs, [dep.digest].into());
+    let m = String::from_utf8(fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap();
+    assert!(m.contains(&format!("\"refs\":[\"{dep}\"]")));
+
+    // Referencing something not in the store violates D-10.
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), format!("see {}", missing.digest.to_hex())).unwrap();
+    assert!(matches!(s.commit(st, &spec), Err(StoreError::MissingRef(id)) if id == missing));
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn captured_absolute_path_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let spec = ScanSpec {
+        candidates: Default::default(),
+        forbidden: vec![b"/xin-1a2b3c".to_vec()],
+    };
+    let st = s.stage().unwrap();
+    fs::create_dir(st.payload()).unwrap();
+    fs::write(st.payload().join("log.txt"), "reading /xin-1a2b3c/o/ab/cd/x").unwrap();
+    match s.commit(st, &spec) {
+        Err(StoreError::Capture { path, .. }) => assert_eq!(path, Path::new("log.txt")),
+        other => panic!("{other:?}"),
+    }
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn special_files_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let st = s.stage().unwrap();
+    fs::create_dir(st.payload()).unwrap();
+    let _l = std::os::unix::net::UnixListener::bind(st.payload().join("sock")).unwrap();
+    assert!(s.commit(st, &ScanSpec::default()).is_err());
+    assert!(tmp_is_empty(&s));
+}
+
+#[test]
+fn claims() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let a = s.commit(stage_dir(&s, "a"), &ScanSpec::default()).unwrap().oh;
+    let b = s.commit(stage_dir(&s, "b"), &ScanSpec::default()).unwrap().oh;
+    let ih = Value::object([("v", Value::Int(1))]).encode_with_id(HashKind::Ih).1;
+    let outs = |oh: Id| BTreeMap::from([("out".to_owned(), oh)]);
+
+    assert_eq!(s.lookup(&ih).unwrap(), None);
+    assert_eq!(s.claim(&ih, &outs(a), None).unwrap(), ClaimOutcome::New);
+    assert_eq!(s.claim(&ih, &outs(a), None).unwrap(), ClaimOutcome::Same);
+    assert_eq!(
+        s.lookup(&ih).unwrap(),
+        Some(Realisation {
+            outputs: outs(a),
+            conflicted: false
+        })
+    );
+
+    // A different result: first wins, conflict marked, alternate kept.
+    assert_eq!(
+        s.claim(&ih, &outs(b), None).unwrap(),
+        ClaimOutcome::Conflict { canonical: outs(a) }
+    );
+    let r = s.lookup(&ih).unwrap().unwrap();
+    assert_eq!(r.outputs, outs(a));
+    assert!(r.conflicted);
+    let alt_dir = s.root().join("r").join(format!("{}.alt", ih.digest.sharded_path()));
+    assert_eq!(fs::read_dir(alt_dir).unwrap().count(), 1);
+
+    // Outputs must be committed first (ordering invariant, D-28).
+    let ghost = Node::file(false, b"ghost").oh();
+    let ih2 = Value::object([("v", Value::Int(2))]).encode_with_id(HashKind::Ih).1;
+    assert!(matches!(
+        s.claim(&ih2, &outs(ghost), None),
+        Err(StoreError::OutputNotCommitted(_))
+    ));
+}
+
+#[test]
+fn trash_and_owner_sweep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s.commit(stage_dir(&s, "doomed"), &ScanSpec::default()).unwrap();
+    assert!(s.trash(&c.oh).unwrap());
+    assert!(!s.has_object(&c.oh));
+    assert!(!s.object_path(&c.oh).exists());
+    let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
+    assert_eq!(fs::read_dir(&shard).unwrap().count(), 1, "trash entry present");
+    drop(s);
+
+    // Opening sweeps trash we own.
+    let s = Store::open(&tmp.path().join("store"), None).unwrap();
+    assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
+    drop(s);
+}
+
+#[test]
+fn dead_leases_of_this_host_are_recovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let root = s.root().to_owned();
+    drop(s);
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let dead = Value::object([
+        ("host", Value::str(host.trim())),
+        ("boot_id", Value::str(boot.trim())),
+        ("pid", Value::Int(i64::from(i32::MAX))),
+        ("since", Value::Int(0)),
+    ]);
+    fs::write(root.join("roots/tmp/deadlease"), dead.encode()).unwrap();
+    fs::create_dir_all(root.join("tmp/deadlease/stage/obj")).unwrap();
+    fs::set_permissions(root.join("tmp/deadlease/stage/obj"), fs::Permissions::from_mode(0o500)).unwrap();
+    let other_host = Value::object([("host", Value::str("elsewhere")), ("pid", Value::Int(1))]);
+    fs::write(root.join("roots/tmp/otherlease"), other_host.encode()).unwrap();
+
+    let _s = Store::open(&root, None).unwrap();
+    assert!(!root.join("roots/tmp/deadlease").exists());
+    assert!(!root.join("tmp/deadlease").exists());
+    assert!(root.join("roots/tmp/otherlease").exists(), "other hosts are only reported");
+}

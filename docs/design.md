@@ -97,12 +97,23 @@ this "build without the bytes". It means:
 | **prelude** (fork-host code and its deps, §7) | |
 | inputs: name → OH | priority, retry policy |
 | declared output names | the precious/disposable GC class |
-| sandbox profile (network on/off, …) | fork-host eligibility |
+| sandbox profile (D-29: uid/gid, umask, env defaults, ambient path allowlist) | fork-host eligibility |
 | a user-bumpable `salt` (to force a rebuild) | |
 
 If a resource setting *does* change the result (e.g. a multithreaded reduction with
 non-associative floats), the user has to promote it to an explicit, hashed parameter. That makes
 the nondeterminism visible instead of silently folding it into the identity.
+
+**D-29. Jobs don't talk to the outside world. Period.** There is no network and no opt-out.
+The only exception is FODs (D-17): they may use the network because their output is verified
+against a declared hash, which is what lets them be pure. The sandbox profile is part of
+IH and fixes everything that would otherwise leak the invoking user into the bytes:
+- uid/gid inside the user namespace are 1000:100, with a fixed `/etc/passwd`/`/etc/group`
+  (user `xin`). `tar`, `zip` and `cpio` record owners, so a real uid would make outputs depend on
+  who ran the build.
+- `umask 022`, `SOURCE_DATE_EPOCH=315532800`, `TZ=UTC`, `LC_ALL=C`, `HOME=/homeless`.
+- Objects committed by other users show up as `nobody` inside the namespace. The profile sets
+  `git config safe.directory '*'` so that git doesn't refuse them.
 
 `d/<sh>/<ih>.json` holds **exactly the hashed part**, byte for byte. The unhashed part travels
 with the snapshot and the execution records, where job id, resources and placement are
@@ -294,7 +305,7 @@ encoding is **lowercase hex** (64 characters; decided, Q-9). With 2-character sh
 **D-5. Store header** (`xin-store.json`):
 ```json
 { "xin_store": 1, "store_id": "<uuid>", "hash": "blake3-256", "encoding": "hex", "shard_chars": 2,
-  "kind": "materialized", "created": "2026-12-04T11:30:00Z" }
+  "kind": "materialized", "read": "group", "shared": false, "created": 1796380200 }
 ```
 Projects refer to stores by **name → store_id** plus a *path hint*. If the path changes, the store
 is re-found by its id, so relocation is a config update and not a rewrite.
@@ -327,8 +338,7 @@ OH     := root node hash
   is valid UTF-8, and otherwise as `{"b64": "..."}`.
 - Special files (devices, FIFOs, sockets) are rejected. Hardlinks inside an output are treated as
   separate files.
-- On commit, objects are normalized: files get mode 0444/0555 and mtime 1, and directories get
-  mode 0775 (group-writable, setgid in shared stores; see §6.2).
+- On commit, objects are normalized according to D-26 (§4.3a).
 - A single-file output is stored as a file at `o/<sh>/<oh>`, not wrapped in a directory.
 
 The per-file hashes are kept **outside** the object directory, in its manifest (`m/`, §4.4).
@@ -344,30 +354,67 @@ jobs that produce identical bytes share one object. Names live in recipes, snaps
 regenerable `cache/by-name/` symlink farm. A navigation tool (`xin ls`, `xin show`) has to make up
 for the less readable `ls`. (→ Q-5)
 
+### 4.3a File metadata: everything that isn't bytes
+**D-26.** Only content, the owner-execute bit, symlink targets and names are identity.
+Everything else is **normalized on commit, ignored on read, and never trusted**.
+
+| Attribute | Hashed? | Materialized as |
+|---|---|---|
+| exec bit (`S_IXUSR`) | yes | `r-x` if set, `r--` if not |
+| write bits | no | **never set**, not even for the owner, on files *or directories* |
+| group/other read | no | the store's `read` policy: `group` (the default) or `world` |
+| setuid/setgid/sticky | no | stripped |
+| owner uid/gid | no | whoever committed it; never consulted |
+| mtime | no | **315532800** (1980-01-01T00:00:00Z) on files, dirs and symlinks |
+| atime, ctime, birth time | no | uncontrollable; ignored |
+| xattrs, POSIX ACLs | no | not copied between stores |
+| hardlinks inside an object | no | separate files |
+| sparseness | no | may be re-sparsified when copied |
+
+So a materialized file is `0440`/`0550` (group read) or `0444`/`0555` (world read), and a
+directory is `0550`/`0555`.
+
+- **Why read-only includes directories:** scientific tools write sidecar files next to their inputs
+  (`samtools faidx` → `.fai`, `tabix` → `.tbi`, Python → `__pycache__`). Inside the sandbox,
+  read-only bind mounts stop this. Outside it, for example when a user works directly on store paths,
+  permission bits are the only guard.
+- **Why 1980 and not 1:** zip can't represent dates before 1980. Committed objects have this
+  mtime, and so `SOURCE_DATE_EPOCH` in the sandbox is the same value. Uniform mtimes also keep
+  tools like gzip (which records the input's mtime) and Python's `.pyc` invalidation deterministic.
+  Within a running build, new files have real mtimes, so `make` inside a job works.
+- **GC never uses atime.** atime is unreliable under `noatime`/`relatime` and on NFS. Access
+  information comes from xin's own records (execution records, navigator).
+- **Copying between stores and deduplication:** prefer reflink, then a hardlink *if we own the file*, then a plain copy.
+  `protected_hardlinks=1` (the Linux default) forbids hardlinking files owned by others.
+- **Never hardlink user files on ingest** (D-18). An in-place edit of the original would silently
+  corrupt the store object, and making it read-only would also change the user's own file.
+  Ingest reflinks or copies.
+- **Default ACLs** on a store's directories can override the permission bits through the ACL
+  mask. `xin store init` and opening a store detect them and warn.
+
 ### 4.4 Manifests (`m/`)
 A manifest is written for each object. It is the **validity marker**: an object without a manifest
 does not exist.
 ```json
-{ "v": 1, "oh": "...", "type": "dir",
-  "size": 123456789, "files": 42,
-  "tree": { "counts.tsv": {"t":"f","x":false,"size":1234,"h":"..."}, "sub": {"t":"d", ...} },
+{ "v": 1, "oh": "...", "size": 123456789, "files": 42,
+  "tree": {"t":"d","e":[["counts.tsv", {"t":"f","x":false,"size":1234,"h":"blob_..."}],
+                        ["sub", {"t":"d","e":[["link", {"t":"l","to":"../counts.tsv"}]]}]]},
   "refs":      ["<oh>", ...],              // xin objects referenced (runtime closure edges)
   "nix_refs":  ["/nix/store/<hash>-...", ...],
-  "abs_refs":  ["/usr/bin/env", ...],       // allowed ambient absolute paths that were found (D-15)
-  "scanned_with": "xin 0.1.0" }
+  "abs_refs":  ["/usr/bin/env", ...] }     // allowed ambient absolute paths that were found (D-15)
 ```
+Directory entries are an **array of `[name, node]` pairs in bytewise name order**, not a JSON
+object. Names are arbitrary bytes (D-24 b64 convention), and a JSON object key can't be a b64
+object. Symlink targets (`"to"`) are bytes values too.
+
+**Manifests are deterministic:** a pure function of the object's bytes and the scan rules,
+with no timestamps or tool versions (those go into the execution record). Any two writers of
+the same object therefore produce byte-identical manifests, which is what makes the commit
+protocol (§4.10) race-free.
 Recursive outputs can make the `tree` huge, so above a threshold it is moved to a separate blob.
 (→ Q-7)
 
-**Commit protocol** (works without locks on NFS):
-1. The builder writes the output into `tmp/<rand>/`.
-2. It hashes the output, scans for references (§5.2), normalizes permissions and mtimes, and writes the manifest to `tmp/`.
-3. It checks the closure invariant (§5.3): every `ref` is valid in this store.
-4. `rename(tmp/<rand>, o/<sh>/<oh>)`. If the target exists, the same object is already there. Our
-   copy is deleted, and that counts as success.
-5. `rename(tmp/<manifest>, m/<sh>/<oh>.json)`. **This is the commit point.**
-
-If the process crashes between steps 4 and 5, an orphan object remains. `xin fsck` and GC remove it.
+How an object and its manifest get committed is described in §4.10 (D-28).
 
 ### 4.5 Realisations (`r/`)
 ```json
@@ -394,6 +441,7 @@ Every attempt is recorded, successful or not:
                          "read_b": 0, "write_b": 0}},
   "logs": {"stdout": "<l-hash>", "stderr": "<l-hash>"},
   "outputs": {"out": "<oh>"},
+  "scanner": "xin 0.1.0",                                                 // version of the scan rules
   "accessed": null }                                                     // H-2: input reduction
 ```
 This one record type covers:
@@ -410,8 +458,10 @@ A snapshot is a content-addressed record of one evaluation of the graph:
   "config_before": "<oh>", "config_after": "<oh>",            // §4.7a
   "jobs": { "align/sample_07": {"ih": "...", "outputs": {"out": "<oh>"}, "state": "built"}, ... } }
 ```
-- The project store's `refs/history` is an append-only log of snapshot hashes, and `refs/HEAD`
-  points to the current one. A rollback writes a new HEAD that points at an old snapshot. A diff
+- The project store's history is one file per entry, `refs/history/<ts>-<snap>`. It is not an
+  append-only log file, because `O_APPEND` isn't atomic on NFS. `refs/HEAD` and bookmarks are written to
+  `tmp/` and renamed into place (the last writer wins, which is right for a pointer). `refs/HEAD`
+  points to the current snapshot. A rollback writes a new HEAD that points at an old snapshot. A diff
   is computed *by job id* (stable across changes), then by IH, then by file-level manifest diff.
 - Snapshots, recipes, realisations, execution records, logs and *source/config objects* are
   **precious**: GC does not delete them by default.
@@ -483,6 +533,70 @@ A lock file has known problems, and each one is addressed:
    rehashes to verify. In the sandbox the data is bind-mounted read-only at its sibling
    position (`o/<sh>/<oh>`), so jobs can't tell the difference.
    External sources can't be pushed to closure-complete stores unless they are ingested there.
+
+### 4.9 Creating and opening a store
+**D-27.**
+- **Init** (`xin store init`) creates the directories and writes `xin-store.json` **last**,
+  through `tmp/` and a rename. A directory without a header is not a store. The header records
+  `read: group|world` (D-26) and whether the store is `shared`. For a shared store, the setgid bit
+  is set on all directories xin creates *outside* objects, so they inherit the store group.
+- **Open:**
+  1. *Locate.* The project config maps store name → (`store_id`, path hint). Read the header.
+     Refuse an unknown `xin_store` version, hash or encoding. If `store_id` doesn't match or the
+     path is gone, report "store moved, run `xin attach`". Never search silently.
+  2. *Capabilities.* Is the store writable (can we create a stage in `tmp/`)? Is it materialized
+     or a blob store? Is it shared? Are there default ACLs (warn)?
+  3. *Lease.* Create `roots/tmp/<rand>`, containing `{host, boot_id, pid, since}`, plus its
+     staging directory `tmp/<rand>/`. The lease holds this process's temp roots (§6.2) and marks
+     our stages as alive. Host names can contain any separator, so this information goes in the file and
+     not in the name. If `gc.lock` exists, wait.
+  4. *Glue* (writable project stores only). Regenerate stub symlinks whose targets vanished (§5.3).
+  5. *Recovery* (best effort). Delete stages and leases from *this* host whose boot id or pid is
+     dead. Leases from other hosts are only reported once they're stale. Sweep `.trash-*`
+     entries we own (§6.2).
+- **`tmp/` is always inside the store**, so every commit is a same-filesystem `rename(2)`. Builds
+  stage **directly in the target store's `tmp/`**: the sandbox's `o/_out/<name>` is a bind
+  mount of `<target store>/tmp/<stage>/<name>`. A job placed in a shared store writes straight
+  into that store's filesystem, and committing it never copies. The system `/tmp` is never used.
+
+### 4.10 Commit protocol
+**D-28.** No locks are needed, so it works on NFS. The ordering invariant is **objects → manifests →
+realisation → snapshot → refs**: a record only ever points at things that were already committed
+when it was written. Realisations can outlive their objects (D-1), so that is the only guarantee
+a reader gets.
+
+*Object:*
+1. **Stage:** the build writes into `tmp/<lease>/<rand>/`.
+2. **Seal** (only after the sandbox's process tree is dead): one pass that rejects special files,
+   normalizes metadata (D-26), hashes (D-7) and scans for references and captured absolute paths (§5.2).
+   **The root directory stays owner-writable** until step 5. Linux requires write
+   permission on a directory *itself* to move it to a different parent, because its `..` entry changes.
+   Its final mode and mtime are set right after placement.
+3. **Closure check:** every `ref` is committed in this store or is a glue stub (D-10). If not,
+   abort; the caller copies the missing references first.
+4. **Durability:** a single `syncfs()` on the store's filesystem, so the data is on disk before anything
+   points at it.
+5. **Place:** for a directory, `rename(stage, o/<sh>/<oh>)`, creating the shard directory if needed.
+   `EEXIST`/`ENOTEMPTY` means the object is already there and complete (a rename never exposes a
+   half-written tree), and our copy is discarded. For a **single-file** object, use `link(2)`,
+   because `rename` would silently replace an existing file (and change its owner).
+6. **Commit:** write the manifest into the stage, `rename` it to `m/<sh>/<oh>.json`, and fsync the
+   shard directory. **The object exists from this point on.** If a crash happens between 5 and 6, a
+   manifest-less `o/<sh>/<oh>` remains. The next writer of the same object writes the identical
+   manifest. `xin fsck` can also re-hash the object and write it.
+
+*Realisation* (only after all of its outputs are committed):
+
+7. Write the claim into the stage, then `link(stage, r/<sh>/<ih>.json)`. This gives first-writer-wins
+   without overwriting. `rename` would overwrite, and `RENAME_NOREPLACE` doesn't work on NFS.
+   On NFS, `link` can report failure after succeeding on a retransmit. So on `EEXIST`, check
+   whether our staged file's link count is 2. If it is, the claim is ours. Comparing bytes is not
+   enough: two identical claims written in the same second are byte-identical.
+8. If the existing claim has the same outputs, nothing more is written. If the outputs differ,
+   `link` our claim to `<ih>.alt/<hash>.json` and create `<ih>.conflict` with `O_EXCL` (D-4, D-22).
+
+*Everything else:* execution records, snapshots and logs have unique or content-derived names,
+so they are written to the stage and renamed into place.
 
 ---
 
@@ -574,17 +688,23 @@ objects). In addition there are **placement rules** for writes (default: the pro
 say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then remote.
 
 ### 6.2 Shared on-disk stores without a daemon
-- Directories are `0775` with setgid on the store group. Files are `0444`/`0555` and owned by
-  the builder. Any group member can *delete*, which is all that GC needs, because unlinking
-  requires write permission on the parent directory only. Nobody can modify file content without
-  first chmod-ing it, which only the owner can do. Verification (`xin verify`) catches tampering.
+- Objects are fully read-only (D-26), and they are owned by whoever committed them. Inside objects,
+  only the owner can chmod, so **only the owner can physically delete an object's
+  contents**. The directories *outside* objects (`o/<sh>/`, `m/<sh>/`, `r/<sh>/`, …) are
+  group-writable with setgid and **without** the sticky bit. Verification (`xin verify`) catches tampering.
+- **Two-phase GC (decided):**
+  1. *Logical deletion, by anyone with write access:* `rename(o/<sh>/<oh>, o/<sh>/.trash-<oh>-<rand>)`,
+     and remove the manifest. Renaming a directory *within the same parent* needs write permission on the parent only.
+     The object is gone from the store immediately.
+  2. *Physical reclaim:* each user's xin sweeps the trash entries they own whenever it opens the store.
+     For users who never come back, a root-run `xin gc --sweep` (e.g. from cron) reclaims the rest.
 - **Roots:** every project that uses a shared store registers a root at
   `roots/<project-uuid>.json`, containing the snapshot hashes it keeps alive plus a last-seen
   path hint and a timestamp. **Anyone with write access may run GC** (decided). GC must honour
   every registered root, and treats stale roots (not refreshed for N days) as reportable, not
   as deletable. Removing a stale root is an explicit, separate command.
 - **The GC race** (a builder is about to reference an object while GC deletes it): GC takes a store-wide
-  lock file. Builders create *temp roots* in `roots/tmp/<pid>-<host>` before they resolve.
+  lock file. Builders record *temp roots* in their lease, `roots/tmp/<rand>` (D-27), before they resolve.
   Both use `O_EXCL` files, which works on NFS. GC is rare and builds are frequent, so this is cheap.
 
 ### 6.3 Remote stores: blobs instead of trees

@@ -1,0 +1,284 @@
+//! Sealing a staged output (design doc D-26, D-28 step 2): a single pass that rejects
+//! special files, normalizes metadata, hashes (D-7) and scans for references and
+//! captured paths (§5.2). File content is read exactly once.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::CString;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::hash::Digest;
+use crate::tree::{Node, TreeError, check_name};
+
+/// mtime of every committed file, directory and symlink: 1980-01-01T00:00:00Z (D-26).
+pub const NORMALIZED_MTIME: i64 = 315_532_800;
+
+const CHUNK: usize = 1 << 20;
+const HASH_HEX_LEN: usize = 64;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    #[error(transparent)]
+    Tree(#[from] TreeError),
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+}
+
+fn io_err(path: &Path) -> impl FnOnce(io::Error) -> SealError + '_ {
+    move |source| SealError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Who may read committed objects (store header `read`, D-26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadPolicy {
+    Group,
+    World,
+}
+
+impl ReadPolicy {
+    /// Mode of a non-executable file.
+    pub fn file_mode(self) -> u32 {
+        match self {
+            ReadPolicy::Group => 0o440,
+            ReadPolicy::World => 0o444,
+        }
+    }
+    /// Mode of an executable file and of directories inside objects.
+    pub fn exec_mode(self) -> u32 {
+        match self {
+            ReadPolicy::Group => 0o550,
+            ReadPolicy::World => 0o555,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReadPolicy::Group => "group",
+            ReadPolicy::World => "world",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "group" => Some(ReadPolicy::Group),
+            "world" => Some(ReadPolicy::World),
+            _ => None,
+        }
+    }
+}
+
+/// What to look for while sealing.
+#[derive(Clone, Debug, Default)]
+pub struct ScanSpec {
+    /// Object hashes that may be referenced: the build closure. Each occurrence of
+    /// one of these (as 64 hex characters) in content or symlink targets is a reference.
+    pub candidates: HashSet<Digest>,
+    /// Byte strings that must not occur: the sandbox nonce, physical store roots, the
+    /// project root, `$HOME`, … (§5.2).
+    pub forbidden: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanResult {
+    pub refs: BTreeSet<Digest>,
+    /// (path relative to the object root, index into `ScanSpec::forbidden`)
+    pub captures: Vec<(PathBuf, usize)>,
+}
+
+/// Seal the object rooted at `root`. Afterwards everything is normalized to its final
+/// mode and mtime, **except the root directory, which stays owner-writable**:
+/// moving a directory to a different parent needs write permission on the directory
+/// itself. The caller finishes it with [`finish_root`] after placing it.
+pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, ScanResult), SealError> {
+    let mut res = ScanResult::default();
+    let node = walk(root, Path::new(""), true, policy, spec, &mut res)?;
+    Ok((node, res))
+}
+
+/// Final mode and mtime of an object's root directory, after it has been placed.
+pub fn finish_root(root: &Path, policy: ReadPolicy) -> Result<(), SealError> {
+    let meta = fs::symlink_metadata(root).map_err(io_err(root))?;
+    if meta.is_dir() {
+        fs::set_permissions(root, fs::Permissions::from_mode(policy.exec_mode()))
+            .map_err(io_err(root))?;
+        set_mtime(root)?;
+    }
+    Ok(())
+}
+
+fn walk(
+    path: &Path,
+    rel: &Path,
+    is_root: bool,
+    policy: ReadPolicy,
+    spec: &ScanSpec,
+    res: &mut ScanResult,
+) -> Result<Node, SealError> {
+    let meta = fs::symlink_metadata(path).map_err(io_err(path))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        let target = fs::read_link(path).map_err(io_err(path))?;
+        let target = target.as_os_str().as_bytes();
+        let mut sc = Scanner::new(spec);
+        sc.feed(target, rel, res);
+        set_mtime(path)?;
+        Ok(Node::symlink(target))
+    } else if ft.is_file() {
+        let exec = meta.permissions().mode() & 0o100 != 0;
+        let mut f = fs::File::open(path).map_err(io_err(path))?;
+        let mut h = blake3::Hasher::new();
+        let mut sc = Scanner::new(spec);
+        let mut size = 0u64;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = f.read(&mut buf).map_err(io_err(path))?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+            sc.feed(&buf[..n], rel, res);
+            size += n as u64;
+        }
+        drop(f);
+        let mode = if exec { policy.exec_mode() } else { policy.file_mode() };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io_err(path))?;
+        set_mtime(path)?;
+        Ok(Node::file_from_parts(exec, size, Digest(*h.finalize().as_bytes())))
+    } else if ft.is_dir() {
+        let mut entries = BTreeMap::new();
+        for e in fs::read_dir(path).map_err(io_err(path))? {
+            let e = e.map_err(io_err(path))?;
+            let name = e.file_name();
+            check_name(name.as_bytes())?;
+            let child = walk(&e.path(), &rel.join(&name), false, policy, spec, res)?;
+            entries.insert(name.as_bytes().to_vec(), child);
+        }
+        let mode = if is_root { policy.exec_mode() | 0o200 } else { policy.exec_mode() };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io_err(path))?;
+        set_mtime(path)?;
+        Ok(Node::dir(entries)?)
+    } else {
+        Err(TreeError::Unsupported(path.to_owned()).into())
+    }
+}
+
+/// Set atime and mtime to [`NORMALIZED_MTIME`] without following symlinks.
+pub fn set_mtime(path: &Path) -> Result<(), SealError> {
+    let c = CString::new(path.as_os_str().as_bytes()).expect("path without NUL");
+    let t = libc::timespec {
+        tv_sec: NORMALIZED_MTIME as libc::time_t,
+        tv_nsec: 0,
+    };
+    let times = [t, t];
+    // SAFETY: valid NUL-terminated path and a two-element timespec array.
+    let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    if r != 0 {
+        return Err(io_err(path)(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Streaming scanner. Keeps a carry of the previous chunk's tail so that matches
+/// spanning chunk boundaries are found.
+struct Scanner<'a> {
+    spec: &'a ScanSpec,
+    carry: Vec<u8>,
+    keep: usize,
+    found_forbidden: Vec<bool>,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(spec: &'a ScanSpec) -> Self {
+        let longest = spec.forbidden.iter().map(Vec::len).max().unwrap_or(0);
+        Scanner {
+            spec,
+            carry: Vec::new(),
+            keep: (HASH_HEX_LEN - 1).max(longest.saturating_sub(1)),
+            found_forbidden: vec![false; spec.forbidden.len()],
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8], rel: &Path, res: &mut ScanResult) {
+        if self.spec.candidates.is_empty() && self.spec.forbidden.is_empty() {
+            return;
+        }
+        let mut window = std::mem::take(&mut self.carry);
+        window.extend_from_slice(chunk);
+
+        if !self.spec.candidates.is_empty() {
+            scan_hex(&window, &self.spec.candidates, &mut res.refs);
+        }
+        for (i, pat) in self.spec.forbidden.iter().enumerate() {
+            if !self.found_forbidden[i] && !pat.is_empty() && memchr::memmem::find(&window, pat).is_some() {
+                self.found_forbidden[i] = true;
+                res.captures.push((rel.to_owned(), i));
+            }
+        }
+
+        let start = window.len().saturating_sub(self.keep);
+        self.carry = window[start..].to_vec();
+    }
+}
+
+/// Every 64-character window of lowercase hex is checked against the candidates.
+fn scan_hex(buf: &[u8], candidates: &HashSet<Digest>, refs: &mut BTreeSet<Digest>) {
+    let is_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let mut i = 0;
+    while i < buf.len() {
+        if !is_hex(buf[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < buf.len() && is_hex(buf[i]) {
+            i += 1;
+        }
+        if i - start >= HASH_HEX_LEN {
+            for w in start..=(i - HASH_HEX_LEN) {
+                let s = std::str::from_utf8(&buf[w..w + HASH_HEX_LEN]).expect("hex is ASCII");
+                if let Ok(d) = Digest::from_hex(s)
+                    && candidates.contains(&d)
+                {
+                    refs.insert(d);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_scan_finds_embedded_and_ignores_others() {
+        let d = Digest::of(b"x");
+        let other = Digest::of(b"y");
+        let cands: HashSet<_> = [d].into();
+        let text = format!("../../{}/{}/f and {} and 0{}", &d.to_hex()[..2], d.to_hex(), other.to_hex(), d.to_hex());
+        let mut refs = BTreeSet::new();
+        scan_hex(text.as_bytes(), &cands, &mut refs);
+        assert_eq!(refs, [d].into());
+    }
+
+    #[test]
+    fn scanner_spans_chunks() {
+        let d = Digest::of(b"x");
+        let spec = ScanSpec {
+            candidates: [d].into(),
+            forbidden: vec![b"/xin-NONCE".to_vec()],
+        };
+        let hex = d.to_hex();
+        let mut res = ScanResult::default();
+        let mut sc = Scanner::new(&spec);
+        sc.feed(format!("zz{}", &hex[..10]).as_bytes(), Path::new("f"), &mut res);
+        sc.feed(format!("{}zz/xin-NO", &hex[10..]).as_bytes(), Path::new("f"), &mut res);
+        sc.feed(b"NCE/o", Path::new("f"), &mut res);
+        assert_eq!(res.refs, [d].into());
+        assert_eq!(res.captures, vec![(PathBuf::from("f"), 0)]);
+    }
+}

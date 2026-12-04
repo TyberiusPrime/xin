@@ -292,6 +292,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "blake3",
+ "libc",
+ "memchr",
  "serde_json",
  "tempfile",
  "thiserror",

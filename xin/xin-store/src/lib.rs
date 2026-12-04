@@ -1,11 +1,15 @@
-//! xin store primitives: typed hash ids, the canonical record encoding and object
-//! hashing. The normative description is `docs/design.md` (D-7, D-24, D-25); the
-//! golden vectors in `tests/vectors/` freeze it.
+//! xin store primitives: typed hash ids, the canonical record encoding, object
+//! hashing, sealing and the on-disk store. The normative description is
+//! `docs/design.md`; the golden vectors in `tests/vectors/` freeze the hashing rules.
 
 pub mod canon;
 pub mod hash;
+pub mod seal;
+pub mod store;
 pub mod tree;
 
 pub use canon::{CanonError, Value};
 pub use hash::{Digest, HashKind, Id, IdError};
+pub use seal::{NORMALIZED_MTIME, ReadPolicy, ScanSpec};
+pub use store::{ClaimOutcome, Committed, InitOptions, Realisation, Stage, Store, StoreError};
 pub use tree::{Node, TreeError, hash_path};
