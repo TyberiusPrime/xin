@@ -76,7 +76,7 @@ fn unknown_header_version_is_refused() {
 fn commit_directory_object() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(stage_dir(&s, "a"), &ScanSpec::default()).unwrap();
+    let c = s.commit(&stage_dir(&s, "a"), &ScanSpec::default()).unwrap();
     assert!(!c.already_present);
     assert!(s.has_object(&c.oh));
 
@@ -107,17 +107,17 @@ fn commit_file_and_empty_dir_objects() {
 
     let st = s.stage().unwrap();
     fs::write(st.payload(), "single file").unwrap();
-    let c = s.commit(st, &ScanSpec::default()).unwrap();
+    let c = s.commit(&{ st }, &ScanSpec::default()).unwrap();
     assert_eq!(c.oh, Node::file(false, b"single file").oh());
     assert!(s.object_path(&c.oh).is_file());
 
     let st = s.stage().unwrap();
     fs::write(st.payload(), "single file").unwrap();
-    assert!(s.commit(st, &ScanSpec::default()).unwrap().already_present);
+    assert!(s.commit(&{ st }, &ScanSpec::default()).unwrap().already_present);
 
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
-    let c = s.commit(st, &ScanSpec::default()).unwrap();
+    let c = s.commit(&{ st }, &ScanSpec::default()).unwrap();
     assert!(s.object_path(&c.oh).is_dir());
     assert!(tmp_is_empty(&s));
 }
@@ -126,8 +126,8 @@ fn commit_file_and_empty_dir_objects() {
 fn identical_commit_is_discarded() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let a = s.commit(stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
-    let b = s.commit(stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
+    let a = s.commit(&stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
+    let b = s.commit(&stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
     assert_eq!(a.oh, b.oh);
     assert!(b.already_present);
     assert!(tmp_is_empty(&s));
@@ -142,7 +142,7 @@ fn concurrent_identical_commits() {
             let root = root.clone();
             std::thread::spawn(move || {
                 let s = Store::open(&root, None).unwrap();
-                let c = s.commit(stage_dir(&s, "race"), &ScanSpec::default()).unwrap();
+                let c = s.commit(&stage_dir(&s, "race"), &ScanSpec::default()).unwrap();
                 (c.oh, c.already_present)
             })
         })
@@ -158,13 +158,13 @@ fn concurrent_identical_commits() {
 fn crash_between_place_and_manifest_is_repaired() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    let c = s.commit(&stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
     let mpath = s.manifest_path(&c.oh);
     let original = fs::read(&mpath).unwrap();
     fs::remove_file(&mpath).unwrap(); // simulate: object placed, manifest never written
     assert!(!s.has_object(&c.oh));
 
-    let again = s.commit(stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    let again = s.commit(&stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
     assert!(again.already_present);
     assert_eq!(fs::read(&mpath).unwrap(), original);
 }
@@ -173,7 +173,7 @@ fn crash_between_place_and_manifest_is_repaired() {
 fn references_and_closure_invariant() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let dep = s.commit(stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
     let missing = Node::file(false, b"never committed").oh();
     let spec = ScanSpec {
         candidates: [dep.digest, missing.digest].into(),
@@ -189,7 +189,7 @@ fn references_and_closure_invariant() {
     let mut big = vec![b'.'; (1 << 20) - 20];
     big.extend_from_slice(rel.as_bytes());
     fs::write(p.join("big"), &big).unwrap();
-    let c = s.commit(st, &spec).unwrap();
+    let c = s.commit(&{ st }, &spec).unwrap();
     assert_eq!(c.refs, [dep.digest].into());
     let m = String::from_utf8(fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap();
     assert!(m.contains(&format!("\"refs\":[\"{dep}\"]")));
@@ -197,7 +197,7 @@ fn references_and_closure_invariant() {
     // Referencing something not in the store violates D-10.
     let st = s.stage().unwrap();
     fs::write(st.payload(), format!("see {}", missing.digest.to_hex())).unwrap();
-    assert!(matches!(s.commit(st, &spec), Err(StoreError::MissingRef(id)) if id == missing));
+    assert!(matches!(s.commit(&{ st }, &spec), Err(StoreError::MissingRef(id)) if id == missing));
     assert!(tmp_is_empty(&s));
 }
 
@@ -207,13 +207,17 @@ fn captured_absolute_path_fails() {
     let s = new_store(tmp.path());
     let spec = ScanSpec {
         candidates: Default::default(),
-        forbidden: vec![b"/xin-1a2b3c".to_vec()],
+        forbidden: vec![Forbidden::new("sandbox root", b"/xin-1a2b3c".to_vec())],
     };
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
     fs::write(st.payload().join("log.txt"), "reading /xin-1a2b3c/o/ab/cd/x").unwrap();
-    match s.commit(st, &spec) {
-        Err(StoreError::Capture { path, .. }) => assert_eq!(path, Path::new("log.txt")),
+    match s.commit(&{ st }, &spec) {
+        Err(StoreError::Capture { captures, total }) => {
+            assert_eq!(total, 1);
+            assert_eq!(captures[0].path, Path::new("log.txt"));
+            assert_eq!(captures[0].offset, 8);
+        }
         other => panic!("{other:?}"),
     }
     assert!(tmp_is_empty(&s));
@@ -226,7 +230,7 @@ fn special_files_are_rejected() {
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
     let _l = std::os::unix::net::UnixListener::bind(st.payload().join("sock")).unwrap();
-    assert!(s.commit(st, &ScanSpec::default()).is_err());
+    assert!(s.commit(&{ st }, &ScanSpec::default()).is_err());
     assert!(tmp_is_empty(&s));
 }
 
@@ -234,8 +238,8 @@ fn special_files_are_rejected() {
 fn claims() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let a = s.commit(stage_dir(&s, "a"), &ScanSpec::default()).unwrap().oh;
-    let b = s.commit(stage_dir(&s, "b"), &ScanSpec::default()).unwrap().oh;
+    let a = s.commit(&stage_dir(&s, "a"), &ScanSpec::default()).unwrap().oh;
+    let b = s.commit(&stage_dir(&s, "b"), &ScanSpec::default()).unwrap().oh;
     let ih = Value::object([("v", Value::Int(1))]).encode_with_id(HashKind::Ih).1;
     let outs = |oh: Id| BTreeMap::from([("out".to_owned(), oh)]);
 
@@ -274,7 +278,7 @@ fn claims() {
 fn trash_and_owner_sweep() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(stage_dir(&s, "doomed"), &ScanSpec::default()).unwrap();
+    let c = s.commit(&stage_dir(&s, "doomed"), &ScanSpec::default()).unwrap();
     assert!(s.trash(&c.oh).unwrap());
     assert!(!s.has_object(&c.oh));
     assert!(!s.object_path(&c.oh).exists());

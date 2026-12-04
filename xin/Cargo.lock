@@ -287,6 +287,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "xin-cli"
+version = "0.1.0"
+dependencies = [
+ "xin-sandbox",
+ "xin-store",
+]
+
+[[package]]
+name = "xin-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror",
+ "xin-store",
+]
+
+[[package]]
 name = "xin-store"
 version = "0.1.0"
 dependencies = [

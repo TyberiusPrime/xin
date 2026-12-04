@@ -79,14 +79,50 @@ pub struct ScanSpec {
     pub candidates: HashSet<Digest>,
     /// Byte strings that must not occur: the sandbox nonce, physical store roots, the
     /// project root, `$HOME`, … (§5.2).
-    pub forbidden: Vec<Vec<u8>>,
+    pub forbidden: Vec<Forbidden>,
+}
+
+/// A forbidden byte string and what it is, for reporting ("sandbox root", "store root", …).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forbidden {
+    pub label: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Forbidden {
+    pub fn new(label: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Forbidden {
+            label: label.into(),
+            bytes: bytes.into(),
+        }
+    }
+}
+
+/// At most this many captures are recorded in detail; the rest are only counted.
+pub const MAX_CAPTURES: usize = 100;
+/// Bytes of context on each side of a capture in its excerpt.
+const EXCERPT_CONTEXT: usize = 40;
+
+/// One occurrence of a forbidden byte string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    /// Path relative to the object root.
+    pub path: PathBuf,
+    /// Byte offset in the file (or in the symlink target).
+    pub offset: u64,
+    /// The [`Forbidden::label`] that matched.
+    pub pattern: String,
+    /// The match with some context, lossily decoded.
+    pub excerpt: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanResult {
     pub refs: BTreeSet<Digest>,
-    /// (path relative to the object root, index into `ScanSpec::forbidden`)
-    pub captures: Vec<(PathBuf, usize)>,
+    /// The first [`MAX_CAPTURES`] captures.
+    pub captures: Vec<Capture>,
+    /// Total number of captures found, including those not recorded.
+    pub captures_total: u64,
 }
 
 /// Seal the object rooted at `root`. Afterwards everything is normalized to its final
@@ -188,17 +224,18 @@ struct Scanner<'a> {
     spec: &'a ScanSpec,
     carry: Vec<u8>,
     keep: usize,
-    found_forbidden: Vec<bool>,
+    /// File offset of the first byte of `carry`.
+    carry_offset: u64,
 }
 
 impl<'a> Scanner<'a> {
     fn new(spec: &'a ScanSpec) -> Self {
-        let longest = spec.forbidden.iter().map(Vec::len).max().unwrap_or(0);
+        let longest = spec.forbidden.iter().map(|f| f.bytes.len()).max().unwrap_or(0);
         Scanner {
             spec,
             carry: Vec::new(),
-            keep: (HASH_HEX_LEN - 1).max(longest.saturating_sub(1)),
-            found_forbidden: vec![false; spec.forbidden.len()],
+            keep: (HASH_HEX_LEN - 1).max(longest.saturating_sub(1)).max(EXCERPT_CONTEXT),
+            carry_offset: 0,
         }
     }
 
@@ -207,19 +244,37 @@ impl<'a> Scanner<'a> {
             return;
         }
         let mut window = std::mem::take(&mut self.carry);
+        let seen = window.len();
         window.extend_from_slice(chunk);
 
         if !self.spec.candidates.is_empty() {
             scan_hex(&window, &self.spec.candidates, &mut res.refs);
         }
-        for (i, pat) in self.spec.forbidden.iter().enumerate() {
-            if !self.found_forbidden[i] && !pat.is_empty() && memchr::memmem::find(&window, pat).is_some() {
-                self.found_forbidden[i] = true;
-                res.captures.push((rel.to_owned(), i));
+        for f in &self.spec.forbidden {
+            if f.bytes.is_empty() {
+                continue;
+            }
+            for pos in memchr::memmem::find_iter(&window, &f.bytes) {
+                // A match lying entirely in the carry was counted in the previous window.
+                if pos + f.bytes.len() <= seen {
+                    continue;
+                }
+                res.captures_total += 1;
+                if res.captures.len() < MAX_CAPTURES {
+                    let lo = pos.saturating_sub(EXCERPT_CONTEXT);
+                    let hi = (pos + f.bytes.len() + EXCERPT_CONTEXT).min(window.len());
+                    res.captures.push(Capture {
+                        path: rel.to_owned(),
+                        offset: self.carry_offset + pos as u64,
+                        pattern: f.label.clone(),
+                        excerpt: String::from_utf8_lossy(&window[lo..hi]).into_owned(),
+                    });
+                }
             }
         }
 
         let start = window.len().saturating_sub(self.keep);
+        self.carry_offset += start as u64;
         self.carry = window[start..].to_vec();
     }
 }
@@ -270,7 +325,7 @@ mod tests {
         let d = Digest::of(b"x");
         let spec = ScanSpec {
             candidates: [d].into(),
-            forbidden: vec![b"/xin-NONCE".to_vec()],
+            forbidden: vec![Forbidden::new("sandbox root", b"/xin-NONCE".to_vec())],
         };
         let hex = d.to_hex();
         let mut res = ScanResult::default();
@@ -279,6 +334,26 @@ mod tests {
         sc.feed(format!("{}zz/xin-NO", &hex[10..]).as_bytes(), Path::new("f"), &mut res);
         sc.feed(b"NCE/o", Path::new("f"), &mut res);
         assert_eq!(res.refs, [d].into());
-        assert_eq!(res.captures, vec![(PathBuf::from("f"), 0)]);
+        assert_eq!(res.captures_total, 1);
+        let c = &res.captures[0];
+        assert_eq!((c.path.as_path(), c.pattern.as_str()), (Path::new("f"), "sandbox root"));
+        assert_eq!(c.offset, 2 + 64 + 2);
+        assert!(c.excerpt.contains("/xin-NONCE/o"), "{}", c.excerpt);
+    }
+
+    #[test]
+    fn captures_are_capped_but_counted() {
+        let spec = ScanSpec {
+            candidates: Default::default(),
+            forbidden: vec![Forbidden::new("home", b"/home/u".to_vec())],
+        };
+        let mut res = ScanResult::default();
+        let mut sc = Scanner::new(&spec);
+        for _ in 0..30 {
+            sc.feed("x /home/u/a ".repeat(10).as_bytes(), Path::new("f"), &mut res);
+        }
+        assert_eq!(res.captures_total, 300);
+        assert_eq!(res.captures.len(), MAX_CAPTURES);
+        assert_eq!(res.captures[1].offset, 12 + 2);
     }
 }

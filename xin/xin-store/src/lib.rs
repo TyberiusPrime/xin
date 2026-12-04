@@ -10,6 +10,6 @@ pub mod tree;
 
 pub use canon::{CanonError, Value};
 pub use hash::{Digest, HashKind, Id, IdError};
-pub use seal::{NORMALIZED_MTIME, ReadPolicy, ScanSpec};
+pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
 pub use store::{ClaimOutcome, Committed, InitOptions, Realisation, Stage, Store, StoreError};
 pub use tree::{Node, TreeError, hash_path};

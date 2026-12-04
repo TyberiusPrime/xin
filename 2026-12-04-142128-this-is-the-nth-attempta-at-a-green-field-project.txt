@@ -1,0 +1,3166 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ This is the nth attempta at a green field project I keep bouncing off of.     
+  We are building a scientific build & workflow system inspired by nix,         
+  exploring another nieche of the design space.                                 
+                                                                                
+  Our focus are on a) output content based tracking, b) a much more flexible    
+  store story, with relocatable stores, and multiple stores involved in one     
+  project, and c) a stronger focus on the iterative nature of scientific work.  
+                                                                                
+  Let's take this from the top.                                                 
+                                                                                
+  Content based tracking                                                        
+                                                                                
+  Nix builds an input/node-definition based graph, and at that point knows the  
+  output names of every node.                                                   
+                                                                                
+  We name nodes by the output-hashes of their inputs. This requires us to store 
+  an indirection layer input-hash-name -> output-hash. It allows us to have     
+  input-changed-but-output-unchanged nodes isolating their downstreams from the 
+  input. This naturally transaltes our resolving into one-and-a-half problems:  
+  do we know the output-name for a given set of inputs, and do we have it in a  
+  mountable store. The usual build-time/run-time closure distinctions will      
+  also have to be considered                                                    
+                                                                                
+  Store story                                                                   
+                                                                                
+  Nix has one system-global store, and remote chaches. That's not gonna do      
+  here, scientist need a project local store, one or more shared store on disk, 
+  the ability for individual jobs to be placed in these shared stores by        
+  definition, and remote upstream stores, the latter with a read only and a     
+  pushable variant.                                                             
+                                                                                
+  Having these, and having the on-disk store be relocatable, will require the   
+  individual nodes to store relative paths into the virtual-combined store. The 
+  bonus is that this will also work outside of the hermetic build container.    
+                                                                                
+  We of course need to catch derivations that capture absolute paths then.      
+                                                                                
+  focus on iterative scientific work                                            
+                                                                                
+  This is a bit of a grab bag. We need provenance tracking, reproducibility     
+  checking, a smart interactive mode that on updates: keeps building what's     
+  building if we think it's going to stay in the new graph, then seemlessly     
+  switches to building the others. We need want smart resource tracking &       
+  configuration (1 core, n cores, all cores, perhaps even ram limits and        
+  concurrency based on that)? We need to track all input configuratios, allow   
+  rollbacks, diffs, have sensible graph based store navigation, smart garbage   
+  collection that can differentiate between the experimental log /              
+  configuration inputs (which don't get collect by default) and the outputs,    
+  and can prioritize deleting outputs based on how long it takes to reproduce   
+  them and how large they are. And 'fork hosts' that encapsulate common state   
+  in a forkable process so we don't wait for 5s of python startup for a 200ms   
+  plot...                                                                       
+  Oh and help on 'reducing unecessary inputs' would also be nice for the user.  
+                                                                                
+  Go ahead and start a design document, then let's do a round of Q&A. Todays    
+  priority is to come up with the store format. Those are notoriously hard to   
+  change later on.                                                              
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Write(docs/design.md)
+  ⎿  Wrote 449 lines to docs/design.md
+      1 # xin — design document
+      2 
+      3 Status: **draft, round 0**. The focus of this round is the **stor
+        e format** (§4–§6),
+      4 because it is the hardest thing to change later. Everything else
+        is sketched only far
+      5 enough to make sure the format has the hooks it needs.
+      6 
+      7 Conventions: **D-n** marks a decision, which can still be revised
+         until the format is frozen.
+     … +442 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've started the design doc at docs/design.md. It records decisions (D-n) and
+  open questions (Q-n), and it adds format hooks (H-n) so later features won't
+  need a format change. I haven't committed anything yet.
+
+  The store format decisions that matter most
+
+  1. Plain files are the source of truth, with no database as the authority.
+     Shared stores will sit on NFS, GPFS or Lustre, where SQLite locking is
+     unreliable. Write-once files committed with an atomic rename work there and
+     copy cleanly with rsync. A read-only remote store can then be the same
+     directory layout on a plain web server. Any index is a rebuildable cache on
+     local disk.
+  2. The object directory o/ must be flat, while all metadata directories are
+     split into subfolders. References between objects take the form
+     ../<oh>/..., which only works if every object sits next to every other one.
+  3. Symlinks break relocation across stores. If view/A is a symlink to
+     /shared/o/A, then .. inside A resolves to /shared/o, not to view. The doc
+     therefore proposes a rule: every object's runtime dependencies must sit
+     next to it in the same store. In shared and remote stores they must be real
+     copies. Writable stores may instead use machine-local stub symlinks, which
+     xin attach rebuilds after a store moves. Inside the build sandbox,
+     bubblewrap bind mounts make the problem disappear.
+  4. Relative-only references remove the self-reference problem. Nix's
+     content-addressed derivations have to rewrite an output that contains its
+     own hash. Here an output only ever refers to itself with relative paths, so
+     it never needs to know its own hash.
+  5. Catching captured absolute paths:
+     - The sandbox mounts the store at /xin-<random nonce>/, a new path for
+       every build, so any captured absolute path can be found by scanning for
+       the nonce.
+     - Jobs run with their output directory as the working directory and receive
+       their inputs as relative paths, so tools that copy a given path into
+       their output write a relative one.
+  6. Output hashes are BLAKE3 Merkle hashes over the file tree, not a single 
+     archive hash. That gives file-level deduplication, partial fetches,
+     checking a single file of a large output, and file-level diffs between two
+     runs of the same job.
+  7. The input-hash → output-hash records ("realisations") are kept and 
+     garbage-collected separately from the objects. Realisations are small and
+     precious, objects are large and disposable. If a job's consumers are
+     already realised, the job's output is never needed at all (Bazel calls this
+     "build without the bytes").
+  8. A job has named outputs, and each is a separate object. Otherwise a changed
+     plot.png would invalidate a consumer that only reads counts.tsv.
+  9. Stable job ids, resources and store placement are not part of the input 
+     hash. They are recorded in an unhashed part of the recipe.
+
+  The content-tracking core is essentially Nix's content-addressed derivations
+  (RFC 62), so I've proposed copying it rather than reinventing it. What's new
+  in xin is the store topology and the iterative-workflow layer.
+
+  Questions, starting with the ones that change the format most
+
+  1. Q-1: Where do toolchains come from? I've assumed Nix supplies them
+     (/nix/store paths are absolute and allowed), and xin stores hold data plus
+     small scripts. If xin has to build relocatable software itself (shebangs,
+     library search paths), the reference rules get much harder. Is my
+     assumption acceptable?
+  2. Q-2: What is the unit of work? It could be sandboxed shell commands,
+     in-process Python callables (as in pypipegraph), or both. This decides what
+     the builder hash covers, and whether fork hosts are part of the core.
+  3. Q-3: How should multi-terabyte raw inputs enter the store? My lean is
+     ingesting them via reflink or hardlink where possible, plus "pinned
+     external sources" (a path, a hash and a cache of file stats) for data that
+     can't be moved. Those external sources would not be relocatable.
+  4. D-10/D-11: Placing a job in a shared store copies its runtime dependencies 
+     there. Its build-time inputs stay where they are. Is that acceptable?
+  5. Q-5: Should store paths carry a readable name? I chose o/<oh> with no name,
+     which gives maximum deduplication but makes ls unreadable. Nix uses
+     <hash>-<name>, where the name is part of the identity.
+  6. Q-9: How long should hashes in paths be? The full 256 bits is 52
+     characters; Nix truncates to 160 bits (32 characters). Since shared and
+     remote stores mean trusting other people's content, I lean towards the full
+     length.
+  7. Q-4: Who garbage-collects a shared store? It could be any member of the
+     group, which is what my permission scheme allows, or a designated admin.
+
+  There's also something unrelated in the existing flake.nix: it still mentions
+  anndata, hdf5 and a pytest cross-check, apparently copied from another
+  project. It's worth cleaning up once there's a xin/ crate.
+
+✻ Sautéed for 4m 35s · done 12:01 PM
+
+❯ 2. The stores paths are conceptually flat, but actually we prefix them by     
+  <first-two-hash-letters>/ to not run into nix 'millions of folder' problem.   
+  4. I don't get...                                                             
+  6. that's certainly very useful, but need storage separate from the           
+  output-hash named folder.                                                     
+  9. Define stable job id.                                                      
+                                                                                
+  q-1: We are going to leverage nix for now. Long term, building software is in 
+  scope as well. We don't have a composition story for the                      
+  input-configurations yet, flakes are a negative example. Xin store will 'copy 
+  down' nix paths, as to have a copy that's not subject to nix GC. Or we will   
+  at least symlink them and add them to nix gc roots. Guess we need a 'place    
+  back into nix store' as well.                                                 
+                                                                                
+  There will also be a nix-like implicit 'this is the default busy-box' in the  
+  container, but a bit more explicit, defined in the derivation, not by random  
+  shell envs like in nix.                                                       
+                                                                                
+  Q-2: Initiall shell scripts, but python-script-send-to-a-forked-process       
+  absolutly are in scope. The fork server will be 'transparent' - ie. it's      
+  output hash only depends on it's input hashes, since it's not producing files 
+  itself. It's a transparent optimization - running <fork-server-python-code>   
+  followed by <job-python-code> with the union of fork-server + job             
+  dependencies would do the same thing, just slower.                            
+                                                                                
+  Q-3: Yes, that's exactly it. They'd be manually relocatable, subject to a     
+  rehashing.                                                                    
+                                                                                
+  D10/D-11: Yes on the runtime closure. the 'push-to-store' must be fine        
+  grained: Just the job, job + runtime closure, build-time closure,             
+  fixed-output-derivations (=downloads) necessary to rebuild this job, FODS for 
+  everything, job & build-time & runtime-closure... similar to how              
+  the-nix-archivist does it.                                                    
+                                                                                
+  Q-5: No, no readable name, the store navigator needs to take care of that.    
+                                                                                
+  Q-9: Full 256 bits, but we might think about the encoding, and not default to 
+  base32.                                                                       
+                                                                                
+  Q-4: Anyone who has write access.                                             
+                                                                                
+  and yeah, the flake is a standin from our last attempt on this.               
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now I'll apply the answers to the doc.
+
+● Update(docs/design.md)
+  ⎿  Added 5 lines, removed 3 lines
+      24     fork hosts, and input-reduction hints.
+      25 
+      26  ### Non-goals (for now)
+      27 -- Building general software distributions. Toolchains come from
+         - **Nix**                                                       
+      28 -  (`/nix/store/...`) and are treated as external, absolute, con
+         -tent-addressed references                                      
+      29 -  (see D-14). xin stores hold *data products* and *small, proje
+         -ct-specific tools*. (→ Q-1)                                    
+      27 +- Building general software *for now*. Toolchains come from **N
+         +ix** and are imported into                                     
+      28 +  xin stores (§6.4). Building software in xin is in scope **lon
+         +g term**, so the format must not                               
+      29 +  rule it out. See the self-reference caveat in §5.1.          
+      30 +- A composition story for input configurations. This is parked,
+         + but it is a known need, and flakes are                        
+      31 +  the cautionary example.                                      
+      32  - Windows. macOS is "nice to have", Linux (incl. HPC clusters w
+          ithout root) is the target.
+      33  - A daemon. xin must work on HPC clusters where users have no r
+          oot and can't run services.
+      34 
+
+● Update(docs/design.md)
+  ⎿  Added 2 lines, removed 1 line
+      44  | **Resolved recipe** | A recipe in which every input is given
+          by its **OH**. |
+      45  | **IH** (input hash) | The hash of the canonical encoding of a
+           *resolved* recipe. |
+      46  | **Realisation** | A claim: "recipe IH produced outputs {name
+          → OH}". |
+      47 -| **Job id** | A stable, human-chosen name for a node in the us
+         -er's graph (`align/sample_07`). It is *not* part of IH. |      
+      47 +| **Job id** | The stable name of a node across edits of the gr
+         +aph (`align/sample_07`). It is *not* part of IH. See §3.7. |   
+      48 +| **FOD** | A fixed-output recipe (a download): its output hash
+         + is declared up front. See §3.6. |                             
+      49  | **Snapshot** | A record of one evaluation of the project grap
+          h: job id → (IH, outputs), plus the configuration. |
+      50  | **Store** | One physical location that holds objects and/or m
+          etadata. |
+      51  | **Store set** | The ordered set of stores that one project us
+          es: the "virtual combined store". |
+
+● Update(docs/design.md)
+  ⎿  Added 2 lines
+       93  | recipe format version | job id, description, tags |
+       94  | platform (`x86_64-linux`) | resources: cores, RAM, GPU, wall
+           time |
+       95  | builder: tool refs (Nix paths / xin OHs), argv, explicit env
+            | store placement (which store the outputs go to) |
+       96 +| **base environment** (D-16): the explicit busybox etc. | whe
+          +ther a fork host is used (§7) |                               
+       97 +| **prelude** (fork-host code and its deps, §7) | |           
+       98  | inputs: name → OH | priority, retry policy |
+       99  | declared output names | the precious/disposable GC class |
+      100  | sandbox profile (network on/off, …) | fork-host eligibility
+           |
+
+● Update(docs/design.md)
+  ⎿  Added 28 lines
+      124  - A nondeterministic node defeats early cutoff for everything
+           downstream. The tool should report
+      125    these "cutoff breakers" prominently, because they are what m
+           ake iteration slow.
+      126 
+      127 +### 3.6 Fixed-output recipes (downloads)                      
+      128 +**D-17.** A FOD declares its expected output in the **upstream
+          +'s** hash format, because that is                             
+      129 +what data providers publish (`sha256`, sometimes `md5`, of a s
+          +ingle file, or a tree hash).                                  
+      130 +- Network access is allowed. The URL and mirrors are *not* in 
+          +IH. IH = H(kind=fixed, expected                               
+      131 +  hash(es), output names, unpack mode), so moving to a differe
+          +nt mirror changes nothing.                                    
+      132 +- After the fetch, xin verifies the declared hash, computes th
+          +e xin OH and records an                                       
+      133 +  ordinary realisation IH → OH. "Do we have sha256:abc…?" is t
+          +hen simply a realisation lookup.                              
+      134 +- The leaves of every build graph are FODs, sources (§4.8) and
+          + Nix imports (§6.4). That is                                  
+      135 +  what makes push selectors like "everything needed to rebuild
+          + offline" well defined (§6.5).                                
+      136 +                                                              
+      137 +### 3.7 Job ids                                               
+      138 +A **job id** is the identity of a node *across edits of the gr
+          +aph*. IH can't play that role                                 
+      139 +because every edit changes it.                                
+      140 +                                                              
+      141 +- **Syntax:** `/`-separated segments of `[A-Za-z0-9._+-]`, for
+          + example `align/sample_07`. A job                             
+      142 +  id is unique within one snapshot.                           
+      143 +- **Who assigns it:** the graph definition. The proposed defau
+          +lt is **the job's location in the                             
+      144 +  project's result view**: the job's outputs appear at `<resul
+          +t-view>/<job id>/<output name>`.                              
+      145 +  Scientists think in "where is my output", so one string serv
+          +es as both the node name and the                              
+      146 +  navigation path. The store navigator is built on the same ma
+          +pping. (→ Q-10)                                               
+      147 +- **What uses it:** history and diff ("what changed for `align
+          +/sample_07` between                                           
+      148 +  run 3 and run 4"), the interactive mode (matching a running 
+          +job to a node of the new graph),                              
+      149 +  resource learning (the last max RSS of the same job id), GC 
+          +weighting, and the execution records.                         
+      150 +- **What it is not:** it is not part of IH. Renaming a job cos
+          +ts no compute, because the                                    
+      151 +  realisation is found by IH. Two job ids with identical recip
+          +es share one build.                                           
+      152 +- **Renames:** a snapshot entry may carry `renamed_from`, so t
+          +he history stays connected.                                   
+      153 +  Without it, a rename reads as a deletion plus an addition.  
+      154 +                                                              
+      155  ---
+      156 
+      157  ## 4. Store format v1 (today's focus)
+
+● Update(docs/design.md)
+  ⎿  Added 1 line, removed 1 line
+      174  ```
+      175  <store-root>/
+      176    xin-store.json            store header (D-5)
+      177 -  o/<oh>                    objects: materialized trees or sin
+          -gle files. FLAT (D-6).                                        
+      177 +  o/<sh>/<oh>               objects: materialized trees or sin
+          +gle files (D-6).                                              
+      178    m/<sh>/<oh>.json          manifests: Merkle tree, sizes, ref
+           erences. Commit marker for o/<oh>.
+      179    d/<sh>/<ih>.json          resolved recipes (the preimage of
+           IH)
+      180    r/<sh>/<ih>.json          canonical realisation claim
+
+● Update(docs/design.md)
+  ⎿  Added 2 lines
+      185    refs/                     mutable named pointers (project st
+           ores: history, HEAD)
+      186    roots/                    GC roots registered by projects us
+           ing this store
+      187    glue/                     machine-local stub symlinks (§5.3)
+           ; never copied, never served
+      188 +  n/<nix-basename>.json     Nix imports: Nix store path → xin 
+          +OH (§6.4)                                                     
+      189 +  ext/<sh>/<oh>.json        pinned external sources (§4.8); pr
+          +oject stores only                                             
+      190    b/<sh>/<blobhash>         blob store (remote/packed represen
+           tation, §6.3), optional
+      191    tmp/                      staging; same filesystem as o/, so
+            rename is atomic
+      192    cache/                    optional rebuildable indices; neve
+           r authoritative
+
+● Update(docs/design.md)
+  ⎿  Added 2 lines, removed 2 lines
+      191    tmp/                      staging; same filesystem as o/, so
+            rename is atomic
+      192    cache/                    optional rebuildable indices; neve
+           r authoritative
+      193  ```
+      194 -`<sh>` is the first two characters of the hash (a shard). Hash
+          - strings are 52 characters of                                 
+      195 -lowercase base32 (Nix alphabet) encoding 256 bits.            
+      194 +`<sh>` is the first two characters of the hash (a shard). Hash
+          +es are the full 256 bits. The                                 
+      195 +encoding is still open (Q-9); lowercase hex is the current pro
+          +posal.                                                        
+      196 
+      197  **D-5. Store header** (`xin-store.json`):
+      198  ```json
+
+● Update(docs/design.md)
+  ⎿  Added 1 line, removed 1 line
+      196 
+      197  **D-5. Store header** (`xin-store.json`):
+      198  ```json
+      199 -{ "xin_store": 1, "store_id": "<uuid>", "hash": "blake3-256", 
+          -"encoding": "base32-nix",                                     
+      199 +{ "xin_store": 1, "store_id": "<uuid>", "hash": "blake3-256", 
+          +"encoding": "hex", "shard_chars": 2,                          
+      200    "kind": "materialized", "created": "2026-12-04T11:30:00Z" }
+      201  ```
+      202  Projects refer to stores by **name → store_id** plus a *path h
+           int*. If the path changes, the store
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(docs/design.md)
+  ⎿  Added 5 lines, removed 4 lines
+      202  Projects refer to stores by **name → store_id** plus a *path h
+           int*. If the path changes, the store
+      203  is re-found by its id, so relocation is a config update and no
+           t a rewrite.
+      204 
+      205 -**D-6. `o/` is flat, not sharded.** Relative references betwee
+          -n objects are `../<oh>/...`                                   
+      206 -(§5), and that only works if every object is a sibling of ever
+          -y other. ext4/XFS/GPFS handle                                 
+      207 -directories with millions of entries well enough, and Nix's `/
+          -nix/store` lives with the same                                
+      208 -constraint. All metadata directories *are* sharded.           
+      205 +**D-6. `o/` is sharded like everything else, `o/<sh>/<oh>`, bu
+          +t conceptually flat.** A                                      
+      206 +shard is a pure function of the hash, so the relative path fro
+          +m any object to any other is                                  
+      207 +still fixed and computable: `../../<sh>/<oh>/...` from an obje
+          +ct's top level. Every object                                  
+      208 +sits at the same depth, so "siblings" in §5 means "same `o/` r
+          +oot". Huge single directories                                 
+      209 +are avoided, unlike in `/nix/store`.                          
+      210 
+      211  ### 4.3 Hashing objects
+      212  **D-7.** BLAKE3-256, as a Merkle tree over a canonical model:
+
+● Update(docs/design.md)
+  ⎿  Added 3 lines
+      230    mode 0775 (group-writable, setgid in shared stores; see §6.2
+           ).
+      231  - A single-file output is stored as a file at `o/<oh>`, not wr
+           apped in a directory.
+      232 
+      233 +The per-file hashes are kept **outside** the object directory,
+          + in its manifest (`m/`, §4.4).                                
+      234 +The object folder contains exactly the payload and nothing els
+          +e.                                                            
+      235 +                                                              
+      236  Why a Merkle tree and not a flat archive hash (like Nix's NAR)
+           : per-file hashes come for free. That
+      237  enables file-level dedup, partial remote fetches, verifying on
+           e file of a 2 TB output, and
+      238  **file-level diffs between two realisations of the same job**.
+            The diffs are central to the
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i \
+       -e '178s|o/<oh>|o/<sh>/<oh>|' \…)
+  ⎿  ---
+
+     ## 5. References and relocation
+     … +49 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +8 -8
+      175  <store-root>/
+      176    xin-store.json            store header (D-5)
+      177    o/<sh>/<oh>               objects: materialized trees or sin
+           gle files (D-6).
+      178 -  m/<sh>/<oh>.json          manifests: Merkle tree, sizes, ref
+          -erences. Commit marker for o/<oh>.                            
+      178 +  m/<sh>/<oh>.json          manifests: Merkle tree, sizes, ref
+          +erences. Commit marker for o/<sh>/<oh>.                       
+      179    d/<sh>/<ih>.json          resolved recipes (the preimage of
+           IH)
+      180    r/<sh>/<ih>.json          canonical realisation claim
+      181    r/<sh>/<ih>.alt/<hash>.json   alternate (differing) claims
+     ...
+      228    separate files.
+      229  - On commit, objects are normalized: files get mode 0444/0555
+           and mtime 1, and directories get
+      230    mode 0775 (group-writable, setgid in shared stores; see §6.2
+           ).
+      231 -- A single-file output is stored as a file at `o/<oh>`, not wr
+          -apped in a directory.                                         
+      231 +- A single-file output is stored as a file at `o/<sh>/<oh>`, n
+          +ot wrapped in a directory.                                    
+      232 
+      233  The per-file hashes are kept **outside** the object directory,
+            in its manifest (`m/`, §4.4).
+      234  The object folder contains exactly the payload and nothing els
+           e.
+     ...
+      238  **file-level diffs between two realisations of the same job**.
+            The diffs are central to the
+      239  "what changed between run 3 and run 4" workflow.
+      240 
+      241 -**D-8. The object path has no human-readable name** (it is `o/
+          -<oh>`, not `o/<oh>-counts`). Two                              
+      241 +**D-8. The object path has no human-readable name** (it is `o/
+          +<sh>/<oh>`, not `o/<sh>/<oh>-counts`). **Decided.**. Two      
+      242  jobs that produce identical bytes share one object. Names live
+            in recipes, snapshots and a
+      243  regenerable `cache/by-name/` symlink farm. A navigation tool (
+           `xin ls`, `xin show`) has to make up
+      244  for the less readable `ls`. (→ Q-5)
+     ...
+      262  1. The builder writes the output into `tmp/<rand>/`.
+      263  2. It hashes the output, scans for references (§5.2), normaliz
+           es permissions and mtimes, and writes the manifest to `tmp/`.
+      264  3. It checks the closure invariant (§5.3): every `ref` is vali
+           d in this store.
+      265 -4. `rename(tmp/<rand>, o/<oh>)`. If the target exists, the sam
+          -e object is already there. Our                                
+      265 +4. `rename(tmp/<rand>, o/<sh>/<oh>)`. If the target exists, th
+          +e same object is already there. Our                           
+      266     copy is deleted, and that counts as success.
+      267  5. `rename(tmp/<manifest>, m/<sh>/<oh>.json)`. **This is the c
+           ommit point.**
+      268 
+     ...
+      324  ### 5.1 The rule
+      325  **D-9.** An object may refer to other things only as follows:
+      326  1. **Inside itself:** with relative paths.
+      327 -2. **To another xin object:** with the relative path `../<oh>/
+          -...` (adjusted for depth). That                               
+      327 +2. **To another xin object:** with the relative path `../../<s
+          +h>/<oh>/...` (plus one `../` per directory level inside the re
+          +ferring object). That                                         
+      328     object becomes a runtime reference and is recorded in the m
+           anifest's `refs`.
+      329  3. **Into `/nix/store`:** with the absolute path. This is allo
+           wed because `/nix/store` is globally
+      330     fixed and content-addressed. It is recorded in `nix_refs`,
+           and those paths get registered as
+     … +24 lines (ctrl+o to expand)
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(docs/design.md)
+  ⎿  Added 14 lines, removed 2 lines
+      314    **precious**: GC does not delete them by default.
+      315 
+      316  ### 4.8 Sources (user inputs)
+      317 -Raw data enters the store like any other object, through an "i
+          -ngest" step that hashes and                                   
+      318 -reflinks, hardlinks or copies the data into `o/`. Multi-TB raw
+          - data that must not be copied is a separate case. (→ Q-3)     
+      317 +**D-18.** There are two ways in:                              
+      318 +1. **Ingest:** hash the data, then reflink, hardlink or copy i
+          +t into `o/`. This is the default.                             
+      319 +2. **Pinned external source** (for multi-TB raw data that can'
+          +t be moved): the data stays                                   
+      320 +   where it is. The project store records `ext/<sh>/<oh>.json`
+          +:                                                             
+      321 +   ```json                                                    
+      322 +   { "v": 1, "oh": "...", "path": "../../raw/run_2026_11",    
+          +      // relative to the project root if possible             
+      323 +     "stat": [{"rel": "a.fastq.gz", "size": 123, "mtime_ns": 0
+          +, "ino": 0, "dev": 0}, ...] }                                 
+      324 +   ```                                                        
+      325 +   Recipes refer to the data by **OH only**, so IH is unaffect
+          +ed by where it lives. The stat                                
+      326 +   cache avoids rehashing on every run, and any stat mismatch 
+          +forces a rehash. Relocating the                               
+      327 +   data is a manual step: `xin source relocate <oh> <new path>
+          +` updates the path and then                                   
+      328 +   rehashes to verify. In the sandbox the data is bind-mounted
+          + read-only at its sibling                                     
+      329 +   position (`o/<sh>/<oh>`), so jobs can't tell the difference
+          +.                                                             
+      330 +   External sources can't be pushed to closure-complete stores
+          + unless they are ingested there.                              
+      331 
+      332  ---
+      333 
+
+● Update(docs/design.md)  ⎿  Added 11 lines, removed 3 lines
+      347  Anything else is an **absolute-path capture** and fails the bu
+           ild by default.
+      348 
+      349  The rule has some useful consequences:
+      350 -- **Self-references are not a problem.** Nix CA derivations mu
+          -st rewrite self-references, because                           
+      351 -  an output cannot contain its own hash. Here an object refers
+          - to itself with relative paths only,                          
+      352 -  so it never needs to know its own OH.                       
+      350 +- **Self-references are not a problem.** Software often writes
+          + its own install location into its                            
+      351 +  output: an RPATH `/nix/store/<h>-foo/lib`, `prefix=` lines i
+          +n `.pc` files, `sys.prefix`. In a                             
+      352 +  content-addressed store that is circular, because the path c
+          +ontains the output hash, the hash is computed over            
+      353 +  the content, and the content contains the path. Nix CA deriv
+          +ations solve this by building at a                            
+      354 +  placeholder path, hashing with the self-references masked, t
+          +hen rewriting the placeholder to the                          
+      355 +  final hash. xin never needs to do this: an object can only r
+          +efer to itself with relative paths                            
+      356 +  (`./lib`), so its content never contains its own OH.        
+      357 +  - *Long-term caveat:* once xin builds software, tools that i
+          +nsist on absolute self-paths                                  
+      358 +    become captures. The fix is the relocatable-build toolbox:
+          + `$ORIGIN` RPATHs,                                            
+      359 +    `${pcfiledir}`, a relocatable Python, and so on. Masking a
+          +nd rewriting the way Nix does would                           
+      360 +    only be needed as a last resort. The format doesn't block 
+          +either option.                                                
+      361  - A relative path works **outside the sandbox too**, provided
+           the objects are siblings (§5.3).
+      362 
+      363  ### 5.2 Detecting captures and references
+
+● Update(docs/design.md)
+  ⎿  Added 3 lines, removed 3 lines
+      394    after a store has moved. They are never copied, pushed or se
+           rved.
+      395 
+      396  Inside the sandbox none of this matters: bubblewrap bind-mount
+           s every object in the build closure
+      397 -under `/xin-<nonce>/` as siblings. The output dir is a sibling
+          - too                                                          
+      398 -(`/xin-<nonce>/.out-<name>`), so relative references written d
+          -uring the build resolve exactly as                            
+      399 -they will later.                                              
+      397 +at `/xin-<nonce>/o/<sh>/<oh>`, the same shape as a store. Each
+          + output dir is mounted at the same                            
+      398 +depth (`/xin-<nonce>/o/_out/<name>`), so relative references w
+          +ritten during the build resolve                               
+      399 +exactly as they will later.                                   
+      400 
+      401  **Consequence for placement (D-11):** a job placed in shared s
+           tore S needs its *runtime*
+      402  closure copied into S (reflink or hardlink where possible). It
+           s *build* closure does not have to
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(docs/design.md)
+  ⎿  Added 3 lines, removed 2 lines
+      425    first chmod-ing it, which only the owner can do. Verificatio
+           n (`xin verify`) catches tampering.
+      426  - **Roots:** every project that uses a shared store registers
+           a root at
+      427    `roots/<project-uuid>.json`, containing the snapshot hashes
+           it keeps alive plus a last-seen
+      428 -  path hint and a timestamp. GC on a shared store treats stale
+          - roots (not refreshed for N days)                             
+      429 -  as reportable, not as deletable. (→ Q-4)                    
+      428 +  path hint and a timestamp. **Anyone with write access may ru
+          +n GC** (decided). GC must honour                              
+      429 +  every registered root, and treats stale roots (not refreshed
+          + for N days) as reportable, not                               
+      430 +  as deletable. Removing a stale root is an explicit, separate
+          + command.                                                     
+      431  - **The GC race** (a builder is about to reference an object w
+           hile GC deletes it): GC takes a store-wide
+      432    lock file. Builders create *temp roots* in `roots/tmp/<pid>-
+           <host>` before they resolve.
+      433    Both use `O_EXCL` files, which works on NFS. GC is rare and
+           builds are frequent, so this is cheap.
+
+● Update(docs/design.md)
+  ⎿  Added 27 lines, removed 5 lines
+      444  reserves room for ed25519 signatures. The project config lists
+            which keys it trusts for which
+      445  stores.
+      446 
+      447 -### 6.4 External toolchains                                   
+      448 -**D-14.** Tools come from Nix. A recipe refers to `/nix/store/
+          -<hash>-python3-…` by absolute                                 
+      449 -path, and that path is part of IH. xin roots these paths (`nix
+          --store --add-root`) while                                     
+      450 -objects or recipes reference them. A machine without that stor
+          -e path can build it with Nix, or it                           
+      451 -fails with a clear message. Small project-specific scripts are
+          - xin source objects.                                          
+      447 +### 6.4 Nix integration                                       
+      448 +**D-14.** Tools come from Nix for now. A recipe refers to `/ni
+          +x/store/<hash>-python3-…` by its                              
+      449 +Nix store path, and that path is part of IH. The Nix path is t
+          +he identity, because that is what                             
+      450 +Nix's own references use. xin keeps such paths alive by *impor
+          +ting* them. Each import is                                    
+      451 +recorded per path in `n/<nix-basename>.json`:                 
+      452 +```json                                                       
+      453 +{ "v": 1, "store_path": "/nix/store/<h>-python3-3.12.8", "nar_
+          +hash": "sha256:…",                                            
+      454 +  "nix_refs": ["/nix/store/…", …], "sigs": ["cache.nixos.org-1
+          +:…"],                                                         
+      455 +  "mode": "copied", "oh": "<xin OH of the verbatim tree>" }   
+      456 +```                                                           
+      457 +- **`copied`:** a verbatim copy of the tree is stored as an or
+          +dinary xin object. It is lossless,                            
+      458 +  because Nix's file model (files, exec bit, symlinks, dirs) i
+          +s a subset of D-7's. In the sandbox                           
+      459 +  it is bind-mounted back at its *original* `/nix/store/...` p
+          +ath, so it needs neither the host's                           
+      460 +  Nix nor its store. Absolute `/nix/store` references inside a
+          +re expected and allowed (D-9.3). It                           
+      461 +  is not subject to Nix GC.                                   
+      462 +- **`rooted`:** this is the cheap mode. Nothing is copied. xin
+          + registers an indirect Nix GC root                            
+      463 +  that points into the xin store. If the xin store moves, that
+          + root dangles, so `xin attach` has                            
+      464 +  to re-register it.                                          
+      465 +- **Placing back into Nix:** a NAR is reconstructed from the c
+          +opied tree (`nar_hash` verifies it) and imported              
+      466 +  with `nix-store --import` or `nix copy --from file://…`. The
+          + import only succeeds without                                 
+      467 +  trusted-user rights if the narinfo signatures (`sigs`) were 
+          +kept, which is why they are stored.                           
+      468 +- A Nix import always brings in its whole Nix closure (`nix_re
+          +fs`).                                                         
+      469 
+      470 +**D-16. The base environment is explicit.** Nothing is ambient
+          + in the sandbox. The "default                                 
+      471 +busybox" is a named object that the graph library adds to the 
+          +recipe by default. It is                                      
+      472 +visible in the recipe, part of IH, and replaceable per job. Sh
+          +ell environments from the                                     
+      473 +caller never leak in.                                         
+      474 +                                                              
+      475  **D-15.** The ambient absolute paths allowlist (D-9.4) is part
+            of the *sandbox profile*, and
+      476  therefore part of IH.
+      477 
+
+● Update(docs/design.md)
+  ⎿  Added 23 lines
+      475  **D-15.** The ambient absolute paths allowlist (D-9.4) is part
+            of the *sandbox profile*, and
+      476  therefore part of IH.
+      477 
+      478 +### 6.5 Push selectors                                        
+      479 +**D-19.** A push (or copy between stores) takes a set of **roo
+          +ts** (job ids, globs, a                                       
+      480 +snapshot) and a **selector**. The selector is a union of these
+          + atoms:                                                       
+      481 +                                                              
+      482 +| Atom | Contents |                                           
+      483 +|---|---|                                                     
+      484 +| `out` | the roots' output objects |                         
+      485 +| `runtime` | the runtime closure of everything selected (via 
+          +manifest `refs`, `nix_refs`) |                                
+      486 +| `build` | the roots' direct inputs, plus their runtime closu
+          +res: enough to rebuild the roots |                            
+      487 +| `build*` | the transitive version of `build`: every intermed
+          +iate output back to the leaves |                              
+      488 +| `fod` | the FOD, source and Nix-import leaves of the roots' 
+          +transitive build graph: enough to rebuild from scratch **offli
+          +ne** |                                                        
+      489 +| `fod-all` | the FODs of every job in the snapshot |         
+      490 +| `prov` | execution records and logs (opt-in, because logs ca
+          +n be large) |                                                 
+      491 +                                                              
+      492 +- **Metadata always travels.** Recipes and realisations for th
+          +e whole transitive build graph                                
+      493 +  of the roots are always pushed, because they are small and t
+          +hey make "is this rebuildable?"                               
+      494 +  answerable at the destination.                              
+      495 +- **The closure invariant (D-10) is enforced at the destinatio
+          +n.** Into a closure-complete                                  
+      496 +  store, `runtime` is implied. "Just the job" is only allowed 
+          +if the destination already holds                              
+      497 +  the runtime closure. Otherwise the push is refused, or `runt
+          +ime` is added with a notice.                                  
+      498 +- Examples: `xin push lab-remote 'align/*' out` and `xin push 
+          +archive @snapshot fod,build*,prov`                            
+      499 +  (a full archival copy).                                     
+      500 +                                                              
+      501  ---
+      502 
+      503  ## 7. Interactive / iterative execution (sketch; not today)
+
+● Update(docs/design.md)
+  ⎿  Added 16 lines, removed 4 lines
+      507    the new graph get cancelled. New jobs are queued.
+      508  - **Resources:** each job declares `cores ∈ {1, n, all}` and o
+           ptionally RAM. The scheduler
+      509    packs jobs within the machine budget and learns from executi
+           on records (H-3).
+      510 -- **Fork hosts:** a long-lived process holds expensive shared 
+          -state (an imported Python stack,                              
+      511 -  loaded reference data) and `fork()`s per job. This is an exe
+          -cution strategy, not an identity                              
+      512 -  question. Correctness requires that the fork host's state is
+          - itself content-identified and                                
+      513 -  appears in IH (as "builder = fork host image X + callable Y"
+          -). (→ Q-2)                                                    
+      510 +- **Units of work:** sandboxed shell scripts come first. Pytho
+          +n code sent to a forked process is                            
+      511 +  in scope.                                                   
+      512 +- **Fork hosts are transparent (D-20).** A recipe that is fork
+          +-eligible has a **prelude**                                   
+      513 +  (the fork-host code) and a **body** (the job code). The *mea
+          +ning* of the recipe is "run the                               
+      514 +  prelude, then the body, with the union of the prelude's and 
+          +the job's dependencies". That is                              
+      515 +  what IH hashes: prelude, body and the union of deps. Whether
+          + execution actually reuses a warm                             
+      516 +  forked host is an unhashed execution hint. A fork host produ
+          +ces no files, so it has no OH of                              
+      517 +  its own. Its identity is H(prelude, prelude deps), which is 
+          +only used to decide which jobs can share a host.              
+      518 +  - Requirements for transparency: every job forks from the pr
+          +istine parent, and children are                               
+      519 +    never reused. The prelude must not write anything that the
+          + job's outputs could depend on,                               
+      520 +    apart from process memory.                                
+      521 +  - The requirements are **testable**: `xin check --cold <job>
+          +` runs prelude and body in a                                  
+      522 +    fresh process and compares the OH with the forked run. A m
+          +ismatch means the transparency is                             
+      523 +    broken. It is reported like nondeterminism (§3.5).        
+      524 +  - Implementation note: the forked child enters a new mount n
+          +amespace for its own inputs,                                  
+      525 +    which needs the host to run inside a user namespace. This 
+          +is not a format issue.                                        
+      526  - **Input reduction:** H-2. A traced sandbox (seccomp-notify/f
+           anotify/LD_PRELOAD) records the
+      527    files that were opened.
+      528 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm nearly done; now I'm rewriting the open-questions list.
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  585
+  ⎿  Updated docs/design.md +29 -10
+      551  ---
+      552 
+      553  ## 11. Open questions
+      554 -- **Q-1** Is "toolchains come from Nix, xin stores hold data p
+          -lus small tools" acceptable? If xin has                       
+      555 -  to build relocatable *software* (shebangs, rpaths), D-9 beco
+          -mes much harder.                                              
+      556 -- **Q-2** What is the unit of work: sandboxed commands, in-pro
+          -cess Python callables, or both?                               
+      557 -  This decides how a recipe's builder is hashed, and whether f
+          -ork hosts are part of the core.                               
+      558 -- **Q-3** How are large raw inputs handled: ingest them into `
+          -o/` (with reflink/hardlink if on the                          
+      559 -  same filesystem), or allow *pinned external sources* (a path
+          - plus OH plus a stat-cache), giving                           
+      560 -  up full relocatability for those?                           
+      561 -- **Q-4** Shared store GC: who runs it, and how are dead proje
+          -cts detected?                                                 
+      562 -- **Q-5** Should the object path have no name (D-8), or be `<o
+          -h>-<name>` like Nix, for readability?                         
+      554 +                                                              
+      555 +### Resolved in round 1                                       
+      556 +- ~~Q-1~~ Nix supplies the toolchains for now, through imports
+          + (D-14). Building software is in scope                        
+      557 +  long term.                                                  
+      558 +- ~~Q-2~~ Shell scripts come first, and Python callables in fo
+          +rked processes are in scope. Fork hosts are transparent (D-20)
+          +.                                                             
+      559 +- ~~Q-3~~ Both ingest and pinned external sources are supporte
+          +d (D-18).                                                     
+      560 +- ~~Q-4~~ Anyone with write access may run GC. GC honours all 
+          +roots (§6.2).                                                 
+      561 +- ~~Q-5~~ Object paths carry no name, and the navigator takes 
+          +care of readability (D-8).                                    
+      562 +- ~~Q-9 (length)~~ Hashes are the full 256 bits. The encoding 
+          +is still open; see below.                                     
+      563 +                                                              
+      564 +### Open                                                      
+      565  - **Q-6** Should we reject names that collide case-insensitive
+           ly and require UTF-8 names, or allow arbitrary bytes?
+      566  - **Q-7** At what size should a manifest's tree move to a sepa
+           rate blob?
+      567  - **Q-8** Should we scan inside compressed outputs (gz/bgzf/zs
+           td) for captured paths?
+      566 -- **Q-9** Should hashes be truncated in paths (160 bit, 32 cha
+          -rs, like Nix) or kept at the full 256 bits / 52 chars?        
+      568 +- **Q-9** Which hash encoding? The alphabet must be **case-ins
+          +ensitive-safe**: on macOS/APFS, two                           
+      569 +  hashes that differ only in case would collide. That rules ou
+          +t base64 and base58.                                          
+      570 +                                                              
+      571 +  | Encoding | Chars for 256 bit | Values per shard char | Not
+          +es |                                                          
+      572 +  |---|---|---|---|                                           
+      573 +  | hex | 64 | 16 (2 chars = 256 shards) | `b3sum` and every o
+          +ther tool speak it; no custom alphabet |                      
+      574 +  | base32 (RFC 4648 lower) | 52 | 32 (2 chars = 1024 shards) 
+          +| standard alphabet |                                         
+      575 +  | base32 (Nix alphabet) | 52 | 32 | no `e o u t` (avoids acc
+          +idental words); Nix-only |                                    
+      576 +  | base36 | 50 | 36 | non-power-of-2, so it doesn't line up w
+          +ith bytes |                                                   
+      577 +                                                              
+      578 +  Proposal: **hex**. It costs 12 characters over base32, and p
+          +aths are nowhere near any length limit.                       
+      579 +  What you get for that is interop (`b3sum`, `sha256sum`-style
+          + tooling, grepping logs) and no                               
+      580 +  alphabet to explain. Reference scanning works equally well w
+          +ith either: look for runs of                                  
+     … +5 lines (ctrl+o to expand)
+
+● I've folded all your answers into docs/design.md. On the points you raised:
+
+  2. Sharding. Done: objects now live at o/<sh>/<oh>. Relative references still
+  work, because the shard is computed from the hash, so the path from one object
+  to another is always predictable: ../../<sh>/<oh>/… from an object's top
+  level. The sandbox mounts its inputs in the same o/<sh>/<oh> shape, and the
+  build's output directory sits at the same depth (o/_out/<name>). That way
+  paths written during a build stay valid once the output moves into the store.
+
+  4. Self-references. I put this badly. Software often writes its own install
+  path into its output: an RPATH like /nix/store/<h>-foo/lib, prefix= in .pc
+  files, Python's sys.prefix. In a content-addressed store that's circular. The
+  path contains the output hash, the hash is computed over the content, and the
+  content contains the path. Nix's content-addressed derivations work around it
+  by building at a placeholder path, hashing with the self-references masked
+  out, and then rewriting the placeholder to the real hash.
+
+  Since xin only allows relative self-references (./lib), an output never
+  contains its own hash, so xin never has to do any of that. There's a catch,
+  though, since you've said building software is in scope long term. Tools that
+  insist on absolute self-paths will be flagged as captured absolute paths and
+  fail the build. The intended fix is relocatable build tricks such as $ORIGIN
+  RPATHs, with Nix-style rewriting as a last resort. Nothing in the format rules
+  either out.
+
+  6. Per-file hashes. Agreed, and the doc already did this: they live in the
+  manifest m/<sh>/<oh>.json, outside the object folder. I've now stated that the
+  object folder contains only the payload.
+
+  9. Stable job id. This is now §3.7. A job id is the name of a node that
+  survives edits to the graph, for example align/sample_07. It's needed because
+  every edit changes the input hash. It's used for history and diffs, for
+  matching a running job to a node in the edited graph, for learning resource
+  needs, and in the execution records. It's not part of the input hash, so
+  renaming a job costs no rebuild. I've proposed that the default job id is
+  where the job's outputs appear in the project's result view, so one string is
+  both the node's name and the store navigator's path.
+
+  Your other answers became decisions:
+  - Nix imports (D-14): imported Nix paths are recorded in n/<basename>.json.
+    There are two modes:
+    - copied: a verbatim copy in the xin store, bind-mounted back at the
+      original /nix/store path inside the sandbox.
+    - rooted: no copy, only a Nix GC root pointing into the xin store; xin 
+      attach has to re-register it after the store moves.
+
+    Putting a copied path back into Nix works by rebuilding a NAR from the copy,
+    which only works without trusted-user rights if the narinfo signatures were
+    kept, so the record stores them.
+  - Explicit base environment (D-16): the default busybox is a named object in
+    the recipe, part of the input hash, and replaceable per job.
+  - Fork hosts are transparent (D-20): the input hash covers prelude, job code
+    and the union of their dependencies, and whether a warm fork host is used
+    isn't hashed. Transparency can be tested with xin check --cold, which runs
+    the job in a fresh process and compares the output hashes.
+  - Pinned external sources (D-18): recorded as ext/…json with a path, the hash
+    and cached file stats. Relocating means updating the path and rehashing.
+  - Push selectors (D-19): a push is any combination of out, runtime, build,
+    build* (all transitive inputs), fod (offline-rebuildable), fod-all and prov
+    (execution records and logs). Recipes and realisations always travel along.
+    - If the destination must hold complete closures, "just the job" is only
+      allowed when the destination already has the job's runtime dependencies.
+      Otherwise xin refuses or adds them with a notice.
+    - I don't know the-nix-archivist well, so check that table against it.
+  - Downloads (D-17): fixed-output recipes declare the hash the data provider
+    publishes (sha256 or md5), not ours. The URL isn't part of the input hash,
+    so switching mirrors changes nothing.
+
+  Next round of questions
+
+  1. Q-9, hash encoding. The alphabet has to be case-insensitive-safe, because
+     on macOS two hashes that differ only in case would collide. That rules out
+     base64 and base58. I propose lowercase hex: 64 characters instead of
+     base32's 52, and in exchange it works with b3sum and other standard tools
+     without a custom alphabet. Do you agree, or does path length matter more to
+     you than I think?
+  2. Q-6, file names. Should names have to be valid UTF-8, and should names that
+     differ only in case be rejected? I'd say yes to both, but some scientific
+     tools produce odd byte names.
+  3. Q-10, job ids. Does "job id = location in the result view" fit how you want
+     to define graphs? Or are job ids something users always name explicitly?
+  4. D-4, nondeterminism. The first realisation recorded for an input hash wins,
+     and later differing ones are kept as alternates. Is "first wins" right
+     across shared stores? The other option is to let the local store's claim
+     take precedence.
+
+  The flake stand-in can wait until there's a xin/ crate.
+
+✻ Cooked for 2m 43s · done 12:24 PM
+
+❯ Q9: lowercase hex is fine.                                                    
+  Q6: I don't see why we would have to enforce this. Switching underlying       
+  systems will destroy reproducibility something fierce anyway, I believe.      
+  q10: So we have three ids per node? the user-inputed 'stable-id', the         
+  input-hash derived id, the output-hash-derived id we store it at ?            
+  D-4: Nondeterminism is our big enemy. First wins, record conflict marker and  
+  other results, complain loudly.                                               
+                                                                                
+  one thing I haven't mentioned, We want trust-on-first-use, writing back into  
+  the input-configuration. That means we need to capture it before/after a run. 
+  In interactive mode (watch, start new runs automatically, keep what we        
+  learned in memory), that means 'before/after every change' I suppose. Users   
+  need to be able to bookmark versions. But                                     
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  13:## 1. Goals and non-goals
+     15:### Goals
+     26:### Non-goals (for now)
+     … +36 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +71 -25
+      116  ### 3.5 Non-determinism
+      117  One IH can be realised to different OHs (an unseeded RNG, time
+           stamps, thread races).
+      118 
+      119 -- **D-4:** A store keeps the *first* realisation claim for an 
+          -IH as canonical. Later,                                       
+      120 -  different claims are kept as *alternates* (§4.5). Nondetermi
+          -nism detection comes for free from this, and so does          
+      121 -  `xin check` (rebuild, then compare with the canonical claim)
+          -.                                                             
+      119 +- **D-4 (decided):** nondeterminism is the main enemy. **The f
+          +irst claim wins.** A later,                                   
+      120 +  different claim is kept as an *alternate*, and a **conflict 
+          +marker** is written (§4.5). xin then                          
+      121 +  **complains loudly**: on every run that touches a conflicted
+          + IH, in `xin status`, and in the                              
+      122 +  reproducibility report. Downstream jobs always use the canon
+          +ical claim. Detection comes                                   
+      123 +  for free on every rebuild, and `xin check` rebuilds on purpo
+          +se to compare. (→ Q-12: should a conflict block               
+      124 +  downstream jobs until it is acknowledged?)                  
+      125  - A job can be declared `nondeterministic = true`. This is onl
+           y metadata: it suppresses the
+      126    warnings and changes how the reproducibility report reads.
+      127  - A nondeterministic node defeats early cutoff for everything
+           downstream. The tool should report
+     ...
+      155  - **Renames:** a snapshot entry may carry `renamed_from`, so t
+           he history stays connected.
+      156    Without it, a rename reads as a deletion plus an addition.
+      157 
+      158 +**The identifiers of a node.** Each one answers a different qu
+          +estion:                                                       
+      159 +                                                              
+      160 +| Id | Answers | Lifetime | Stored where |                    
+      161 +|---|---|---|---|                                             
+      162 +| **job id** | "which node of *my project* is this, over time?
+          +" | as long as the user keeps the name | snapshots, execution 
+          +records |                                                     
+      163 +| **IH** | "have we (or anyone) done *this exact computation* 
+          +before?" | forever, global | `d/`, `r/`, `x/` |               
+      164 +| **OH** (one per named output) | "do we have *this data*?" | 
+          +forever, global | `o/`, `m/`, `b/` |                          
+      165 +                                                              
+      166 +The relation is job id →(per snapshot)→ IH →(realisation)→ {na
+          +me → OH}. These are not                                       
+      167 +redundant: Nix has only the last two and gets away with it bec
+          +ause it has neither early cutoff                              
+      168 +nor history. The job id is the only one a user ever types. The
+          + other two appear in the                                      
+      169 +navigator only as short prefixes.                             
+      170 +                                                              
+      171 +A fourth, internal-only hash exists during evaluation: the has
+          +h of the *unresolved* recipe                                  
+      172 +(inputs given by upstream job id + output name). Its only use 
+          +is to tell, before upstream jobs                              
+      173 +have finished, whether a node has changed (interactive mode, §
+          +7). It is never stored as an                                  
+      174 +identity.                                                     
+      175 +                                                              
+      176  ---
+      177 
+      178  ## 4. Store format v1 (today's focus)
+     ...
+      213    cache/                    optional rebuildable indices; neve
+           r authoritative
+     … +104 lines (ctrl+o to expand)
+
+● Bash(sed -i 's|  "config": "<oh of the frozen configuration inputs>",|
+      "config_before": "<oh>", "config_after": "<oh>",            // §4.7a|'
+      docs/design.md && grep…)
+  ⎿  334:  "config_before": "<oh>", "config_after": "<oh>",            // §
+     4.7a
+     358:- **Capture:** each run records **two** configuration states. `con
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +1 -1
+      331  A snapshot is a content-addressed record of one evaluation of
+           the graph:
+      332  ```json
+      333  { "v": 1, "parent": "<s-hash>|null", "time": "...", "project_v
+           cs": {"git": "<commit>", "dirty": true},
+      334 -  "config": "<oh of the frozen configuration inputs>",        
+      334 +  "config_before": "<oh>", "config_after": "<oh>",            
+          +// §4.7a                                                      
+      335    "jobs": { "align/sample_07": {"ih": "...", "outputs": {"out"
+           : "<oh>"}, "state": "built"}, ... } }
+      336  ```
+      337  - The project store's `refs/history` is an append-only log of
+           snapshot hashes, and `refs/HEAD`
+
+● Your message stops at "But", so please send the rest. Meanwhile I've added
+  everything up to that point to docs/design.md.
+
+  Q-9: decided, hashes are written as lowercase hex, with two-character shard
+  directories (256 of them).
+
+  Q-6: agreed. Names are arbitrary bytes except / and \0, and are hashed as raw
+  bytes. If an object can't be unpacked onto a filesystem (for example names
+  that differ only in case, on macOS), that's an error at that moment, not a
+  store-format violation. One consequence for the format: JSON can't hold
+  arbitrary bytes, so manifests write a name as a string when it's valid UTF-8
+  and as {"b64": …} otherwise.
+
+  Q-10: yes, three ids, and each answers a different question.
+
+  ┌─────────────────────┬──────────────────────────────┬───────────────────┐
+  │         Id          │           Question           │       Scope       │
+  ├─────────────────────┼──────────────────────────────┼───────────────────┤
+  │ job id              │ "which node of my project is │ the project;      │
+  │                     │  this, over time?"           │ user-chosen       │
+  ├─────────────────────┼──────────────────────────────┼───────────────────┤
+  │ input hash          │ "has anyone done this exact  │ global, forever   │
+  │                     │ computation?"                │                   │
+  ├─────────────────────┼──────────────────────────────┼───────────────────┤
+  │ output hash (one    │ "do we have this data?"      │ global, forever   │
+  │ per named output)   │                              │                   │
+  └─────────────────────┴──────────────────────────────┴───────────────────┘
+
+  Nix gets away with two (the derivation path and the output path) because it
+  has no early cutoff and no history. The job id is the only one a user ever
+  types; the navigator shows the hashes only as short prefixes.
+
+  There's also a fourth hash used only internally while the graph is evaluated:
+  the hash of the recipe with its inputs not yet resolved to output hashes.
+  Interactive mode needs it to tell whether a node changed before its upstream
+  jobs have finished. It's never stored as an identity.
+
+  D-4: decided. The first result recorded for an input hash wins, and later
+  different results are kept as alternates. A conflict marker file sits next to
+  the winner, so checking for a conflict costs one extra stat or HTTP request.
+  xin complains on every run that touches a conflicted job, and downstream jobs
+  always use the first result.
+
+  TOFU (new section 4.7a):
+  - Identity before pinning. An unpinned download can't be identified by its
+    expected hash yet. Until it's pinned, its input hash is built from the URL;
+    after pinning it becomes a normal fixed-output download. Downstream jobs
+    don't notice, because they hash the download's output, not its recipe. This
+    is exactly where tracking by output content pays off.
+  - Before/after capture. Every snapshot records the configuration as the user
+    wrote it and as it is after xin wrote the pins back, both kept permanently.
+    If nothing was pinned, the two are the same object and cost nothing. Watch
+    mode does the same on every change.
+  - Mismatches. If a pinned URL later serves different content, that's a hard
+    error, reported the same way as a nondeterminism conflict.
+  - Bookmarks are named references to snapshots (refs/bookmarks/<name>), like
+    git tags.
+
+  A consequence you should sign off on (D-21). Watch mode creates a snapshot on
+  every change. If every snapshot kept its outputs alive, garbage collection
+  could never delete anything. So every snapshot is kept as metadata, but only
+  the current snapshot, bookmarks and a recent window of history keep outputs
+  alive. Older states can still be rebuilt, because their recipes and recorded
+  results are kept.
+
+  Three new open questions:
+  - Q-12: should a nondeterminism conflict block downstream jobs until you
+    acknowledge it, or only warn?
+  - Q-13: should TOFU pins be written into your config files, or into a lock
+    file next to them? I lean towards a lock file. Editing user-written files
+    while keeping their formatting and comments is fiddly, especially in watch
+    mode while the file is open in an editor.
+  - Q-14: how big should that recent window be: the last N snapshots, or the
+    last D days?
+
+✻ Worked for 59s · done 12:33 PM
+
+❯ q-12: block downstreams.                                                      
+  Q-13: Since we eventually want a higher level language (nickel?) to generate  
+  the jobs & compose, I think all we can do automatically is lockfiles. I hate  
+  that because it obscures what's going on, it makes job renaming difficult,    
+  and it means that changing the url won't automatically invalidate the hash    
+  (though I guess we can work around the latter two by not keying on job-id     
+  (only), but also on the url ()                                                
+                                                                                
+  q-14: is a user policy obviously. We only want to gc on command - not         
+  automatically, so let's push the decision on the default down till we get     
+  there.                                                                        
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  126:  `acks/<sh>/<ih>.json` = {who, when, choice}. The choice is one o
+     f:
+     210:  r/<sh>/<ih>.conflict      conflict marker (D-4)
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +47 -14
+      119  - **D-4 (decided):** nondeterminism is the main enemy. **The f
+           irst claim wins.** A later,
+      120    different claim is kept as an *alternate*, and a **conflict
+           marker** is written (§4.5). xin then
+      121    **complains loudly**: on every run that touches a conflicted
+            IH, in `xin status`, and in the
+      122 -  reproducibility report. Downstream jobs always use the canon
+          -ical claim. Detection comes                                   
+      123 -  for free on every rebuild, and `xin check` rebuilds on purpo
+          -se to compare. (→ Q-12: should a conflict block               
+      124 -  downstream jobs until it is acknowledged?)                  
+      122 +  reproducibility report. Detection comes for free on every re
+          +build, and `xin check` rebuilds on purpose to compare.        
+      123 +- **D-22: a conflict blocks downstream jobs** (decided, Q-12).
+          + Consumers of a conflicted IH                                 
+      124 +  are not run until the conflict is **acknowledged**. Independ
+          +ent parts of the graph keep                                   
+      125 +  building. An acknowledgement is a precious, project-local re
+          +cord,                                                         
+      126 +  `acks/<sh>/<ih>.json` = {who, when, choice}. The choice is o
+          +ne of:                                                        
+      127 +  - `accept`: use the canonical claim,                        
+      128 +  - `rebuild-and-compare`: gather more evidence first,        
+      129 +  - `declare-nondeterministic`: this also sets the flag on the
+          + job.                                                         
+      130 +  Acknowledgements are per project, not per store: a conflict 
+          +found in a shared store blocks every                          
+      131 +  project that uses that IH, and each of them decides for itse
+          +lf. (→ Q-15)                                                  
+      132  - A job can be declared `nondeterministic = true`. This is onl
+           y metadata: it suppresses the
+      133    warnings and changes how the reproducibility report reads.
+      134  - A nondeterministic node defeats early cutoff for everything
+           downstream. The tool should report
+     ...
+      207    d/<sh>/<ih>.json          resolved recipes (the preimage of
+           IH)
+      208    r/<sh>/<ih>.json          canonical realisation claim
+      209    r/<sh>/<ih>.alt/<hash>.json   alternate (differing) claims
+      210 +  r/<sh>/<ih>.conflict      conflict marker (D-4)             
+      211 +  acks/<sh>/<ih>.json       conflict acknowledgements (D-22); 
+          +project stores only                                           
+      212    x/<sh>/<ih>/<ts>-<rand>.json  execution records: every attem
+           pt, including failures
+      213    l/<sh>/<hash>.zst         logs (content-addressed, zstd)
+      214    s/<sh>/<hash>.json        snapshots (content-addressed)
+     ...
+      353  - **Keeping a snapshot ≠ keeping its outputs alive (D-21).** E
+           very snapshot is kept as metadata.
+      354    However, in watch mode a snapshot is created for every chang
+           e, and if all of them kept their outputs alive, GC
+      355    could never delete anything. Only **HEAD, bookmarks, and a r
+           ecent window of history** act as GC
+      347 -  roots for outputs. (→ Q-14) Older snapshots can still be reb
+          -uilt, since their recipes and                                 
+      356 +  roots for outputs. The window is user policy. **GC only runs
+          + on command, never automatically.**                           
+      357 +  The default window is deferred until GC is designed (Q-14). 
+          +Older snapshots can still be rebuilt, since their recipes and 
+      358    realisations are kept.
+      359 
+      360  ### 4.7a Trust on first use (TOFU) and before/after capture
+      361  Some inputs are written *unpinned* by the user, e.g. a downloa
+           d without a hash. On first use xin
+      352 -fetches it, computes the hash and **writes the pin back** into
+          - the input configuration. (→ Q-13)                            
+      362 +fetches it, computes the hash and records the pin.            
+      363 
+     … +57 lines (ctrl+o to expand)
+
+● I've added all three decisions to docs/design.md.
+
+  Q-12 (D-22). Jobs downstream of a conflicting result now wait until you
+  acknowledge the conflict, while independent parts of the graph keep building.
+  An acknowledgement is a permanent record in the project store with three
+  possible choices: accept (use the first result), rebuild-and-compare (rebuild
+  to get more evidence), or declare-nondeterministic (which also marks the job
+  as nondeterministic). Acknowledgements are per project, so a conflict found in
+  a shared store blocks each project that uses that job until that project
+  decides for itself. Q-15 asks whether a lab should be able to acknowledge a
+  known-noisy tool once for everyone.
+
+  Q-13 (D-23). Pins go into xin.lock. Two of your three objections go away if
+  the lock isn't keyed by job id:
+  - Renames: each entry is keyed by a hash of the unpinned download spec (kind,
+    URLs, unpack mode, output names), so renaming a job doesn't touch it.
+  - Changed URLs: a new URL is a new key, so xin fetches and pins it again. If
+    the content is identical, its hash is identical and nothing downstream
+    rebuilds; you pay for one download.
+  - Opacity: this is the one that can only be softened, not removed:
+    - each entry lists the job ids that used it, as an annotation that isn't
+      part of the key;
+    - xin lock explain shows the pins for the current graph;
+    - xin lock promote <job> prints the pinned spec, ready to paste into the
+      source so the pin becomes explicit there.
+  - Merges: entries are sorted and self-contained, so merge conflicts stay rare
+    and local.
+  - Pruning: unused entries are dropped when the lock is written; every snapshot
+    still holds the lock before and after its run.
+
+  Q-14. GC runs only on command, never automatically. The default history window
+  is deferred until we design GC.
+
+  The format decision we haven't made yet
+
+  This is the one I'd settle before writing code: how recipes are serialized 
+  before hashing to get the input hash. If that serialization ever changes,
+  every input hash changes and every recorded result is orphaned. That's harder
+  to change than the directory layout. Options:
+  - Canonical JSON (RFC 8785): readable with cat and in diffs. Its weak spots
+    are number canonicalization and the fact that JSON strings can't hold
+    arbitrary bytes, which matters now that file names can be arbitrary bytes.
+  - Deterministic CBOR (RFC 8949 §4.2): handles binary natively and has no float
+    ambiguity. You need a tool to read it.
+  - A small custom encoding with length-prefixed fields: easiest to get exactly
+    right, and the least interoperable.
+
+  My lean is deterministic CBOR for the bytes that get hashed, with d/ storing a
+  JSON rendering next to it for humans, since recipes may carry byte strings.
+
+  After that, I'd make the first code a small xin-store crate:
+  - the tree hasher with golden test vectors (including odd file names, symlinks
+    and the executable bit);
+  - the commit protocol;
+  - the claim / conflict-marker logic.
+
+  That freezes the format in tests before anything is built on top of it. Want
+  me to start there once the serialization is decided?
+
+✻ Crunched for 42s · done 12:41 PM
+
+❯ didn't we just agree to have non utf-8 filenames b64 encoded?                 
+
+● Yes, we did, and the same escape works for recipes. That removes my main
+  argument for CBOR, so I withdraw that lean. Here's what canonical JSON (RFC
+  8785, "JCS") still needs:
+
+  1. Bytes: use the same {"b64": …} convention as the manifests. It's
+     unambiguous because our schema decides where a field can be "string or
+     b64", so a user parameter that happens to look like {"b64": …} is never
+     read as one. The rule has to be strict: a value is written as a plain
+     string whenever it is valid UTF-8, and as b64 only otherwise. Otherwise the
+     same bytes could be encoded two ways and get two hashes.
+  2. Numbers: keep floats out of the hashed part of the recipe. Integers are
+     allowed, but only within ±2^53, which is the limit RFC 8785 inherits from
+     JavaScript. Floats are passed as strings, so the user decides whether 0.1
+     and 0.10 are the same parameter. This sidesteps the canonicalization edge
+     cases.
+  3. Unicode: JCS doesn't normalize Unicode, and neither should we. Strings are
+     hashed as the bytes they are.
+
+  What this gets us is a single format. The bytes we hash are the bytes stored
+  in d/, so cat and diff work directly and we don't need a second rendering for
+  humans. That's the better deal.
+
+  The proposal is now: recipes are RFC 8785 JSON, with b64 for non-UTF-8 bytes, 
+  no floats in the hashed part, and integers within ±2^53. If you agree, I'll
+  write it into the doc as D-24 and start the xin-store crate, with the tree
+  hasher and JCS encoder and golden test vectors for both.
+
+✻ Churned for 9s · done 12:46 PM
+
+❯ that sounds reasonable. Update the design docs                                
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  3:Status: **draft, round 0**. The focus of this round is the **store f
+     ormat** (§4–§6),
+  ⎿  Updated docs/design.md +35 -1
+      104  non-associative floats), the user has to promote it to an expl
+           icit, hashed parameter. That makes
+      105  the nondeterminism visible instead of silently folding it into
+            the identity.
+      106 
+      107 +`d/<sh>/<ih>.json` holds **exactly the hashed part**, byte for
+          + byte. The unhashed part travels                              
+      108 +with the snapshot and the execution records, where job id, res
+          +ources and placement are                                      
+      109 +recorded.                                                     
+      110 +                                                              
+      111 +### 3.3a Canonical encoding of hashed records                 
+      112 +**D-24.** Every JSON record whose hash is its identity is enco
+          +ded as **RFC 8785 canonical JSON                              
+      113 +(JCS)**, with these restrictions. It applies to resolved recip
+          +es (IH), snapshots (`s/`), TOFU                               
+      114 +lock keys (D-23), and any future content-addressed record.    
+      115 +                                                              
+      116 +1. **The hash is computed over the file's bytes.** IH = BLAKE3
+          +-256 of the file's bytes, with no wrapper or                  
+      117 +   prefix. Because the encoding is hex (Q-9), `b3sum d/<sh>/<i
+          +h>.json` prints `<ih>`, so anyone can                         
+      118 +   verify a recipe with standard tools. Object hashes (D-7) ar
+          +e domain-separated by their                                   
+      119 +   `xin-file`/`xin-dir`/`xin-link` tags, so they can't collide
+          + with record hashes.                                          
+      120 +2. **Bytes:** a value that may hold arbitrary bytes (file name
+          +s, argv, env values) is written as a                          
+      121 +   plain JSON string **if and only if** it is valid UTF-8, and
+          + as `{"b64": "<RFC 4648 base64,                               
+      122 +   padded>"}` otherwise. The "only if" part is what makes the 
+          +encoding canonical: valid UTF-8 written as b64 is             
+      123 +   rejected on read. The schema says which fields are "string-
+          +or-b64", so a user value                                      
+      124 +   that merely looks like `{"b64": …}` is never misread. This 
+          +is the same convention as the manifests (§4.3).               
+      125 +3. **Numbers:** integers only, within ±(2^53 − 1). **Floats ar
+          +e not allowed in hashed                                       
+      126 +   records.** A float parameter is passed as a string, so the 
+          +user decides whether `0.1`                                    
+      127 +   and `0.10` are the same parameter. This sidesteps JCS's num
+          +ber-serialization edge                                        
+      128 +   cases completely.                                          
+      129 +4. **Unicode is not normalized.** Strings are hashed as the by
+          +tes they are. NFC and NFD                                     
+      130 +   forms of the same text are different identities, consistent
+          + with treating file names as raw bytes.                       
+      131 +5. **Every record has a version field.** A record carries `"v"
+          +` (P4), so a format change creates new hashes and never       
+      132 +   reinterprets old ones.                                     
+      133 +6. **Readers check everything.** A reader that loads a hashed 
+          +record re-encodes it and compares the bytes                   
+      134 +   and the hash. A mismatch means the record is corrupt or was
+          + written by a non-canonical                                   
+      135 +   writer, and it is rejected. The writer is tested against go
+          +lden vectors.                                                 
+      136 +                                                              
+      137 +Non-hashed records (manifests, realisations, execution records
+          +, acks) use the same encoder                                  
+      138 +for consistency, but they are never re-verified byte for byte.
+      139 +                                                              
+      140  ### 3.4 Granularity: named outputs
+      141  A job writes several files, and consumers often use only some
+           of them. If a consumer depended on
+      142  the whole output tree, a change to `plot.png` would invalidate
+            a consumer of `counts.tsv`.
+     ...
+      237    xin-store.json            store header (D-5)
+     … +14 lines (ctrl+o to expand)
+
+● Bash(sed -i '3s|draft, round 0|draft, round 4 (2026-12-04)|' docs/design.md &&
+      sed -n 1,8p docs/design.md && jj st)
+  ⎿  # xin — design document
+
+     Status: **draft, round 4 (2026-12-04)**. The focus of this round is th
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +1 -1
+      1  # xin — design document
+      2 
+      3 -Status: **draft, round 0**. The focus of this round is the **sto
+        -re format** (§4–§6),                                            
+      3 +Status: **draft, round 4 (2026-12-04)**. The focus of this round
+        + is the **store format** (§4–§6),                               
+      4  because it is the hardest thing to change later. Everything else
+          is sketched only far
+      5  enough to make sure the format has the hooks it needs.
+      6 
+● I've updated docs/design.md with the recipe encoding as decision D-24, in a
+  new section 3.3a. It's still uncommitted in the jj working copy, so I can
+  describe the change and commit it when you want.
+
+  D-24: how hashed records are encoded
+  - Scope: it applies to every record whose hash is its identity: resolved
+    recipes, snapshots and TOFU lock keys.
+  - Hashing: the input hash is plain BLAKE3 over the file's bytes, with no
+    wrapper or prefix. Since we chose hex, b3sum d/<sh>/<ih>.json prints <ih>,
+    so anyone can check a recipe with standard tools. Object hashes use their
+    own xin-file/xin-dir/xin-link tags, so they can't collide with record
+    hashes.
+  - b64 only when needed: a value is written as a plain string if it is valid
+    UTF-8, and as {"b64": …} only if it isn't. Readers reject b64 that wraps
+    valid UTF-8; otherwise the same bytes could be encoded two ways and get two
+    hashes. The schema says which fields may be b64, so user data that happens
+    to look like {"b64": …} is never misread.
+  - Numbers: integers only, within ±(2^53 − 1). Floats go in as strings.
+  - Unicode: no normalization; strings are hashed as the bytes they are.
+  - Versions: every record carries "v", so a format change produces new hashes
+    instead of reinterpreting old ones.
+  - Readers check everything: a reader re-encodes each hashed record it loads
+    and compares the bytes and the hash. A mismatch means it is rejected as
+    corrupt.
+
+  I also clarified section 3.3: d/ stores exactly the bytes that get hashed. Job
+  id, resources and store placement travel in the snapshots and execution
+  records instead. The design doc's layout listing, the resolved-questions list
+  and the status line ("round 4") are updated to match.
+
+  Next step as agreed would be the xin-store crate, starting with the tree
+  hasher and the JCS encoder, each with golden test vectors.
+
+✻ Cooked for 24s · done 12:47 PM
+
+❯ should we prefix the different hash types so a reader / debugger can tell     
+  them apart?                                                                   
+
+● Yes, but in values only, not in filenames.
+
+  Prefix wherever a hash appears as a value: in JSON records, CLI output, logs
+  and error messages. There's a concrete case where bare hashes are confusing. A
+  single-file object's output hash is H("xin-file\0" ‖ exec ‖ size ‖ 
+  blake3(content)), while its blob hash in a remote store's b/ is plain
+  blake3(content). Those are two different 64-hex strings for the same file,
+  sitting side by side in a manifest. A debugger has no way to tell which is
+  which without a prefix.
+
+  Don't prefix filenames inside the store. The directory already gives the type
+  (o/, d/, s/, b/), and bare names keep two useful properties:
+  - b3sum d/<sh>/<ih>.json printing exactly the filename;
+  - shorter relative references inside objects.
+
+  The scanner can still find references by looking for 64-hex runs, and the
+  ../../<sh>/ context makes them recognisable to a human.
+
+  Use _ as the separator, not :. Most terminals treat : as a word boundary, so
+  double-clicking oh:3fa9… selects only the hex part. oh_3fa9… selects as one
+  word, which is why Stripe-style typed ids use _.
+
+  Proposed set:
+
+  ┌────────┬─────────────────────────────────────────────────────────────────┐
+  │ Prefix │                              What                               │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ oh_    │ object (output) hash                                            │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ ih_    │ input hash, i.e. resolved recipe                                │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ blob_  │ raw file content hash (b/, and the per-file hashes in           │
+  │        │ manifests)                                                      │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ snap_  │ snapshot                                                        │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ log_   │ log                                                             │
+  ├────────┼─────────────────────────────────────────────────────────────────┤
+  │ lock_  │ TOFU lock key                                                   │
+  └────────┴─────────────────────────────────────────────────────────────────┘
+
+  Two consequences:
+  - Decide this now. Recipes contain input hashes, so the prefixes become part
+    of the hashed bytes and can't be changed later without re-hashing
+    everything.
+  - Short forms become unambiguous. xin show oh_3fa9 knows which table to
+    search, unlike git, where an abbreviated hash could be any object type.
+
+  I'd leave the hash algorithm out of the prefix (no oh_b3_…). The store header
+  already pins BLAKE3, and every record carries a version. If the algorithm ever
+  changes, a new prefix such as oh2_ is available.
+
+  Shall I add this to the doc as D-25?
+
+✻ Crunched for 20s · done 12:51 PM
+
+※ recap: We're settling xin's store format in `docs/design.md`, and the last open point is typed hash prefixes in values (like `oh_` and `ih_`) but not in filenames. Next, you decide whether I add that as D-25 before starting the `xin-store` crate. (turn off recaps in /config)
+
+❯ yes on D-25                                                                   
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  141:**D-25.** Whenever a hash appears as a **value** (in JSON records,
+      CLI output, logs, error
+     718:- ~~Hash prefixes~~ Typed `oh_`/`ih_`/`blob_`/`snap_`/`log_`/`lock
+     _` in values, bare hex in paths (D-25).
+  ⎿  Updated docs/design.md +31
+      137  Non-hashed records (manifests, realisations, execution records
+           , acks) use the same encoder
+      138  for consistency, but they are never re-verified byte for byte.
+      139 
+      140 +### 3.3b Typed hash prefixes                                  
+      141 +**D-25.** Whenever a hash appears as a **value** (in JSON reco
+          +rds, CLI output, logs, error                                  
+      142 +messages), it carries a type prefix with `_` as separator:    
+      143 +                                                              
+      144 +| Prefix | What | Computed as |                               
+      145 +|---|---|---|                                                 
+      146 +| `oh_` | object (output) hash | Merkle root, D-7 |           
+      147 +| `ih_` | input hash = resolved recipe | BLAKE3 of the record 
+          +bytes, D-24 |                                                 
+      148 +| `blob_` | raw file content | plain BLAKE3 of the content (`b
+          +/`, per-file hashes in manifests) |                           
+      149 +| `snap_` | snapshot | BLAKE3 of the record bytes |           
+      150 +| `log_` | log | BLAKE3 of the stored (compressed) bytes |    
+      151 +| `lock_` | TOFU lock key | BLAKE3 of the canonical unpinned s
+          +pec, D-23 |                                                   
+      152 +                                                              
+      153 +- **Why:** the same file has two different 64-hex hashes, its 
+          +`oh_` as a single-file object                                 
+      154 +  and its `blob_`. Without prefixes these are indistinguishabl
+          +e when debugging.                                             
+      155 +- **`_`, not `:`:** most terminals treat `:` as a word boundar
+          +y. With `_`, double-clicking                                  
+      156 +  `oh_3fa9…` selects the whole id.                            
+      157 +- **No prefixes in filenames inside the store.** The directory
+          + already gives the type                                       
+      158 +  (`o/`, `d/`, `s/`, `b/`, `l/`). Bare names keep `b3sum d/<sh
+          +>/<ih>.json` printing exactly the                             
+      159 +  filename. References *inside objects* (`../../<sh>/<hex>/…`)
+          + are bare hex too, and                                        
+      160 +  the reference scanner looks for 64-hex runs.                
+      161 +- **Part of the hashed bytes:** recipes hold `oh_` values for 
+          +their inputs, so this is frozen                               
+      162 +  together with D-24. Readers reject a prefix in a field that 
+          +expects a different type.                                     
+      163 +- **Abbreviations:** the CLI accepts unique prefixes of the he
+          +x part (`xin show oh_3fa9`). The                              
+      164 +  type tells it which table to search, so `oh_3fa9` can't be c
+          +onfused with `ih_3fa9`.                                       
+      165 +- **The algorithm is not in the prefix.** The store header pin
+          +s BLAKE3-256 and every record is                              
+      166 +  versioned. If the hash algorithm ever changes, it gets a new
+          + prefix generation (`oh2_`, …).                               
+      167 +- In this document, placeholders like `<oh>` inside JSON examp
+          +les stand for the prefixed value                              
+      168 +  (`"oh_…"`). In paths they stand for the bare hex.           
+      169 +                                                              
+      170  ### 3.4 Granularity: named outputs
+      171  A job writes several files, and consumers often use only some
+           of them. If a consumer depended on
+      172  the whole output tree, a change to `plot.png` would invalidate
+            a consumer of `counts.tsv`.
+     ...
+      715  - ~~Q-12~~ Conflicts block downstream jobs until acknowledged
+           (D-22).
+      716  - ~~Q-13~~ TOFU pins go into a lock file keyed by the unpinned
+            spec (D-23).
+      717  - ~~Recipe serialization~~ RFC 8785 JSON, b64 for non-UTF-8 by
+           tes, no floats, integers within ±2^53 (D-24).
+      718 +- ~~Hash prefixes~~ Typed `oh_`/`ih_`/`blob_`/`snap_`/`log_`/`
+          +lock_` in values, bare hex in paths (D-25).                   
+     … +3 lines (ctrl+o to expand)
+
+● I've added D-25 to docs/design.md as section 3.3b and listed it under resolved
+  questions in §11. It's still uncommitted, like the rest of the design doc.
+
+  - Prefixes: oh_, ih_, blob_, snap_, log_ and lock_. The table also records how
+    each hash is computed, which makes the oh_ vs blob_ difference for the same
+    file explicit.
+  - Where they appear: in values only (JSON records, CLI output, logs).
+    Filenames in the store and references inside objects stay bare hex, so b3sum
+    still matches the filename.
+  - Frozen with D-24: prefixes become part of the hashed recipe bytes. Readers
+    reject a prefix in a field that expects a different type.
+  - Abbreviations: the CLI accepts typed short forms like oh_3fa9, and the type
+    tells it which table to search.
+  - Algorithm: BLAKE3 isn't encoded in the prefix. If it ever changes, the
+    hashes get a new prefix generation (oh2_, …).
+  - Doc convention: <oh> in JSON examples means the prefixed value, and in paths
+    it means bare hex. I added this note so I didn't have to rewrite every
+    example.
+
+  With the encoding and the prefixes settled, the hashing rules are complete
+  enough to pin down in test vectors. Shall I start the xin-store crate with the
+  tree hasher, the JCS encoder and the typed hash IDs, each with golden test
+  vectors?
+
+✻ Churned for 16s · done 1:04 PM
+
+❯ yes.                                                                          
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Bash(mkdir -p xin && cd xin && cat > Cargo.toml <<'EOF'
+      [workspace]…)
+  ⎿      Creating library `xin-store` package
+     note: see more `Cargo.toml` keys and their definitions at https://doc.
+     rust-lang.org/cargo/reference/manifest.html
+     … +21 lines (ctrl+o to expand)
+  ⎿  Created xin/Cargo.toml +8
+      1 +[workspace]                                                     
+      2 +resolver = "3"                                                  
+      3 +members = ["xin-store"]                                         
+      4 +                                                                
+      5 +[workspace.package]                                             
+      6 +edition = "2024"                                                
+      7 +version = "0.1.0"                                               
+      8 +license = "MIT OR Apache-2.0"                                   
+  ⎿  Created xin/xin-store/Cargo.toml +14
+       1 +[package]                                                      
+       2 +name = "xin-store"                                             
+       3 +edition.workspace = true                                       
+       4 +version.workspace = true                                       
+       5 +license.workspace = true                                       
+       6 +                                                               
+       7 +[dependencies]                                                 
+       8 +base64 = "0.23.1"                                              
+       9 +blake3 = "1.8.9"                                               
+      10 +serde_json = "1.0.154"                                         
+      11 +thiserror = "2.0.21"                                           
+      12 +                                                               
+      13 +[dev-dependencies]                                             
+      14 +tempfile = "3.27.0"                                            
+  ⎿  Created xin/xin-store/src/lib.rs +14
+       1 +pub fn add(left: u64, right: u64) -> u64 {                     
+       2 +    left + right                                               
+       3 +}                                                              
+       4 +                                                               
+       5 +#[cfg(test)]                                                   
+       6 +mod tests {                                                    
+       7 +    use super::*;                                              
+       8 +                                                               
+       9 +    #[test]                                                    
+      10 +    fn it_works() {                                            
+      11 +        let result = add(2, 2);                                
+      12 +        assert_eq!(result, 4);                                 
+      13 +    }                                                          
+      14 +}                                                              
+  ⎿  Created xin/Cargo.lock +304
+        1 +# This file is automatically @generated by Cargo.             
+        2 +# It is not intended for manual editing.                      
+        3 +version = 4                                                   
+        4 +                                                              
+        5 +[[package]]                                                   
+        6 +name = "arrayvec"                                             
+        7 +version = "0.7.9"                                             
+        8 +source = "registry+https://github.com/rust-lang/crates.io-inde
+          +x"                                                            
+        9 +checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf
+          +184fe696f9675d"                                               
+       10 +                                                              
+       11 +[[package]]                                                   
+       12 +name = "base64"                                               
+       13 +version = "0.23.1"                                            
+       14 +source = "registry+https://github.com/rust-lang/crates.io-inde
+          +x"                                                            
+       15 +checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b3
+          +18b50137e18da5"                                               
+       16 +                                                              
+       17 +[[package]]                                                   
+       18 +name = "bitflags"                                             
+       19 +version = "2.13.2"                                            
+       20 +source = "registry+https://github.com/rust-lang/crates.io-inde
+          +x"                                                            
+       21 +checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041
+          +c6b4b8b97c0b06"                                               
+       22 +                                                              
+       23 +[[package]]                                                   
+       24 +name = "blake3"                                               
+       25 +version = "1.8.9"                                             
+       26 +source = "registry+https://github.com/rust-lang/crates.io-inde
+          +x"                                                            
+       27 +checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde496
+          +36989bd56264d6"                                               
+       28 +dependencies = [                                              
+       29 + "arrayvec",                                                  
+       30 + "cc",                                                        
+       31 + "cfg-if",                                                    
+       32 + "constant_time_eq",                                          
+       33 + "cpufeatures",                                               
+       34 +]                                                             
+       35 +                                                              
+       36 +[[package]]                                                   
+       37 +name = "cc"                                                   
+       38 +version = "1.12.0"                                            
+       39 +source = "registry+https://github.com/rust-lang/crates.io-inde
+          +x"                                                            
+       40 +checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037d
+          +e7ee9bd67f8d66"                                               
+     … +264 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(xin/xin-store/src/hash.rs)
+  ⎿  Wrote 228 lines to xin/xin-store/src/hash.rs
+       1 //! Typed hash ids (design doc D-25).
+       2 //!
+       3 //! A [`Digest`] is 32 raw BLAKE3 bytes. An [`Id`] is a digest t
+         ogether with its
+       4 //! [`HashKind`]. Rendered as a *value* it is `<prefix>_<64 lowe
+         rcase hex>`; in store
+       5 //! paths only the bare hex is used.
+       6 
+       7 use std::fmt;
+       8 use std::str::FromStr;
+     … +220 lines (ctrl+o to expand)
+
+● Background command "Fetch python blake3 and b3sum via nix" completed (exit
+  code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+● Write(xin/xin-store/src/canon.rs)
+  ⎿  Wrote 346 lines to xin/xin-store/src/canon.rs
+       1 //! Canonical encoding of hashed records (design doc D-24).
+       2 //!
+       3 //! The encoding is RFC 8785 (JCS) restricted to a subset:
+       4 //! - numbers are integers within ±(2^53 − 1); floats are reject
+         ed,
+       5 //! - object keys are sorted by UTF-16 code units, as JCS requir
+         es,
+       6 //! - strings are escaped exactly as ECMAScript `JSON.stringify`
+          does,
+       7 //! - arbitrary bytes are a string if valid UTF-8, else `{"b64":
+     … +340 lines (~12 KB) (ctrl+o to expand)
+
+● Write(xin/xin-store/src/tree.rs)
+  ⎿  Wrote 321 lines to xin/xin-store/src/tree.rs
+       1 //! Merkle hashing of objects (design doc D-7).
+       2 //!
+       3 //! ```text
+       4 //! file    := H("xin-file\0" || exec(1 byte: 0|1) || size(u64 L
+         E) || blake3(content))
+       5 //! symlink := H("xin-link\0" || target bytes)
+       6 //! dir     := H("xin-dir\0"  || for each entry, sorted bytewise
+          by name:
+       7 //!                               name || "\0" || node_hash(32 b
+         ytes))
+     … +314 lines (ctrl+o to expand)
+
+● Write(xin/xin-store/src/lib.rs)
+  ⎿  Added 9 lines, removed 12 lines
+       1 -pub fn add(left: u64, right: u64) -> u64 {                     
+       2 -    left + right                                               
+       3 -}                                                              
+       1 +//! xin store primitives: typed hash ids, the canonical record 
+         +encoding and object                                            
+       2 +//! hashing. The normative description is `docs/design.md` (D-7
+         +, D-24, D-25); the                                             
+       3 +//! golden vectors in `tests/vectors/` freeze it.              
+       4 
+       5 -#[cfg(test)]                                                   
+       6 -mod tests {                                                    
+       7 -    use super::*;                                              
+       5 +pub mod canon;                                                 
+       6 +pub mod hash;                                                  
+       7 +pub mod tree;                                                  
+       8 
+       9 -    #[test]                                                    
+      10 -    fn it_works() {                                            
+      11 -        let result = add(2, 2);                                
+      12 -        assert_eq!(result, 4);                                 
+      13 -    }                                                          
+      14 -}                                                              
+       9 +pub use canon::{CanonError, Value};                            
+      10 +pub use hash::{Digest, HashKind, Id, IdError};                 
+      11 +pub use tree::{Node, TreeError, hash_path};                    
+
+● Bash(cd /project/xin && cargo test 2>&1 | tail -40)
+  ⎿     Compiling once_cell v1.21.4
+        Compiling base64 v0.23.1
+        Compiling fastrand v2.5.0
+     … +36 lines (ctrl+o to expand)
+  ⎿  Created xin/target_claude/CACHEDIR.TAG +3
+      1 +Signature: 8a477f597d28d172789f06886806bc55                     
+      2 +# This file is a cache directory tag created by cargo.          
+      3 +# For information about cache directory tags see https://bford.i
+        +nfo/cachedir/                                                   
+  ⎿  Created xin/target_claude/debug/.cargo-lock
+  ⎿  Created xin/target_claude/debug/.fingerprint/base64-ad8ca4471b4cd161/i
+     nvoked.timestamp +1
+      1 +This file has an mtime of when this was started.                
+        \ No newline at end of file
+  ⎿  Created xin/target_claude/debug/.fingerprint/arrayvec-4b9b079f2e2e9913
+     /invoked.timestamp +1
+      1 +This file has an mtime of when this was started.                
+        \ No newline at end of file
+  ⎿  Created xin/target_claude/debug/deps/cfg_if-0fbac35fec2715f6.d +7
+      1 +/project/xin/target_claude/debug/deps/cfg_if-0fbac35fec2715f6.d:
+        + /home/finkernagel/.local/share/cargo/registry/src/index.crates.
+        +io-1949cf8c6b5b557f/cfg-if-1.0.5/src/lib.rs                     
+      2 +                                                                
+      3 +/project/xin/target_claude/debug/deps/libcfg_if-0fbac35fec2715f6
+        +.rlib: /home/finkernagel/.local/share/cargo/registry/src/index.c
+        +rates.io-1949cf8c6b5b557f/cfg-if-1.0.5/src/lib.rs               
+      4 +                                                                
+      5 +/project/xin/target_claude/debug/deps/libcfg_if-0fbac35fec2715f6
+        +.rmeta: /home/finkernagel/.local/share/cargo/registry/src/index.
+        +crates.io-1949cf8c6b5b557f/cfg-if-1.0.5/src/lib.rs              
+      6 +                                                                
+      7 +/home/finkernagel/.local/share/cargo/registry/src/index.crates.i
+        +o-1949cf8c6b5b557f/cfg-if-1.0.5/src/lib.rs:                     
+  ⎿  … +628 files changed (part of the diff is unavailable)
+     xin/target_claude/debug/deps/cpufeatures-1c92ff29eed037c7.d
+     xin/target_claude/debug/deps/libcpufeatures-1c92ff29eed037c7.rmeta
+     xin/target_claude/debug/deps/libcfg_if-0fbac35fec2715f6.rmeta
+     +625 more
+
+● Unit tests pass: 17 covering typed ids, canonical JSON and the tree hasher.
+  Next I'm generating golden vector files and checking them with an independent
+  Python implementation.
+
+● Bash(mkdir -p /project/xin/xin-store/tests/vectors && cat >
+      /project/xin/xin-store/tests/vectors/inputs.json <<'EOF'
+      {…)
+  ⎿  145 ODD
+  ⎿  Created xin/xin-store/tests/vectors/inputs.json +65
+       1 +{                                                              
+       2 +  "_comment": "Inputs for the golden vectors. Bytes are hex. 'p
+         +attern' content is byte i % 251 for i in 0..len (the BLAKE3 tes
+         +t-vector convention). Expected values live in tree.json / canon
+         +.json, generated by `XIN_REGEN_VECTORS=1 cargo test` and cross-
+         +checked by tools/xin_ref.py.",                                 
+       3 +  "tree": [                                                    
+       4 +    {"name": "empty file", "tree": {"file": {"exec": false, "he
+         +x": ""}}},                                                     
+       5 +    {"name": "small file", "tree": {"file": {"exec": false, "he
+         +x": "68656c6c6f0a"}}},                                         
+       6 +    {"name": "small file, executable", "tree": {"file": {"exec"
+         +: true, "hex": "68656c6c6f0a"}}},                              
+       7 +    {"name": "multi-chunk file (1025 bytes)", "tree": {"file": 
+         +{"exec": false, "pattern": 1025}}},                            
+       8 +    {"name": "large file (102400 bytes)", "tree": {"file": {"ex
+         +ec": false, "pattern": 102400}}},                              
+       9 +    {"name": "symlink to sibling object", "tree": {"link": "2e2
+         +e2f2e2e2f61662f616631333439623966356639613161366130343034646561
+         +333664636339343939626362323563396164633131326237636339613933636
+         +1653431663332363"}},                                           
+      10 +    {"name": "empty dir", "tree": {"dir": []}},                
+      11 +    {"name": "dir: case-distinct, non-UTF-8 and non-BMP names",
+         + "tree": {"dir": [                                             
+      12 +      ["41", {"file": {"exec": false, "hex": ""}}],            
+      13 +      ["61", {"file": {"exec": false, "hex": ""}}],            
+      14 +      ["ff", {"file": {"exec": false, "hex": "00"}}],          
+      15 +      ["efacb3", {"dir": []}],                                 
+      16 +      ["f09f9880", {"link": "2e2f41"}]                         
+      17 +    ]}},                                                       
+      18 +    {"name": "nested result tree", "tree": {"dir": [           
+      19 +      ["counts.tsv", {"file": {"exec": false, "hex": "67656e650
+         +961090a41093109"}}],                                           
+      20 +      ["sub", {"dir": [                                        
+      21 +        ["run.sh", {"file": {"exec": true, "hex": "23212f62696e
+         +2f73680a6563686f2068690a"}}],                                  
+      22 +        ["link", {"link": "2e2e2f636f756e74732e747376"}],      
+      23 +        ["empty", {"dir": []}]                                 
+      24 +      ]}]                                                      
+      25 +    ]}}                                                        
+      26 +  ],                                                           
+      27 +  "canon": [                                                   
+      28 +    {"name": "RFC 8785 key-sorting example", "input": "{\"\\u20
+         +ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"He
+         +brew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\
+         +":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":
+         +\"Latin Small Letter O With Diaeresis\"}"},                    
+      29 +    {"name": "string escaping", "input": "\"\\u0000\\u001f\\b\\
+         +t\\n\\f\\r\\\"\\\\\\/\\u007f\\u00e9\""},                       
+      30 +    {"name": "safe integer bounds", "input": "[9007199254740991
+         +,-9007199254740991,0,-1]"},                                    
+      31 +    {"name": "whitespace, nesting, literals", "input": " { \"b\
+         +" : [ 1 , -2 , true , false, null ] , \"a\" : { \"z\": {}, \"y\
+         +": [] } } "},                                                  
+      32 +    {"name": "NFC vs NFD are different", "input": "[\"\\u00e9\"
+         +,\"e\\u0301\"]"},                                              
+      33 +    {"name": "recipe-shaped record", "input": "{\"v\":1,\"platf
+         +orm\":\"x86_64-linux\",\"base\":[\"oh_af1349b9f5f9a1a6a0404dea3
+         +6dcc9499bcb25c9adc112b7cc9a93cae41f3262\"],\"builder\":{\"argv\
+         +":[\"/bin/sh\",\"-c\",\"wc -l ../../af/af1349b9f5f9a1a6a0404dea
+         +36dcc9499bcb25c9adc112b7cc9a93cae41f3262 > n\",{\"b64\":\"/w==\
+         +"}],\"env\":{\"LC_ALL\":\"C\"}},\"inputs\":{\"reads\":\"oh_af13
+         +49b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\"}
+         +,\"outputs\":[\"out\"],\"sandbox\":{\"network\":false},\"salt\"
+         +:\"\"}"}                                                       
+      34 +  ],                                                           
+      35 +  "bytes": [                                                   
+      36 +    {"name": "ASCII", "hex": "68656c6c6f"},                    
+      37 +    {"name": "UTF-8", "hex": "68c3a96c6c6f"},                  
+      38 +    {"name": "empty", "hex": ""},                              
+      39 +    {"name": "invalid UTF-8", "hex": "666fff00"},              
+      40 +    {"name": "lone surrogate encoded as UTF-8 (invalid)", "hex"
+         +: "eda080"},                                                   
+     … +25 lines (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin-store/tests/vectors && python3 - <<'EOF'
+      import json…)
+  ⎿  b'../../af/af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41
+     f3262/x'
+  ⎿  Updated xin/xin-store/tests/vectors/inputs.json +1 -1
+       6      {"name": "small file, executable", "tree": {"file": {"exec"
+          : true, "hex": "68656c6c6f0a"}}},
+       7      {"name": "multi-chunk file (1025 bytes)", "tree": {"file":
+          {"exec": false, "pattern": 1025}}},
+       8      {"name": "large file (102400 bytes)", "tree": {"file": {"ex
+          ec": false, "pattern": 102400}}},
+       9 -    {"name": "symlink to sibling object", "tree": {"link": "2e2
+         -e2f2e2e2f61662f616631333439623966356639613161366130343034646561
+         -333664636339343939626362323563396164633131326237636339613933636
+         -1653431663332363"}},                                           
+       9 +    {"name": "symlink to sibling object", "tree": {"link": "2e2
+         +e2f2e2e2f61662f616631333439623966356639613161366130343034646561
+         +333664636339343939626362323563396164633131326237636339613933636
+         +165343166333236322f78"}},                                      
+      10      {"name": "empty dir", "tree": {"dir": []}},
+      11      {"name": "dir: case-distinct, non-UTF-8 and non-BMP names",
+           "tree": {"dir": [
+      12        ["41", {"file": {"exec": false, "hex": ""}}],
+
+● Write(xin/xin-store/tests/golden.rs)
+  ⎿  Wrote 146 lines to xin/xin-store/tests/golden.rs
+      1 //! Golden vectors: freeze the object hash (D-7), the canonical r
+        ecord encoding
+      2 //! (D-24) and typed ids (D-25).
+      3 //!
+      4 //! `tests/vectors/inputs.json` holds the inputs and `tests/vecto
+        rs/expected.json` the
+      5 //! frozen results. `XIN_REGEN_VECTORS=1 cargo test --test golden
+        ` rewrites
+      6 //! expected.json; `tools/xin_ref.py` checks it with an independe
+        nt implementation.
+     … +140 lines (ctrl+o to expand)
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Write(tools/xin_ref.py)
+  ⎿  Wrote 242 lines to tools/xin_ref.py
+       1 #!/usr/bin/env python3
+       2 """Independent reference implementation of xin's hashing rules, 
+         used to cross-check
+       3 the golden vectors produced by the Rust implementation.
+       4 
+       5 Implements, from docs/design.md alone:
+       6   D-7  object (Merkle) hashing
+       7   D-24 canonical record encoding (RFC 8785 subset) and the b64 b
+         ytes convention
+       8   D-25 typed hash ids
+     … +234 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project && S=/tmp/claude/claude-1001/s/001829545520/scratchpad/vec &&
+      mkdir -p $S && cp xin/xin-store/tests/vectors/*.json $S/ && sed -i
+      '0,/"oh": "oh_fd95/…)  ⎿    exp: oh_fd96b4d646701a997e30f083ba9fafef5d25119d7392bd1beaed806d92f3
+     38fc
+     39 vectors checked, 1 mismatches
+     … +426 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/canon.rs +4 -1
+      285          ));
+      286          for f in ["1.0", "1e2", "0.1", "-0.0"] {
+      287              assert!(
+      288 -                matches!(Value::decode_lenient(f.as_bytes()), 
+          -Err(CanonError::Float(_))),                                   
+      288 +                matches!(                                     
+      289 +                    Value::decode_lenient(f.as_bytes()),      
+      290 +                    Err(CanonError::Float(_))                 
+      291 +                ),                                            
+      292                  "{f}"
+      293              );
+      294          }
+  ⎿  Updated xin/xin-store/src/tree.rs +30 -8
+      180              h.update(&buf[..n]);
+      181              size += n as u64;
+      182          }
+      183 -        Ok(Node::file_from_parts(exec, size, Digest(*h.finaliz
+          -e().as_bytes())))                                             
+      183 +        Ok(Node::file_from_parts(                             
+      184 +            exec,                                             
+      185 +            size,                                             
+      186 +            Digest(*h.finalize().as_bytes()),                 
+      187 +        ))                                                    
+      188      } else if ft.is_dir() {
+      189          let mut entries = BTreeMap::new();
+      190          for e in fs::read_dir(path).map_err(io_err)? {
+     ...
+      219          assert_eq!(link.hash(), Digest::of(b"xin-link\0../x"))
+           ;
+      220 
+      221          let empty_file = Node::file(false, b"");
+      218 -        let dir = Node::dir([(b"b".to_vec(), empty_file.clone(
+          -)), (b"a".to_vec(), link.clone())])                           
+      219 -            .unwrap();                                        
+      222 +        let dir = Node::dir([                                 
+      223 +            (b"b".to_vec(), empty_file.clone()),              
+      224 +            (b"a".to_vec(), link.clone()),                    
+      225 +        ])                                                    
+      226 +        .unwrap();                                            
+      227          let mut pre = DIR_TAG.to_vec();
+      228          pre.extend_from_slice(b"a\0");
+      229          pre.extend_from_slice(&link.hash().0);
+     ...
+      235      #[test]
+      236      fn what_is_and_is_not_hashed() {
+      237          let a = Node::file(false, b"x");
+      231 -        assert_ne!(a.hash(), Node::file(true, b"x").hash(), "e
+          -xec bit is hashed");                                          
+      238          assert_ne!(
+      239              a.hash(),
+      240 +            Node::file(true, b"x").hash(),                    
+      241 +            "exec bit is hashed"                              
+      242 +        );                                                    
+      243 +        assert_ne!(                                           
+      244 +            a.hash(),                                         
+      245              Digest::of(b"x"),
+      246              "a single-file object's OH differs from its blob h
+           ash"
+      247          );
+      248          // A file and a symlink with the same bytes differ (do
+           main separation).
+     … +42 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/golden.rs +20 -8
+      114          return;
+      115      }
+      116      let expected: J = serde_json::from_str(
+      117 -        &std::fs::read_to_string(&path).expect("expected.json 
+          -missing; run with XIN_REGEN_VECTORS=1"),                      
+      117 +        &std::fs::read_to_string(&path)                       
+      118 +            .expect("expected.json missing; run with XIN_REGEN
+          +_VECTORS=1"),                                                 
+      119      )
+      120      .unwrap();
+      121      for section in ["tree", "canon", "bytes"] {
+      121 -        let (g, e) = (got[section].as_array().unwrap(), expect
+          -ed[section].as_array().unwrap());                             
+      122 +        let (g, e) = (                                        
+      123 +            got[section].as_array().unwrap(),                 
+      124 +            expected[section].as_array().unwrap(),            
+      125 +        );                                                    
+      126          assert_eq!(g.len(), e.len(), "{section}: vector count"
+           );
+      127          for (g, e) in g.iter().zip(e) {
+      128              assert_eq!(g, e, "{section}: {}", e["name"]);
+     ...
+      132 
+      133  #[test]
+      134  fn rejections() {
+      131 -    let inputs: J = serde_json::from_str(                     
+      132 -        &std::fs::read_to_string(vectors_dir().join("inputs.js
+          -on")).unwrap(),                                               
+      133 -    )                                                         
+      134 -    .unwrap();                                                
+      135 +    let inputs: J =                                           
+      136 +        serde_json::from_str(&std::fs::read_to_string(vectors_
+          +dir().join("inputs.json")).unwrap())                          
+      137 +            .unwrap();                                        
+      138      for v in inputs["reject"].as_array().unwrap() {
+      139          let err = Value::decode_canonical(v["input"].as_str().
+           unwrap().as_bytes())
+      140              .expect_err(v["name"].as_str().unwrap());
+      141          let allowed: Vec<&str> = v["error"].as_str().unwrap().
+           split('|').collect();
+      139 -        assert!(allowed.contains(&error_name(&err)), "{}: got 
+          -{err:?}", v["name"]);                                         
+      142 +        assert!(                                              
+      143 +            allowed.contains(&error_name(&err)),              
+      144 +            "{}: got {err:?}",                                
+      145 +            v["name"]                                         
+      146 +        );                                                    
+      147      }
+      148      for v in inputs["bytes_reject"].as_array().unwrap() {
+      149          let val = Value::decode_lenient(v["value"].as_str().un
+           wrap().as_bytes()).unwrap();
+     … +10 lines (ctrl+o to expand)
+  ⎿  Created xin/target_claude/debug/.fingerprint/arrayvec-c6e9b94291006005
+     /invoked.timestamp +1
+      1 +This file has an mtime of when this was started.                
+        \ No newline at end of file
+  ⎿  Created xin/target_claude/debug/.fingerprint/cfg-if-bf95c9abd6b6a8d3/i
+     nvoked.timestamp +1
+      1 +This file has an mtime of when this was started.                
+        \ No newline at end of file
+  ⎿  … +487 files changed (part of the diff is unavailable)
+     xin/target_claude/debug/.fingerprint/base64-325e92ebfdeca155/invoked.t
+     imestamp
+     xin/target_claude/debug/.fingerprint/constant_time_eq-2315a18e8e4b423a
+     /invoked.timestamp
+     xin/target_claude/debug/deps/cfg_if-bf95c9abd6b6a8d3.d
+     +484 more
+
+● The independent Python check matches all 39 vectors and catches a deliberate
+  one-character tamper. Now I'm fixing two clippy warnings and adding a
+  .gitignore for the build output.
+
+● Bash(printf 'target/\ntarget_claude/\nresult\nresult-*\n__pycache__/\n' >
+      .gitignore && grep -n 'len() % 2 == 0\|format!("{HEX}")'
+      xin/xin-store/tests/golden.rs xin/…)
+  ⎿  xin/xin-store/src/hash.rs:213:        assert!(format!("{HEX}").parse::
+     <Id>().is_err()); // no prefix
+     xin/xin-store/tests/golden.rs:19:    assert!(s.len() % 2 == 0, "odd he
+     x length");
+  ⎿  Created .gitignore +5
+      1 +target/                                                         
+      2 +target_claude/                                                  
+      3 +result                                                          
+      4 +result-*                                                        
+      5 +__pycache__/                                                    
+
+● Bash(sed -i '213s|format!("{HEX}").parse::<Id>()|HEX.parse::<Id>()|'
+      xin/xin-store/src/hash.rs && sed -i '19s|s.len() % 2 ==
+      0|s.len().is_multiple_of(2)|' xin/xin-st…)
+  ⎿  0
+     test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtere
+     d out; finished in 0.00s
+     … +426 lines (ctrl+o to expand)
+  ⎿  Deleted xin/target_claude/debug/incremental/golden-1kzx6jurfc0bs/s-hor
+     kewh5nx-00zq7zt.lock
+  ⎿  Deleted xin/target_claude/debug/incremental/xin_store-03nrzqe6x5wng/s-
+     horkdxno3u-0g4ac3g.lock
+  ⎿  Deleted xin/target_claude/debug/incremental/xin_store-0h2zgew3yza8a/s-
+     horkdxnqqv-1twahgo.lock
+  ⎿  Updated xin/xin-store/src/hash.rs +1 -1
+      210      fn strictness() {
+      211          assert!(Digest::from_hex(&HEX.to_uppercase()).is_err()
+           );
+      212          assert!(Digest::from_hex(&HEX[..63]).is_err());
+      213 -        assert!(format!("{HEX}").parse::<Id>().is_err()); // n
+          -o prefix                                                      
+      213 +        assert!(HEX.parse::<Id>().is_err()); // no prefix     
+      214          assert!(format!("oh:{HEX}").parse::<Id>().is_err()); /
+           / wrong separator
+      215          assert!(format!("xx_{HEX}").parse::<Id>().is_err()); /
+           / unknown prefix
+      216          assert!(matches!(
+  ⎿  Updated xin/xin-store/tests/golden.rs +1 -1
+      16  }
+      17 
+      18  fn unhex(s: &str) -> Vec<u8> {
+      19 -    assert!(s.len() % 2 == 0, "odd hex length");               
+      19 +    assert!(s.len().is_multiple_of(2), "odd hex length");      
+      20      (0..s.len())
+      21          .step_by(2)
+      22          .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+  ⎿  … +333 files changed
+     xin/target_claude/debug/.fingerprint/xin-store-085744896280db36/dep-li
+     b-xin_store
+     xin/target_claude/debug/.fingerprint/xin-store-f3d625fdd422cc97/dep-te
+     st-lib-xin_store
+     xin/target_claude/debug/deps/golden-1e0349da77c6bbf8
+     +330 more
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='flake.nix'; s=open(p).read()…)
+  ⎿  "/nix/store/lgcyy5jczap5az8lshv9nvr3k8x4xqm5-nix-shell.drv"
+  ⎿  Updated flake.nix +1
+      36 
+      37          mypython = pkgs.python3.withPackages (
+      38            ps: with ps; [
+      39 +            blake3 # tools/xin_ref.py: independent check of the
+         + golden vectors                                                
+      40            ]
+      41          );
+      42        in
+  ⎿  Updated docs/design.md +4
+      137  Non-hashed records (manifests, realisations, execution records
+           , acks) use the same encoder
+      138  for consistency, but they are never re-verified byte for byte.
+      139 
+      140 +D-7, D-24 and D-25 are frozen by the golden vectors in `xin/xi
+          +n-store/tests/vectors/`.                                      
+      141 +They are checked by the Rust implementation (`cargo test`) and
+          + by an independent Python one                                 
+      142 +(`tools/xin_ref.py`). **Any change to `expected.json` is a sto
+          +re-format change.**                                           
+      143 +                                                              
+      144  ### 3.3b Typed hash prefixes
+      145  **D-25.** Whenever a hash appears as a **value** (in JSON reco
+           rds, CLI output, logs, error
+      146  messages), it carries a type prefix with `_` as separator:
+
+● I've started the xin-store crate, covering the tree hasher (D-7), canonical
+  JSON encoding (D-24) and typed hash ids (D-25). Both the Rust implementation
+  and an independent Python one reproduce all 39 golden vectors. Nothing is
+  committed yet; the changes are in the jj working copy.
+
+  What's in it (Cargo workspace at xin/, crate xin-store):
+  - src/hash.rs: digests and typed ids (oh_, ih_, …). Parsing is strict:
+    lowercase hex only, and a reader can demand a specific kind, so an ih_ is
+    rejected where an oh_ is expected. It also builds the sharded paths
+    (af/af13…).
+  - src/canon.rs: canonical JSON with no floats and integers limited to
+    ±(2^53−1). It implements:
+    - key sorting by UTF-16 code units, which is what the standard requires and
+      isn't the same as byte order;
+    - escaping exactly as JavaScript's JSON.stringify does;
+    - the {"b64": …} convention, which rejects the redundant spelling (b64
+      wrapping valid UTF-8);
+    - a strict reader that rejects anything not already canonical, byte for
+      byte.
+  - src/tree.rs: the Merkle hasher, from disk or from memory. It treats names as
+    raw bytes, takes the executable bit from the owner's execute permission,
+    never follows symlinks, and rejects special files.
+
+  Golden vectors are in xin/xin-store/tests/vectors/:
+  - inputs.json covers:
+    - empty, small and multi-chunk files, with and without the executable bit;
+    - a symlink into a sibling object;
+    - directories with case-distinct, non-UTF-8 and emoji names;
+    - the key-sorting example from the canonical-JSON spec (RFC 8785);
+    - a recipe-shaped record;
+    - 18 rejection cases.
+  - expected.json holds the frozen results. XIN_REGEN_VECTORS=1 cargo test
+    regenerates it, and any change to it is a store-format change.
+  - tools/xin_ref.py reimplements the rules in about 200 lines of Python,
+    written from the design doc alone. It confirms the vectors, and it caught a
+    deliberate one-character tamper of expected.json.
+  - Large-file hashes match the published BLAKE3 test vectors, and b3sum of a
+    record's bytes equals its ih_, as D-24 promised.
+
+  Tests: all 19 Rust tests pass and clippy is clean.
+
+  Housekeeping:
+  - I added a .gitignore for build output and removed the build directory from
+    jj tracking; it had been picked up before the ignore file existed.
+  - flake.nix now includes blake3 in the Python environment, so the reference
+    check runs from the dev shell. The flake still evaluates. Its other outputs
+    from the previous attempt (the hdf5 builds and a pytest check) are unchanged
+    and won't build until there's a xin binary.
+  - The design doc now points to the vectors as the thing that freezes D-7, D-24
+    and D-25.
+
+  Suggested next step: the commit protocol and store opening. That means the
+  store header, staging in tmp/ then rename, manifests as the commit marker, and
+  claims where the first writer wins plus the conflict marker. It's the other
+  part that's hard to change later. Before that, do you want a commit of this
+  state, and with which message?
+
+✻ Brewed for 4m 58s · done 1:10 PM
+
+❯ tmp must be within the local store. What's the commit protocl & store         
+  opening?                                                                      
+
+● Agreed, and that's already the plan: every store has its own tmp/ inside its
+  root, because rename(2) is only atomic within one filesystem. One consequence
+  to make explicit is that a build stages directly in the target store's tmp/.
+  The sandbox's o/_out/<name> is a bind mount of
+  <target-store>/tmp/<stage>/<name>. A job placed in a shared store therefore
+  writes straight into that store's filesystem, and committing it is a rename,
+  not a 100 GB copy. Nothing ever goes through /tmp.
+
+  Here is the proposal for the other two:
+
+  Store opening
+
+  1. Locate. The project config maps store name → (store_id, path hint). Read
+     <path>/xin-store.json:
+     - It must have a known xin_store version, hash = blake3-256 and encoding = 
+       hex. Anything else is a refusal, not a guess.
+     - store_id must match the config. If it doesn't, or the path is gone,
+       report "store moved, run xin attach". Don't search silently.
+  2. Capabilities. Work out whether the store is writable (try creating a stage
+     in tmp/), whether it's materialized or a blob store, and whether it's
+     shared. A store counts as shared if it's group-writable with setgid, and
+     then everything we create gets group permissions.
+  3. Lease. Create roots/tmp/<host>-<boot-id>-<pid>-<rand>. This holds our
+     temporary GC roots, and it also tells others that our stages in tmp/ are
+     alive. If gc.lock exists, wait for it, because a GC is running.
+  4. Glue check (writable project stores only). If the stub symlinks in glue/
+     point to paths that no longer exist, the store or one of its upstreams
+     moved, and we regenerate them.
+  5. Recovery (best effort). Stages and leases from our own host whose boot-id
+     or pid is dead get deleted. Leases from other hosts are only reported once
+     they're stale, because we can't check another host's pids.
+
+  Creating a store (xin store init) makes the directories and writes
+  xin-store.json last, by rename. A directory without a header is not a store.
+
+  Commit protocol
+
+  For an object:
+  1. Stage. tmp/<lease>/<rand>/ is created in the target store, and the build
+     writes into it.
+  2. Seal. First the sandbox's process tree must be fully dead, so nothing can
+     still be writing. Then one pass over the tree:
+     - reject special files;
+     - normalize: files 0444/0555 by the owner-execute bit, directories 0755, or
+       0775 with setgid in shared stores, mtime set to 1;
+     - hash, and scan for references and captured absolute paths.
+  3. Closure check. Every ref must already be committed in this store, or be a
+     glue stub. If not, abort; the caller copies the missing references first.
+  4. Durability. Call syncfs() once on the store's filesystem. That's far
+     cheaper than an fsync per file and guarantees the data is on disk before
+     anything points at it.
+  5. Place. rename(stage, o/<sh>/<oh>), creating the shard directory if needed.
+     If the target already exists, the object is already there and complete,
+     because a rename never exposes a half-written tree. Throw our copy away.
+  6. Commit. Write the manifest into the stage, then rename it to
+     m/<sh>/<oh>.json, and fsync the shard directory. The object exists from 
+     this point on.
+
+  For a realisation (only after all of its outputs are committed):
+
+  7. Write the claim into the stage, then link(stage, r/<sh>/<ih>.json). That
+     gives first-writer-wins with no overwrite, and it works on NFS. rename
+     would overwrite, and the no-replace variant of rename (RENAME_NOREPLACE)
+     isn't supported on NFS. There's one known NFS quirk: link can report
+     failure when it actually succeeded, after a retransmit. So on error, stat
+     the target and compare it to our claim before concluding anything.
+  8. If the claim exists with the same outputs, nothing more is written. If the
+     outputs differ, link our claim to r/<sh>/<ih>.alt/<hash>.json and create
+     <ih>.conflict with O_EXCL; D-22 takes it from there.
+  9. The execution record has a unique name (<ts>-<rand>), so a plain
+     write-then-rename is enough.
+
+  The ordering invariant is objects → manifests → realisation → snapshot → refs.
+  Every record only points to things that were already committed when it was
+  written. Realisations can outlive their objects (D-1), so that is the only
+  guarantee a reader gets.
+
+  Two refinements this forces on the doc
+
+  - Manifests must be deterministic: a pure function of the object's bytes and
+    the scan rules, with no timestamps and no scanned_with. Suppose a writer
+    crashed between steps 5 and 6, leaving o/<oh> without a manifest. Anyone who
+    later produces the same object can then write the identical manifest. Two
+    concurrent writers produce identical bytes, so the race is harmless. The
+    scanner version moves into the execution record.
+  - refs/history can't be an append-only file, because O_APPEND isn't atomic on
+    NFS. Instead each entry becomes its own file, refs/history/<ts>-<snap>.
+    refs/HEAD and bookmarks use write-then-rename, where the last writer wins,
+    which is the right behaviour for a pointer.
+
+  Shall I write this into the doc as D-26 (opening) and D-27 (commit), then
+  implement it in xin-store? I'd start with init/open, staging, seal-and-commit,
+  and claims, with tests for:
+  - concurrent identical commits;
+  - a crash between the two renames;
+  - conflicting claims.
+
+✻ Crunched for 44s · done 1:41 PM
+
+❯ efore you do that let's chat about the non-bytes part of files: ownership,    
+  permissions, filetimes...                                                     
+
+● The principle so far: only content, the owner-execute bit, symlink targets and
+  names are identity. Everything else is normalized on commit, ignored on read,
+  and never trusted. Going attribute by attribute shows that this holds, with
+  one real problem in shared stores and some consequences inside the sandbox.
+
+  Attribute by attribute
+
+  ┌──────────────────────┬───────────┬──────────────────┬───────────────────┐
+  │      Attribute       │  Hashed?  │ Materialized as  │       Notes       │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │ exec bit             │ yes       │ 0555 if set,     │ decided           │
+  │                      │ (S_IXUSR) │ 0444 if not      │                   │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │                      │           │ never set, not   │ protects against  │
+  │ write bits           │ no        │ even for the     │ accidents, see    │
+  │                      │           │ owner            │ below             │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │                      │           │ store policy     │ the store header  │
+  │ group/other read     │ no        │ (private, group  │ records which     │
+  │                      │           │ or world)        │                   │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │ setuid/setgid/sticky │ no        │ stripped         │                   │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │ owner uid/gid        │ no        │ whoever          │ never consulted   │
+  │                      │           │ committed it     │                   │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │ mtime                │ no        │ 1                │ like Nix; see     │
+  │                      │           │                  │ timestamps        │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │ atime, ctime, birth  │           │                  │ ignored; atime is │
+  │ time                 │ no        │ uncontrollable   │  never used for   │
+  │                      │           │                  │ GC                │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │                      │           │                  │ ACLs need a check │
+  │ xattrs, POSIX ACLs   │ no        │ not copied       │  at init, see     │
+  │                      │           │                  │ below             │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │                      │           │                  │ dedup across      │
+  │ hardlinks inside an  │ no        │ separate files   │ objects is an     │
+  │ object               │           │                  │ implementation    │
+  │                      │           │                  │ choice            │
+  ├──────────────────────┼───────────┼──────────────────┼───────────────────┤
+  │                      │           │ may be           │                   │
+  │ sparseness           │ no        │ re-sparsified on │                   │
+  │                      │           │  copy            │                   │
+  └──────────────────────┴───────────┴──────────────────┴───────────────────┘
+
+  Why read-only must include directories
+
+  Scientific tools love writing sidecar files next to their inputs: samtools 
+  faidx writes .fai, tabix writes .tbi, Python writes __pycache__. Inside the
+  sandbox, inputs are bind-mounted read-only, so the mount enforces it. Outside
+  the sandbox, for example a user poking at the store interactively, permission 
+  bits are the only guard. So directories inside objects have to be 0555 too.
+  Otherwise samtools faidx happily writes a .fai into a store object.
+
+  The real problem: GC in shared stores
+
+  That breaks something I said earlier in §6.2 ("any group member can delete").
+  Deleting a file needs write permission on its directory. If directories are
+  0555, only the owner can chmod them back, so a group member can't delete 
+  another user's object. In a daemonless POSIX setup, "read-only for everyone"
+  and "deletable by anyone in the group" are incompatible. Making directories
+  group-writable instead would bring the sidecar problem back.
+
+  Proposal:
+  - Logical GC by anyone. rename(o/<sh>/<oh>, o/<sh>/.trash-<oh>) only needs
+    write permission on o/<sh>/, as long as source and target are in the same
+    directory. Moving a directory to a different parent also needs write
+    permission on the directory itself. The object is gone from the store
+    immediately.
+  - Physical reclaim by the owner. Whenever an owner opens the store, their xin
+    process sweeps the trash entries they own. Space comes back lazily.
+  - Admin sweep. For users who never come back, a root-run xin gc --sweep (e.g.
+    from cron) reclaims the rest. Later, an optional small capability-based
+    helper could do it, if your clusters have an admin willing to install one.
+  - o/<sh>/ must not carry the sticky bit, because that would block the rename.
+
+  Timestamps
+
+  - mtime = 1 for all committed objects, including directories and symlinks
+    (utimensat with AT_SYMLINK_NOFOLLOW). This does more than tidy the store; it
+    removes a source of nondeterminism. gzip, for example, writes the input
+    file's mtime into its header, so real input mtimes would make downstream
+    outputs vary. .pyc invalidation keeps working because everything has mtime
+    1, which is the trick Nix relies on.
+  - Inside a running build, freshly written files have real mtimes and inputs
+    have mtime 1. So make within a job behaves correctly.
+  - GC needs our own access records, not atime. atime is unreliable under
+    noatime/relatime and on NFS. The execution records already list inputs, and
+    the navigator can log what users open.
+
+  Ownership leaks into bytes, so the sandbox has to fix it
+
+  tar, zip and cpio record the uid/gid and user names of the files they archive,
+  and many tools record the umask they ran with. If a job runs as the real
+  user, the same recipe gives different bytes for different users, and with D-4
+  that becomes a nondeterminism conflict. So the sandbox profile, which is 
+  hashed, fixes these:
+  - uid/gid inside the user namespace, e.g. 1000:100, with a fixed /etc/passwd
+    containing user xin;
+  - umask 022;
+  - SOURCE_DATE_EPOCH=1;
+  - TZ=UTC and LC_ALL=C by default.
+
+  A side effect: objects committed by other users show up as nobody inside the
+  namespace. Tools that check ownership will complain. The most common one is
+  git ("dubious ownership"), and the profile can set safe.directory=* for it.
+
+  Smaller points
+
+  - Hardlinks across users fail. With protected_hardlinks=1, the Linux default,
+    you can't hardlink files you don't own. So dedup and copying between stores
+    should prefer reflink, then a hardlink if we own the file, then a plain 
+    copy.
+  - Never hardlink user files on ingest. If the user later edits the original in
+    place (>>, or a tool rewriting the file), they silently corrupt the store
+    object, because both names share one inode. A chmod would also make the
+    user's own file read-only, which is surprising. Ingest should reflink or
+    copy.
+  - Default ACLs on shared directories can override our permission bits through
+    the ACL mask. xin store init and xin store open should detect default ACLs
+    on the store root and warn.
+
+  Questions for you
+
+  1. Does the trash-then-owner-sweep scheme for shared stores work for you? It
+     replaces the current §6.2 text.
+  2. mtime = 1, or another fixed value? Some tools choke on 1970 timestamps (zip
+     can't represent dates before 1980), so 315532800 (1980-01-01) is a
+     candidate. That only matters if a job zips its inputs directly, since
+     outputs get their mtime from the job itself.
+  3. What should the default read permission be for project-local stores:
+     private (0400/0500, others can't see your results) or group-readable like
+     the project directory?
+  4. A fixed uid inside the sandbox is the reproducible choice. Do you also want
+     an opt-out, for jobs that must run as the real user, for example to reach
+     a license server or a cluster scheduler?
+
+✻ Cooked for 1m 7s · done 1:47 PM
+
+❯ 1. Yes. 2. yeah let's use 315532800 3. Group readable. 4. Jobs don't get to   
+  talk to the outside world, period. So no opt-out                              
+
+  Searched for 1 pattern, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● I've documented D-26 through D-29 in docs/design.md, replacing the old GC text
+  with two-phase collection, and I'm implementing store opening and commit
+  next. · summary
+
+● Bash(cd /project/xin/xin-store && cargo add libc memchr 2>&1 | tail -1)
+  ⎿               - use_std
+  ⎿  Updated xin/xin-store/Cargo.toml +2
+       7  [dependencies]
+       8  base64 = "0.23.1"
+       9  blake3 = "1.8.9"
+      10 +libc = "0.2.191"                                               
+      11 +memchr = "2.8.3"                                               
+      12  serde_json = "1.0.154"
+      13  thiserror = "2.0.21"
+      14 
+  ⎿  Updated xin/Cargo.lock +2
+      292  dependencies = [
+      293   "base64",
+      294   "blake3",
+      295 + "libc",                                                      
+      296 + "memchr",                                                    
+      297   "serde_json",
+      298   "tempfile",
+      299   "thiserror",
+
+● Write(xin/xin-store/src/seal.rs)
+  ⎿  Wrote 284 lines to xin/xin-store/src/seal.rs
+       1 //! Sealing a staged output (design doc D-26, D-28 step 2): a si
+         ngle pass that rejects
+       2 //! special files, normalizes metadata, hashes (D-7) and scans f
+         or references and
+       3 //! captured paths (§5.2). File content is read exactly once.
+       4 
+       5 use std::collections::{BTreeMap, BTreeSet, HashSet};
+       6 use std::ffi::CString;
+       7 use std::fs;
+       8 use std::io::{self, Read};
+     … +276 lines (ctrl+o to expand)
+
+● Write(xin/xin-store/src/store.rs)
+  ⎿  Wrote 723 lines to xin/xin-store/src/store.rs
+      1 //! A materialized on-disk store: creation, opening (D-27), the o
+        bject commit
+      2 //! protocol (D-28), realisation claims (D-4, §4.5) and logical d
+        eletion (§6.2).
+      3 
+      4 use std::collections::{BTreeMap, BTreeSet};
+      5 use std::fs;
+      6 use std::io::{self, Read, Write};
+      7 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsE
+        xt};
+     … +716 lines (ctrl+o to expand)
+
+● Bash(cat > src/lib.rs <<'EOF'
+      //! xin store primitives: typed hash ids, the canonical record encoding,
+      object…)
+  ⎿  Updated xin/xin-store/src/lib.rs +7 -3
+       1 -//! xin store primitives: typed hash ids, the canonical record 
+         -encoding and object                                            
+       2 -//! hashing. The normative description is `docs/design.md` (D-7
+         -, D-24, D-25); the                                             
+       3 -//! golden vectors in `tests/vectors/` freeze it.              
+       1 +//! xin store primitives: typed hash ids, the canonical record 
+         +encoding, object                                               
+       2 +//! hashing, sealing and the on-disk store. The normative descr
+         +iption is                                                      
+       3 +//! `docs/design.md`; the golden vectors in `tests/vectors/` fr
+         +eeze the hashing rules.                                        
+       4 
+       5  pub mod canon;
+       6  pub mod hash;
+       7 +pub mod seal;                                                  
+       8 +pub mod store;                                                 
+       9  pub mod tree;
+      10 
+      11  pub use canon::{CanonError, Value};
+      12  pub use hash::{Digest, HashKind, Id, IdError};
+      13 +pub use seal::{NORMALIZED_MTIME, ReadPolicy, ScanSpec};        
+      14 +pub use store::{ClaimOutcome, Committed, InitOptions, Realisati
+         +on, Stage, Store, StoreError};                                 
+      15  pub use tree::{Node, TreeError, hash_path};
+
+● Write(xin/xin-store/tests/store.rs)
+  ⎿  Wrote 315 lines to xin/xin-store/tests/store.rs
+       1 //! Store creation, opening, the commit protocol and realisation
+          claims.
+       2 
+       3 use std::collections::BTreeMap;
+       4 use std::fs;
+       5 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+       6 use std::path::Path;
+       7 
+       8 use xin_store::*;
+       9 
+     … +306 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The bug is mine: identical claims in the same second produce identical bytes,
+  so byte comparison can't distinguish our own successful link from someone
+  else's. I'll check the staged file's link count instead, the standard NFS
+  approach. · summary
+
+● Update(xin/xin-store/src/store.rs)
+  ⎿  Added 2 lines, removed 1 line
+      421              Ok(()) => ClaimOutcome::New,
+      422              Err(e) if e.kind() == io::ErrorKind::AlreadyExists
+            => {
+      423                  let existing = fs::read(&dst).map_err(io_at(&d
+           st))?;
+      424 -                if existing == record {                       
+      424 +                if fs::metadata(&tmp).map_err(io_at(&tmp))?.nl
+          +ink() == 2 {                                                  
+      425                      // NFS: link() reported failure after succ
+           eeding on a retransmit.
+      426 +                    // Our staged file having a second link pr
+          +oves the claim is ours.                                       
+      427                      ClaimOutcome::New
+      428                  } else {
+      429                      let canonical = parse_claim_outputs(&dst,
+           &existing)?;
+
+● Bash(cargo test 2>&1 | grep -E "panicked|result:|^error|^warning" ; cargo
+      clippy --all-targets 2>&1 | grep -E "^(warning|error)" -A5 | head -40)
+  ⎿  test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtere
+     d out; finished in 0.00s
+     test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/target_claude/.rustc_info.json +1 -1
+      1 -{"rustc_fingerprint":14811071853524092872,"outputs":{"1774708067
+        -5513052775":{"success":true,"status":"","code":0,"stdout":"rustc
+        - 1.93.1 (01f6ddf75 2026-02-11)\nbinary: rustc\ncommit-hash: 01f6
+        -ddf7588f42ae2d7eb0a2f21d44e8e96674cf\ncommit-date: 2026-02-11\nh
+        -ost: x86_64-unknown-linux-gnu\nrelease: 1.93.1\nLLVM version: 21
+        -.1.8\n","stderr":""},"7971740275564407648":{"success":true,"stat
+        -us":"","code":0,"stdout":"___\nlib___.rlib\nlib___.so\nlib___.so
+        -\nlib___.a\nlib___.so\n/nix/store/6l0s0q4p6ircfhc51lgsxpkz95lkrz
+        -a4-rust-default-1.93.1\noff\npacked\nunpacked\n___\ndebug_assert
+        -ions\npanic=\"unwind\"\nproc_macro\ntarget_abi=\"\"\ntarget_arch
+        -=\"x86_64\"\ntarget_endian=\"little\"\ntarget_env=\"gnu\"\ntarge
+        -t_family=\"unix\"\ntarget_feature=\"fxsr\"\ntarget_feature=\"sse
+        -\"\ntarget_feature=\"sse2\"\ntarget_has_atomic=\"16\"\ntarget_ha
+        -s_atomic=\"32\"\ntarget_has_atomic=\"64\"\ntarget_has_atomic=\"8
+        -\"\ntarget_has_atomic=\"ptr\"\ntarget_os=\"linux\"\ntarget_point
+        -er_width=\"64\"\ntarget_vendor=\"unknown\"\nunix\n","stderr":""}
+        -},"successes":{}}                                               
+        \ No newline at end of file
+      1 +{"rustc_fingerprint":63984417822172206,"outputs":{"1382259230523
+        +4237280":{"success":true,"status":"","code":0,"stdout":"___\nlib
+        +___.rlib\nlib___.so\nlib___.so\nlib___.a\nlib___.so\n/nix/store/
+        +6l0s0q4p6ircfhc51lgsxpkz95lkrza4-rust-default-1.93.1\noff\npacke
+        +d\nunpacked\n___\ndebug_assertions\npanic=\"unwind\"\nproc_macro
+        +\ntarget_abi=\"\"\ntarget_arch=\"x86_64\"\ntarget_endian=\"littl
+        +e\"\ntarget_env=\"gnu\"\ntarget_family=\"unix\"\ntarget_feature=
+        +\"fxsr\"\ntarget_feature=\"sse\"\ntarget_feature=\"sse2\"\ntarge
+        +t_has_atomic=\"16\"\ntarget_has_atomic=\"32\"\ntarget_has_atomic
+        +=\"64\"\ntarget_has_atomic=\"8\"\ntarget_has_atomic=\"ptr\"\ntar
+        +get_os=\"linux\"\ntarget_pointer_width=\"64\"\ntarget_vendor=\"u
+        +nknown\"\nunix\n","stderr":""},"12016735552878863467":{"success"
+        +:true,"status":"","code":0,"stdout":"rustc 1.93.1 (01f6ddf75 202
+        +6-02-11)\nbinary: rustc\ncommit-hash: 01f6ddf7588f42ae2d7eb0a2f2
+        +1d44e8e96674cf\ncommit-date: 2026-02-11\nhost: x86_64-unknown-li
+        +nux-gnu\nrelease: 1.93.1\nLLVM version: 21.1.8\n","stderr":""}},
+        +"successes":{}}                                                 
+        \ No newline at end of file
+
+● Everything passes: 19 unit tests, 2 golden-vector tests and 13 store tests,
+  and clippy is clean. Next I'm updating the doc with what the implementation
+  turned up.
+
+● Bash(cd /project && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  Working copy changes:
+     M docs/design.md
+     M xin/Cargo.lock
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +23 -12
+      305  **D-5. Store header** (`xin-store.json`):
+      306  ```json
+      307  { "xin_store": 1, "store_id": "<uuid>", "hash": "blake3-256",
+           "encoding": "hex", "shard_chars": 2,
+      308 -  "kind": "materialized", "created": "2026-12-04T11:30:00Z" } 
+      308 +  "kind": "materialized", "read": "group", "shared": false, "c
+          +reated": 1796380200 }                                         
+      309  ```
+      310  Projects refer to stores by **name → store_id** plus a *path h
+           int*. If the path changes, the store
+      311  is re-found by its id, so relocation is a config update and no
+           t a rewrite.
+     ...
+      396  A manifest is written for each object. It is the **validity ma
+           rker**: an object without a manifest
+      397  does not exist.
+      398  ```json
+      399 -{ "v": 1, "oh": "...", "type": "dir",                         
+      400 -  "size": 123456789, "files": 42,                             
+      401 -  "tree": { "counts.tsv": {"t":"f","x":false,"size":1234,"h":"
+          -..."}, "sub": {"t":"d", ...} },                               
+      399 +{ "v": 1, "oh": "...", "size": 123456789, "files": 42,        
+      400 +  "tree": {"t":"d","e":[["counts.tsv", {"t":"f","x":false,"siz
+          +e":1234,"h":"blob_..."}],                                     
+      401 +                        ["sub", {"t":"d","e":[["link", {"t":"l
+          +","to":"../counts.tsv"}]]}]]},                                
+      402    "refs":      ["<oh>", ...],              // xin objects refe
+           renced (runtime closure edges)
+      403    "nix_refs":  ["/nix/store/<hash>-...", ...],
+      404    "abs_refs":  ["/usr/bin/env", ...] }     // allowed ambient
+           absolute paths that were found (D-15)
+      405  ```
+      406 +Directory entries are an **array of `[name, node]` pairs in by
+          +tewise name order**, not a JSON                               
+      407 +object. Names are arbitrary bytes (D-24 b64 convention), and a
+          + JSON object key can't be a b64                               
+      408 +object. Symlink targets (`"to"`) are bytes values too.        
+      409 +                                                              
+      410  **Manifests are deterministic:** a pure function of the object
+           's bytes and the scan rules,
+      411  with no timestamps or tool versions (those go into the executi
+           on record). Any two writers of
+      412  the same object therefore produce byte-identical manifests, wh
+           ich is what makes the commit
+     ...
+      546       path is gone, report "store moved, run `xin attach`". Nev
+           er search silently.
+      547    2. *Capabilities.* Is the store writable (can we create a st
+           age in `tmp/`)? Is it materialized
+      548       or a blob store? Is it shared? Are there default ACLs (wa
+           rn)?
+      545 -  3. *Lease.* Create `roots/tmp/<host>-<boot-id>-<pid>-<rand>`
+          -. It holds this process's temp roots                          
+      546 -     (§6.2) and marks our stages in `tmp/` as alive. If `gc.lo
+          -ck` exists, wait.                                             
+      549 +  3. *Lease.* Create `roots/tmp/<rand>`, containing `{host, bo
+          +ot_id, pid, since}`, plus its                                 
+      550 +     staging directory `tmp/<rand>/`. The lease holds this pro
+          +cess's temp roots (§6.2) and marks                            
+      551 +     our stages as alive. Host names can contain any separator
+          +, so this information goes in the file and                    
+      552 +     not in the name. If `gc.lock` exists, wait.              
+      553    4. *Glue* (writable project stores only). Regenerate stub sy
+           mlinks whose targets vanished (§5.3).
+      554    5. *Recovery* (best effort). Delete stages and leases from *
+           this* host whose boot id or pid is
+      555       dead. Leases from other hosts are only reported once they
+           're stale. Sweep `.trash-*`
+     … +39 lines (ctrl+o to expand)
+
+● Store opening and the commit protocol are written into docs/design.md as D-27
+  and D-28 and implemented in xin-store. All 34 tests pass and clippy is clean.
+  Your file-metadata and sandbox answers are recorded as D-26 and D-29, and
+  two-phase GC replaces the old §6.2 text.
+
+  Your decisions as recorded:
+  - D-26, file metadata: everything that isn't content, the owner-execute bit,
+    symlink targets or names is normalized on commit and never trusted. Files
+    and directories are read-only, group-readable by default, and stamped with
+    mtime 315532800. GC never relies on atime. Ingest reflinks or copies and
+    never hardlinks the user's files.
+  - D-29, sandbox: jobs get no network, with no opt-out. The only exception is
+    downloads with a declared hash (FODs), because their output is verified
+    against that hash. The sandbox profile is part of the input hash and fixes:
+    - uid/gid 1000:100 with user xin, since tar and zip record owners;
+    - umask 022, SOURCE_DATE_EPOCH=315532800, TZ=UTC and LC_ALL=C;
+    - git's safe.directory setting, since objects from other users show up as
+      nobody inside the sandbox.
+  - Two-phase GC (§6.2): anyone with write access can delete an object logically
+    by removing its manifest and renaming it to .trash-… within its shard. The
+    owner's xin reclaims the space the next time it opens the store, and a root
+    cron job catches the rest.
+
+  New code:
+  - src/seal.rs does the sealing pass, reading each file once. It normalizes
+    permissions and timestamps, hashes, finds references to other objects
+    (including ones split across read chunks and inside symlink targets), and
+    flags forbidden patterns such as the sandbox path.
+  - src/store.rs covers:
+    - creating a store, with the header written last;
+    - opening it, which checks the header and expected store id and takes a
+      lease;
+    - recovery of dead leases on this host and of trash we own;
+    - staging under the store's own tmp/;
+    - commit, including the closure check;
+    - first-wins claims with a conflict marker and alternate claims;
+    - lookup and logical deletion.
+  - tests/store.rs tests:
+    - the normalized modes and timestamps;
+    - concurrent identical commits from 8 threads: one wins, the others discard
+      their copy;
+    - a crash between placing an object and writing its manifest: the next
+      commit restores the identical manifest;
+    - references and the closure invariant;
+    - captured absolute paths;
+    - claims and conflicts;
+    - the trash sweep;
+    - lease recovery.
+
+  What the implementation corrected in the design (now in the doc):
+  - Moving a read-only directory fails. Linux needs write permission on a
+    directory itself to move it to a different parent. So the object's root
+    directory stays writable until after the rename and is locked down right
+    afterwards.
+  - Single-file objects are placed with link, not rename. rename would silently
+    replace an existing file and change its owner.
+  - The NFS check for "did my claim's link actually succeed?" uses the link 
+    count. My first version compared bytes, and a test showed that two identical
+    claims written in the same second are byte-identical.
+  - Manifest directories are arrays of [name, node] pairs. File names can be
+    arbitrary bytes, and a JSON object key can't be a b64 value.
+  - Lease details go inside the lease file, not its name, because host names can
+    contain any separator.
+
+  Not implemented yet:
+  - scanning for Nix-store and other absolute references (those manifest fields
+    are empty for now);
+  - glue stubs;
+  - the default-ACL warning;
+  - temp roots and gc.lock;
+  - shared-store group permissions, which the code sets but no test covers
+    because that needs a second user.
+
+  These changes are uncommitted; the earlier work is already in your commit
+  "design, xin-store draft". Next I'd suggest either Nix imports (D-14) or the
+  bubblewrap sandbox profile, since together they make a first real build
+  possible.
+✻ Baked for 5m 29s · done 1:56 PM
+
+※ recap: We're designing xin, a Nix-inspired scientific build system, and the store format plus its commit protocol are now documented and implemented with all tests passing. Next, decide whether to build Nix imports or the bubblewrap sandbox profile first. (turn off recaps in /config)
+
+❯ ok, let's talk sandbox. Obviously, download jobs in TOFU still need network,  
+  even if they don't have a hash. I suggest we don' fall into a 'everything     
+  must be exactly one kind of derivation' that nix induces trap here, and       
+  clearly distinguish those jobs in declaration?                                
+                                                                                
+  bubblewrap is a good choice, but remember we want to track resource usage     
+
+● Agreed on both. Here's a proposal, ending with the questions that decide the
+  parts I can't.
+
+  Job kinds, declared explicitly
+
+  Nix's trap is pretending that a download is a build with a special flag.
+  Instead, I'd make each kind its own declaration, with its own record schema,
+  identity rule and sandbox profile:
+
+  ┌─────────────┬─────────┬───────────┬──────────────────┬─────────────────┐
+  │    Kind     │ Network │  Inputs   │  Identity (IH)   │      Runs       │
+  ├─────────────┼─────────┼───────────┼──────────────────┼─────────────────┤
+  │             │ none,   │ store     │ resolved recipe  │ user code in    │
+  │ build       │ ever    │ objects   │ (D-2)            │ the full        │
+  │             │         │           │                  │ sandbox         │
+  ├─────────────┼─────────┼───────────┼──────────────────┼─────────────────┤
+  │             │         │           │ expected         │                 │
+  │ fetch,      │ yes     │ none      │ hash(es) and     │ a fetcher       │
+  │ pinned      │         │           │ unpack mode      │                 │
+  │             │         │           │ (D-17)           │                 │
+  ├─────────────┼─────────┼───────────┼──────────────────┼─────────────────┤
+  │ fetch,      │         │           │ URL spec (D-23   │ a fetcher;      │
+  │ unpinned    │ yes     │ none      │ key)             │ result goes     │
+  │ (TOFU)      │         │           │                  │ into the lock   │
+  ├─────────────┼─────────┼───────────┼──────────────────┼─────────────────┤
+  │             │         │ a local   │                  │ no job at all:  │
+  │ ingest      │ n/a     │ path      │ its OH, directly │ hash and        │
+  │             │         │           │                  │ reflink         │
+  ├─────────────┼─────────┼───────────┼──────────────────┼─────────────────┤
+  │             │         │ a Nix     │                  │ no job: import  │
+  │ nix         │ n/a     │ store     │ the store path   │ (D-14)          │
+  │             │         │ path      │                  │                 │
+  └─────────────┴─────────┴───────────┴──────────────────┴─────────────────┘
+
+  Pinned and unpinned are two states of one fetch declaration. The lock file
+  moves it from one to the other, and downstream jobs never notice because they
+  key on the output hash. The declaration is still syntactically distinct from
+  build, so "this job touches the network" is visible at a glance and can be
+  grepped.
+
+  One recommendation on top of this: fetches should be declarative (URL + unpack
+  mode), run by xin's own fetchers (http(s), maybe ftp/s3/git), not arbitrary
+  scripts with network access. If any job can be declared a "fetch with a
+  script", people will do computation inside fetch jobs, because that's the one
+  place the network is available, and D-29 quietly erodes. Odd data portals can
+  get a small plugin set of fetchers later.
+
+  Resource tracking: bubblewrap does none of it
+
+  bwrap gives us namespaces and nothing for resources. The real tool is cgroup 
+  v2, and it isn't always available, so I'd use tiers.
+
+  Tier 1: a delegated cgroup v2 subtree. We get one from a systemd user session
+  (systemd-run --user --scope -p Delegate=yes), or from an already-delegated
+  directory. Per job:
+  - xin creates a child cgroup and starts bwrap directly inside it with
+    clone3(CLONE_INTO_CGROUP), so there's no race where an early process
+    escapes.
+  - Measure:
+    - cpu.stat: user and system CPU time;
+    - memory.peak: true peak memory of the whole process tree;
+    - io.stat: bytes read and written;
+    - pids.peak;
+    - memory.events, which records OOM kills.
+  - Enforce:
+    - cpuset.cpus for "n cores", so nproc inside the job reports the right
+      number;
+    - memory.max from the declared RAM;
+    - pids.max against fork bombs;
+    - walltime via cgroup.kill, which reliably kills the whole tree, including
+      daemons that tried to escape.
+  - An OOM kill is its own failure class ("killed: memory limit 32 GB"), so the
+    scheduler can learn from it and retry with more memory, instead of treating
+    it as a build error.
+
+  Tier 2: no cgroups, which is likely inside SLURM allocations:
+  - wait4()/getrusage(RUSAGE_CHILDREN) gives CPU times.
+  - ru_maxrss is only the peak of the single largest process, not the tree. For
+    a multiprocessing pool it badly underestimates.
+  - Cores are limited by sched_setaffinity, which needs no privileges, and nproc
+    respects it.
+  - There's no memory limit. RLIMIT_AS breaks too many runtimes.
+  - Kill-on-exit comes from bwrap's --unshare-pid plus --die-with-parent: when
+    the namespace's init dies, everything dies. Seal (D-28 step 2) depends on
+    that.
+
+  Every execution record says which tier measured it ("used": {"method": 
+  "cgroup2" | "rusage", …}). A peak-memory figure from rusage is a lower bound,
+  and the scheduler and GC cost model need to know that.
+
+  Thread-count variables (OMP_NUM_THREADS, MKL_NUM_THREADS, …) are set from the
+  allocated cores and stay outside the input hash, consistent with D-2. If the
+  thread count changes results, nondeterminism detection (D-4) catches it, and
+  the user promotes it to a hashed parameter.
+
+  Fork hosts get more accurate RAM numbers. Copy-on-write pages are charged to
+  the cgroup of whoever touched them first, so a forked job in its own child
+  cgroup is charged only its incremental memory. That's exactly the figure the
+  scheduler should use for fork-hosted jobs. We'd record the fork host's own
+  peak separately.
+
+  Two sandbox details that interact with resources
+
+  - No tmpfs for /tmp. tmpfs pages count against the job's memory limit, so a
+    job writing 50 GB of temporary files would hit an OOM kill. /tmp and $TMPDIR
+    should be a scratch directory inside the target store's stage, on disk and
+    deleted after the build.
+  - Sketch of the bwrap profile:
+    - --unshare-all, adding --share-net only for fetches;
+    - --uid 1000 --gid 100 --hostname xin --die-with-parent --new-session 
+      --clearenv;
+    - read-only binds of the build closure at /xin-<nonce>/o/<sh>/<hex>;
+    - Nix imports at their original /nix/store/... paths;
+    - output binds at /xin-<nonce>/o/_out/<name>;
+    - a minimal /dev, /proc, and generated /etc/passwd, /etc/group and
+      /etc/hosts;
+    - the base environment from D-16 provides /bin/sh.
+
+  Questions
+
+  1. Fetchers: xin-provided declarative fetchers only, as I recommend, or also
+     user-written fetch scripts?
+  2. Credentials: some data portals need tokens. They must stay out of the input
+     hash, the logs and the execution records. Is this needed early, or can it
+     wait?
+  3. Machines where unprivileged user namespaces are blocked (some RHEL clusters
+     set user.max_user_namespaces=0, and Ubuntu 24.04's AppArmor restricts them
+     for a bwrap that isn't the distro's): refuse to run, or fall back to an
+     unsandboxed mode whose execution records are marked sandbox: none and not
+     trusted as reproducible?
+  4. What do your machines provide: systemd user sessions on workstations and
+     login nodes, SLURM on compute nodes? That decides whether tier 1 or tier 2
+     is the common case, and therefore which one to build and test first.
+
+✻ Worked for 58s · done 2:10 PM
+
+❯ yes, no tmpfs, we must be able to write terabytes .                           
+                                                                                
+  answers: 1. xin-provided only for now. We can later on add another job kind   
+  for those.                                                                    
+  2. Since we're downloading outside of the sandbox, using xin-fetchers, i      
+  think we'll delay this network-impurity (also concerns proxies!) to once we   
+  have download-within-sandbox jobs.                                            
+  3. Refuse to run.                                                             
+  4. We focus on workstations with systemd now. Nobody's got big data these     
+  days, so distributed computing is not in focus.                               
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  109:(D-30). The sandbox profile is part of IH and fixes everything tha
+     t would otherwise leak the
+     218:- It is a `fetch` job (D-30): xin's own fetcher downloads it, outs
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +73 -6
+      104  non-associative floats), the user has to promote it to an expl
+           icit, hashed parameter. That makes
+      105  the nondeterminism visible instead of silently folding it into
+            the identity.
+      106 
+      107 -**D-29. Jobs don't talk to the outside world. Period.** There 
+          -is no network and no opt-out.                                 
+      108 -The only exception is FODs (D-17): they may use the network be
+          -cause their output is verified                                
+      109 -against a declared hash, which is what lets them be pure. The 
+          -sandbox profile is part of                                    
+      110 -IH and fixes everything that would otherwise leak the invoking
+          - user into the bytes:                                         
+      107 +**D-29. Build jobs don't talk to the outside world. Period.** 
+          +There is no network and no opt-out.                           
+      108 +Downloads are not build jobs. They are `fetch` jobs, run by xi
+          +n itself *outside* the sandbox                                
+      109 +(D-30). The sandbox profile is part of IH and fixes everything
+          + that would otherwise leak the                                
+      110 +invoking user into the bytes:                                 
+      111  - uid/gid inside the user namespace are 1000:100, with a fixed
+            `/etc/passwd`/`/etc/group`
+      112    (user `xin`). `tar`, `zip` and `cpio` record owners, so a re
+           al uid would make outputs depend on
+      113    who ran the build.
+     ...
+      215  ### 3.6 Fixed-output recipes (downloads)
+      216  **D-17.** A FOD declares its expected output in the **upstream
+           's** hash format, because that is
+      217  what data providers publish (`sha256`, sometimes `md5`, of a s
+           ingle file, or a tree hash).
+      218 -- Network access is allowed. The URL and mirrors are *not* in 
+          -IH. IH = H(kind=fixed, expected                               
+      218 +- It is a `fetch` job (D-30): xin's own fetcher downloads it, 
+          +outside the sandbox. The URL and mirrors are *not* in IH. IH =
+          + H(kind=fixed, expected                                       
+      219    hash(es), output names, unpack mode), so moving to a differe
+           nt mirror changes nothing.
+      220  - After the fetch, xin verifies the declared hash, computes th
+           e xin OH and records an
+      221    ordinary realisation IH → OH. "Do we have sha256:abc…?" is t
+           hen simply a realisation lookup.
+      222  - The leaves of every build graph are FODs, sources (§4.8) and
+            Nix imports (§6.4). That is
+      223    what makes push selectors like "everything needed to rebuild
+            offline" well defined (§6.5).
+      224 
+      225 +### 3.6a Job kinds                                            
+      226 +**D-30.** We avoid Nix's "everything is one kind of derivation
+          +" trap. Each **kind** is its own                              
+      227 +declaration, with its own record schema, identity rule and exe
+          +cution path:                                                  
+      228 +                                                              
+      229 +| Kind | Network | Inputs | Identity (IH) | Executed by |     
+      230 +|---|---|---|---|---|                                         
+      231 +| `build` | none, ever (D-29) | store objects | resolved recip
+          +e (D-2) | user code in the sandbox (D-31) |                   
+      232 +| `fetch`, pinned | yes | none | expected hash(es) and unpack 
+          +mode (D-17) | xin's built-in fetcher, outside the sandbox |   
+      233 +| `fetch`, unpinned (TOFU) | yes | none | URL spec = lock key 
+          +(D-23) | same; the result is pinned into the lock |           
+      234 +| `ingest` | n/a | a local path | its OH | nothing runs: hash 
+          +and reflink/copy (D-18) |                                     
+      235 +| `nix` | n/a | a Nix store path | the store path | nothing ru
+          +ns: import (D-14) |                                           
+      236 +                                                              
+      237 +- Pinned and unpinned are two *states* of one `fetch` declarat
+          +ion. The lock file moves a fetch                              
+      238 +  from one state to the other. Downstream jobs never notice, b
+          +ecause they key on the OH.                                    
+      239 +- **Fetchers are xin-provided only, and declarative** (URL + u
+          +npack mode): http(s) first,                                   
+     … +72 lines (ctrl+o to expand)
+
+● Before suggesting the implementation, a quick check of whether this machine
+  supports both requirements:
+
+  Listed 1 directory, ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● I've written your answers into docs/design.md as D-30 to D-32.
+
+  - D-30, job kinds: build, fetch (pinned or unpinned), ingest and nix are now
+    separate declarations, each with its own identity rule.
+    - Fetches are xin-provided and declarative, and run in the xin process
+      outside the sandbox.
+    - User-written fetchers, credentials and proxies wait for a future "download
+      within the sandbox" kind (Q-16).
+    - D-29 now applies to build jobs only, so the old FOD exception is gone.
+  - D-31, sandbox: bubblewrap with the profile we discussed, and no tmpfs 
+    anywhere. /tmp and $TMPDIR are a scratch directory in the target store's
+    stage, on disk. Without unprivileged user namespaces, xin refuses to run
+    build jobs.
+  - D-32, resources: cgroup v2 in a systemd-delegated scope, with one child
+    cgroup per job.
+    - Enforced: cpuset for cores, memory.max, pids.max, and walltime via
+      cgroup.kill.
+    - Recorded: CPU time, true peak memory (memory.peak), I/O and OOM events go
+      into the execution record.
+    - OOM kills are their own failure class, and fork-hosted jobs are charged
+      only their incremental memory.
+  - One decision you didn't make explicitly: without cgroup delegation, xin also
+    refuses to run, by analogy with your answer 3. The rusage fallback for
+    cluster nodes is parked as Q-17. Tell me if you'd rather degrade there
+    instead.
+
+  What I could check from here:
+  - User namespaces work: bwrap runs with --unshare-all.
+  - I couldn't test cgroup delegation: my session runs inside a restricted
+    environment with no /sys/fs/cgroup and no reachable user bus. That says
+    nothing about your workstation. You could check it yourself with:
+  ! systemd-run --user --scope -p Delegate=yes -q sh -c 'cg=$(cut -d: -f3 
+  /proc/self/cgroup); cat /sys/fs/cgroup$cg/cgroup.controllers'
+    You want to see cpuset cpu io memory pids in the output. On some distros
+    cpuset isn't delegated to user sessions by default.
+
+  Proposed next step: a xin-sandbox crate in three parts:
+  1. A pure bwrap argument builder from a resolved recipe and its closure. It
+     can be fully unit-tested anywhere.
+  2. A cgroup manager: create a child cgroup, start the process inside it, read
+     the stats, kill it. It needs a real delegated cgroup to test, so those
+     tests would skip themselves in environments like mine.
+  3. An executor that ties it to the store: stage → bwrap in the cgroup → wait
+     for the whole tree to die → seal and commit → claim → execution record.
+     That gives the first end-to-end build.
+
+  Shall I go ahead, and can you run the check above so we know whether cpuset is
+  available?
+
+✻ Baked for 56s · done 2:20 PM

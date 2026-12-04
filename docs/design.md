@@ -104,10 +104,10 @@ If a resource setting *does* change the result (e.g. a multithreaded reduction w
 non-associative floats), the user has to promote it to an explicit, hashed parameter. That makes
 the nondeterminism visible instead of silently folding it into the identity.
 
-**D-29. Jobs don't talk to the outside world. Period.** There is no network and no opt-out.
-The only exception is FODs (D-17): they may use the network because their output is verified
-against a declared hash, which is what lets them be pure. The sandbox profile is part of
-IH and fixes everything that would otherwise leak the invoking user into the bytes:
+**D-29. Build jobs don't talk to the outside world. Period.** There is no network and no opt-out.
+Downloads are not build jobs. They are `fetch` jobs, run by xin itself *outside* the sandbox
+(D-30). The sandbox profile is part of IH and fixes everything that would otherwise leak the
+invoking user into the bytes:
 - uid/gid inside the user namespace are 1000:100, with a fixed `/etc/passwd`/`/etc/group`
   (user `xin`). `tar`, `zip` and `cpio` record owners, so a real uid would make outputs depend on
   who ran the build.
@@ -215,12 +215,35 @@ One IH can be realised to different OHs (an unseeded RNG, timestamps, thread rac
 ### 3.6 Fixed-output recipes (downloads)
 **D-17.** A FOD declares its expected output in the **upstream's** hash format, because that is
 what data providers publish (`sha256`, sometimes `md5`, of a single file, or a tree hash).
-- Network access is allowed. The URL and mirrors are *not* in IH. IH = H(kind=fixed, expected
+- It is a `fetch` job (D-30): xin's own fetcher downloads it, outside the sandbox. The URL and mirrors are *not* in IH. IH = H(kind=fixed, expected
   hash(es), output names, unpack mode), so moving to a different mirror changes nothing.
 - After the fetch, xin verifies the declared hash, computes the xin OH and records an
   ordinary realisation IH → OH. "Do we have sha256:abc…?" is then simply a realisation lookup.
 - The leaves of every build graph are FODs, sources (§4.8) and Nix imports (§6.4). That is
   what makes push selectors like "everything needed to rebuild offline" well defined (§6.5).
+
+### 3.6a Job kinds
+**D-30.** We avoid Nix's "everything is one kind of derivation" trap. Each **kind** is its own
+declaration, with its own record schema, identity rule and execution path:
+
+| Kind | Network | Inputs | Identity (IH) | Executed by |
+|---|---|---|---|---|
+| `build` | none, ever (D-29) | store objects | resolved recipe (D-2) | user code in the sandbox (D-31) |
+| `fetch`, pinned | yes | none | expected hash(es) and unpack mode (D-17) | xin's built-in fetcher, outside the sandbox |
+| `fetch`, unpinned (TOFU) | yes | none | URL spec = lock key (D-23) | same; the result is pinned into the lock |
+| `ingest` | n/a | a local path | its OH | nothing runs: hash and reflink/copy (D-18) |
+| `nix` | n/a | a Nix store path | the store path | nothing runs: import (D-14) |
+
+- Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
+  from one state to the other. Downstream jobs never notice, because they key on the OH.
+- **Fetchers are xin-provided only, and declarative** (URL + unpack mode): http(s) first,
+  others later. There are no user-written fetch scripts. Otherwise fetch jobs would become
+  the back door for computing with network access. If that is ever needed, it will be a separate,
+  explicitly impure kind ("download within the sandbox").
+- **Deferred to that future kind:** credentials (tokens for data portals) and proxy
+  configuration. Both are network impurities that must stay out of IH, logs and execution
+  records. Today's built-in fetchers run in the xin process with the user's environment.
+- The leaves of every build graph are `fetch`, `ingest` and `nix` nodes.
 
 ### 3.7 Job ids
 A **job id** is the identity of a node *across edits of the graph*. IH can't play that role
@@ -781,7 +804,8 @@ snapshot) and a **selector**. The selector is a union of these atoms:
   job id. Running jobs whose unresolved recipe is unchanged keep running. Jobs that are gone from
   the new graph get cancelled. New jobs are queued.
 - **Resources:** each job declares `cores ∈ {1, n, all}` and optionally RAM. The scheduler
-  packs jobs within the machine budget and learns from execution records (H-3).
+  packs jobs within the machine budget and learns from execution records (H-3). Measuring and enforcing
+  them is described in §7.1.
 - **Units of work:** sandboxed shell scripts come first. Python code sent to a forked process is
   in scope.
 - **Fork hosts are transparent (D-20).** A recipe that is fork-eligible has a **prelude**
@@ -800,6 +824,116 @@ snapshot) and a **selector**. The selector is a union of these atoms:
     which needs the host to run inside a user namespace. This is not a format issue.
 - **Input reduction:** H-2. A traced sandbox (seccomp-notify/fanotify/LD_PRELOAD) records the
   files that were opened.
+
+### 7.1 Sandbox and resource control
+**Target platform for now:** Linux workstations with systemd. Distributed execution
+(SLURM etc.) is out of focus.
+
+**D-31. The sandbox is bubblewrap, and xin refuses to run without it.** If unprivileged user
+namespaces are unavailable (`user.max_user_namespaces=0`, AppArmor restrictions), xin
+refuses to run build jobs. There is no unsandboxed fallback.
+
+The profile:
+- `--unshare-all` (user, ipc, pid, net, uts, cgroup), `--die-with-parent`, `--new-session`,
+  `--clearenv` plus the explicit environment, uid/gid and `/etc` files from D-29.
+- Read-only binds: the build closure at `/xin-<nonce>/o/<sh>/<hex>`, and Nix imports at their
+  original `/nix/store/...` paths. The base environment (D-16) provides `/bin/sh` and friends.
+- Read-write binds: each output at `/xin-<nonce>/o/_out/<name>`, which is
+  `<target store>/tmp/<stage>/<name>`.
+- **No tmpfs anywhere.** Jobs must be able to write terabytes, and tmpfs pages would count against the
+  memory limit. `/tmp` and `$TMPDIR` are a scratch directory in the target store's stage, on disk,
+  deleted after the build.
+- Minimal `/dev` and a fresh `/proc`. `--unshare-pid` means that when the namespace's init dies,
+  every process dies, which is the precondition for sealing (D-28 step 2).
+
+**D-32. Resources go through cgroup v2, delegated by systemd.** xin runs in, or re-executes itself
+into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each job:
+- xin creates a child cgroup and starts bwrap directly inside it (`clone3` with
+  `CLONE_INTO_CGROUP`), so no process starts outside the cgroup.
+- **No internal processes:** the cgroup v2 rule is that domain controllers (memory, io) can only be
+  enabled in `cgroup.subtree_control` once no process lives in that cgroup itself. So at startup xin moves
+  itself into a `supervisor/` leaf of its scope, enables `+memory +pids +cpu +io`, and creates job
+  cgroups as siblings of `supervisor/`.
+- **Enforced:**
+  - `memory.max` from the declared RAM, **together with `memory.swap.max=0` and `memory.zswap.max=0`**.
+    Without those, an over-limit job is silently pushed into swap and keeps running (verified:
+    400 MB under a 256 MB limit succeeded on a machine with swap). Also `memory.oom.group=1`, so an
+    OOM kills the whole job and never leaves half a process tree.
+  - cores (decided): **cpuset is the supported configuration, with a fallback.**
+    - With `cpuset` delegated: `cpuset.cpus` pins the job to n CPUs.
+    - Without it: `sched_setaffinity` on the job's first process (so `nproc` is right) plus
+      `cpu.max` = n × period as a hard cap. xin warns once per run and names the fix.
+    - The method is recorded in the execution record (`"cores_method": "cpuset" | "affinity"`).
+    - systemd does **not** delegate `cpuset` to user sessions by default. Enabling it is a one-time,
+      host-wide, root-owned change: `Delegate=cpu cpuset io memory pids` on `user@.service`
+      (NixOS: `systemd.services."user@".serviceConfig.Delegate = "cpu cpuset io memory pids";`).
+      It only lets each user divide *their own* CPU time, so it's harmless to others, and it takes effect
+      when the user manager restarts.
+  - `pids.max`, and walltime via `cgroup.kill`.
+- **Measured into the execution record:** `cpu.stat` (user and system time), `memory.peak` (true
+  peak of the whole tree), `io.stat`, `pids.peak` and `memory.events`. The record has
+  `"used": {"method": "cgroup2", …}`, so that other methods can be added later and still be distinguished.
+- **An OOM kill is its own failure class** ("killed: memory limit 32 GB"). The scheduler can retry with
+  more memory instead of reporting a build error.
+- Thread-count variables (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, …) are set from the allocated cores and
+  are **not** in IH (D-2). If they change results, D-4 catches it.
+- **Fork hosts:** each forked job gets its own child cgroup. Copy-on-write pages are charged to
+  whoever touches them first, so the job is charged only its *incremental* memory. That is the right
+  figure for scheduling fork-hosted jobs. The host's own peak is recorded separately.
+- Without a delegated cgroup v2, xin refuses to run, consistent with D-31. A getrusage/affinity
+  fallback for cluster nodes is parked until distributed execution is in focus.
+
+### 7.2 The job interface (as implemented in `xin-sandbox`)
+- **The recipe of a `build` job** (the hashed part, D-24):
+  `{v, kind:"build", platform, sandbox:"xin-sandbox-1", base:oh_, builder:{argv:[bytes], env:{k:bytes}}, inputs:{name:oh_}, outputs:[name], salt}`.
+  `sandbox` names the profile version. Any change to the profile that can influence outputs must bump it.
+- **Inputs** appear as `$in_<name>` and **outputs** as `$out_<name>`. Both are *relative* paths
+  (`../../<sh>/<hex>` and `../<name>`). The cwd is the first output. Names are `[A-Za-z0-9_]+`.
+  Relative paths are deliberate: tools record their input paths in outputs (e.g. the BAM header's `@PG`
+  line), and relative paths keep those outputs deterministic and free of captured absolute paths.
+- **D-33. Input shapes.** An input is one of:
+  - one object: `"oh_…"`, so `$in_x` is its path;
+  - a list: `["oh_…", …]`, so `$in_x` holds the paths in order, space-separated (safe, because the
+    paths are hex, `/` and `.` only). The order is part of IH.
+  - a labelled map: `{"sample_07": "oh_…", …}`, so `$in_x` holds the paths in label order and
+    `$in_x_labels` the labels. Labels are `[A-Za-z0-9._-]+`.
+  
+  `$XIN_INPUTS` (`/etc/xin/inputs.json`) describes all inputs with the same structure, for
+  programs. `$XIN_ROOT` (`/xin-<nonce>/o`) is the absolute root, for scripts that `cd`
+  elsewhere. Absolute paths built from it that end up in an output fail as captures, as intended.
+- **Inputs from other stores** are glue stubs (D-10) in the project store. The executor resolves
+  each stub to its target and bind-mounts the target directory at the sibling position, because absolute stub
+  targets don't exist inside the sandbox. A stub's closure is read from the manifest in the store it points
+  into.
+- **The base environment** (D-16) is one object, mounted at `/xin-base`. Its `bin/` is the whole
+  `PATH`, and `/bin/sh` is a symlink to `/xin-base/bin/sh` (the ambient shebang path).
+- **bwrap's own root** (a tmpfs) is remounted read-only after setup. The only memory-backed
+  writable place is `/dev/shm`. `$HOME` (`/homeless`) is not writable.
+- **Thread variables** (`XIN_CORES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`) are set when
+  `cores` is limited. They are not part of IH.
+- **Logs** (stdout, stderr) go to `l/` as `log_` ids. They are uncompressed for now; zstd comes later.
+- **Order on success:** outputs committed → execution record → claim. On failure there's an execution record
+  only, and no realisation.
+
+### 7.3 Failed builds
+**D-34.**
+- **Every failure keeps its outputs** (non-zero exit, signal, OOM, timeout, failed commit) at
+  `failed/<ih-hex>/<unix-ts>-<rand>/<output>`. They are made owner-writable again. The execution record
+  points to the attempt (`"failed"`).
+- **Captured absolute paths** are reported in the execution record: up to 100 occurrences
+  (`path`, `offset`, `pattern` such as "sandbox root" or "store root", and an `excerpt` with 40 bytes of context
+  on each side), plus `captures_total`.
+- **`xin failed list`** shows each kept attempt with its status. **`xin failed gc [--keep N]`** deletes
+  all but the newest N per IH (default: all of them). Failed attempts are disposable for the main GC as well.
+- **`xin failed enter <attempt|ih-prefix>`** rebuilds the attempt's sandbox from its stored recipe:
+  - the same inputs at the same relative paths, the same environment and profile, and a new nonce;
+  - the kept outputs mounted **writable** as the cwd, and the job's command in `/etc/xin/rerun`;
+  - an interactive shell. The interactive profile keeps the controlling terminal, so it omits `--new-session`.
+  
+  The session runs in a job cgroup without limits.
+- **Delegation check:** xin accepts its cgroup as a delegated scope only if it is owned by the user
+  **and contains no other processes**. Otherwise it re-executes itself via
+  `systemd-run --user --scope -p Delegate=yes`.
 
 ## 8. Garbage collection (format implications only)
 - Classes: **precious** (recipes, realisations, execution records, logs, snapshots, sources,
@@ -851,3 +985,6 @@ remote execution.
 - **Q-14** (deferred until GC) What is the default history window that roots outputs? It's user policy either way.
 - **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
   can acknowledge a known-nondeterministic tool once?
+- **Q-16** (parked) A "download within the sandbox" kind: credentials, proxies, user-written fetchers.
+- **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
+  SLURM integration.

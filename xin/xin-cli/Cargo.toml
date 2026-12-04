@@ -1,0 +1,14 @@
+[package]
+name = "xin-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autobins = false
+
+[dependencies]
+xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
+xin-store = { version = "0.1.0", path = "../xin-store" }
+
+[[bin]]
+name = "xin"
+path = "src/main.rs"

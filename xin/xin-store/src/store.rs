@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::canon::{CanonError, Value};
 use crate::hash::{Digest, HashKind, Id, IdError};
-use crate::seal::{self, ReadPolicy, ScanResult, ScanSpec, SealError};
+use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
 
 pub const STORE_FORMAT: i64 = 1;
@@ -19,7 +19,7 @@ pub const HEADER: &str = "xin-store.json";
 /// Directories created by `init`. Shard directories below them are created lazily.
 const DIRS: &[&str] = &[
     "o", "m", "d", "r", "x", "l", "s", "n", "ext", "b", "acks", "refs", "refs/history",
-    "refs/bookmarks", "roots", "roots/tmp", "glue", "tmp", "cache",
+    "refs/bookmarks", "roots", "roots/tmp", "glue", "tmp", "cache", "failed",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -42,8 +42,11 @@ pub enum StoreError {
     ReadOnly,
     #[error(transparent)]
     Seal(#[from] SealError),
-    #[error("absolute path captured in {path}: {pattern:?}")]
-    Capture { path: PathBuf, pattern: String },
+    #[error(
+        "absolute path captured: {total} occurrence(s), first in {} at byte {} ({})",
+        captures[0].path.display(), captures[0].offset, captures[0].pattern
+    )]
+    Capture { captures: Vec<Capture>, total: u64 },
     #[error("object references {0}, which is not committed in this store (closure invariant, D-10)")]
     MissingRef(Id),
     #[error("realisation output {0} is not committed in this store")]
@@ -312,17 +315,19 @@ impl Store {
         Ok(Stage { dir })
     }
 
-    /// Seal and commit a staged object (D-28 steps 2–6).
-    pub fn commit(&self, stage: Stage, scan: &ScanSpec) -> Result<Committed> {
+    /// Seal and commit a staged object (D-28 steps 2–6). On success the payload has
+    /// moved into the store; on failure it is still in the stage (sealed, read-only),
+    /// so the caller can keep it with [`Store::keep_failed`].
+    pub fn commit(&self, stage: &Stage, scan: &ScanSpec) -> Result<Committed> {
         let payload = stage.payload();
         let policy = self.header.read;
 
         // 2. Seal.
-        let (node, ScanResult { refs, captures }) = seal::seal(&payload, policy, scan)?;
-        if let Some((path, i)) = captures.into_iter().next() {
+        let (node, ScanResult { refs, captures, captures_total }) = seal::seal(&payload, policy, scan)?;
+        if !captures.is_empty() {
             return Err(StoreError::Capture {
-                path,
-                pattern: String::from_utf8_lossy(&scan.forbidden[i]).into_owned(),
+                captures,
+                total: captures_total,
             });
         }
         let oh = node.oh();
@@ -330,7 +335,7 @@ impl Store {
         // 3. Closure check.
         for r in &refs {
             let rid = Id::new(HashKind::Oh, *r);
-            if !self.has_object(&rid) && !self.is_glue(&rid) {
+            if !self.available(&rid) {
                 return Err(StoreError::MissingRef(rid));
             }
         }
@@ -372,7 +377,6 @@ impl Store {
             fs::rename(&tmp, &mpath).map_err(io_at(&mpath))?;
             fsync_dir(mdir)?;
         }
-        drop(stage);
         Ok(Committed {
             oh,
             node,
@@ -381,8 +385,112 @@ impl Store {
         })
     }
 
-    fn is_glue(&self, oh: &Id) -> bool {
+    /// Is `o/<sh>/<hex>` a glue stub: a symlink to the object in another store (D-10)?
+    pub fn is_glue(&self, oh: &Id) -> bool {
         fs::symlink_metadata(self.object_path(oh)).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    /// Committed here, or reachable through a glue stub.
+    pub fn available(&self, oh: &Id) -> bool {
+        self.has_object(oh) || (self.is_glue(oh) && self.glue_store_root(oh).is_some())
+    }
+
+    /// The physical directory to bind-mount for `oh`: glue stubs are resolved, because
+    /// their absolute targets do not exist inside the sandbox.
+    pub fn mount_source(&self, oh: &Id) -> Result<PathBuf> {
+        let p = self.object_path(oh);
+        if self.is_glue(oh) {
+            fs::canonicalize(&p).map_err(io_at(&p))
+        } else {
+            Ok(p)
+        }
+    }
+
+    /// Root of the store a glue stub points into (`<root>/o/<sh>/<hex>`), if it is one
+    /// and the target object is committed there.
+    fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {
+        let target = fs::canonicalize(self.object_path(oh)).ok()?;
+        let root = target.parent()?.parent()?.parent()?.to_owned();
+        root.join("m").join(format!("{}.json", oh.digest.sharded_path())).exists().then_some(root)
+    }
+
+    /// Create a glue stub for an object committed in `other` (D-10). Stubs are
+    /// machine-local; `xin attach` rewrites them when a store moves.
+    pub fn add_glue(&self, oh: &Id, other: &Store) -> Result<()> {
+        if !other.has_object(oh) {
+            return Err(StoreError::MissingRef(*oh));
+        }
+        let target = fs::canonicalize(other.object_path(oh)).map_err(io_at(&other.object_path(oh)))?;
+        let link = self.object_path(oh);
+        self.ensure_dir(link.parent().expect("sharded path"))?;
+        match std::os::unix::fs::symlink(&target, &link) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(io_at(&link)(e)),
+        }
+    }
+
+    /// Keep a failed output for inspection: `failed/<ih-hex>/<attempt>/<name>`.
+    /// It is made owner-writable again, so it can be entered and modified (`xin failed
+    /// enter`). Returns the store-relative path of the attempt directory.
+    pub fn keep_failed(&self, stage: Stage, ih: &Id, attempt: &str, name: &str) -> Result<String> {
+        let rel = format!("failed/{}/{attempt}", ih.digest.to_hex());
+        let dir = self.root.join(&rel);
+        for d in [self.root.join("failed"), dir.parent().expect("attempt dir").to_owned(), dir.clone()] {
+            self.ensure_dir(&d)?;
+        }
+        let payload = stage.payload();
+        if fs::symlink_metadata(&payload).is_ok() {
+            make_writable(&payload).map_err(io_at(&payload))?;
+            let dst = dir.join(name);
+            fs::rename(&payload, &dst).map_err(io_at(&dst))?;
+        }
+        Ok(rel)
+    }
+
+    /// Kept failures: (ih, attempt, store-relative path), oldest attempt first per ih.
+    pub fn list_failed(&self) -> Result<Vec<(Id, String, String)>> {
+        let mut out = Vec::new();
+        let base = self.root.join("failed");
+        let Ok(ihs) = fs::read_dir(&base) else { return Ok(out) };
+        for ih_dir in ihs {
+            let ih_dir = ih_dir.map_err(io_at(&base))?;
+            let Ok(d) = Digest::from_hex(&ih_dir.file_name().to_string_lossy()) else { continue };
+            let ih = Id::new(HashKind::Ih, d);
+            let mut attempts: Vec<String> = fs::read_dir(ih_dir.path())
+                .map_err(io_at(&ih_dir.path()))?
+                .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect();
+            attempts.sort(); // "<unix-ts>-<rand>": chronological
+            for a in attempts {
+                out.push((ih, a.clone(), format!("failed/{}/{a}", d.to_hex())));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// `xin failed gc`: delete all but the newest `keep` attempts per IH.
+    /// Returns the number of attempts removed.
+    pub fn gc_failed(&self, keep: usize) -> Result<usize> {
+        let all = self.list_failed()?;
+        let mut removed = 0;
+        let mut i = 0;
+        while i < all.len() {
+            let ih = all[i].0;
+            let group: Vec<_> = all[i..].iter().take_while(|(x, _, _)| *x == ih).collect();
+            let n = group.len();
+            for (_, _, rel) in group.iter().take(n.saturating_sub(keep)) {
+                let p = self.root.join(rel);
+                force_remove(&p).map_err(io_at(&p))?;
+                removed += 1;
+            }
+            if keep == 0 {
+                let _ = fs::remove_dir(self.root.join("failed").join(ih.digest.to_hex()));
+            }
+            i += n;
+        }
+        Ok(removed)
     }
 
     /// Record "`ih` produced `outputs`" (§4.5, D-4). All outputs must be committed.
@@ -489,6 +597,102 @@ impl Store {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(io_at(&o)(e)),
+        }
+    }
+
+    /// The direct xin references of a committed object (its manifest's `refs`). For a
+    /// glue stub, the manifest is read from the store the stub points into.
+    pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
+        let mut path = self.manifest_path(oh);
+        if !path.exists()
+            && let Some(other) = self.glue_store_root(oh)
+        {
+            path = other.join("m").join(format!("{}.json", oh.digest.sharded_path()));
+        }
+        let data = fs::read(&path).map_err(io_at(&path))?;
+        let corrupt = |why: &str| StoreError::Corrupt {
+            path: path.clone(),
+            why: why.to_owned(),
+        };
+        let Value::Object(m) = Value::decode_canonical(&data)? else {
+            return Err(corrupt("not an object"));
+        };
+        let Some(Value::Array(refs)) = m.get("refs") else {
+            return Err(corrupt("missing refs"));
+        };
+        refs.iter()
+            .map(|r| match r {
+                Value::Str(s) => Ok(Id::parse_as(HashKind::Oh, s)?),
+                _ => Err(corrupt("ref is not a string")),
+            })
+            .collect()
+    }
+
+    /// The runtime closure of `roots`: the roots plus everything reachable via `refs`.
+    pub fn closure(&self, roots: impl IntoIterator<Item = Id>) -> Result<BTreeSet<Id>> {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<Id> = roots.into_iter().collect();
+        while let Some(oh) = todo.pop() {
+            if seen.insert(oh) {
+                todo.extend(self.refs(&oh)?);
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Store a resolved recipe (hashed part) in `d/`; returns its IH (D-24).
+    pub fn put_recipe(&self, recipe: &Value) -> Result<Id> {
+        let (bytes, ih) = recipe.encode_with_id(HashKind::Ih);
+        let dst = self.root.join("d").join(format!("{}.json", ih.digest.sharded_path()));
+        self.put_immutable(&dst, &bytes)?;
+        Ok(ih)
+    }
+
+    /// Store an execution record (§4.6). Returns its path relative to the store root.
+    pub fn put_exec_record(&self, ih: &Id, record: &Value) -> Result<String> {
+        let rel = format!("x/{}/{}-{}.json", ih.digest.sharded_path(), unix_now(), random_hex(4));
+        self.put_immutable(&self.root.join(&rel), &record.encode())?;
+        Ok(rel)
+    }
+
+    /// Move a log file (written inside one of our stages) into `l/` (content-addressed).
+    /// Logs are stored uncompressed for now; the `log_` id is the hash of the stored bytes.
+    pub fn put_log_file(&self, path: &Path) -> Result<Id> {
+        let mut h = blake3::Hasher::new();
+        let mut f = fs::File::open(path).map_err(io_at(path))?;
+        io::copy(&mut f, &mut h).map_err(io_at(path))?;
+        let id = Id::new(HashKind::Log, Digest(*h.finalize().as_bytes()));
+        let dst = self.root.join("l").join(id.digest.sharded_path());
+        self.ensure_dir(dst.parent().expect("sharded path"))?;
+        set_mode(path, self.header.read.file_mode())?;
+        match fs::hard_link(path, &dst) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_at(&dst)(e)),
+        }
+        let _ = fs::remove_file(path);
+        Ok(id)
+    }
+
+    /// Write-once record: stage in our lease, then link into place (existing = fine).
+    fn put_immutable(&self, dst: &Path, bytes: &[u8]) -> Result<()> {
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        if dst.exists() {
+            return Ok(());
+        }
+        let mut dir = PathBuf::new();
+        for c in dst.parent().expect("record path").strip_prefix(&self.root).expect("in store").components() {
+            dir.push(c);
+            self.ensure_dir(&self.root.join(&dir))?;
+        }
+        let tmp = lease.tmp.join(format!("rec-{}", random_hex(8)));
+        write_file(&tmp, bytes, self.header.read.file_mode())?;
+        let r = fs::hard_link(&tmp, dst);
+        let _ = fs::remove_file(&tmp);
+        match r {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(io_at(dst)(e)),
         }
     }
 
@@ -654,6 +858,22 @@ fn syncfs(path: &Path) -> Result<()> {
     // SAFETY: f is an open file descriptor.
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
         return Err(io_at(path)(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Make a sealed tree owner-writable again (files and directories).
+fn make_writable(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200))?;
+    if meta.is_dir() {
+        for e in fs::read_dir(path)? {
+            make_writable(&e?.path())?;
+        }
     }
     Ok(())
 }

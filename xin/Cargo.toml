@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["xin-store"]
+members = ["xin-cli","xin-sandbox","xin-store"]
 
 [workspace.package]
 edition = "2024"

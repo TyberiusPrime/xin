@@ -1,0 +1,13 @@
+[package]
+name = "xin-sandbox"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2.191"
+thiserror = "2.0.21"
+xin-store = { version = "0.1.0", path = "../xin-store" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
