@@ -1,0 +1,39 @@
+{
+  "defaults": {
+    "base": "tools/base"
+  },
+  "nodes": {
+    "groups": {
+      "inputs": {
+        "samples": "raw/samples"
+      },
+      "kind": "build",
+      "script": "tail -n +2 $in_samples | cut -f2 | sort | uniq -c | awk '{print $2\"\\t\"$1}' > counts.tsv"
+    },
+    "means": {
+      "inputs": {
+        "samples": "raw/samples"
+      },
+      "kind": "build",
+      "script": "tail -n +2 $in_samples | awk -F'\\t' '{s[$2]+=$3; n[$2]++} END {for (g in s) printf \"%s\\t%.2f\\n\", g, s[g]/n[g]}' | sort > means.tsv"
+    },
+    "raw/samples": {
+      "kind": "ingest",
+      "path": "data/samples.tsv"
+    },
+    "report": {
+      "inputs": {
+        "counts": "groups",
+        "means": "means"
+      },
+      "kind": "build",
+      "script": "echo '# group sizes' > report.md; cat $in_counts/counts.tsv >> report.md; echo '# means' >> report.md; cat $in_means/means.tsv >> report.md; echo 'report written' >&2"
+    },
+    "tools/base": {
+      "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    }
+  },
+  "xin": 1
+}

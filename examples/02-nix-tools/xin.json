@@ -1,0 +1,54 @@
+{
+  "defaults": {
+    "base": "tools/base"
+  },
+  "nodes": {
+    "mean": {
+      "inputs": {
+        "jq": "tools/jq",
+        "summary": "summary"
+      },
+      "kind": "build",
+      "path": [
+        "jq"
+      ],
+      "script": "jq .mean $in_summary/summary.json > mean.txt; command -v jq > tools.txt; command -v python3 >> tools.txt || echo 'python3: not on PATH here (only the inputs listed in path are)' >> tools.txt"
+    },
+    "raw/values": {
+      "kind": "ingest",
+      "path": "data/values.tsv"
+    },
+    "src/summarize": {
+      "kind": "ingest",
+      "path": "scripts/summarize.py"
+    },
+    "summary": {
+      "inputs": {
+        "data": "raw/values",
+        "python": "tools/python",
+        "script": "src/summarize"
+      },
+      "kind": "build",
+      "path": [
+        "python"
+      ],
+      "script": "python3 $in_script"
+    },
+    "tools/base": {
+      "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    },
+    "tools/jq": {
+      "attr": "jq^bin",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    },
+    "tools/python": {
+      "expr": "pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ])",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    }
+  },
+  "xin": 1
+}

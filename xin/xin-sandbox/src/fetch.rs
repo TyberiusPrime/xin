@@ -1,0 +1,487 @@
+//! `fetch` nodes (D-17, D-30, D-39): downloads by URL and checkouts of git repositories,
+//! run by xin outside the sandbox (with network). Not user code: the fetchers are
+//! declarative (`curl`, `git`, `tar` on the host do the work).
+//!
+//! Identity: what the content *is*, never where it came from (D-17):
+//! - URL: `{kind: fetch, type: url, sha256, unpack, strip}`
+//! - git: `{kind: fetch, type: git, commit, submodules}`
+//!
+//! If the graph doesn't say (no `sha256`, a branch or tag instead of a commit), the
+//! first fetch pins it in the lock file (TOFU, D-23). Later fetches must give the same
+//! result: a mismatch is a hard error. Every fetch is realised like a job (IH → OH),
+//! so a second project asking for the same sha256 or commit gets a cache hit.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use fs_err as fs;
+use sha2::{Digest as _, Sha256};
+use xin_store::{HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value};
+
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("`{cmd}` failed:\n{stderr}")]
+    Failed { cmd: String, stderr: String },
+    #[error("{what}: expected {expected}, got {got}{}", if *pinned { " (pinned in xin.lock: upstream changed? `xin lock update <job>` to re-pin)" } else { "" })]
+    Mismatch {
+        what: String,
+        expected: String,
+        got: String,
+        pinned: bool,
+    },
+}
+
+type Result<T, E = FetchError> = std::result::Result<T, E>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unpack {
+    /// The downloaded file itself is the object.
+    None,
+    /// A tar archive (any compression `tar` detects), minus `strip` leading components.
+    Tar { strip: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchSpec {
+    Url {
+        url: String,
+        /// Expected SHA-256 of the downloaded file (hex or SRI `sha256-…`).
+        sha256: Option<String>,
+        unpack: Unpack,
+    },
+    Git {
+        url: String,
+        /// A commit, branch or tag; `None` is the remote's default branch.
+        rev: Option<String>,
+        submodules: bool,
+    },
+}
+
+/// How a fetch was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Known content, already in the store: no network.
+    Cached,
+    /// Downloaded; the content was already pinned (in the graph or the lock).
+    Downloaded,
+    /// Downloaded for the first time and pinned in the lock (TOFU).
+    Pinned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    pub oh: Id,
+    pub ih: Id,
+    pub how: How,
+    /// The sha256 (URL) or commit (git) that identifies the content.
+    pub pin: String,
+}
+
+impl FetchSpec {
+    /// The lock key: the unpinned spec, URL included (D-23).
+    pub fn lock_key(&self) -> Value {
+        match self {
+            FetchSpec::Url { url, unpack, .. } => Value::object([
+                ("kind", Value::str("fetch")),
+                ("url", Value::str(url)),
+                ("unpack", unpack_value(unpack)),
+            ]),
+            FetchSpec::Git { url, rev, submodules } => Value::object([
+                ("kind", Value::str("fetch-git")),
+                ("url", Value::str(url)),
+                ("rev", rev.as_deref().map_or(Value::Null, Value::str)),
+                ("submodules", Value::Bool(*submodules)),
+            ]),
+        }
+    }
+
+    /// The pin given in the graph itself, normalized: sha256 hex or a full commit.
+    fn explicit_pin(&self) -> Result<Option<String>> {
+        match self {
+            FetchSpec::Url { sha256: Some(h), .. } => Ok(Some(normalize_sha256(h)?)),
+            FetchSpec::Git { rev: Some(r), .. } if is_commit(r) => Ok(Some(r.to_ascii_lowercase())),
+            _ => Ok(None),
+        }
+    }
+
+    /// The identity record (its hash is the IH) for content pinned as `pin`.
+    fn identity(&self, pin: &str) -> Value {
+        match self {
+            FetchSpec::Url { unpack, .. } => Value::object([
+                ("v", Value::Int(1)),
+                ("kind", Value::str("fetch")),
+                ("type", Value::str("url")),
+                ("sha256", Value::str(pin)),
+                ("unpack", unpack_value(unpack)),
+            ]),
+            FetchSpec::Git { submodules, .. } => Value::object([
+                ("v", Value::Int(1)),
+                ("kind", Value::str("fetch")),
+                ("type", Value::str("git")),
+                ("commit", Value::str(pin)),
+                ("submodules", Value::Bool(*submodules)),
+            ]),
+        }
+    }
+
+    fn source(&self) -> &str {
+        match self {
+            FetchSpec::Url { url, .. } | FetchSpec::Git { url, .. } => url,
+        }
+    }
+}
+
+fn unpack_value(u: &Unpack) -> Value {
+    match u {
+        Unpack::None => Value::str("none"),
+        Unpack::Tar { strip } => Value::object([("tar", Value::object([("strip", Value::Int(i64::from(*strip)))]))]),
+    }
+}
+
+fn is_commit(r: &str) -> bool {
+    (r.len() == 40 || r.len() == 64) && r.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Hex (64 characters) or SRI (`sha256-<base64>`) → lowercase hex.
+pub fn normalize_sha256(h: &str) -> Result<String> {
+    if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(h.to_ascii_lowercase());
+    }
+    if let Some(b64) = h.strip_prefix("sha256-")
+        && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64)
+        && raw.len() == 32
+    {
+        return Ok(raw.iter().map(|b| format!("{b:02x}")).collect());
+    }
+    Err(FetchError::Invalid(format!("bad sha256 {h:?} (64 hex characters or sha256-<base64>)")))
+}
+
+/// Fetch `spec` into `store`: answer from the store if the content is known (from the
+/// graph or the lock), otherwise download, verify or pin, commit and realise.
+pub fn fetch(store: &Store, lock: &mut LockFile, spec: &FetchSpec, job_id: Option<&str>) -> Result<Fetched> {
+    let key = spec.lock_key();
+    let locked = match lock.get(&key) {
+        Some(e) => Some(parse_pin(spec, &e.pin)?),
+        None => None,
+    };
+    let explicit = spec.explicit_pin()?;
+    let known = explicit.clone().or_else(|| locked.clone());
+
+    if let Some(pin) = &known {
+        let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
+        if let Some(r) = store.lookup(&ih)?
+            && let Some(oh) = r.outputs.get("out")
+            && store.available(oh)
+        {
+            if explicit.is_none() {
+                lock.pin(&key, pin_value(spec, pin), job_id);
+            }
+            return Ok(Fetched {
+                oh: *oh,
+                ih,
+                how: How::Cached,
+                pin: pin.clone(),
+            });
+        }
+    }
+
+    // Download. The record and stderr log are kept for failures too (`xin log`).
+    let start = SystemTime::now();
+    let t0 = Instant::now();
+    let st = store.stage()?;
+    let mut log = Vec::new();
+    let res = download(store, &st, spec, known.as_deref(), explicit.is_none() && locked.is_some(), &mut log);
+    let log_path = st.payload().with_file_name("stderr");
+    fs::write(&log_path, &log)?;
+    let stderr = store.put_log_file(&log_path)?;
+    let (pin, oh) = match res {
+        Ok(x) => x,
+        Err(e) => {
+            if let Some(pin) = &known {
+                let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
+                record(store, &ih, job_id, spec, start, t0, stderr, Err(&e))?;
+            }
+            return Err(e);
+        }
+    };
+    let ih = spec.identity(&pin).encode_with_id(HashKind::Ih).1;
+    store.put_recipe(&spec.identity(&pin))?;
+    let rec = record(store, &ih, job_id, spec, start, t0, stderr, Ok(&oh))?;
+    store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec))?;
+    if explicit.is_none() {
+        lock.pin(&key, pin_value(spec, &pin), job_id);
+    }
+    Ok(Fetched {
+        oh,
+        ih,
+        how: if known.is_some() { How::Downloaded } else { How::Pinned },
+        pin,
+    })
+}
+
+fn pin_value(spec: &FetchSpec, pin: &str) -> Value {
+    match spec {
+        FetchSpec::Url { .. } => Value::object([("sha256", Value::str(pin))]),
+        FetchSpec::Git { .. } => Value::object([("commit", Value::str(pin))]),
+    }
+}
+
+fn parse_pin(spec: &FetchSpec, v: &Value) -> Result<String> {
+    let k = match spec {
+        FetchSpec::Url { .. } => "sha256",
+        FetchSpec::Git { .. } => "commit",
+    };
+    match v {
+        Value::Object(m) => match m.get(k) {
+            Some(Value::Str(s)) => Ok(s.clone()),
+            _ => Err(FetchError::Invalid(format!("xin.lock: pin without {k}"))),
+        },
+        _ => Err(FetchError::Invalid("xin.lock: pin is not an object".into())),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    store: &Store,
+    ih: &Id,
+    job_id: Option<&str>,
+    spec: &FetchSpec,
+    start: SystemTime,
+    t0: Instant,
+    stderr: Id,
+    result: std::result::Result<&Id, &FetchError>,
+) -> Result<String> {
+    let ms = |d: u128| Value::Int(d.min(xin_store::canon::MAX_SAFE_INT as u128) as i64);
+    let (status, detail, outputs) = match result {
+        Ok(oh) => ("ok", Value::Null, Value::object([("out", Value::id(*oh))])),
+        Err(e) => ("failed", Value::str(e.to_string()), Value::Null),
+    };
+    let rec = Value::object([
+        ("v", Value::Int(1)),
+        ("ih", Value::id(*ih)),
+        ("kind", Value::str("fetch")),
+        ("job_id", job_id.map_or(Value::Null, Value::str)),
+        ("source", Value::str(spec.source())),
+        ("start_ms", ms(start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()))),
+        ("wall_ms", ms(t0.elapsed().as_millis())),
+        ("status", Value::str(status)),
+        ("detail", detail),
+        ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
+        ("logs", Value::object([("stderr", Value::id(stderr))])),
+        ("outputs", outputs),
+    ]);
+    Ok(store.put_exec_record(ih, &rec)?)
+}
+
+/// Run a host command, appending its stderr to `log`.
+fn run(cmd: &mut Command, log: &mut Vec<u8>) -> Result<Vec<u8>> {
+    let desc = {
+        let mut p = vec![cmd.get_program().to_string_lossy().into_owned()];
+        p.extend(cmd.get_args().map(|a| a.to_string_lossy().into_owned()));
+        p.join(" ")
+    };
+    log.extend(format!("$ {desc}\n").as_bytes());
+    let out = cmd.output().map_err(|e| FetchError::Failed {
+        cmd: desc.clone(),
+        stderr: e.to_string(),
+    })?;
+    log.extend(&out.stderr);
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = err.lines().collect();
+        return Err(FetchError::Failed {
+            cmd: desc,
+            stderr: lines[lines.len().saturating_sub(15)..].join("\n"),
+        });
+    }
+    Ok(out.stdout)
+}
+
+/// Download into the stage and commit. Returns (pin, oh).
+fn download(
+    store: &Store,
+    st: &Stage,
+    spec: &FetchSpec,
+    expected: Option<&str>,
+    from_lock: bool,
+    log: &mut Vec<u8>,
+) -> Result<(String, Id)> {
+    match spec {
+        FetchSpec::Url { url, unpack, .. } => {
+            let file = st.payload().with_file_name("download");
+            run(
+                Command::new("curl")
+                    .args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"])
+                    .arg(&file)
+                    .arg("--")
+                    .arg(url),
+                log,
+            )?;
+            let got = sha256_file(&file)?;
+            if let Some(exp) = expected
+                && exp != got
+            {
+                return Err(FetchError::Mismatch {
+                    what: format!("sha256 of {url}"),
+                    expected: exp.to_owned(),
+                    got,
+                    pinned: from_lock,
+                });
+            }
+            match unpack {
+                Unpack::None => fs::rename(&file, st.payload())?,
+                Unpack::Tar { strip } => {
+                    fs::create_dir(st.payload())?;
+                    run(
+                        Command::new("tar")
+                            .arg("-xf")
+                            .arg(&file)
+                            .arg("-C")
+                            .arg(st.payload())
+                            .arg(format!("--strip-components={strip}"))
+                            .args(["--no-same-owner", "--no-same-permissions"]),
+                        log,
+                    )?;
+                    fs::remove_file(&file)?;
+                }
+            }
+            let oh = store.commit(st, &ScanSpec::default())?.oh;
+            Ok((got, oh))
+        }
+        FetchSpec::Git { url, rev, submodules } => {
+            let commit = match expected {
+                Some(c) => c.to_owned(),
+                None => ls_remote(url, rev.as_deref(), log)?,
+            };
+            let dir = st.payload();
+            fs::create_dir(&dir)?;
+            let git = |args: &[&str]| {
+                let mut c = Command::new("git");
+                c.arg("-C")
+                    .arg(&dir)
+                    .args(["-c", "core.autocrlf=false", "-c", "advice.detachedHead=false"])
+                    .args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"])
+                    .args(args)
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env("GIT_CONFIG_NOSYSTEM", "1");
+                c
+            };
+            run(&mut git(&["init", "-q"]), log)?;
+            // Shallow fetch of exactly the commit; servers that don't allow fetching
+            // unadvertised commits get a full fetch.
+            if run(&mut git(&["fetch", "-q", "--depth", "1", "--", url, &commit]), log).is_err() {
+                run(
+                    &mut git(&["fetch", "-q", "--", url, "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"]),
+                    log,
+                )?;
+            }
+            run(&mut git(&["checkout", "-q", &commit]), log)?;
+            let head = String::from_utf8_lossy(&run(&mut git(&["rev-parse", "HEAD"]), log)?).trim().to_owned();
+            if head != commit {
+                return Err(FetchError::Mismatch {
+                    what: format!("commit of {url}"),
+                    expected: commit,
+                    got: head,
+                    pinned: from_lock,
+                });
+            }
+            if *submodules {
+                run(&mut git(&["submodule", "update", "--init", "--recursive", "--depth", "1"]), log)?;
+            }
+            remove_git_dirs(&dir)?;
+            let oh = store.commit(st, &ScanSpec::default())?.oh;
+            Ok((commit, oh))
+        }
+    }
+}
+
+/// Resolve a branch, tag or the default branch to a commit.
+fn ls_remote(url: &str, rev: Option<&str>, log: &mut Vec<u8>) -> Result<String> {
+    let want = rev.unwrap_or("HEAD");
+    let out = run(
+        // `<tag>^{}` must be asked for explicitly to get an annotated tag's commit.
+        Command::new("git")
+            .args(["ls-remote", "--", url, want, &format!("{want}^{{}}")])
+            .env("GIT_TERMINAL_PROMPT", "0"),
+        log,
+    )?;
+    let refs: BTreeMap<String, String> = String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| l.split_once('\t').map(|(sha, r)| (r.to_owned(), sha.to_owned())))
+        .collect();
+    // Prefer the peeled commit of an annotated tag, then exact names.
+    let candidates = [
+        format!("refs/tags/{want}^{{}}"),
+        want.to_owned(),
+        format!("refs/heads/{want}"),
+        format!("refs/tags/{want}"),
+    ];
+    candidates
+        .iter()
+        .find_map(|c| refs.get(c).cloned())
+        .ok_or_else(|| FetchError::Invalid(format!("{url}: no branch or tag {want:?} (use a full commit hash for commits)")))
+}
+
+/// Remove `.git` directories and files (submodules have `.git` files).
+fn remove_git_dirs(dir: &std::path::Path) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let ft = e.file_type()?;
+        if e.file_name() == ".git" {
+            if ft.is_dir() {
+                fs::remove_dir_all(e.path())?;
+            } else {
+                fs::remove_file(e.path())?;
+            }
+        } else if ft.is_dir() {
+            remove_git_dirs(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &std::path::Path) -> Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_forms() {
+        let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(normalize_sha256(&hex.to_uppercase()).unwrap(), hex);
+        assert_eq!(normalize_sha256("sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=").unwrap(), hex);
+        assert!(normalize_sha256("md5-abc").is_err());
+    }
+
+    #[test]
+    fn identity_ignores_the_url() {
+        let a = FetchSpec::Url { url: "https://a/x".into(), sha256: None, unpack: Unpack::None };
+        let b = FetchSpec::Url { url: "https://mirror/x".into(), sha256: None, unpack: Unpack::None };
+        assert_eq!(a.identity("ab"), b.identity("ab"));
+        assert_ne!(a.lock_key(), b.lock_key());
+    }
+}

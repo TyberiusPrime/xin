@@ -1,0 +1,156 @@
+//! Fetch nodes (D-39) without network: `file://` URLs and local git repositories.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+use fs_err as fs;
+use xin_sandbox::fetch::How;
+use xin_sandbox::{FetchError, FetchSpec, Unpack, fetch};
+use xin_store::{InitOptions, LockFile, Store};
+
+fn store(dir: &Path, name: &str) -> Store {
+    Store::init(&dir.join(name), InitOptions::default()).unwrap()
+}
+
+fn url_spec(file: &Path, sha256: Option<&str>, unpack: Unpack) -> FetchSpec {
+    FetchSpec::Url {
+        url: format!("file://{}", file.display()),
+        sha256: sha256.map(str::to_owned),
+        unpack,
+    }
+}
+
+#[test]
+fn url_tofu_pin_and_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("data.txt");
+    fs::write(&file, "version 1\n").unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let spec = url_spec(&file, None, Unpack::None);
+
+    let first = fetch(&s, &mut lock, &spec, Some("raw/data")).unwrap();
+    assert_eq!(first.how, How::Pinned);
+    assert_eq!(fs::read_to_string(s.object_path(&first.oh)).unwrap(), "version 1\n");
+    // sha256("version 1\n")
+    assert_eq!(first.pin.len(), 64);
+    let entry = lock.get(&spec.lock_key()).unwrap();
+    assert!(entry.used_by.contains("raw/data"));
+
+    // Pinned and in the store: no download, even if upstream changed.
+    fs::write(&file, "version 2\n").unwrap();
+    let again = fetch(&s, &mut lock, &spec, Some("raw/data")).unwrap();
+    assert_eq!((again.how, again.oh), (How::Cached, first.oh));
+
+    // A fresh store with the same lock: the download no longer matches the pin.
+    let s2 = store(tmp.path(), "store2");
+    match fetch(&s2, &mut lock, &spec, None) {
+        Err(FetchError::Mismatch { pinned: true, expected, .. }) => assert_eq!(expected, first.pin),
+        other => panic!("{other:?}"),
+    }
+    // The failed attempt is on record, with curl's log.
+    let ih = first.ih;
+    assert!(s2.exec_records(&ih).unwrap().iter().any(|(_, r)| r.encode().windows(8).any(|w| w == b"\"failed\"")));
+
+    // Unpinning re-pins the new content.
+    assert_eq!(lock.unpin_job("raw/data"), 1);
+    let repinned = fetch(&s2, &mut lock, &spec, Some("raw/data")).unwrap();
+    assert_eq!(repinned.how, How::Pinned);
+    assert_ne!(repinned.pin, first.pin);
+}
+
+#[test]
+fn url_with_explicit_sha256_and_tar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src/pkg-1.0");
+    fs::create_dir_all(src.join("bin")).unwrap();
+    fs::write(src.join("README"), "hi\n").unwrap();
+    fs::write(src.join("bin/tool"), "#!/bin/sh\n").unwrap();
+    Command::new("chmod").args(["755"]).arg(src.join("bin/tool")).status().unwrap();
+    let tarball = tmp.path().join("pkg.tar.gz");
+    let st = Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(tmp.path().join("src")).arg("pkg-1.0").status().unwrap();
+    assert!(st.success());
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+
+    // Learn the hash first (TOFU), then use it explicitly with a different URL (mirror).
+    let tofu = fetch(&s, &mut lock, &url_spec(&tarball, None, Unpack::Tar { strip: 1 }), None).unwrap();
+    let dir = s.object_path(&tofu.oh);
+    assert_eq!(fs::read_to_string(dir.join("README")).unwrap(), "hi\n");
+    assert!(fs::metadata(dir.join("bin/tool")).unwrap().permissions().mode() & 0o100 != 0);
+
+    let mirror = tmp.path().join("mirror.tar.gz");
+    fs::copy(&tarball, &mirror).unwrap();
+    let mut empty_lock = LockFile::load(&tmp.path().join("other.lock")).unwrap();
+    let pinned = fetch(&s, &mut empty_lock, &url_spec(&mirror, Some(&tofu.pin), Unpack::Tar { strip: 1 }), None).unwrap();
+    assert_eq!((pinned.how, pinned.oh, pinned.ih), (How::Cached, tofu.oh, tofu.ih), "same content, other URL: same identity");
+    assert_eq!(empty_lock.entries().count(), 0, "explicitly pinned fetches don't need the lock");
+
+    let wrong = "0".repeat(64);
+    let s2 = store(tmp.path(), "store2");
+    assert!(matches!(
+        fetch(&s2, &mut empty_lock, &url_spec(&mirror, Some(&wrong), Unpack::Tar { strip: 1 }), None),
+        Err(FetchError::Mismatch { pinned: false, .. })
+    ));
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn git_branch_tofu_and_explicit_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let c1 = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["tag", "-a", "v1", "-m", "v1"]);
+
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let url = format!("file://{}", repo.display());
+    let branch = FetchSpec::Git { url: url.clone(), rev: Some("main".into()), submodules: false };
+    let f = fetch(&s, &mut lock, &branch, Some("src/lib")).unwrap();
+    assert_eq!((f.how, f.pin.as_str()), (How::Pinned, c1.as_str()));
+    let dir = s.object_path(&f.oh);
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+    assert!(!dir.join(".git").exists());
+
+    // New upstream commit: the branch stays pinned until updated.
+    fs::write(repo.join("a.txt"), "two\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "two"]);
+    let c2 = git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(fetch(&s, &mut lock, &branch, Some("src/lib")).unwrap().how, How::Cached);
+    lock.unpin_job("src/lib");
+    let f2 = fetch(&s, &mut lock, &branch, Some("src/lib")).unwrap();
+    assert_eq!((f2.how, f2.pin.as_str()), (How::Pinned, c2.as_str()));
+
+    // An annotated tag resolves to its commit; an explicit commit needs no lock entry and
+    // shares the identity (same commit → same IH, cache hit).
+    let tag = FetchSpec::Git { url: url.clone(), rev: Some("v1".into()), submodules: false };
+    let t = fetch(&s, &mut lock, &tag, None).unwrap();
+    assert_eq!((t.pin.as_str(), t.oh), (c1.as_str(), f.oh));
+    let explicit = FetchSpec::Git { url: format!("{url}/"), rev: Some(c1.clone()), submodules: false };
+    let mut empty = LockFile::load(&tmp.path().join("other.lock")).unwrap();
+    let e = fetch(&s, &mut empty, &explicit, None).unwrap();
+    assert_eq!((e.how, e.ih), (How::Cached, f.ih));
+
+    // Fetching an explicit commit into a fresh store (full-fetch fallback for file://).
+    let s2 = store(tmp.path(), "store2");
+    let e2 = fetch(&s2, &mut empty, &explicit, None).unwrap();
+    assert_eq!((e2.how, e2.oh), (How::Downloaded, f.oh));
+}

@@ -5,6 +5,7 @@
 pub mod eval;
 pub mod format;
 pub mod results;
+pub mod snapshot;
 
 pub use eval::{Context, EvalError, Evaluation, Status, evaluate};
 pub use format::{BuildNode, FormatError, Graph, InputExpr, Node, RefExpr, Resources, parse, topo_order};

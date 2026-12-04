@@ -1,5 +1,6 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
+mod history;
 mod log;
 
 use std::ffi::OsString;
@@ -52,6 +53,37 @@ enum Cmd {
         #[arg(long, short)]
         all: bool,
     },
+    /// The dated history of builds (snapshots), newest first; with a job id, that
+    /// job's states and outputs over time.
+    History {
+        job: Option<String>,
+        /// How many snapshots to look at.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show a snapshot: every job's state and outputs.
+    Show {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(default_value = "HEAD")]
+        snapshot: String,
+    },
+    /// Compare two snapshots by job id.
+    Diff {
+        from: String,
+        #[arg(default_value = "HEAD")]
+        to: String,
+    },
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks.
+    Bookmark {
+        name: Option<String>,
+        snapshot: Option<String>,
+        /// Delete the bookmark instead.
+        #[arg(short, long)]
+        delete: bool,
+    },
+    /// Inspect and update the lock file (TOFU pins, D-23).
+    #[command(subcommand)]
+    Lock(LockCmd),
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
@@ -79,6 +111,21 @@ enum NixCmd {
         #[arg(long)]
         expr: Option<String>,
         /// The lock file.
+        #[arg(long, default_value = "xin.lock")]
+        lock: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum LockCmd {
+    /// List the pins.
+    List {
+        #[arg(long, default_value = "xin.lock")]
+        lock: PathBuf,
+    },
+    /// Forget the pins used by these jobs; the next build fetches/evaluates and pins again.
+    Update {
+        jobs: Vec<String>,
         #[arg(long, default_value = "xin.lock")]
         lock: PathBuf,
     },
@@ -121,6 +168,10 @@ enum FailedCmd {
 pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
+    // `xin history | head`: die quietly on a closed pipe like other command line tools,
+    // instead of Rust's default of ignoring SIGPIPE and panicking in println!.
+    // SAFETY: called before any threads are started; SIG_DFL is always a valid handler.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
@@ -137,6 +188,69 @@ fn run(cli: Cli) -> Res<ExitCode> {
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
         Cmd::Build { .. } => unreachable!("handled above"),
+        Cmd::History { job, limit } => {
+            let s = Store::open(&store_path, None)?;
+            history::history(&s, job.as_deref(), limit)?;
+        }
+        Cmd::Show { snapshot } => {
+            let s = Store::open(&store_path, None)?;
+            history::show(&s, &history::resolve_snap(&s, &snapshot)?)?;
+        }
+        Cmd::Diff { from, to } => {
+            let s = Store::open(&store_path, None)?;
+            history::diff(&s, &history::resolve_snap(&s, &from)?, &history::resolve_snap(&s, &to)?)?;
+        }
+        Cmd::Bookmark { name, snapshot, delete } => {
+            let s = Store::open(&store_path, None)?;
+            match (name, delete) {
+                (None, _) => {
+                    let b = s.bookmarks()?;
+                    if b.is_empty() {
+                        println!("no bookmarks");
+                    }
+                    for (n, id) in b {
+                        println!("{n:<20} {id}");
+                    }
+                }
+                (Some(n), true) => {
+                    if !s.delete_bookmark(&n)? {
+                        return Err(format!("no bookmark {n:?}").into());
+                    }
+                    println!("deleted bookmark {n}");
+                }
+                (Some(n), false) => {
+                    let id = history::resolve_snap(&s, snapshot.as_deref().unwrap_or("HEAD"))?;
+                    s.set_bookmark(&n, &id)?;
+                    println!("{n} → {id}");
+                }
+            }
+        }
+        Cmd::Lock(LockCmd::List { lock }) => {
+            let l = LockFile::load(&lock)?;
+            for (_, e) in l.entries() {
+                let used: Vec<&str> = e.used_by.iter().map(String::as_str).collect();
+                println!(
+                    "{}\n    pin  {}\n    used by {}  (pinned {} UTC)",
+                    String::from_utf8_lossy(&e.spec.encode()),
+                    String::from_utf8_lossy(&e.pin.encode()),
+                    if used.is_empty() { "-".to_owned() } else { used.join(", ") },
+                    log::utc(e.first_pinned * 1000)
+                );
+            }
+        }
+        Cmd::Lock(LockCmd::Update { jobs, lock }) => {
+            let mut l = LockFile::load(&lock)?;
+            let mut n = 0;
+            for j in &jobs {
+                let k = l.unpin_job(j);
+                if k == 0 {
+                    eprintln!("xin: no pin is used by {j}");
+                }
+                n += k;
+            }
+            l.save()?;
+            println!("removed {n} pin(s); the next build pins again");
+        }
         Cmd::Log { what, stdout, list, all } => {
             let s = Store::open(&store_path, None)?;
             let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, stdout, list, all)?;
@@ -229,10 +343,21 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
         lock: &root.join("xin.lock"),
     };
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
+    let lock_path = root.join("xin.lock");
+    let read_lock = || fs::read(&lock_path).ok();
+    let lock_before = read_lock();
     let eval = xin_graph::evaluate(&cx, &graph, targets, &mut |id, st| {
         let line = match st {
             Status::Ingested { oh, how } => format!("ingested  {id}  {}{}", short(oh), if *how == xin_store::Ingested::Cached { " (unchanged)" } else { "" }),
             Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
+            Status::Fetched { oh, how, pin, .. } => {
+                let how = match how {
+                    xin_sandbox::fetch::How::Cached => "in store",
+                    xin_sandbox::fetch::How::Downloaded => "downloaded",
+                    xin_sandbox::fetch::How::Pinned => "downloaded, pinned in xin.lock",
+                };
+                format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
+            }
             Status::Cached { .. } => format!("cached    {id}"),
             Status::Built { wall, claim, ih, .. } => {
                 let conflict = match claim {
@@ -244,7 +369,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
             Status::Failed { why, kept, .. } => match kept {
                 Some(k) => {
                     let ih = k.split('/').nth(1).map_or("", |h| &h[..12]);
-                    format!("FAILED    {id}: {why}\n          logs: xin log ih_{ih}    inspect: xin failed enter {ih}")
+                    format!("FAILED    {id}: {why}\n          logs: xin log {id}    inspect: xin failed enter {ih}")
                 }
                 None => format!("FAILED    {id}: {why}"),
             },
@@ -254,13 +379,26 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
         println!("{line}");
     })?;
     let upd = xin_graph::results::update(&root, &store, &graph, &eval)?;
+    let lock_after = read_lock();
+    let (snap, _) = xin_graph::snapshot::record(
+        &store,
+        &xin_graph::snapshot::SnapshotInput {
+            graph: text.as_bytes(),
+            lock_before: lock_before.as_deref(),
+            lock_after: lock_after.as_deref(),
+            targets,
+            root: &root,
+        },
+        &eval,
+    )?;
     let bad = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
     println!(
-        "{} node(s), {} failed; {} result link(s) in {}/",
+        "{} node(s), {} failed; {} result link(s) in {}/; snapshot {}",
         eval.nodes.len(),
         bad,
         upd.linked,
-        xin_graph::results::RESULTS_DIR
+        xin_graph::results::RESULTS_DIR,
+        &snap.to_string()[..17]
     );
     Ok(if bad == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

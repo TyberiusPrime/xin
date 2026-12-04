@@ -142,6 +142,14 @@ impl LockFile {
         }
     }
 
+    /// Drop the entries used by `job_id` (to re-pin them on the next run). Returns how
+    /// many were removed.
+    pub fn unpin_job(&mut self, job_id: &str) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|_, e| !e.used_by.contains(job_id));
+        before - self.entries.len()
+    }
+
     /// The deterministic serialization.
     pub fn render(&self) -> Vec<u8> {
         let mut out = b"{\"v\":1,\"entries\":[\n".to_vec();

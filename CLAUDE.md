@@ -5,9 +5,10 @@ multi-store, iterative). The design lives in `docs/design.md`: decisions are num
 D-n, open questions Q-n. Record new decisions there and refer to them by number in code.
 
 Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
-`xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs and `nix` nodes),
+`xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs, `nix` and `fetch` nodes),
 `xin-graph` (the JSON graph format and its evaluation, D-36), `xin-cli` (the `xin` binary).
 Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
+`examples/` has small projects for manual testing (each with a README).
 
 ## Ground rules for the crates
 
@@ -38,5 +39,7 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
   daemon (they skip themselves otherwise, or with `XIN_SKIP_NIX_TESTS=1`);
   `nix_from_nixpkgs` is `#[ignore]`d (network, nixpkgs eval): run it with
   `cargo test --test build nix_from_nixpkgs -- --ignored`.
+- Fetch tests (`xin-sandbox/tests/fetch.rs`) are offline (`file://` URLs, local git repos) but
+  need `curl`, `git` and `tar` on the host.
 - Store objects are read-only by design (D-26): remove stores with `xin store rm`, or
   `chmod -R u+w` first.

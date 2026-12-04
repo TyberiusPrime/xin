@@ -27,11 +27,16 @@ design doc or the code, those win.
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
 │
+├── s/<sh>/<hex>.json                     snapshots: one per `xin build` (D-38)
+├── refs/HEAD                            the latest snapshot
+├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
+├── refs/bookmarks/<name>                named snapshots
+│
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
 ├── cache/ingest/<hash of path>.json     stat cache for ingested data (rebuildable)
 ├── tmp/<rand>/…                         staging areas, one per lease
 │
-├── glue/   s/   refs/   acks/   ext/   b/              created, but not used yet
+├── glue/   acks/   ext/   b/            created, but not used yet
 ```
 
 `<sh>` is the shard: the first two characters of the hash, so 256 shard directories per
@@ -136,6 +141,26 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
   *requested* path. Nix keeps the rest of the closure alive.
 - What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store (D-23, D-35).
 
+**Fetches** (D-39) are jobs too: their recipe in `d/` is the content identity
+(`{kind: fetch, type: url, sha256, unpack}` or `{…, type: git, commit, submodules}`), they get a
+realisation, and every download writes an `x/` record (`kind: fetch`) with the stderr of curl/git/tar.
+
+## Snapshots and history — `s/`, `refs/` (D-38)
+
+Every `xin build` writes a **snapshot**, `s/<sh>/<hex>.json` (`snap_` id, canonical JSON):
+```json
+{"v":1,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
+ "graph":"oh_…","config_before":"oh_…","config_after":"oh_…","targets":[],
+ "jobs":{"count":{"state":"built","ih":"ih_…","outputs":{"out":"oh_…"},"wall_ms":12,"conflict":false},
+         "analyse":{"state":"failed","ih":"ih_…","why":"exit code 2","record":"x/…","kept":"failed/…"},
+         "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
+```
+`graph` is the graph file and `config_*` the lock file before and after the run, stored as
+single-file objects in `o/`. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the
+entry) and `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written.
+Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `xin diff`,
+`xin bookmark`; `xin log <job id>` uses them to find failed jobs.
+
 ## Process state — `roots/tmp/`, `tmp/`, `failed/`
 
 - **`roots/tmp/<rand>`**: a lease `{host, boot_id, pid, since}` for each process that has the
@@ -173,8 +198,6 @@ These directories are created by `xin store init` but nothing writes to them yet
 | Dir | Planned for |
 |---|---|
 | `glue/` | registry of glue stubs (the stubs themselves live in `o/`) (§5.3) |
-| `s/` | snapshots: project state per run, `config_before/after` (§4.7) |
-| `refs/`, `refs/history`, `refs/bookmarks` | HEAD, history, bookmarks (project stores) |
 | `acks/` | conflict acknowledgements (D-22) |
 | `ext/` | pinned external sources (§4.8) |
 | `b/` | blob representation for remote stores (§6.3) |

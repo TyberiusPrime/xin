@@ -1,0 +1,37 @@
+{
+  "defaults": {
+    "base": "tools/base"
+  },
+  "nodes": {
+    "compare": {
+      "inputs": {
+        "readme": "dl/readme",
+        "repo": "dl/repo",
+        "tarball": "dl/tarball"
+      },
+      "kind": "build",
+      "script": "cat $in_readme > from-url.txt; cat $in_tarball/README > from-tarball.txt; cat $in_repo/README > from-git.txt; cmp from-url.txt from-git.txt && echo identical > verdict.txt"
+    },
+    "dl/readme": {
+      "kind": "fetch",
+      "url": "https://raw.githubusercontent.com/octocat/Hello-World/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d/README"
+    },
+    "dl/repo": {
+      "git": "https://github.com/octocat/Hello-World",
+      "kind": "fetch",
+      "rev": "master"
+    },
+    "dl/tarball": {
+      "kind": "fetch",
+      "strip": 1,
+      "unpack": "tar",
+      "url": "https://github.com/octocat/Hello-World/archive/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d.tar.gz"
+    },
+    "tools/base": {
+      "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    }
+  },
+  "xin": 1
+}

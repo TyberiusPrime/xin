@@ -1,13 +1,15 @@
 //! The build sandbox (design doc D-29, D-31, D-32): bubblewrap for isolation, cgroup v2
 //! for resource limits and accounting, and the executors: `build` jobs run in the
 //! sandbox and commit their outputs to a store; `nix` nodes (D-35) are resolved by Nix
-//! and imported.
+//! and imported; `fetch` nodes (D-39) download URLs and git checkouts.
 
 pub mod bwrap;
 pub mod cgroup;
 pub mod exec;
+pub mod fetch;
 pub mod nix;
 
 pub use cgroup::{CoresMethod, Limits, Supervisor, Usage};
 pub use exec::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status, enter_failed, ingest_busybox, run_build};
+pub use fetch::{FetchError, FetchSpec, Fetched, Unpack, fetch};
 pub use nix::{How, NixError, NixSpec, Resolved, Select, resolve};

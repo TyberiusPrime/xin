@@ -26,10 +26,11 @@ pub enum EvalError {
 pub enum Status {
     Ingested { oh: Id, how: Ingested },
     Resolved { path: NixPath, how: How },
+    Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String },
     /// A realisation existed and all its outputs are present.
     Cached { ih: Id, outputs: BTreeMap<String, Id> },
     Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration },
-    Failed { why: String, record: Option<String>, kept: Option<String> },
+    Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked { ih: Id },
     /// A dependency did not succeed.
@@ -38,7 +39,24 @@ pub enum Status {
 
 impl Status {
     pub fn ok(&self) -> bool {
-        matches!(self, Status::Ingested { .. } | Status::Resolved { .. } | Status::Cached { .. } | Status::Built { .. })
+        matches!(
+            self,
+            Status::Ingested { .. } | Status::Fetched { .. } | Status::Resolved { .. } | Status::Cached { .. } | Status::Built { .. }
+        )
+    }
+
+    /// The word recorded in snapshots and shown by `xin history`.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Status::Ingested { .. } => "ingested",
+            Status::Fetched { .. } => "fetched",
+            Status::Resolved { .. } => "resolved",
+            Status::Cached { .. } => "cached",
+            Status::Built { .. } => "built",
+            Status::Failed { .. } => "failed",
+            Status::Blocked { .. } => "blocked",
+            Status::Skipped { .. } => "skipped",
+        }
     }
 }
 
@@ -111,9 +129,14 @@ fn out(r: Ref) -> Option<BTreeMap<String, Ref>> {
 }
 
 fn failed(why: impl Into<String>) -> NodeResult {
+    failed_ih(None, why)
+}
+
+fn failed_ih(ih: Option<Id>, why: impl Into<String>) -> NodeResult {
     Ok((
         Status::Failed {
             why: why.into(),
+            ih,
             record: None,
             kept: None,
         },
@@ -157,6 +180,19 @@ fn eval_node(
                 Err(e) => failed(e.to_string()),
             }
         }
+        Node::Fetch(spec) => match xin_sandbox::fetch(cx.store, lock, spec, Some(id)) {
+            Ok(f) => Ok((
+                Status::Fetched {
+                    oh: f.oh,
+                    ih: f.ih,
+                    how: f.how,
+                    pin: f.pin,
+                },
+                out(Ref::Object(f.oh)),
+            )),
+            Err(xin_sandbox::FetchError::Store(e)) => Err(e.into()),
+            Err(e) => failed(e.to_string()),
+        },
         Node::Build(b) => eval_build(cx, forbidden, values, id, b),
     }
 }
@@ -215,7 +251,7 @@ fn eval_build(
         Some(n) => {
             let allowed = allowed_cpus();
             if *n > allowed.len() {
-                return failed(format!("requests {n} cpus, but only {} are available", allowed.len()));
+                return failed_ih(Some(ih), format!("requests {n} cpus, but only {} are available", allowed.len()));
             }
             Limits {
                 cpus: allowed[..*n].to_vec(),
@@ -233,7 +269,7 @@ fn eval_build(
     let o = match xin_sandbox::run_build(cx.store, cx.sup, &job, &hints) {
         Ok(o) => o,
         Err(xin_sandbox::exec::ExecError::Store(e)) => return Err(e.into()),
-        Err(e) => return failed(e.to_string()),
+        Err(e) => return failed_ih(Some(ih), e.to_string()),
     };
     Ok(match o.status {
         BuildStatus::Built { outputs, claim } => {
@@ -251,6 +287,7 @@ fn eval_build(
         BuildStatus::Failed(f) => (
             Status::Failed {
                 why: describe_failure(&f),
+                ih: Some(o.ih),
                 record: Some(o.record),
                 kept: o.failed,
             },

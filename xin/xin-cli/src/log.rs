@@ -18,6 +18,31 @@ enum Target {
 /// (optionally `oh_`/`ih_`-prefixed).
 fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
+    // A job id: its latest appearance in the history (failed runs included).
+    if let Some((_, j)) = crate::history::latest_job(store, job)? {
+        let get = |k: &str| match j.get(k) {
+            Some(Value::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        if !what.contains(':')
+            && let Some(ih) = get("ih").and_then(|s| crate::history::parse_id(HashKind::Ih, &s))
+        {
+            return Ok(Target::Job(ih));
+        }
+        if let Some(Value::Object(outs)) = j.get("outputs") {
+            return match outs.get(output) {
+                Some(Value::Str(oh)) => Ok(Target::Object(Id::parse_as(HashKind::Oh, oh)?)),
+                _ => Err(format!(
+                    "{job} has no output {output:?}; pick one with {job}:<output> ({})",
+                    outs.keys().cloned().collect::<Vec<_>>().join(", ")
+                )
+                .into()),
+            };
+        }
+        let state = get("state").unwrap_or_default();
+        let why = get("why").map(|w| format!(": {w}")).unwrap_or_default();
+        return Err(format!("{job} was {state} in its latest snapshot{why}").into());
+    }
     let link = results.join(job).join(output);
     if let Ok(target) = fs::canonicalize(&link) {
         let hex = target.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -192,7 +217,7 @@ fn short(id: &Id) -> String {
 }
 
 /// `YYYY-MM-DD HH:MM:SS` (UTC) from Unix milliseconds.
-fn utc(ms: i64) -> String {
+pub(crate) fn utc(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Civil from days (Howard Hinnant's algorithm).

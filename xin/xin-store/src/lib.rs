@@ -4,6 +4,7 @@
 
 pub mod canon;
 pub mod hash;
+pub mod history;
 pub mod ingest;
 pub mod lock;
 pub mod nix;
@@ -13,6 +14,7 @@ pub mod tree;
 
 pub use canon::{CanonError, Value};
 pub use hash::{Digest, HashKind, Id, IdError};
+pub use history::HistoryEntry;
 pub use ingest::Ingested;
 pub use lock::{LockEntry, LockError, LockFile};
 pub use nix::{ImportMode, NixImport, NixPath};

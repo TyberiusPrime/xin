@@ -1,0 +1,153 @@
+//! Snapshots and history (§4.7, D-38): content-addressed snapshot records in `s/`,
+//! `refs/HEAD`, one file per history entry in `refs/history/`, bookmarks in
+//! `refs/bookmarks/`. Pointers are written to the lease's tmp and renamed into place
+//! (the last writer wins, which is right for a pointer).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fs_err as fs;
+
+use crate::canon::Value;
+use crate::hash::{Digest, HashKind, Id};
+use crate::seal::ScanSpec;
+use crate::store::{Result, Store, StoreError, random_hex, write_file};
+
+/// One entry of the history: when, and which snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// Unix milliseconds.
+    pub time_ms: i64,
+    pub snap: Id,
+}
+
+impl Store {
+    /// Store a single-file object with these bytes (e.g. the graph or the lock file as
+    /// configuration objects, §4.7a). Returns its OH.
+    pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Id> {
+        let st = self.stage()?;
+        fs::write(st.payload(), bytes)?;
+        Ok(self.commit(&st, &ScanSpec::default())?.oh)
+    }
+
+    fn snapshot_path(&self, snap: &Id) -> PathBuf {
+        self.root().join("s").join(format!("{}.json", snap.digest.sharded_path()))
+    }
+
+    /// Store a snapshot record; returns its `snap_` id.
+    pub fn put_snapshot(&self, v: &Value) -> Result<Id> {
+        let (bytes, id) = v.encode_with_id(HashKind::Snap);
+        self.put_immutable(&self.snapshot_path(&id), &bytes)?;
+        Ok(id)
+    }
+
+    pub fn snapshot(&self, snap: &Id) -> Result<Value> {
+        Ok(Value::decode_canonical(&fs::read(self.snapshot_path(snap))?)?)
+    }
+
+    /// Record `snap` as the newest state: a history entry, then HEAD.
+    pub fn advance_head(&self, snap: &Id) -> Result<HistoryEntry> {
+        let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let entry = self.root().join("refs/history").join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
+        self.put_immutable(&entry, b"")?;
+        self.set_ref(Path::new("HEAD"), snap)?;
+        Ok(HistoryEntry { time_ms, snap: *snap })
+    }
+
+    pub fn head(&self) -> Result<Option<Id>> {
+        self.get_ref(Path::new("HEAD"))
+    }
+
+    /// The history, oldest first.
+    pub fn history(&self) -> Result<Vec<HistoryEntry>> {
+        let dir = self.root().join("refs/history");
+        let mut out = Vec::new();
+        let it = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
+        };
+        for e in it {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            let parsed = name
+                .split_once('-')
+                .and_then(|(t, h)| Some((t.parse::<i64>().ok()?, Digest::from_hex(h).ok()?)));
+            if let Some((time_ms, d)) = parsed {
+                out.push(HistoryEntry {
+                    time_ms,
+                    snap: Id::new(HashKind::Snap, d),
+                });
+            }
+        }
+        out.sort_by_key(|e| (e.time_ms, e.snap));
+        Ok(out)
+    }
+
+    pub fn set_bookmark(&self, name: &str, snap: &Id) -> Result<()> {
+        check_bookmark(name)?;
+        self.set_ref(&Path::new("bookmarks").join(name), snap)
+    }
+
+    pub fn bookmark(&self, name: &str) -> Result<Option<Id>> {
+        check_bookmark(name)?;
+        self.get_ref(&Path::new("bookmarks").join(name))
+    }
+
+    pub fn delete_bookmark(&self, name: &str) -> Result<bool> {
+        check_bookmark(name)?;
+        match fs::remove_file(self.root().join("refs/bookmarks").join(name)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// All bookmarks, by name.
+    pub fn bookmarks(&self) -> Result<Vec<(String, Id)>> {
+        let mut out = Vec::new();
+        let it = match fs::read_dir(self.root().join("refs/bookmarks")) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
+        };
+        for e in it {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            if let Some(id) = self.bookmark(&name).ok().flatten() {
+                out.push((name, id));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn set_ref(&self, rel: &Path, snap: &Id) -> Result<()> {
+        let path = self.root().join("refs").join(rel);
+        let parent = path.parent().expect("ref has a parent");
+        self.ensure_dir(parent)?;
+        let tmp = parent.join(format!(".tmp-{}", random_hex(8)));
+        write_file(&tmp, format!("{snap}\n").as_bytes(), 0o640)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn get_ref(&self, rel: &Path) -> Result<Option<Id>> {
+        let path = self.root().join("refs").join(rel);
+        match fs::read_to_string(&path) {
+            Ok(s) => Ok(Some(Id::parse_as(HashKind::Snap, s.trim())?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn check_bookmark(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && !name.starts_with('.')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+    if ok {
+        Ok(())
+    } else {
+        Err(StoreError::Invalid(format!("invalid bookmark name {name:?} ([A-Za-z0-9._+-]+)")))
+    }
+}

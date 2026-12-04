@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Map, Value as J};
-use xin_sandbox::Select;
+use xin_sandbox::{FetchSpec, Select, Unpack};
 use xin_store::{HashKind, Id, NixPath};
 
 pub const FORMAT_VERSION: u64 = 1;
@@ -43,6 +43,8 @@ pub enum Node {
     Ingest { path: PathBuf },
     /// A Nix flake attribute or expression (D-35). Output: `out`.
     Nix { flake: String, select: Select },
+    /// A download or git checkout (D-39). Output: `out`.
+    Fetch(FetchSpec),
     Build(BuildNode),
 }
 
@@ -274,11 +276,56 @@ fn parse_node(id: &str, v: &J, default_base: Option<&RefExpr>) -> Result<Node> {
                 select,
             }
         }
+        "fetch" => Node::Fetch(parse_fetch(&mut f)?),
         "build" => Node::Build(parse_build(&mut f, default_base)?),
-        other => return invalid(f.at("kind"), format!("unknown kind {other:?} (build, ingest, nix)")),
+        other => return invalid(f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
     };
     f.finish()?;
     Ok(node)
+}
+
+fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
+    match (f.str("url")?, f.str("git")?) {
+        (Some(url), None) => {
+            let unpack = match f.str("unpack")?.unwrap_or("none") {
+                "none" => {
+                    if f.get("strip").is_some() {
+                        return invalid(f.at("strip"), "only with \"unpack\": \"tar\"");
+                    }
+                    Unpack::None
+                }
+                "tar" => Unpack::Tar {
+                    strip: match f.get("strip") {
+                        None => 0,
+                        Some(J::Number(n)) if n.as_u64().is_some_and(|n| n < 100) => n.as_u64().unwrap_or(0) as u32,
+                        Some(_) => return invalid(f.at("strip"), "expected a small integer"),
+                    },
+                },
+                other => return invalid(f.at("unpack"), format!("unknown unpack mode {other:?} (none, tar)")),
+            };
+            let sha256 = f.str("sha256")?.map(str::to_owned);
+            if let Some(h) = &sha256
+                && let Err(e) = xin_sandbox::fetch::normalize_sha256(h)
+            {
+                return invalid(f.at("sha256"), e.to_string());
+            }
+            Ok(FetchSpec::Url {
+                url: url.to_owned(),
+                sha256,
+                unpack,
+            })
+        }
+        (None, Some(git)) => Ok(FetchSpec::Git {
+            url: git.to_owned(),
+            rev: f.str("rev")?.map(str::to_owned),
+            submodules: match f.get("submodules") {
+                None => false,
+                Some(J::Bool(b)) => *b,
+                Some(_) => return invalid(f.at("submodules"), "expected true or false"),
+            },
+        }),
+        _ => invalid(&f.at, "needs exactly one of `url` and `git`"),
+    }
 }
 
 fn parse_build(f: &mut Fields, default_base: Option<&RefExpr>) -> Result<BuildNode> {

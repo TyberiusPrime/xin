@@ -438,3 +438,30 @@ fn producers_index() {
     assert!(matches!(&p[..], [Producer::Ingest { path, .. }] if path.as_slice() == data.as_os_str().as_encoded_bytes()), "{p:?}");
     assert!(s.exec_records(&ih(b"job1")).unwrap().is_empty());
 }
+
+#[test]
+fn snapshots_history_bookmarks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    assert_eq!(s.head().unwrap(), None);
+    let a = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(1))])).unwrap();
+    let b = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(2))])).unwrap();
+    assert_eq!(a.kind, HashKind::Snap);
+    s.advance_head(&a).unwrap();
+    s.advance_head(&b).unwrap();
+    s.advance_head(&a).unwrap(); // e.g. a rollback: history keeps all three
+    assert_eq!(s.head().unwrap(), Some(a));
+    let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.snap).collect();
+    assert_eq!(h, vec![a, b, a]);
+    assert_eq!(s.snapshot(&b).unwrap(), Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]));
+
+    s.set_bookmark("submitted-v1", &b).unwrap();
+    assert_eq!(s.bookmark("submitted-v1").unwrap(), Some(b));
+    assert_eq!(s.bookmarks().unwrap(), vec![("submitted-v1".to_string(), b)]);
+    assert!(s.set_bookmark("../x", &b).is_err());
+    assert!(s.delete_bookmark("submitted-v1").unwrap());
+    assert_eq!(s.bookmark("submitted-v1").unwrap(), None);
+
+    let cfg = s.put_bytes_object(b"{\"xin\":1}").unwrap();
+    assert_eq!(fs::read(s.object_path(&cfg)).unwrap(), b"{\"xin\":1}");
+}

@@ -43,6 +43,8 @@ pub enum StoreError {
         expected: String,
         found: String,
     },
+    #[error("{0}")]
+    Invalid(String),
     #[error("store is not writable")]
     ReadOnly,
     #[error("store is in use by {0} other process(es); refusing to remove it")]
@@ -870,7 +872,7 @@ impl Store {
     }
 
     /// Write-once record: stage in our lease, then link into place (existing = fine).
-    fn put_immutable(&self, dst: &Path, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn put_immutable(&self, dst: &Path, bytes: &[u8]) -> Result<()> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         if dst.exists() {
             return Ok(());
@@ -892,7 +894,7 @@ impl Store {
     }
 
     /// Directories outside objects: created with the store's meta-directory mode.
-    fn ensure_dir(&self, dir: &Path) -> Result<()> {
+    pub(crate) fn ensure_dir(&self, dir: &Path) -> Result<()> {
         match fs::create_dir(dir) {
             Ok(()) => set_mode(dir, meta_dir_mode(&self.header)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -1103,7 +1105,7 @@ fn set_mode(p: &Path, mode: u32) -> Result<()> {
     Ok(fs::set_permissions(p, Permissions::from_mode(mode))?)
 }
 
-fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1187,7 +1189,7 @@ fn lease_info() -> Value {
     ])
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -1199,7 +1201,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
-fn random_hex(n: usize) -> String {
+pub(crate) fn random_hex(n: usize) -> String {
     let b = random_bytes::<32>();
     Digest(b).to_hex()[..2 * n.min(32)].to_owned()
 }

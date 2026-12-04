@@ -479,10 +479,28 @@ This one record type covers:
 ### 4.7 Snapshots and history (`s/`, `refs/`)
 A snapshot is a content-addressed record of one evaluation of the graph:
 ```json
-{ "v": 1, "parent": "<s-hash>|null", "time": "...", "project_vcs": {"git": "<commit>", "dirty": true},
-  "config_before": "<oh>", "config_after": "<oh>",            // §4.7a
-  "jobs": { "align/sample_07": {"ih": "...", "outputs": {"out": "<oh>"}, "state": "built"}, ... } }
+{ "v": 1, "parent": "<snap>|null", "time_ms": 1796399814000,
+  "project_vcs": {"git": "<commit>", "dirty": true} | null,
+  "graph": "<oh of xin.json as read>", "targets": ["report"],
+  "config_before": "<oh>|null", "config_after": "<oh>|null",   // the lock file (§4.7a)
+  "jobs": { "align/sample_07": {"state": "built", "ih": "...", "outputs": {"out": "<oh>"}, ...}, ... } }
 ```
+**D-38. Every `xin build` writes a snapshot** (implemented: `xin-store/src/history.rs`,
+`xin-graph/src/snapshot.rs`). It is a canonical record in `s/<sh>/<hex>.json` (`snap_` id) of the
+jobs that the run evaluated (with targets given, only those and what they need). Then a history
+entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
+- A job entry has `state` (built, cached, ingested, fetched, resolved, failed, blocked, skipped)
+  and what identifies its result: `ih`, `outputs`, `nix_path`. Failures carry `why`, the exec
+  record and the kept failed directory. **Failed jobs are recorded with their IH**, so
+  `xin log <job id>` finds them by name, which the result view can't (it has no failed links).
+- The graph and the lock (before and after) are stored as single-file objects. A snapshot
+  is the full state of a run; the history is when.
+- Commands: `xin history [job]` (dated, newest first; for a job, `*` marks a change of its
+  outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
+  "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d]`. A snapshot is
+  named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
+- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view), GC roots, and
+  collapsing TOFU-only steps in the history display.
 - The project store's history is one file per entry, `refs/history/<ts>-<snap>`. It is not an
   append-only log file, because `O_APPEND` isn't atomic on NFS. `refs/HEAD` and bookmarks are written to
   `tmp/` and renamed into place (the last writer wins, which is right for a pointer). `refs/HEAD`
@@ -1014,13 +1032,36 @@ adds nothing once a generator exists.
   failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
   worse than none.
 - **Later:**
-  - snapshots of each evaluation (§4.7), and the lock's `used_by` pruning on write;
+  - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling;
   - result links as GC roots;
-  - `fetch` nodes;
   - **remote stores and runtime closures:** when a remote store has a realisation, it should
     also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
     whole closure can start before the downstream jobs ask for them.
+
+### 7.4a Fetch nodes
+**D-39. `fetch` nodes, URL and git** (implemented: `xin-sandbox/src/fetch.rs`). They are the
+D-17/D-30 FODs. xin runs them outside the sandbox with the host's `curl`, `git` and `tar`: these
+are well-tested tools, and the fetchers stay declarative (no user code).
+- **URL:** `{url, sha256?, unpack: none|tar, strip?}`. IH = H(kind fetch, type url, sha256,
+  unpack). `sha256` accepts hex or SRI. `unpack: none` makes the file itself the object.
+- **git:** `{git, rev?, submodules?}`. `rev` is a branch, tag or full commit (default: the remote's
+  HEAD). IH = H(kind fetch, type git, commit, submodules). Branches and tags are resolved with
+  `git ls-remote` (annotated tags peeled). The fetch is a shallow fetch of the commit, with a full
+  fetch as fallback. The checkout has no `.git`, LFS smudging is off, and `core.autocrlf=false`.
+- **Identity is the content, never the source:** the URL is not in IH, so a mirror with the same
+  sha256 is a cache hit, and a git checkout and a tarball of the same tree have the same OH.
+- **TOFU (D-23):** without `sha256` or a commit, the lock key is `{kind: fetch|fetch-git, url,
+  unpack | rev, submodules}` and the pin is `{sha256}` or `{commit}`. **A pinned or explicit
+  fetch whose IH is realised never touches the network.** A download that doesn't match is a hard
+  error (it names the lock, if the pin came from there). `xin lock update <job>` drops the pins a
+  job used, and the next build re-pins (a branch moves to its current commit).
+  `xin lock list` shows the pins. An unpinned fetch has no IH before its first download, so a failed
+  first download leaves no exec record. Its error is reported in the build output.
+- Every download that knows its IH writes an exec record (`kind: fetch`, source, the stderr of
+  the commands as a log), failed ones included, so `xin log <job>` works for fetches too.
+- Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
+  content-defined resumable downloads, fetching through a remote store first.
 
 ### 7.5 From an object to its logs
 **D-37. The "produced by" index `p/`.** Manifests can't say where an object came from (they are
@@ -1032,8 +1073,8 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - Entries are written once, after the claim, so they only ever point at existing claims. A crash
   in between loses an entry; `xin fsck` will rebuild `p/` from `r/`. It is a real directory and not
   `cache/`, because remote stores must answer it as a lookup path (one listing).
-- **`xin log <job id[:output] | oh/ih prefix>`** (job ids via the result view, which covers build
-  and ingest nodes; failed jobs have no link and will be found by job id through the snapshot history): object → `p/` → IHs → `x/<sh>/<ih>/` →
+- **`xin log <job id[:output] | oh/ih prefix>`** (job ids via the latest snapshot that has them,
+  failed runs included (D-38), then the result view): object → `p/` → IHs → `x/<sh>/<ih>/` →
   the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, status, job
   id) on stderr and prints the latest run's stderr, or `--stdout`, to stdout. `--all` prints every run's log,
   `--list` only lists. For an IH it shows all runs, failed ones included.

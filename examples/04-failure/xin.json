@@ -1,0 +1,35 @@
+{
+  "defaults": {
+    "base": "tools/base"
+  },
+  "nodes": {
+    "analyse": {
+      "inputs": {
+        "numbers": "prepare"
+      },
+      "kind": "build",
+      "script": "echo 'analysing...' >&2; awk '{s+=$1} END {print s}' $in_numbers/numbers.txt > sum.txt; grep -q 100 sum.txt || { echo 'expected a sum of 100' >&2; exit 2; }"
+    },
+    "independent": {
+      "kind": "build",
+      "script": "echo still built > note.txt"
+    },
+    "plot": {
+      "inputs": {
+        "sum": "analyse"
+      },
+      "kind": "build",
+      "script": "echo \"sum is $(cat $in_sum/sum.txt)\" > plot.txt"
+    },
+    "prepare": {
+      "kind": "build",
+      "script": "seq 1 10 > numbers.txt; echo prepared >&2"
+    },
+    "tools/base": {
+      "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
+      "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+      "kind": "nix"
+    }
+  },
+  "xin": 1
+}

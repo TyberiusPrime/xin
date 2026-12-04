@@ -7,9 +7,10 @@ use std::process::Command;
 
 use fs_err as fs;
 use xin_graph::results::{self, RESULTS_DIR};
+use xin_graph::snapshot;
 use xin_graph::{Context, Evaluation, Status, evaluate, parse};
 use xin_sandbox::{How, Supervisor};
-use xin_store::{Ingested, InitOptions, LockFile, Store};
+use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
 
 fn scoped(name: &str) -> bool {
     if std::env::var_os("XIN_IN_SCOPE").is_some() {
@@ -69,8 +70,22 @@ impl Project {
             lock: &self.root.join("xin.lock"),
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
+        let lock_before = fs::read(self.root.join("xin.lock")).ok();
         let e = evaluate(&cx, &g, &targets, &mut |_, _| {}).unwrap();
         results::update(&self.root, &self.store, &g, &e).unwrap();
+        let lock_after = fs::read(self.root.join("xin.lock")).ok();
+        snapshot::record(
+            &self.store,
+            &snapshot::SnapshotInput {
+                graph: graph.as_bytes(),
+                lock_before: lock_before.as_deref(),
+                lock_after: lock_after.as_deref(),
+                targets: &targets,
+                root: &self.root,
+            },
+            &e,
+        )
+        .unwrap();
         e
     }
 
@@ -88,6 +103,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Ingested { how: Ingested::Copied, .. } => "ingested",
         Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
         Status::Resolved { .. } => "resolved",
+        Status::Fetched { .. } => "fetched",
         Status::Cached { .. } => "cached",
         Status::Built { .. } => "built",
         Status::Failed { .. } => "failed",
@@ -279,4 +295,63 @@ fn nix_node_with_a_project_local_flake() {
     let e = p.eval(g, &[]);
     assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Unchanged, .. }));
     assert_eq!(kind(status(&e, "loud")), "cached");
+}
+
+/// The job entry of `id` in snapshot `snap`.
+fn snap_job(p: &Project, snap: &xin_store::Id, id: &str) -> std::collections::BTreeMap<String, Value> {
+    let Value::Object(m) = p.store.snapshot(snap).unwrap() else { panic!() };
+    let Some(Value::Object(jobs)) = m.get("jobs") else { panic!() };
+    match jobs.get(id) {
+        Some(Value::Object(j)) => j.clone(),
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
+#[test]
+fn every_build_is_a_snapshot() {
+    if !scoped("every_build_is_a_snapshot") {
+        return;
+    }
+    let p = project();
+    let data = p.root.join("data/samples.txt");
+    fs::write(&data, "a\nb\n").unwrap();
+    let file = p.root.join("upstream.txt");
+    fs::write(&file, "from upstream\n").unwrap();
+    let graph = PIPELINE.replace(
+        r#""raw": {"kind": "ingest", "path": "data/samples.txt"},"#,
+        &format!(
+            r#""raw": {{"kind": "ingest", "path": "data/samples.txt"}},
+               "dl": {{"kind": "fetch", "url": "file://{}"}},"#,
+            file.display()
+        ),
+    );
+    p.eval(&graph, &[]);
+    let failing = graph.replace("wc -l < $in_data > n", "wc -l < $in_data > n; exit 7");
+    p.eval(&failing, &[]);
+    p.eval(&graph, &["count"]);
+
+    let h = p.store.history().unwrap();
+    assert_eq!(h.len(), 3);
+    assert_eq!(p.store.head().unwrap(), Some(h[2].snap));
+    let [s1, s2, s3] = [h[0].snap, h[1].snap, h[2].snap];
+    let Value::Object(m3) = p.store.snapshot(&s3).unwrap() else { panic!() };
+    assert_eq!(m3["parent"], Value::id(s2));
+    assert_eq!(m3["targets"], Value::Array(vec![Value::str("count")]));
+
+    // The failed run is on record with its IH (for `xin log count`).
+    let failed = snap_job(&p, &s2, "count");
+    assert_eq!(failed["state"], Value::str("failed"));
+    assert!(matches!(&failed["ih"], Value::Str(s) if s.starts_with("ih_")));
+    assert_eq!(snap_job(&p, &s2, "report")["state"], Value::str("skipped"));
+    // Same recipe as the first run: a cache hit with the same outputs.
+    assert_eq!(snap_job(&p, &s3, "count")["state"], Value::str("cached"));
+    assert_eq!(snap_job(&p, &s3, "count")["outputs"], snap_job(&p, &s1, "count")["outputs"]);
+    // The fetch was pinned in the first run: the lock changed in s1, not after.
+    let Value::Object(m1) = p.store.snapshot(&s1).unwrap() else { panic!() };
+    assert_eq!(m1["config_before"], Value::Null);
+    assert!(matches!(&m1["config_after"], Value::Str(s) if s.starts_with("oh_")));
+    let Value::Object(m2) = p.store.snapshot(&s2).unwrap() else { panic!() };
+    assert_eq!(m2["config_before"], m2["config_after"]);
+    assert_eq!(snap_job(&p, &s1, "dl")["state"], Value::str("fetched"));
+    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl/out")).unwrap(), "from upstream\n");
 }

@@ -92,6 +92,29 @@ A stat cache avoids re-reading unchanged data. Output: `out`.
 - The result is pinned in `xin.lock`. Remote flakes stay pinned. Local flakes are re-checked on each
   build, and editing them (or their `flake.lock`) re-pins.
 
+### `fetch`: downloads (D-39)
+```json
+{"kind": "fetch", "url": "https://…/data.csv"}
+{"kind": "fetch", "url": "https://…/tool-1.2.tar.gz", "sha256": "<hex or sha256-…>", "unpack": "tar", "strip": 1}
+{"kind": "fetch", "git": "https://github.com/org/repo", "rev": "v1.2"}
+```
+| Field | | |
+|---|---|---|
+| `url` *or* `git` | required | what to download (curl), or the repository to check out (git) |
+| `sha256` | optional, url | the file's expected SHA-256 (hex, or SRI `sha256-<base64>`) |
+| `unpack` | optional, url | `none` (default: the file is the output) or `tar` (any compression) |
+| `strip` | optional, tar | leading path components to drop (`1` for most release tarballs) |
+| `rev` | optional, git | branch, tag or full commit; default: the remote's default branch |
+| `submodules` | optional, git | `true` to check out submodules too |
+
+- Output: `out`. A git checkout has no `.git` directory.
+- Fetches run outside the sandbox, with network. Build jobs never have network.
+- Identity is the content (sha256 or commit), not the URL: a mirror with the same hash is a cache
+  hit, and a known fetch never touches the network.
+- Without `sha256` (or with a branch or tag), the first build pins what it got in `xin.lock`
+  (trust on first use). Later downloads must match the pin: a mismatch is an error.
+  `xin lock update <job id>` forgets the pin; `xin lock list` shows the pins.
+
 ### `build`: a computation in the sandbox
 | Field | | |
 |---|---|---|
@@ -120,7 +143,7 @@ Everything except `resources` (and the job id) is part of the node's identity (I
 
 1. Nodes are evaluated in dependency order. With job ids given on the command line, only those
    and what they need are evaluated.
-2. `ingest` and `nix` nodes produce their value (an object or a store path).
+2. `ingest`, `fetch` and `nix` nodes produce their value (an object or a store path).
 3. A `build` node's recipe is assembled from its inputs' values, and its hash (IH) is looked up:
    - a realisation exists and all its outputs are present → **cached**;
    - the realisation is conflicted (non-deterministic outputs, D-4) → **blocked**, and dependents don't run;
@@ -130,11 +153,16 @@ Everything except `resources` (and the job id) is part of the node's identity (I
 5. **Early cutoff:** dependents see the *outputs'* content hashes. A rebuild that produces
    identical outputs leaves everything downstream cached.
 6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store, for
-   build and ingest nodes.
+   build, ingest and fetch nodes.
    Links of nodes that failed, were skipped or were removed from the graph are deleted. The other
    links stay when building a subset.
 
 ## Not yet
 
-Several graph files or includes; a node kind for downloads (`fetch`); snapshots and
-history of evaluations; parallel execution; result links as GC roots.
+Several graph files or includes; parallel execution; result links as GC roots; pruning
+unused lock entries.
+
+## After evaluation
+
+Every `xin build` records a snapshot (D-38): the graph, the lock before and after, and each
+evaluated job's state and outputs. `xin history [job]`, `xin show`, `xin diff`, `xin bookmark`.
