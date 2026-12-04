@@ -2,9 +2,12 @@
 //! protocol (D-28), realisation claims (D-4, §4.5) and logical deletion (§6.2).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::Permissions;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use fs_err as fs;
+use fs_err::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,8 +27,8 @@ const DIRS: &[&str] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("{path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
     #[error("{0}: not a xin store (no {HEADER})")]
     NotAStore(PathBuf),
     #[error("{0}: refusing to init, directory is not empty")]
@@ -40,6 +43,8 @@ pub enum StoreError {
     },
     #[error("store is not writable")]
     ReadOnly,
+    #[error("store is in use by {0} other process(es); refusing to remove it")]
+    InUse(usize),
     #[error(transparent)]
     Seal(#[from] SealError),
     #[error(
@@ -60,13 +65,6 @@ pub enum StoreError {
 }
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
-
-fn io_at(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
-    move |source| StoreError::Io {
-        path: path.to_owned(),
-        source,
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitOptions {
@@ -221,9 +219,9 @@ impl Store {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(root).map_err(io_at(root))?
+                fs::create_dir_all(root)?
             }
-            Err(e) => return Err(io_at(root)(e)),
+            Err(e) => return Err(e.into()),
         }
         let header = Header {
             store_id: new_uuid(),
@@ -235,14 +233,14 @@ impl Store {
         set_mode(root, dmode)?;
         for d in DIRS {
             let p = root.join(d);
-            fs::create_dir(&p).map_err(io_at(&p))?;
+            fs::create_dir(&p)?;
             set_mode(&p, dmode)?;
         }
         // The header is written last: a directory without one is not a store.
         let tmp = root.join("tmp").join(format!(".header-{}", random_hex(8)));
         write_file(&tmp, &header.to_value().encode(), header.read.file_mode())?;
         let dst = root.join(HEADER);
-        fs::rename(&tmp, &dst).map_err(io_at(&dst))?;
+        fs::rename(&tmp, &dst)?;
         fsync_dir(root)?;
         Self::open(root, Some(&header.store_id))
     }
@@ -255,7 +253,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(StoreError::NotAStore(root.to_owned()));
             }
-            Err(e) => return Err(io_at(&hpath)(e)),
+            Err(e) => return Err(e.into()),
         };
         let header = Header::from_bytes(&hpath, &data)?;
         if let Some(exp) = expected_id
@@ -311,7 +309,7 @@ impl Store {
     pub fn stage(&self) -> Result<Stage> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let dir = lease.tmp.join(random_hex(8));
-        fs::create_dir(&dir).map_err(io_at(&dir))?;
+        fs::create_dir(&dir)?;
         Ok(Stage { dir })
     }
 
@@ -353,15 +351,15 @@ impl Store {
                     seal::finish_root(&dst, policy)?;
                     false
                 }
-                Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY)) => true,
-                Err(e) => return Err(io_at(&dst)(e)),
+                Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty) => true,
+                Err(e) => return Err(e.into()),
             }
         } else {
             // rename() would silently replace an existing file; link() refuses.
             match fs::hard_link(&payload, &dst) {
                 Ok(()) => false,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => true,
-                Err(e) => return Err(io_at(&dst)(e)),
+                Err(e) => return Err(e.into()),
             }
         };
 
@@ -374,7 +372,7 @@ impl Store {
             write_file(&tmp, &manifest.encode(), policy.file_mode())?;
             let mdir = mpath.parent().expect("sharded path");
             self.ensure_dir(mdir)?;
-            fs::rename(&tmp, &mpath).map_err(io_at(&mpath))?;
+            fs::rename(&tmp, &mpath)?;
             fsync_dir(mdir)?;
         }
         Ok(Committed {
@@ -400,7 +398,7 @@ impl Store {
     pub fn mount_source(&self, oh: &Id) -> Result<PathBuf> {
         let p = self.object_path(oh);
         if self.is_glue(oh) {
-            fs::canonicalize(&p).map_err(io_at(&p))
+            Ok(fs::canonicalize(&p)?)
         } else {
             Ok(p)
         }
@@ -420,13 +418,13 @@ impl Store {
         if !other.has_object(oh) {
             return Err(StoreError::MissingRef(*oh));
         }
-        let target = fs::canonicalize(other.object_path(oh)).map_err(io_at(&other.object_path(oh)))?;
+        let target = fs::canonicalize(other.object_path(oh))?;
         let link = self.object_path(oh);
         self.ensure_dir(link.parent().expect("sharded path"))?;
-        match std::os::unix::fs::symlink(&target, &link) {
+        match fs_err::os::unix::fs::symlink(&target, &link) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(io_at(&link)(e)),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -441,9 +439,9 @@ impl Store {
         }
         let payload = stage.payload();
         if fs::symlink_metadata(&payload).is_ok() {
-            make_writable(&payload).map_err(io_at(&payload))?;
+            make_writable(&payload)?;
             let dst = dir.join(name);
-            fs::rename(&payload, &dst).map_err(io_at(&dst))?;
+            fs::rename(&payload, &dst)?;
         }
         Ok(rel)
     }
@@ -454,11 +452,11 @@ impl Store {
         let base = self.root.join("failed");
         let Ok(ihs) = fs::read_dir(&base) else { return Ok(out) };
         for ih_dir in ihs {
-            let ih_dir = ih_dir.map_err(io_at(&base))?;
+            let ih_dir = ih_dir?;
             let Ok(d) = Digest::from_hex(&ih_dir.file_name().to_string_lossy()) else { continue };
             let ih = Id::new(HashKind::Ih, d);
             let mut attempts: Vec<String> = fs::read_dir(ih_dir.path())
-                .map_err(io_at(&ih_dir.path()))?
+                ?
                 .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
                 .collect();
             attempts.sort(); // "<unix-ts>-<rand>": chronological
@@ -482,7 +480,7 @@ impl Store {
             let n = group.len();
             for (_, _, rel) in group.iter().take(n.saturating_sub(keep)) {
                 let p = self.root.join(rel);
-                force_remove(&p).map_err(io_at(&p))?;
+                force_remove(&p)?;
                 removed += 1;
             }
             if keep == 0 {
@@ -528,8 +526,8 @@ impl Store {
         let outcome = match linked {
             Ok(()) => ClaimOutcome::New,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let existing = fs::read(&dst).map_err(io_at(&dst))?;
-                if fs::metadata(&tmp).map_err(io_at(&tmp))?.nlink() == 2 {
+                let existing = fs::read(&dst)?;
+                if fs::metadata(&tmp)?.nlink() == 2 {
                     // NFS: link() reported failure after succeeding on a retransmit.
                     // Our staged file having a second link proves the claim is ours.
                     ClaimOutcome::New
@@ -543,7 +541,7 @@ impl Store {
                     }
                 }
             }
-            Err(e) => return Err(io_at(&dst)(e)),
+            Err(e) => return Err(e.into()),
         };
         let _ = fs::remove_file(&tmp);
         Ok(outcome)
@@ -557,13 +555,13 @@ impl Store {
         match fs::hard_link(tmp, &alt) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_at(&alt)(e)),
+            Err(e) => return Err(e.into()),
         }
         let marker = base.with_extension("conflict");
         match fs::OpenOptions::new().write(true).create_new(true).mode(self.header.read.file_mode()).open(&marker) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_at(&marker)(e)),
+            Err(e) => return Err(e.into()),
         }
         Ok(())
     }
@@ -574,7 +572,7 @@ impl Store {
         let data = match fs::read(&path) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_at(&path)(e)),
+            Err(e) => return Err(e.into()),
         };
         Ok(Some(Realisation {
             outputs: parse_claim_outputs(&path, &data)?,
@@ -589,14 +587,14 @@ impl Store {
         match fs::remove_file(&m) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_at(&m)(e)),
+            Err(e) => return Err(e.into()),
         }
         let o = self.object_path(oh);
         let t = o.with_file_name(format!(".trash-{}-{}", oh.digest.to_hex(), random_hex(4)));
         match fs::rename(&o, &t) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(io_at(&o)(e)),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -609,7 +607,7 @@ impl Store {
         {
             path = other.join("m").join(format!("{}.json", oh.digest.sharded_path()));
         }
-        let data = fs::read(&path).map_err(io_at(&path))?;
+        let data = fs::read(&path)?;
         let corrupt = |why: &str| StoreError::Corrupt {
             path: path.clone(),
             why: why.to_owned(),
@@ -659,8 +657,8 @@ impl Store {
     /// Logs are stored uncompressed for now; the `log_` id is the hash of the stored bytes.
     pub fn put_log_file(&self, path: &Path) -> Result<Id> {
         let mut h = blake3::Hasher::new();
-        let mut f = fs::File::open(path).map_err(io_at(path))?;
-        io::copy(&mut f, &mut h).map_err(io_at(path))?;
+        let mut f = fs::File::open(path)?;
+        io::copy(&mut f, &mut h)?;
         let id = Id::new(HashKind::Log, Digest(*h.finalize().as_bytes()));
         let dst = self.root.join("l").join(id.digest.sharded_path());
         self.ensure_dir(dst.parent().expect("sharded path"))?;
@@ -668,7 +666,7 @@ impl Store {
         match fs::hard_link(path, &dst) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_at(&dst)(e)),
+            Err(e) => return Err(e.into()),
         }
         let _ = fs::remove_file(path);
         Ok(id)
@@ -692,7 +690,7 @@ impl Store {
         match r {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(io_at(dst)(e)),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -701,7 +699,7 @@ impl Store {
         match fs::create_dir(dir) {
             Ok(()) => set_mode(dir, meta_dir_mode(&self.header)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(io_at(dir)(e)),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -713,9 +711,52 @@ impl Store {
         let tmp = self.root.join("tmp").join(&name);
         if let Err(e) = fs::create_dir(&tmp) {
             let _ = fs::remove_file(&file);
-            return Err(io_at(&tmp)(e));
+            return Err(e.into());
         }
         Ok(Lease { file, tmp })
+    }
+
+    /// Number of objects (including glue stubs) in `o/`.
+    pub fn object_count(&self) -> usize {
+        let Ok(shards) = fs::read_dir(self.root.join("o")) else { return 0 };
+        shards
+            .flatten()
+            .filter_map(|sh| fs::read_dir(sh.path()).ok())
+            .map(|it| it.flatten().filter(|e| !e.file_name().as_encoded_bytes().starts_with(b".")).count())
+            .sum()
+    }
+
+    /// Leases of other processes that may still be alive: all leases of other hosts
+    /// (we can't check them) and live ones of this host.
+    pub fn other_leases(&self) -> usize {
+        let ours = self.lease.as_ref().map(|l| l.file.clone());
+        let (host, boot) = (hostname(), boot_id());
+        let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) else { return 0 };
+        it.flatten()
+            .filter(|e| Some(e.path()) != ours)
+            .filter(|e| {
+                let Ok(Value::Object(m)) = fs::read(e.path()).map_err(drop).and_then(|d| Value::decode_lenient(&d).map_err(drop))
+                else {
+                    return true;
+                };
+                let same_host = m.get("host") == Some(&Value::str(&host));
+                let alive = m.get("boot_id") == Some(&Value::str(&boot))
+                    && matches!(m.get("pid"), Some(Value::Int(p)) if Path::new(&format!("/proc/{p}")).exists());
+                !same_host || alive
+            })
+            .count()
+    }
+
+    /// Delete the whole store (`xin store rm`). Refuses while other processes hold a
+    /// lease, unless `force`. Objects owned by other users (shared stores) can't be
+    /// removed and make this fail.
+    pub fn destroy(mut self, force: bool) -> Result<()> {
+        let others = self.other_leases();
+        if others > 0 && !force {
+            return Err(StoreError::InUse(others));
+        }
+        self.lease = None; // everything goes, including our lease
+        Ok(force_remove(&self.root)?)
     }
 
     /// Recovery on open (D-27 step 5): dead leases of this host, our own trash.
@@ -832,7 +873,7 @@ fn meta_dir_mode(h: &Header) -> u32 {
 }
 
 fn set_mode(p: &Path, mode: u32) -> Result<()> {
-    fs::set_permissions(p, fs::Permissions::from_mode(mode)).map_err(io_at(p))
+    Ok(fs::set_permissions(p, Permissions::from_mode(mode))?)
 }
 
 fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
@@ -841,23 +882,24 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(io_at(path))?;
-    f.write_all(data).map_err(io_at(path))?;
-    f.sync_all().map_err(io_at(path))?;
+        ?;
+    f.write_all(data)?;
+    f.sync_all()?;
     drop(f);
     set_mode(path, mode)
 }
 
 fn fsync_dir(dir: &Path) -> Result<()> {
-    fs::File::open(dir).and_then(|f| f.sync_all()).map_err(io_at(dir))
+    Ok(fs::File::open(dir)?.sync_all()?)
 }
 
 fn syncfs(path: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
-    let f = fs::File::open(path).map_err(io_at(path))?;
+    let f = fs::File::open(path)?;
     // SAFETY: f is an open file descriptor.
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
-        return Err(io_at(path)(io::Error::last_os_error()));
+        let e = io::Error::last_os_error();
+        return Err(io::Error::new(e.kind(), format!("syncfs {}: {e}", path.display())).into());
     }
     Ok(())
 }
@@ -869,7 +911,7 @@ fn make_writable(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     let mode = meta.permissions().mode();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200))?;
+    fs::set_permissions(path, Permissions::from_mode(mode | 0o200))?;
     if meta.is_dir() {
         for e in fs::read_dir(path)? {
             make_writable(&e?.path())?;
@@ -887,7 +929,7 @@ pub fn force_remove(path: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if meta.is_dir() {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
         for e in fs::read_dir(path)? {
             force_remove(&e?.path())?;
         }

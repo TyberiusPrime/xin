@@ -12,8 +12,9 @@
 //! Nothing else (mtime, owner, other mode bits, xattrs) is hashed.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::{self, Read};
+
+use fs_err as fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,8 @@ pub const DIR_TAG: &[u8] = b"xin-dir\0";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TreeError {
-    #[error("{path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
     #[error("{0}: unsupported file type (only files, directories and symlinks)")]
     Unsupported(PathBuf),
     #[error("invalid entry name {0:?}")]
@@ -157,23 +158,19 @@ pub fn check_name(name: &[u8]) -> Result<(), TreeError> {
 
 /// Hash a file, directory or symlink on disk. Symlinks are never followed.
 pub fn hash_path(path: &Path) -> Result<Node, TreeError> {
-    let io_err = |source| TreeError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    let meta = fs::symlink_metadata(path).map_err(io_err)?;
+    let meta = fs::symlink_metadata(path)?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        let target = fs::read_link(path).map_err(io_err)?;
+        let target = fs::read_link(path)?;
         Ok(Node::symlink(target.as_os_str().as_bytes()))
     } else if ft.is_file() {
         let exec = meta.permissions().mode() & 0o100 != 0;
-        let mut f = fs::File::open(path).map_err(io_err)?;
+        let mut f = fs::File::open(path)?;
         let mut h = blake3::Hasher::new();
         let mut size = 0u64;
         let mut buf = vec![0u8; 1 << 20];
         loop {
-            let n = f.read(&mut buf).map_err(io_err)?;
+            let n = f.read(&mut buf)?;
             if n == 0 {
                 break;
             }
@@ -187,8 +184,8 @@ pub fn hash_path(path: &Path) -> Result<Node, TreeError> {
         ))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
-        for e in fs::read_dir(path).map_err(io_err)? {
-            let e = e.map_err(io_err)?;
+        for e in fs::read_dir(path)? {
+            let e = e?;
             let name = e.file_name().as_bytes().to_vec();
             check_name(&name)?;
             entries.insert(name, hash_path(&e.path())?);
@@ -202,7 +199,8 @@ pub fn hash_path(path: &Path) -> Result<Node, TreeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::fs::Permissions;
+    use fs_err::os::unix::fs::symlink;
 
     /// The node hashes recomputed by hand from the spec, independently of `Node`.
     #[test]
@@ -289,10 +287,10 @@ mod tests {
         fs::create_dir_all(root.join("sub/empty")).unwrap();
         fs::write(root.join("counts.tsv"), b"gene\tn\nA\t1\n").unwrap();
         fs::write(root.join("sub/run.sh"), b"#!/bin/sh\necho hi\n").unwrap();
-        fs::set_permissions(root.join("sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(root.join("sub/run.sh"), Permissions::from_mode(0o755)).unwrap();
         // Only the owner-exec bit counts.
         fs::write(root.join("sub/group_x"), b"").unwrap();
-        fs::set_permissions(root.join("sub/group_x"), fs::Permissions::from_mode(0o654)).unwrap();
+        fs::set_permissions(root.join("sub/group_x"), Permissions::from_mode(0o654)).unwrap();
         symlink("../counts.tsv", root.join("sub/link")).unwrap();
         fs::write(
             root.join(std::ffi::OsStr::from_bytes(b"raw\xffname")),

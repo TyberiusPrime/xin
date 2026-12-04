@@ -6,6 +6,8 @@ license.workspace = true
 autobins = false
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+fs-err = "3.3.2"
 xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
 

@@ -577,6 +577,9 @@ A lock file has known problems, and each one is addressed:
   5. *Recovery* (best effort). Delete stages and leases from *this* host whose boot id or pid is
      dead. Leases from other hosts are only reported once they're stale. Sweep `.trash-*`
      entries we own (§6.2).
+- **Removal** (`xin store rm`) asks for confirmation (or `--yes`). It refuses while other processes hold a lease
+  (`--force` overrides), and it makes the read-only objects writable before deleting them. In a
+  shared store, objects owned by other users make it fail.
 - **`tmp/` is always inside the store**, so every commit is a same-filesystem `rename(2)`. Builds
   stage **directly in the target store's `tmp/`**: the sandbox's `o/_out/<name>` is a bind
   mount of `<target store>/tmp/<stage>/<name>`. A job placed in a shared store writes straight

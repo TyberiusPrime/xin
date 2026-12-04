@@ -4,8 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::CString;
-use std::fs;
+use std::fs::Permissions;
 use std::io::{self, Read};
+
+use fs_err as fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -23,15 +25,8 @@ const HASH_HEX_LEN: usize = 64;
 pub enum SealError {
     #[error(transparent)]
     Tree(#[from] TreeError),
-    #[error("{path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
-}
-
-fn io_err(path: &Path) -> impl FnOnce(io::Error) -> SealError + '_ {
-    move |source| SealError::Io {
-        path: path.to_owned(),
-        source,
-    }
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// Who may read committed objects (store header `read`, D-26).
@@ -137,10 +132,10 @@ pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, S
 
 /// Final mode and mtime of an object's root directory, after it has been placed.
 pub fn finish_root(root: &Path, policy: ReadPolicy) -> Result<(), SealError> {
-    let meta = fs::symlink_metadata(root).map_err(io_err(root))?;
+    let meta = fs::symlink_metadata(root)?;
     if meta.is_dir() {
-        fs::set_permissions(root, fs::Permissions::from_mode(policy.exec_mode()))
-            .map_err(io_err(root))?;
+        fs::set_permissions(root, Permissions::from_mode(policy.exec_mode()))
+            ?;
         set_mtime(root)?;
     }
     Ok(())
@@ -154,10 +149,10 @@ fn walk(
     spec: &ScanSpec,
     res: &mut ScanResult,
 ) -> Result<Node, SealError> {
-    let meta = fs::symlink_metadata(path).map_err(io_err(path))?;
+    let meta = fs::symlink_metadata(path)?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        let target = fs::read_link(path).map_err(io_err(path))?;
+        let target = fs::read_link(path)?;
         let target = target.as_os_str().as_bytes();
         let mut sc = Scanner::new(spec);
         sc.feed(target, rel, res);
@@ -165,13 +160,13 @@ fn walk(
         Ok(Node::symlink(target))
     } else if ft.is_file() {
         let exec = meta.permissions().mode() & 0o100 != 0;
-        let mut f = fs::File::open(path).map_err(io_err(path))?;
+        let mut f = fs::File::open(path)?;
         let mut h = blake3::Hasher::new();
         let mut sc = Scanner::new(spec);
         let mut size = 0u64;
         let mut buf = vec![0u8; CHUNK];
         loop {
-            let n = f.read(&mut buf).map_err(io_err(path))?;
+            let n = f.read(&mut buf)?;
             if n == 0 {
                 break;
             }
@@ -181,20 +176,20 @@ fn walk(
         }
         drop(f);
         let mode = if exec { policy.exec_mode() } else { policy.file_mode() };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io_err(path))?;
+        fs::set_permissions(path, Permissions::from_mode(mode))?;
         set_mtime(path)?;
         Ok(Node::file_from_parts(exec, size, Digest(*h.finalize().as_bytes())))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
-        for e in fs::read_dir(path).map_err(io_err(path))? {
-            let e = e.map_err(io_err(path))?;
+        for e in fs::read_dir(path)? {
+            let e = e?;
             let name = e.file_name();
             check_name(name.as_bytes())?;
             let child = walk(&e.path(), &rel.join(&name), false, policy, spec, res)?;
             entries.insert(name.as_bytes().to_vec(), child);
         }
         let mode = if is_root { policy.exec_mode() | 0o200 } else { policy.exec_mode() };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io_err(path))?;
+        fs::set_permissions(path, Permissions::from_mode(mode))?;
         set_mtime(path)?;
         Ok(Node::dir(entries)?)
     } else {
@@ -213,7 +208,8 @@ pub fn set_mtime(path: &Path) -> Result<(), SealError> {
     // SAFETY: valid NUL-terminated path and a two-element timespec array.
     let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
     if r != 0 {
-        return Err(io_err(path)(io::Error::last_os_error()));
+        let e = io::Error::last_os_error();
+        return Err(io::Error::new(e.kind(), format!("setting mtime of {}: {e}", path.display())).into());
     }
     Ok(())
 }

@@ -106,15 +106,15 @@ fn compute(inputs: &J) -> J {
 fn golden_vectors() {
     let dir = vectors_dir();
     let inputs: J =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("inputs.json")).unwrap()).unwrap();
+        serde_json::from_str(&fs_err::read_to_string(dir.join("inputs.json")).unwrap()).unwrap();
     let got = compute(&inputs);
     let path = dir.join("expected.json");
     if std::env::var_os("XIN_REGEN_VECTORS").is_some() {
-        std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        fs_err::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
         return;
     }
     let expected: J = serde_json::from_str(
-        &std::fs::read_to_string(&path)
+        &fs_err::read_to_string(&path)
             .expect("expected.json missing; run with XIN_REGEN_VECTORS=1"),
     )
     .unwrap();
@@ -133,7 +133,7 @@ fn golden_vectors() {
 #[test]
 fn rejections() {
     let inputs: J =
-        serde_json::from_str(&std::fs::read_to_string(vectors_dir().join("inputs.json")).unwrap())
+        serde_json::from_str(&fs_err::read_to_string(vectors_dir().join("inputs.json")).unwrap())
             .unwrap();
     for v in inputs["reject"].as_array().unwrap() {
         let err = Value::decode_canonical(v["input"].as_str().unwrap().as_bytes())

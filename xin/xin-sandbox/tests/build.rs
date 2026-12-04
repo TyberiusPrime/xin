@@ -6,7 +6,7 @@
 //! Set `XIN_SKIP_SANDBOX_TESTS=1` where none of this exists (e.g. the Nix build sandbox).
 
 use std::collections::BTreeMap;
-use std::fs;
+use fs_err as fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;

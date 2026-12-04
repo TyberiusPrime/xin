@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use fs_err as fs;
 
 use xin_store::{
     Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, ScanSpec, Stage, Store, StoreError, Value,
@@ -34,13 +35,16 @@ pub enum ExecError {
     Cgroup(#[from] CgroupError),
     #[error("{0}")]
     Invalid(String),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// Process management (spawn, wait), which has no path to report.
     #[error("{what}: {source}")]
-    Io { what: String, source: io::Error },
+    Process { what: String, source: io::Error },
 }
 
 fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
     let what = what.into();
-    move |source| ExecError::Io { what, source }
+    move |source| ExecError::Process { what, source }
 }
 
 type Result<T, E = ExecError> = std::result::Result<T, E>;
@@ -287,10 +291,10 @@ fn prepare(
     let etc = dir_stage(store)?;
     for (name, content) in bwrap::etc_files() {
         let p = etc.payload().join(name);
-        fs::write(&p, content).map_err(io_ctx(p.display().to_string()))?;
+        fs::write(&p, content)?;
     }
     let xin_etc = etc.payload().join("xin");
-    fs::create_dir(&xin_etc).map_err(io_ctx("etc/xin"))?;
+    fs::create_dir(&xin_etc)?;
 
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     let mut described = BTreeMap::new();
@@ -303,8 +307,8 @@ fn prepare(
         }
         described.insert(name.clone(), json);
     }
-    fs::write(xin_etc.join("inputs.json"), Value::Object(described).encode()).map_err(io_ctx("inputs.json"))?;
-    fs::write(xin_etc.join("rerun"), shell_script(&job.argv)).map_err(io_ctx("rerun"))?;
+    fs::write(xin_etc.join("inputs.json"), Value::Object(described).encode())?;
+    fs::write(xin_etc.join("rerun"), shell_script(&job.argv))?;
     env.push(("XIN_INPUTS".into(), INPUTS_FILE.into()));
     env.push(("XIN_ROOT".into(), format!("/xin-{nonce}/o").into()));
     for name in &job.outputs {
@@ -361,7 +365,7 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
     let cg = sup.job(&nonce, &hints.limits)?;
-    let open_log = |p: &Path| fs::File::create(p).map_err(io_ctx(p.display().to_string()));
+    let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p)?.into_file()) };
     let mut cmd = Command::new("bwrap");
     cmd.args(bwrap::args(&prep.spec))
         .stdin(Stdio::null())
@@ -494,7 +498,7 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
     };
     let ih = Id::new(HashKind::Ih, Digest::from_hex(ih_hex).map_err(|_| bad())?);
     let rpath = store.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
-    let data = fs::read(&rpath).map_err(io_ctx(rpath.display().to_string()))?;
+    let data = fs::read(&rpath)?;
     let job = BuildJob::from_recipe(&Value::decode_canonical(&data).map_err(StoreError::from)?)?;
 
     let dir = store.root().join(failed);
@@ -502,7 +506,7 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
     for name in &job.outputs {
         let p = dir.join(name);
         if !p.exists() {
-            fs::create_dir(&p).map_err(io_ctx(p.display().to_string()))?;
+            fs::create_dir(&p)?;
         }
         outputs.push((name.clone(), p));
     }
@@ -653,7 +657,7 @@ fn shell_script(argv: &[Vec<u8>]) -> Vec<u8> {
 
 fn dir_stage(store: &Store) -> Result<Stage> {
     let st = store.stage()?;
-    fs::create_dir(st.payload()).map_err(io_ctx("creating stage"))?;
+    fs::create_dir(st.payload())?;
     Ok(st)
 }
 
@@ -674,10 +678,10 @@ fn random_hex(n: usize) -> String {
 pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result<Id> {
     let st = store.stage()?;
     let bin = st.payload().join("bin");
-    fs::create_dir_all(&bin).map_err(io_ctx("creating base"))?;
-    fs::copy(busybox, bin.join("busybox")).map_err(io_ctx(busybox.display().to_string()))?;
+    fs::create_dir_all(&bin)?;
+    fs::copy(busybox, bin.join("busybox"))?;
     for a in applets {
-        std::os::unix::fs::symlink("busybox", bin.join(a)).map_err(io_ctx(format!("applet {a}")))?;
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a))?;
     }
     Ok(store.commit(&st, &ScanSpec::default())?.oh)
 }

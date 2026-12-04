@@ -5,12 +5,13 @@
 //! processes in a cgroup that distributes domain controllers), enables the controllers,
 //! and then creates one sibling cgroup per job.
 
-use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use fs_err as fs;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CgroupError {
@@ -21,27 +22,20 @@ pub enum CgroupError {
     NotDelegated(String),
     #[error("controller {0:?} is not available in the delegated scope")]
     MissingController(&'static str),
-    #[error("{path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
     #[error("cgroup {0} did not become empty after kill")]
     KillTimeout(PathBuf),
 }
 
 type Result<T, E = CgroupError> = std::result::Result<T, E>;
 
-fn io_at(path: &Path) -> impl FnOnce(io::Error) -> CgroupError + '_ {
-    move |source| CgroupError::Io {
-        path: path.to_owned(),
-        source,
-    }
-}
-
 fn write(path: &Path, value: &str) -> Result<()> {
-    fs::write(path, value).map_err(io_at(path))
+    Ok(fs::write(path, value)?)
 }
 
 fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(io_at(path))
+    Ok(fs::read_to_string(path)?)
 }
 
 /// How the `cores` limit is enforced (recorded in the execution record).
@@ -117,7 +111,7 @@ impl Supervisor {
         match fs::create_dir(&sup) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_at(&sup)(e)),
+            Err(e) => return Err(e.into()),
         }
         // Writing "0" moves the writing process (all its threads).
         write(&sup.join("cgroup.procs"), "0")?;
@@ -137,7 +131,7 @@ impl Supervisor {
     /// Create a job cgroup with the given limits.
     pub fn job(&self, name: &str, limits: &Limits) -> Result<JobCgroup> {
         let dir = self.scope.join(format!("job-{name}"));
-        fs::create_dir(&dir).map_err(io_at(&dir))?;
+        fs::create_dir(&dir)?;
         let mut cg = JobCgroup {
             dir,
             affinity: None,
@@ -217,8 +211,8 @@ impl JobCgroup {
     /// An open handle on `cgroup.procs`, for the child to move itself in before exec.
     pub fn procs_fd(&self) -> Result<OwnedFd> {
         let p = self.dir.join("cgroup.procs");
-        let f = fs::OpenOptions::new().write(true).open(&p).map_err(io_at(&p))?;
-        Ok(f.into())
+        let f = fs::OpenOptions::new().write(true).open(&p)?;
+        Ok(f.into_file().into())
     }
 
     /// Returns a closure suitable for `CommandExt::pre_exec`: it moves the child into

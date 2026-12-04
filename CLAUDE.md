@@ -1,0 +1,37 @@
+# xin
+
+A scientific build & workflow system (Nix-inspired, output-content-addressed,
+multi-store, iterative). The design lives in `docs/design.md`: decisions are numbered
+D-n, open questions Q-n. Record new decisions there and refer to them by number in code.
+
+Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
+`xin-sandbox` (bubblewrap + cgroups + executor), `xin-cli` (the `xin` binary).
+
+## Ground rules for the crates
+
+- **Command lines are parsed with `clap` (derive API).** No hand-written argument
+  parsing.
+- **Filesystem access goes through `fs-err`**: `use fs_err as fs;` in src *and* tests,
+  including `fs_err::os::unix::fs::{symlink, OpenOptionsExt}`, so every I/O error names
+  the path and operation. Don't wrap I/O errors just to add a path; `fs-err` already does.
+  Types like `std::fs::Permissions` and `Metadata` still come from `std::fs`.
+  - `fs-err` preserves `io::ErrorKind` but not `raw_os_error()`: match on
+    `e.kind()` (`AlreadyExists`, `DirectoryNotEmpty`, `NotFound`, …).
+  - Raw syscalls via `libc` (utimensat, syncfs, …) must put the path into their error
+    message themselves.
+- **Errors**: one `thiserror` enum per crate/module. `#[error(transparent)]` for I/O,
+  with context variants only where they add meaning beyond the path.
+- **The store format is frozen by `xin-store/tests/vectors/`.** Any change to
+  `expected.json` is a format change: discuss it, then regenerate with
+  `XIN_REGEN_VECTORS=1 cargo test --test golden` and re-check with
+  `python3 tools/xin_ref.py xin/xin-store/tests/vectors` (needs Python `blake3`).
+- **Hashed records** are built with `xin_store::Value` and encoded canonically (D-24).
+  No floats in hashed records.
+- **Before finishing**: `cargo test` and `cargo clippy --all-targets` in `xin/`, with
+  zero warnings.
+- **Sandbox tests** (`xin-sandbox/tests/build.rs`) need bubblewrap, a systemd user
+  session with cgroup delegation and `XIN_BOOTSTRAP` (a static busybox; set by the dev
+  shell). Each test re-executes itself in a delegated scope via `scoped()`. Set
+  `XIN_SKIP_SANDBOX_TESTS=1` where that's unavailable.
+- Store objects are read-only by design (D-26): remove stores with `xin store rm`, or
+  `chmod -R u+w` first.

@@ -1,26 +1,75 @@
-//! `xin` command line. For now: store creation and inspecting failed builds.
+//! `xin` command line. For now: store management and inspecting failed builds.
 
 use std::ffi::OsString;
+use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use clap::{Parser, Subcommand};
+use fs_err as fs;
 use xin_sandbox::Supervisor;
 use xin_sandbox::cgroup::CgroupError;
-use xin_store::{InitOptions, Store, Value};
+use xin_store::{Id, InitOptions, Store, Value};
 
-const USAGE: &str = "\
-usage: xin [--store PATH] <command>
+#[derive(Parser)]
+#[command(name = "xin", version, about = "A scientific build & workflow system")]
+struct Cli {
+    /// The store to operate on.
+    #[arg(long, global = true, default_value = ".xin/store")]
+    store: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
 
-  store init [PATH]          create a store (default: .xin/store)
-  failed list                list kept failed attempts
-  failed gc [--keep N]       delete kept failures, keeping the newest N per job (default 0)
-  failed enter ATTEMPT       re-enter the sandbox of a failed attempt with a shell;
-                             ATTEMPT is failed/<ih>/<attempt> or a prefix of the ih
-                             (then the newest attempt of that ih is used)";
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create and remove stores.
+    #[command(subcommand)]
+    Store(StoreCmd),
+    /// Inspect kept failed builds (D-34).
+    #[command(subcommand)]
+    Failed(FailedCmd),
+}
+
+#[derive(Subcommand)]
+enum StoreCmd {
+    /// Create a store (at PATH, or at --store).
+    Init { path: Option<PathBuf> },
+    /// Remove a store and everything in it (at PATH, or at --store).
+    Rm {
+        path: Option<PathBuf>,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+        /// Remove even if other processes hold a lease on the store.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum FailedCmd {
+    /// List kept failed attempts with their reason.
+    List,
+    /// Delete kept failures.
+    Gc {
+        /// Keep the newest N attempts per job.
+        #[arg(long, default_value_t = 0)]
+        keep: usize,
+    },
+    /// Re-enter the sandbox of a failed attempt with an interactive shell; its outputs
+    /// are writable and the job's command is in /etc/xin/rerun.
+    Enter {
+        /// `failed/<ih>/<attempt>`, or a prefix of the ih (its newest attempt is used).
+        attempt: String,
+    },
+}
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
+    match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("xin: {e}");
@@ -29,26 +78,31 @@ fn main() -> ExitCode {
     }
 }
 
-type Res<T> = Result<T, Box<dyn std::error::Error>>;
-
-fn run(mut args: Vec<String>) -> Res<ExitCode> {
-    let mut store_path = PathBuf::from(".xin/store");
-    if args.first().map(String::as_str) == Some("--store") {
-        if args.len() < 2 {
-            return Err("--store needs a path".into());
-        }
-        store_path = PathBuf::from(args.remove(1));
-        args.remove(0);
-    }
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["store", "init", rest @ ..] => {
-            let path = rest.first().map_or(store_path, PathBuf::from);
+fn run(cli: Cli) -> Res<ExitCode> {
+    match cli.cmd {
+        Cmd::Store(StoreCmd::Init { path }) => {
+            let path = path.unwrap_or(cli.store);
             let s = Store::init(&path, InitOptions::default())?;
             println!("created store {} at {}", s.header().store_id, path.display());
         }
-        ["failed", "list"] => {
-            let s = Store::open(&store_path, None)?;
+        Cmd::Store(StoreCmd::Rm { path, yes, force }) => {
+            let path = path.unwrap_or(cli.store);
+            let s = Store::open(&path, None)?;
+            let summary = format!(
+                "store {} at {} ({} objects)",
+                s.header().store_id,
+                path.display(),
+                s.object_count()
+            );
+            if !yes && !confirm(&format!("remove {summary}?"))? {
+                println!("not removed");
+                return Ok(ExitCode::FAILURE);
+            }
+            s.destroy(force)?;
+            println!("removed {summary}");
+        }
+        Cmd::Failed(FailedCmd::List) => {
+            let s = Store::open(&cli.store, None)?;
             let all = s.list_failed()?;
             if all.is_empty() {
                 println!("no kept failures");
@@ -58,41 +112,48 @@ fn run(mut args: Vec<String>) -> Res<ExitCode> {
                 println!("{rel}  {why}");
             }
         }
-        ["failed", "gc", rest @ ..] => {
-            let keep = match rest {
-                [] => 0,
-                ["--keep", n] => n.parse()?,
-                _ => return Err(USAGE.into()),
-            };
-            let s = Store::open(&store_path, None)?;
+        Cmd::Failed(FailedCmd::Gc { keep }) => {
+            let s = Store::open(&cli.store, None)?;
             println!("removed {} failed attempt(s)", s.gc_failed(keep)?);
         }
-        ["failed", "enter", which] => {
-            let sup = match Supervisor::enter() {
-                Ok(sup) => sup,
-                Err(CgroupError::NotDelegated(_)) if std::env::var_os("XIN_SCOPED").is_none() => {
-                    // D-32: re-execute inside a delegated systemd scope.
-                    let err = Command::new("systemd-run")
-                        .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
-                        .arg(std::env::current_exe()?)
-                        .args(std::env::args_os().skip(1).collect::<Vec<OsString>>())
-                        .env("XIN_SCOPED", "1")
-                        .exec();
-                    return Err(format!("could not re-execute via systemd-run: {err}").into());
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let s = Store::open(&store_path, None)?;
-            let attempt = resolve_attempt(&s, which)?;
+        Cmd::Failed(FailedCmd::Enter { attempt }) => {
+            let sup = supervisor()?;
+            let s = Store::open(&cli.store, None)?;
+            let attempt = resolve_attempt(&s, &attempt)?;
             let status = xin_sandbox::enter_failed(&s, &sup, &attempt, None)?;
             return Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8));
         }
-        _ => {
-            eprintln!("{USAGE}");
-            return Ok(ExitCode::from(2));
-        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Take over our delegated cgroup scope, re-executing via systemd-run if we're not in
+/// one yet (D-32).
+fn supervisor() -> Res<Supervisor> {
+    match Supervisor::enter() {
+        Ok(sup) => Ok(sup),
+        Err(CgroupError::NotDelegated(_)) if std::env::var_os("XIN_SCOPED").is_none() => {
+            let err = Command::new("systemd-run")
+                .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
+                .arg(std::env::current_exe()?)
+                .args(std::env::args_os().skip(1).collect::<Vec<OsString>>())
+                .env("XIN_SCOPED", "1")
+                .exec();
+            Err(format!("could not re-execute via systemd-run: {err}").into())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn confirm(question: &str) -> Res<bool> {
+    if !std::io::stdin().is_terminal() {
+        return Err("refusing without confirmation on a non-terminal; pass --yes".into());
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
 /// `failed/<ih>/<attempt>` as given, or the newest attempt of the ih with this prefix.
@@ -112,10 +173,10 @@ fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
 }
 
 /// Status and detail from the execution record that kept this failure.
-fn failure_reason(s: &Store, ih: &xin_store::Id, rel: &str) -> Option<String> {
+fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
     let dir = s.root().join("x").join(ih.digest.sharded_path());
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let Ok(Value::Object(m)) = Value::decode_canonical(&std::fs::read(e.path()).ok()?) else { continue };
+    for e in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(Value::Object(m)) = Value::decode_canonical(&fs::read(e.path()).ok()?) else { continue };
         if m.get("failed") != Some(&Value::str(rel)) {
             continue;
         }
@@ -130,4 +191,15 @@ fn failure_reason(s: &Store, ih: &xin_store::Id, rel: &str) -> Option<String> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_is_consistent() {
+        Cli::command().debug_assert();
+    }
 }

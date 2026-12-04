@@ -1,8 +1,11 @@
 //! Store creation, opening, the commit protocol and realisation claims.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::fs::Permissions;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use fs_err as fs;
+use fs_err::os::unix::fs::symlink;
 use std::path::Path;
 
 use xin_store::*;
@@ -18,7 +21,7 @@ fn stage_dir(store: &Store, marker: &str) -> Stage {
     fs::create_dir_all(p.join("sub")).unwrap();
     fs::write(p.join("data.tsv"), marker).unwrap();
     fs::write(p.join("sub/run.sh"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(p.join("sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(p.join("sub/run.sh"), Permissions::from_mode(0o755)).unwrap();
     symlink("../data.tsv", p.join("sub/link")).unwrap();
     st
 }
@@ -67,7 +70,7 @@ fn unknown_header_version_is_refused() {
     let s = new_store(tmp.path());
     let h = s.root().join("xin-store.json");
     let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\":1", "\"xin_store\":2");
-    fs::set_permissions(&h, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
     assert!(matches!(Store::open(s.root(), None), Err(StoreError::BadHeader { .. })));
 }
@@ -308,7 +311,7 @@ fn dead_leases_of_this_host_are_recovered() {
     ]);
     fs::write(root.join("roots/tmp/deadlease"), dead.encode()).unwrap();
     fs::create_dir_all(root.join("tmp/deadlease/stage/obj")).unwrap();
-    fs::set_permissions(root.join("tmp/deadlease/stage/obj"), fs::Permissions::from_mode(0o500)).unwrap();
+    fs::set_permissions(root.join("tmp/deadlease/stage/obj"), Permissions::from_mode(0o500)).unwrap();
     let other_host = Value::object([("host", Value::str("elsewhere")), ("pid", Value::Int(1))]);
     fs::write(root.join("roots/tmp/otherlease"), other_host.encode()).unwrap();
 
@@ -316,4 +319,24 @@ fn dead_leases_of_this_host_are_recovered() {
     assert!(!root.join("roots/tmp/deadlease").exists());
     assert!(!root.join("tmp/deadlease").exists());
     assert!(root.join("roots/tmp/otherlease").exists(), "other hosts are only reported");
+}
+
+#[test]
+fn destroy_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s.commit(&{ stage_dir(&s, "x") }, &ScanSpec::default()).unwrap();
+    assert!(s.has_object(&c.oh));
+    assert_eq!(s.object_count(), 1);
+    let root = s.root().to_owned();
+
+    // Another live handle (same process here, but its own lease) blocks removal.
+    let other = Store::open(&root, None).unwrap();
+    let s = match s.destroy(false) {
+        Err(StoreError::InUse(1)) => Store::open(&root, None).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    drop(other);
+    s.destroy(false).unwrap();
+    assert!(!root.exists(), "read-only objects are removed too");
 }
