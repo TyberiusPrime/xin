@@ -8,6 +8,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use fs_err as fs;
 use fs_err::os::unix::fs::OpenOptionsExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,7 +23,7 @@ pub const HEADER: &str = "xin-store.json";
 
 /// Directories created by `init`. Shard directories below them are created lazily.
 const DIRS: &[&str] = &[
-    "o", "m", "d", "r", "x", "l", "s", "n", "ext", "b", "acks", "refs", "refs/history",
+    "o", "m", "d", "r", "p", "x", "l", "s", "n", "ext", "b", "acks", "refs", "refs/history",
     "refs/bookmarks", "roots", "roots/tmp", "glue", "tmp", "cache", "failed",
 ];
 
@@ -172,6 +173,15 @@ pub enum ClaimOutcome {
     /// A canonical claim with different outputs exists. Ours was stored as an
     /// alternate and the conflict marker is set.
     Conflict { canonical: BTreeMap<String, Id> },
+}
+
+/// Where an object came from (D-37).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Producer {
+    /// A job whose (canonical or alternate) claim names the object.
+    Job(Id),
+    /// Ingested from this path.
+    Ingest { path: Vec<u8>, first_seen: i64 },
 }
 
 /// A realisation as seen by readers.
@@ -554,7 +564,99 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         let _ = fs::remove_file(&tmp);
+        // After the claim (alternate claims included): the index only points at claims.
+        for oh in outputs.values() {
+            self.index_producer(oh, &ih.digest.to_hex(), b"")?;
+        }
         Ok(outcome)
+    }
+
+    /// `p/<sh>/<oh>/<name>`: "this object was produced by …" (D-37). Write-once.
+    fn index_producer(&self, oh: &Id, name: &str, content: &[u8]) -> Result<()> {
+        let dst = self.root.join("p").join(oh.digest.sharded_path()).join(name);
+        self.put_immutable(&dst, content)
+    }
+
+    /// Record that `oh` was ingested from `src` (D-37).
+    pub(crate) fn index_ingest(&self, oh: &Id, src: &Path) -> Result<()> {
+        let name = format!("ingest-{}.json", &Digest::of(src.as_os_str().as_bytes()).to_hex()[..32]);
+        let rec = Value::object([
+            ("v", Value::Int(1)),
+            ("path", Value::bytes(src.as_os_str().as_bytes())),
+            ("first_seen", Value::Int(unix_now())),
+        ]);
+        self.index_producer(oh, &name, &rec.encode())
+    }
+
+    /// What produced `oh` (D-37): the jobs (by IH) whose claims name it, and the paths
+    /// it was ingested from. Follows a glue stub into the other store.
+    pub fn producers(&self, oh: &Id) -> Result<Vec<Producer>> {
+        let mut roots = vec![self.root.clone()];
+        if self.is_glue(oh)
+            && let Some(other) = self.glue_store_root(oh)
+        {
+            roots.push(other);
+        }
+        let mut out = Vec::new();
+        for root in roots {
+            let dir = root.join("p").join(oh.digest.sharded_path());
+            let it = match fs::read_dir(&dir) {
+                Ok(it) => it,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for e in it {
+                let e = e?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("ingest-") {
+                    let corrupt = |why: &str| StoreError::Corrupt {
+                        path: e.path(),
+                        why: why.to_owned(),
+                    };
+                    let Value::Object(m) = Value::decode_canonical(&fs::read(e.path())?)? else {
+                        return Err(corrupt("not an object"));
+                    };
+                    let path = m.get("path").ok_or_else(|| corrupt("path"))?.as_bytes()?;
+                    let first_seen = match m.get("first_seen") {
+                        Some(Value::Int(t)) => *t,
+                        _ => 0,
+                    };
+                    out.push(Producer::Ingest { path, first_seen });
+                } else if let Ok(d) = Digest::from_hex(&name) {
+                    let p = Producer::Job(Id::new(HashKind::Ih, d));
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Execution records of `ih`, oldest first: (store-relative path, record).
+    pub fn exec_records(&self, ih: &Id) -> Result<Vec<(String, Value)>> {
+        let rel_dir = format!("x/{}", ih.digest.sharded_path());
+        let mut names: Vec<String> = match fs::read_dir(self.root.join(&rel_dir)) {
+            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        // `<unix-ts>-<rand>.json`: numeric order of the timestamp is chronological.
+        names.sort_by_key(|n| (n.split('-').next().and_then(|t| t.parse::<u64>().ok()), n.clone()));
+        names
+            .into_iter()
+            .map(|n| {
+                let rel = format!("{rel_dir}/{n}");
+                let v = Value::decode_canonical(&fs::read(self.root.join(&rel))?)?;
+                Ok((rel, v))
+            })
+            .collect()
+    }
+
+    /// Where a log (`log_…`) is stored.
+    pub fn log_path(&self, log: &Id) -> PathBuf {
+        self.root.join("l").join(log.digest.sharded_path())
     }
 
     fn record_conflict(&self, ih: &Id, tmp: &Path, outputs_v: &Value) -> Result<()> {

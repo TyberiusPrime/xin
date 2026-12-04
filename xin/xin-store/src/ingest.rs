@@ -37,11 +37,13 @@ impl Store {
         if let Some(oh) = read_cache(&cache, &fp)
             && self.has_object(&oh)
         {
+            self.index_ingest(&oh, &src)?;
             return Ok((oh, Ingested::Cached));
         }
         let st = self.stage()?;
         copy_tree(&src, &st.payload())?;
         let oh = self.commit(&st, &ScanSpec::default())?.oh;
+        self.index_ingest(&oh, &src)?;
         // The data may have changed while we copied it; then the next run re-hashes.
         if fingerprint(&src)? == fp {
             self.write_cache_entry(

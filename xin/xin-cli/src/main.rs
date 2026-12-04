@@ -1,5 +1,7 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
+mod log;
+
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
@@ -33,6 +35,22 @@ enum Cmd {
         file: PathBuf,
         /// Job ids to build (with what they need); default: all.
         targets: Vec<String>,
+    },
+    /// Show the runs behind an object or job, and their logs (D-37). Run list and
+    /// headers go to stderr, the log itself to stdout.
+    Log {
+        /// `<job id>[:<output>]` (from xin-results/), or a hash prefix of an object or
+        /// job (`oh_…`, `ih_…`, or bare hex).
+        what: String,
+        /// Show stdout instead of stderr.
+        #[arg(long)]
+        stdout: bool,
+        /// Only list the runs.
+        #[arg(long, short)]
+        list: bool,
+        /// Show the log of every run, not just the latest.
+        #[arg(long, short)]
+        all: bool,
     },
     /// Create and remove stores.
     #[command(subcommand)]
@@ -100,7 +118,7 @@ enum FailedCmd {
     },
 }
 
-type Res<T> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -119,6 +137,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
         Cmd::Build { .. } => unreachable!("handled above"),
+        Cmd::Log { what, stdout, list, all } => {
+            let s = Store::open(&store_path, None)?;
+            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, stdout, list, all)?;
+            return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
         Cmd::Store(StoreCmd::Init { path }) => {
             let path = path.unwrap_or(store_path.clone());
             let s = Store::init(&path, InitOptions::default())?;
@@ -219,7 +242,10 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
                 format!("built     {id}  {:.1}s{conflict}", wall.as_secs_f64())
             }
             Status::Failed { why, kept, .. } => match kept {
-                Some(k) => format!("FAILED    {id}: {why}\n          inspect with: xin failed enter {}", k.split('/').nth(1).map_or("", |h| &h[..12])),
+                Some(k) => {
+                    let ih = k.split('/').nth(1).map_or("", |h| &h[..12]);
+                    format!("FAILED    {id}: {why}\n          logs: xin log ih_{ih}    inspect: xin failed enter {ih}")
+                }
                 None => format!("FAILED    {id}: {why}"),
             },
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),

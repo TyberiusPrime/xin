@@ -20,6 +20,8 @@ design doc or the code, those win.
 ├── r/<sh>/<ih>.conflict                 empty conflict marker (nondeterminism)
 ├── x/<sh>/<ih>/<ts>-<rand>.json         execution records: one per attempt, including failures
 ├── l/<sh>/<hex>                         logs (stdout/stderr), content-addressed
+├── p/<sh>/<oh>/<ih-hex>                 "produced by": jobs whose claims name the object
+├── p/<sh>/<oh>/ingest-<h>.json          …or the path it was ingested from
 │
 ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
@@ -111,6 +113,14 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   peak memory, IO, pids, OOM kills), log ids, outputs, the `failed/` location, and captured
   absolute paths (up to 100 with excerpts, plus a total).
 - **`l/<sh>/<hex>`** holds stdout and stderr, content-addressed. Uncompressed for now (zstd is planned).
+- **`p/<sh>/<oh>/`** is the way back from an object to where it came from (D-37). There is one empty
+  file per producing job, named by IH and written right after the claim, plus `ingest-<h>.json`
+  (`{path, first_seen}`) per ingest source. It is many-to-many, because identical outputs from different jobs
+  share one object.
+
+**From an object to its logs:** `o/<sh>/<oh>` → `p/<sh>/<oh>/<ih>` → `x/<sh>/<ih>/*.json` (the runs
+whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<hex>`. Or simply
+`xin log <job id | oh prefix | ih prefix>`.
 
 ## Nix — `n/`, `roots/nix/`
 

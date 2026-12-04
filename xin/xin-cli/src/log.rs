@@ -1,0 +1,219 @@
+//! `xin log`: find the runs behind an object or a job and show their logs (D-37).
+
+use std::io::Write;
+use std::path::Path;
+
+use fs_err as fs;
+use xin_store::{Digest, HashKind, Id, Producer, Store, Value};
+
+use crate::Res;
+
+/// What the user asked about.
+enum Target {
+    Object(Id),
+    Job(Id),
+}
+
+/// `job[:output]` (via the result view in `results`), or a hex prefix of an OH or IH
+/// (optionally `oh_`/`ih_`-prefixed).
+fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
+    let (job, output) = what.split_once(':').unwrap_or((what, "out"));
+    let link = results.join(job).join(output);
+    if let Ok(target) = fs::canonicalize(&link) {
+        let hex = target.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        return Ok(Target::Object(Id::new(HashKind::Oh, Digest::from_hex(hex)?)));
+    }
+    if results.join(job).is_dir() {
+        let outs: Vec<String> = fs::read_dir(results.join(job))?
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        return Err(format!("{job} has no output {output:?}; pick one with {job}:<output> ({})", outs.join(", ")).into());
+    }
+
+    let (kinds, prefix): (&[HashKind], &str) = match what.split_once('_') {
+        Some(("oh", p)) => (&[HashKind::Oh], p),
+        Some(("ih", p)) => (&[HashKind::Ih], p),
+        _ => (&[HashKind::Oh, HashKind::Ih], what),
+    };
+    if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "{what:?}: not a job in {} and not a hash prefix (≥ 4 hex characters). \
+             Failed jobs have no result; use the ih from `xin build` or `xin failed list`",
+            results.display()
+        )
+        .into());
+    }
+    let prefix = prefix.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for kind in kinds {
+        let dir = match kind {
+            HashKind::Oh => "o",
+            _ => "x",
+        };
+        let Ok(it) = fs::read_dir(store.root().join(dir).join(&prefix[..2])) else { continue };
+        for e in it.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix)
+                && let Ok(d) = Digest::from_hex(&name)
+            {
+                found.push(Id::new(*kind, d));
+            }
+        }
+    }
+    match &found[..] {
+        [] => Err(format!("nothing in the store matches {what:?}").into()),
+        [id] if id.kind == HashKind::Oh => Ok(Target::Object(*id)),
+        [id] => Ok(Target::Job(*id)),
+        many => Err(format!(
+            "{what:?} is ambiguous: {}",
+            many.iter().map(|i| format!("{}_{}", i.kind.prefix(), &i.digest.to_hex()[..12])).collect::<Vec<_>>().join(", ")
+        )
+        .into()),
+    }
+}
+
+struct Run {
+    ih: Id,
+    rel: String,
+    rec: std::collections::BTreeMap<String, Value>,
+}
+
+impl Run {
+    fn int(&self, k: &str) -> i64 {
+        match self.rec.get(k) {
+            Some(Value::Int(i)) => *i,
+            _ => 0,
+        }
+    }
+    fn str(&self, k: &str) -> String {
+        match self.rec.get(k) {
+            Some(Value::Str(s)) => s.clone(),
+            Some(Value::Int(i)) => i.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn log(&self, which: &str) -> Option<Id> {
+        let Some(Value::Object(logs)) = self.rec.get("logs") else { return None };
+        match logs.get(which) {
+            Some(Value::Str(s)) => Id::parse_as(HashKind::Log, s).ok(),
+            _ => None,
+        }
+    }
+    fn produced(&self, oh: &Id) -> bool {
+        matches!(self.rec.get("outputs"), Some(Value::Object(m)) if m.values().any(|v| *v == Value::id(*oh)))
+    }
+}
+
+pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: bool, all: bool) -> Res<bool> {
+    let target = find(store, results, what)?;
+    let mut runs = Vec::new();
+    let mut ingested = false;
+    let mut err = std::io::stderr().lock();
+    match target {
+        Target::Object(oh) => {
+            let producers = store.producers(&oh)?;
+            if producers.is_empty() {
+                writeln!(err, "oh_{}: no producer recorded", short(&oh))?;
+            }
+            for p in producers {
+                match p {
+                    Producer::Ingest { path, first_seen } => {
+                        ingested = true;
+                        writeln!(
+                            err,
+                            "oh_{}: ingested from {} (first seen {} UTC)",
+                            short(&oh),
+                            String::from_utf8_lossy(&path),
+                            utc(first_seen * 1000)
+                        )?;
+                    }
+                    Producer::Job(ih) => {
+                        for (rel, rec) in store.exec_records(&ih)? {
+                            let Value::Object(rec) = rec else { continue };
+                            let r = Run { ih, rel, rec };
+                            if r.produced(&oh) {
+                                runs.push(r);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Target::Job(ih) => {
+            for (rel, rec) in store.exec_records(&ih)? {
+                if let Value::Object(rec) = rec {
+                    runs.push(Run { ih, rel, rec });
+                }
+            }
+            if runs.is_empty() {
+                writeln!(err, "ih_{}: no runs recorded", short(&ih))?;
+            }
+        }
+    }
+    runs.sort_by_key(|r| r.int("start_ms"));
+    for (i, r) in runs.iter().enumerate() {
+        let detail = r.str("detail");
+        let status = if detail.is_empty() { r.str("status") } else { format!("{} ({detail})", r.str("status")) };
+        writeln!(
+            err,
+            "run {}/{}  {} UTC  {:>7.1}s  {}  job {}  ih_{}  {}",
+            i + 1,
+            runs.len(),
+            utc(r.int("start_ms")),
+            r.int("wall_ms") as f64 / 1000.0,
+            status,
+            r.str("job_id"),
+            short(&r.ih),
+            r.rel
+        )?;
+    }
+    if list_only || runs.is_empty() {
+        return Ok(ingested || !runs.is_empty());
+    }
+    let which = if stdout { "stdout" } else { "stderr" };
+    let shown: Vec<&Run> = if all { runs.iter().collect() } else { runs.last().into_iter().collect() };
+    let n = runs.len();
+    let mut out = std::io::stdout().lock();
+    for (i, r) in shown.iter().enumerate() {
+        let idx = if all { i + 1 } else { n };
+        writeln!(err, "── {which} of run {idx}/{n} ──")?;
+        err.flush()?;
+        match r.log(which) {
+            Some(id) => std::io::copy(&mut fs::File::open(store.log_path(&id))?, &mut out).map(drop)?,
+            None => writeln!(err, "(no {which} recorded)")?,
+        }
+        out.flush()?;
+    }
+    Ok(true)
+}
+
+fn short(id: &Id) -> String {
+    id.digest.to_hex()[..12].to_owned()
+}
+
+/// `YYYY-MM-DD HH:MM:SS` (UTC) from Unix milliseconds.
+fn utc(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn utc_dates() {
+        assert_eq!(super::utc(0), "1970-01-01 00:00:00");
+        assert_eq!(super::utc(315_532_800_000), "1980-01-01 00:00:00");
+        assert_eq!(super::utc(1_796_396_803_000), "2026-12-04 15:06:43");
+    }
+}

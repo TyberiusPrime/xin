@@ -309,6 +309,8 @@ identity.
   r/<sh>/<ih>.json          canonical realisation claim
   r/<sh>/<ih>.alt/<hash>.json   alternate (differing) claims
   r/<sh>/<ih>.conflict      conflict marker (D-4)
+  p/<sh>/<oh>/<ih>          "produced by" index: the jobs whose claims name this object (D-37)
+  p/<sh>/<oh>/ingest-<h>.json   …and the paths it was ingested from
   acks/<sh>/<ih>.json       conflict acknowledgements (D-22); project stores only
   x/<sh>/<ih>/<ts>-<rand>.json  execution records: every attempt, including failures
   l/<sh>/<hash>.zst         logs (content-addressed, zstd)
@@ -1007,7 +1009,8 @@ adds nothing once a generator exists.
   resolved recipe, followed by a lookup: realised with all outputs present → cache hit; conflicted → blocked
   (D-22); else build. A failure skips the node's dependents and nothing else. Resource requests are
   hints. The project root and `$HOME` are forbidden in outputs (§5.2).
-- **The result view** is `xin-results/<job id>/<output>`, relative symlinks into the store. Links of
+- **The result view** is `xin-results/<job id>/<output>`, relative symlinks into the store, for build
+  nodes and for ingest nodes (`out`). Links of
   failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
   worse than none.
 - **Later:**
@@ -1018,6 +1021,22 @@ adds nothing once a generator exists.
   - **remote stores and runtime closures:** when a remote store has a realisation, it should
     also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
     whole closure can start before the downstream jobs ask for them.
+
+### 7.5 From an object to its logs
+**D-37. The "produced by" index `p/`.** Manifests can't say where an object came from (they are
+deterministic), and `r/` only maps IH → OH. So every claim also creates
+`p/<sh>/<oh>/<ih-hex>`, an empty file, for each of its outputs. That covers alternate claims too.
+Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_seen}`.
+- It is many-to-many: one object can come from several jobs (early cutoff, identical recipes
+  under different job ids, conflicts), and each job has several runs in `x/`.
+- Entries are written once, after the claim, so they only ever point at existing claims. A crash
+  in between loses an entry; `xin fsck` will rebuild `p/` from `r/`. It is a real directory and not
+  `cache/`, because remote stores must answer it as a lookup path (one listing).
+- **`xin log <job id[:output] | oh/ih prefix>`** (job ids via the result view, which covers build
+  and ingest nodes; failed jobs have no link and will be found by job id through the snapshot history): object → `p/` → IHs → `x/<sh>/<ih>/` →
+  the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, status, job
+  id) on stderr and prints the latest run's stderr, or `--stdout`, to stdout. `--all` prints every run's log,
+  `--list` only lists. For an IH it shows all runs, failed ones included.
 
 ## 8. Garbage collection (format implications only)
 - Classes: **precious** (recipes, realisations, execution records, logs, snapshots, sources,

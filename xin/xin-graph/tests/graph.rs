@@ -131,6 +131,11 @@ fn pipeline_caches_and_cuts_off_early() {
         v(&[("raw", "ingested"), ("tools/base", "ingested"), ("count", "built"), ("report", "built")])
     );
     assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
+    // Ingested data is in the result view too, and knows where it came from.
+    let raw = fs::canonicalize(p.root.join(RESULTS_DIR).join("raw/out")).unwrap();
+    assert_eq!(fs::read_to_string(&raw).unwrap(), "a\nb\nc\n");
+    let oh = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::from_hex(raw.file_name().unwrap().to_str().unwrap()).unwrap());
+    assert!(matches!(&p.store.producers(&oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes()));
     // The result link is relative, into the project store.
     let link = fs::read_link(p.root.join(RESULTS_DIR).join("report/out")).unwrap();
     assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());

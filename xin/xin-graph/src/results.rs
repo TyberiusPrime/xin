@@ -1,4 +1,5 @@
-//! The result view (§3.7): `<root>/xin-results/<job id>/<output>` → the output object,
+//! The result view (§3.7): `<root>/xin-results/<job id>/<output>` → the output object
+//! of a build node, or the ingested object of an ingest node (`out`),
 //! as a relative symlink where possible, so a moved project keeps working.
 //!
 //! Only symlinks are ever created or removed here. Links of nodes that failed, were
@@ -28,8 +29,13 @@ pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> i
     let mut upd = ResultsUpdate::default();
     let mut keep = BTreeSet::new();
     for (id, status) in &eval.nodes {
+        let ingested;
         let outputs = match status {
             Status::Built { outputs, .. } | Status::Cached { outputs, .. } => outputs,
+            Status::Ingested { oh, .. } => {
+                ingested = [("out".to_owned(), *oh)].into_iter().collect();
+                &ingested
+            }
             _ => continue,
         };
         for (name, oh) in outputs {
@@ -58,7 +64,7 @@ pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> i
             continue;
         };
         let current = match graph.nodes.get(id) {
-            Some(n @ Node::Build(_)) => n.outputs().iter().any(|o| o == name),
+            Some(n @ (Node::Build(_) | Node::Ingest { .. })) => n.outputs().iter().any(|o| o == name),
             _ => false,
         };
         if !current || evaluated.contains(id) {

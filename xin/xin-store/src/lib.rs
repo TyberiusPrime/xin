@@ -17,5 +17,5 @@ pub use ingest::Ingested;
 pub use lock::{LockEntry, LockError, LockFile};
 pub use nix::{ImportMode, NixImport, NixPath};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
-pub use store::{ClaimOutcome, Committed, InitOptions, Realisation, Stage, Store, StoreError};
+pub use store::{ClaimOutcome, Producer, Committed, InitOptions, Realisation, Stage, Store, StoreError};
 pub use tree::{Node, TreeError, hash_path};

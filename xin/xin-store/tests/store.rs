@@ -412,3 +412,29 @@ fn ingest_copies_and_caches() {
     let (f, _) = s.ingest(&data.join("a.tsv")).unwrap();
     assert_eq!(fs::read_to_string(s.object_path(&f)).unwrap(), "1\t3\n");
 }
+
+#[test]
+fn producers_index() {
+    use xin_store::Producer;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let out = s.commit(&{ stage_dir(&s, "same output") }, &ScanSpec::default()).unwrap().oh;
+    let ih = |n: &[u8]| Id::new(HashKind::Ih, xin_store::Digest::of(n));
+    // Two different jobs with identical output (early cutoff), and a conflicting claim.
+    s.claim(&ih(b"job1"), &[("out".into(), out)].into(), None).unwrap();
+    s.claim(&ih(b"job2"), &[("out".into(), out)].into(), None).unwrap();
+    let other = s.commit(&{ stage_dir(&s, "other") }, &ScanSpec::default()).unwrap().oh;
+    s.claim(&ih(b"job1"), &[("out".into(), other)].into(), None).unwrap();
+
+    let mut want = vec![Producer::Job(ih(b"job1")), Producer::Job(ih(b"job2"))];
+    want.sort();
+    assert_eq!(s.producers(&out).unwrap(), want);
+    assert_eq!(s.producers(&other).unwrap(), vec![Producer::Job(ih(b"job1"))], "alternate claims count");
+
+    let data = tmp.path().join("data.tsv");
+    fs::write(&data, "x").unwrap();
+    let (ing, _) = s.ingest(&data).unwrap();
+    let p = s.producers(&ing).unwrap();
+    assert!(matches!(&p[..], [Producer::Ingest { path, .. }] if path.as_slice() == data.as_os_str().as_encoded_bytes()), "{p:?}");
+    assert!(s.exec_records(&ih(b"job1")).unwrap().is_empty());
+}

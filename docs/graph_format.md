@@ -129,7 +129,8 @@ Everything except `resources` (and the job id) is part of the node's identity (I
    `xin failed enter`.
 5. **Early cutoff:** dependents see the *outputs'* content hashes. A rebuild that produces
    identical outputs leaves everything downstream cached.
-6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store.
+6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store, for
+   build and ingest nodes.
    Links of nodes that failed, were skipped or were removed from the graph are deleted. The other
    links stay when building a subset.
 
