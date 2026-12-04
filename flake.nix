@@ -36,6 +36,7 @@
 
         mypython = pkgs.python3.withPackages (
           ps: with ps; [
+            blake3 # tools/xin_ref.py: independent check of the golden vectors
           ]
         );
       in

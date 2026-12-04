@@ -1,0 +1,14 @@
+[package]
+name = "xin-store"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+blake3 = "1.8.9"
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

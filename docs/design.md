@@ -1,0 +1,733 @@
+# xin — design document
+
+Status: **draft, round 4 (2026-12-04)**. The focus of this round is the **store format** (§4–§6),
+because it is the hardest thing to change later. Everything else is sketched only far
+enough to make sure the format has the hooks it needs.
+
+Conventions: **D-n** marks a decision, which can still be revised until the format is frozen.
+**Q-n** marks an open question (collected in §11). **H-n** marks a format *hook*: a field or
+slot that exists now so a later feature doesn't need a format change.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+1. **Output-content-based tracking.** A node's identity is derived from the *content* of
+   its inputs, not from their definitions. A node whose inputs were rebuilt but came out
+   byte-identical is not rebuilt (early cutoff).
+2. **A flexible store topology.** Project-local stores, shared on-disk stores, read-only
+   remote stores and pushable remote stores, several of them used by one project. Stores
+   are **relocatable**: `mv` a store or project, and it still works.
+3. **Iterative scientific work.** This covers provenance, reproducibility checks, history with
+   rollback and diff, an interactive rebuild loop, resource-aware scheduling, cost-aware GC,
+   fork hosts, and input-reduction hints.
+
+### Non-goals (for now)
+- Building general software *for now*. Toolchains come from **Nix** and are imported into
+  xin stores (§6.4). Building software in xin is in scope **long term**, so the format must not
+  rule it out. See the self-reference caveat in §5.1.
+- A composition story for input configurations. This is parked, but it is a known need, and flakes are
+  the cautionary example.
+- Windows. macOS is "nice to have", Linux (incl. HPC clusters without root) is the target.
+- A daemon. xin must work on HPC clusters where users have no root and can't run services.
+
+---
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Object** | An immutable file or directory tree in a store, named by its output hash. |
+| **OH** (output hash) | The Merkle hash of an object's content (§4.3). |
+| **Recipe** | The full description of how to produce one or more named outputs. |
+| **Resolved recipe** | A recipe in which every input is given by its **OH**. |
+| **IH** (input hash) | The hash of the canonical encoding of a *resolved* recipe. |
+| **Realisation** | A claim: "recipe IH produced outputs {name → OH}". |
+| **Job id** | The stable name of a node across edits of the graph (`align/sample_07`). It is *not* part of IH. See §3.7. |
+| **FOD** | A fixed-output recipe (a download): its output hash is declared up front. See §3.6. |
+| **Snapshot** | A record of one evaluation of the project graph: job id → (IH, outputs), plus the configuration. |
+| **Store** | One physical location that holds objects and/or metadata. |
+| **Store set** | The ordered set of stores that one project uses: the "virtual combined store". |
+| **Runtime closure** | The objects an object references (found by scanning), transitively. |
+| **Build closure** | Everything needed to *produce* an object: inputs, the tools, and their runtime closures. |
+
+---
+
+## 3. The core model
+
+### 3.1 Two hashes, one indirection
+```
+ recipe (unresolved) ──resolve inputs to OHs──▶ resolved recipe ──hash──▶ IH
+                                                                         │
+                                       realisation table: IH ──▶ {out: OH, ...}
+                                                                         │
+                                                  object lookup: OH ──▶ which store has it?
+```
+This is the same model as Nix's *content-addressed derivations* (RFC 62: "resolved
+derivations" + realisations), Bazel's action cache + CAS, and Shake's early cutoff.
+That model is proven. What's new in xin is the store topology and the workflow layer, so
+we should copy the core model's known-good parts and avoid its known pitfalls (self-references
+and realisation trust; see §5 and §6.4).
+
+### 3.2 Resolution: the "one-and-a-half problems"
+For each node, in topological order:
+1. **Do we know the outputs for this IH?** Look IH up in the realisation tables of the store set.
+   This requires every input's OH, so resolution walks the graph from the roots downward.
+2. **Do we *have* those outputs mountable?** Look the OH up in the object stores.
+
+The "half" problem has a useful consequence. **If a node is realised and *its* consumers are
+realised too, the node's object is never needed.** We only need the objects on the frontier
+the user actually wants, plus the build closures of the nodes we really have to run. Bazel calls
+this "build without the bytes". It means:
+
+- **D-1:** Realisations and objects are separate, and they are replicated and garbage-collected
+  independently. Realisations are tiny and precious; objects are large and disposable.
+- Pulling from a remote store is lazy: fetch the realisation records eagerly and the objects only when needed.
+
+### 3.3 What goes into IH and what doesn't
+**D-2.** The resolved recipe is split into a hashed part and an unhashed part:
+
+| Hashed (identity) | Not hashed (execution hints / metadata) |
+|---|---|
+| recipe format version | job id, description, tags |
+| platform (`x86_64-linux`) | resources: cores, RAM, GPU, walltime |
+| builder: tool refs (Nix paths / xin OHs), argv, explicit env | store placement (which store the outputs go to) |
+| **base environment** (D-16): the explicit busybox etc. | whether a fork host is used (§7) |
+| **prelude** (fork-host code and its deps, §7) | |
+| inputs: name → OH | priority, retry policy |
+| declared output names | the precious/disposable GC class |
+| sandbox profile (network on/off, …) | fork-host eligibility |
+| a user-bumpable `salt` (to force a rebuild) | |
+
+If a resource setting *does* change the result (e.g. a multithreaded reduction with
+non-associative floats), the user has to promote it to an explicit, hashed parameter. That makes
+the nondeterminism visible instead of silently folding it into the identity.
+
+`d/<sh>/<ih>.json` holds **exactly the hashed part**, byte for byte. The unhashed part travels
+with the snapshot and the execution records, where job id, resources and placement are
+recorded.
+
+### 3.3a Canonical encoding of hashed records
+**D-24.** Every JSON record whose hash is its identity is encoded as **RFC 8785 canonical JSON
+(JCS)**, with these restrictions. It applies to resolved recipes (IH), snapshots (`s/`), TOFU
+lock keys (D-23), and any future content-addressed record.
+
+1. **The hash is computed over the file's bytes.** IH = BLAKE3-256 of the file's bytes, with no wrapper or
+   prefix. Because the encoding is hex (Q-9), `b3sum d/<sh>/<ih>.json` prints `<ih>`, so anyone can
+   verify a recipe with standard tools. Object hashes (D-7) are domain-separated by their
+   `xin-file`/`xin-dir`/`xin-link` tags, so they can't collide with record hashes.
+2. **Bytes:** a value that may hold arbitrary bytes (file names, argv, env values) is written as a
+   plain JSON string **if and only if** it is valid UTF-8, and as `{"b64": "<RFC 4648 base64,
+   padded>"}` otherwise. The "only if" part is what makes the encoding canonical: valid UTF-8 written as b64 is
+   rejected on read. The schema says which fields are "string-or-b64", so a user value
+   that merely looks like `{"b64": …}` is never misread. This is the same convention as the manifests (§4.3).
+3. **Numbers:** integers only, within ±(2^53 − 1). **Floats are not allowed in hashed
+   records.** A float parameter is passed as a string, so the user decides whether `0.1`
+   and `0.10` are the same parameter. This sidesteps JCS's number-serialization edge
+   cases completely.
+4. **Unicode is not normalized.** Strings are hashed as the bytes they are. NFC and NFD
+   forms of the same text are different identities, consistent with treating file names as raw bytes.
+5. **Every record has a version field.** A record carries `"v"` (P4), so a format change creates new hashes and never
+   reinterprets old ones.
+6. **Readers check everything.** A reader that loads a hashed record re-encodes it and compares the bytes
+   and the hash. A mismatch means the record is corrupt or was written by a non-canonical
+   writer, and it is rejected. The writer is tested against golden vectors.
+
+Non-hashed records (manifests, realisations, execution records, acks) use the same encoder
+for consistency, but they are never re-verified byte for byte.
+
+D-7, D-24 and D-25 are frozen by the golden vectors in `xin/xin-store/tests/vectors/`.
+They are checked by the Rust implementation (`cargo test`) and by an independent Python one
+(`tools/xin_ref.py`). **Any change to `expected.json` is a store-format change.**
+
+### 3.3b Typed hash prefixes
+**D-25.** Whenever a hash appears as a **value** (in JSON records, CLI output, logs, error
+messages), it carries a type prefix with `_` as separator:
+
+| Prefix | What | Computed as |
+|---|---|---|
+| `oh_` | object (output) hash | Merkle root, D-7 |
+| `ih_` | input hash = resolved recipe | BLAKE3 of the record bytes, D-24 |
+| `blob_` | raw file content | plain BLAKE3 of the content (`b/`, per-file hashes in manifests) |
+| `snap_` | snapshot | BLAKE3 of the record bytes |
+| `log_` | log | BLAKE3 of the stored (compressed) bytes |
+| `lock_` | TOFU lock key | BLAKE3 of the canonical unpinned spec, D-23 |
+
+- **Why:** the same file has two different 64-hex hashes, its `oh_` as a single-file object
+  and its `blob_`. Without prefixes these are indistinguishable when debugging.
+- **`_`, not `:`:** most terminals treat `:` as a word boundary. With `_`, double-clicking
+  `oh_3fa9…` selects the whole id.
+- **No prefixes in filenames inside the store.** The directory already gives the type
+  (`o/`, `d/`, `s/`, `b/`, `l/`). Bare names keep `b3sum d/<sh>/<ih>.json` printing exactly the
+  filename. References *inside objects* (`../../<sh>/<hex>/…`) are bare hex too, and
+  the reference scanner looks for 64-hex runs.
+- **Part of the hashed bytes:** recipes hold `oh_` values for their inputs, so this is frozen
+  together with D-24. Readers reject a prefix in a field that expects a different type.
+- **Abbreviations:** the CLI accepts unique prefixes of the hex part (`xin show oh_3fa9`). The
+  type tells it which table to search, so `oh_3fa9` can't be confused with `ih_3fa9`.
+- **The algorithm is not in the prefix.** The store header pins BLAKE3-256 and every record is
+  versioned. If the hash algorithm ever changes, it gets a new prefix generation (`oh2_`, …).
+- In this document, placeholders like `<oh>` inside JSON examples stand for the prefixed value
+  (`"oh_…"`). In paths they stand for the bare hex.
+
+### 3.4 Granularity: named outputs
+A job writes several files, and consumers often use only some of them. If a consumer depended on
+the whole output tree, a change to `plot.png` would invalidate a consumer of `counts.tsv`.
+
+**D-3.** A recipe declares **named outputs**. Each output is a *separate object* with its own OH,
+and a dependency edge points at one `(producer, output-name)`. The default output is `out`.
+We cannot depend on a *subtree* of a single object, because references in the consumer's
+output would then point at an object whose identity is not in the consumer's IH (see §5.1).
+
+### 3.5 Non-determinism
+One IH can be realised to different OHs (an unseeded RNG, timestamps, thread races).
+
+- **D-4 (decided):** nondeterminism is the main enemy. **The first claim wins.** A later,
+  different claim is kept as an *alternate*, and a **conflict marker** is written (§4.5). xin then
+  **complains loudly**: on every run that touches a conflicted IH, in `xin status`, and in the
+  reproducibility report. Detection comes for free on every rebuild, and `xin check` rebuilds on purpose to compare.
+- **D-22: a conflict blocks downstream jobs** (decided, Q-12). Consumers of a conflicted IH
+  are not run until the conflict is **acknowledged**. Independent parts of the graph keep
+  building. An acknowledgement is a precious, project-local record,
+  `acks/<sh>/<ih>.json` = {who, when, choice}. The choice is one of:
+  - `accept`: use the canonical claim,
+  - `rebuild-and-compare`: gather more evidence first,
+  - `declare-nondeterministic`: this also sets the flag on the job.
+  Acknowledgements are per project, not per store: a conflict found in a shared store blocks every
+  project that uses that IH, and each of them decides for itself. (→ Q-15)
+- A job can be declared `nondeterministic = true`. This is only metadata: it suppresses the
+  warnings and changes how the reproducibility report reads.
+- A nondeterministic node defeats early cutoff for everything downstream. The tool should report
+  these "cutoff breakers" prominently, because they are what make iteration slow.
+
+### 3.6 Fixed-output recipes (downloads)
+**D-17.** A FOD declares its expected output in the **upstream's** hash format, because that is
+what data providers publish (`sha256`, sometimes `md5`, of a single file, or a tree hash).
+- Network access is allowed. The URL and mirrors are *not* in IH. IH = H(kind=fixed, expected
+  hash(es), output names, unpack mode), so moving to a different mirror changes nothing.
+- After the fetch, xin verifies the declared hash, computes the xin OH and records an
+  ordinary realisation IH → OH. "Do we have sha256:abc…?" is then simply a realisation lookup.
+- The leaves of every build graph are FODs, sources (§4.8) and Nix imports (§6.4). That is
+  what makes push selectors like "everything needed to rebuild offline" well defined (§6.5).
+
+### 3.7 Job ids
+A **job id** is the identity of a node *across edits of the graph*. IH can't play that role
+because every edit changes it.
+
+- **Syntax:** `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`. A job
+  id is unique within one snapshot.
+- **Who assigns it:** the graph definition. The proposed default is **the job's location in the
+  project's result view**: the job's outputs appear at `<result-view>/<job id>/<output name>`.
+  Scientists think in "where is my output", so one string serves as both the node name and the
+  navigation path. The store navigator is built on the same mapping. (→ Q-10)
+- **What uses it:** history and diff ("what changed for `align/sample_07` between
+  run 3 and run 4"), the interactive mode (matching a running job to a node of the new graph),
+  resource learning (the last max RSS of the same job id), GC weighting, and the execution records.
+- **What it is not:** it is not part of IH. Renaming a job costs no compute, because the
+  realisation is found by IH. Two job ids with identical recipes share one build.
+- **Renames:** a snapshot entry may carry `renamed_from`, so the history stays connected.
+  Without it, a rename reads as a deletion plus an addition.
+
+**The identifiers of a node.** Each one answers a different question:
+
+| Id | Answers | Lifetime | Stored where |
+|---|---|---|---|
+| **job id** | "which node of *my project* is this, over time?" | as long as the user keeps the name | snapshots, execution records |
+| **IH** | "have we (or anyone) done *this exact computation* before?" | forever, global | `d/`, `r/`, `x/` |
+| **OH** (one per named output) | "do we have *this data*?" | forever, global | `o/`, `m/`, `b/` |
+
+The relation is job id →(per snapshot)→ IH →(realisation)→ {name → OH}. These are not
+redundant: Nix has only the last two and gets away with it because it has neither early cutoff
+nor history. The job id is the only one a user ever types. The other two appear in the
+navigator only as short prefixes.
+
+A fourth, internal-only hash exists during evaluation: the hash of the *unresolved* recipe
+(inputs given by upstream job id + output name). Its only use is to tell, before upstream jobs
+have finished, whether a node has changed (interactive mode, §7). It is never stored as an
+identity.
+
+---
+
+## 4. Store format v1 (today's focus)
+
+### 4.1 Principles
+- **P1. Plain files are the source of truth.** There is no database as an authority. Shared stores
+  live on NFS/GPFS/Lustre, where SQLite locking is unreliable. Plain files, write-once
+  records and atomic `rename(2)` work there, rsync cleanly, and can be served over dumb HTTP as a
+  read-only remote (§6.3). Any index (SQLite, etc.) is a **rebuildable cache** that lives on local
+  disk.
+- **P2. Nothing in the store metadata contains an absolute path.** That is what makes a store
+  relocatable. The single exception is *glue* (stub symlinks, §5.3). Glue is machine-local, marked
+  as such, and regenerable.
+- **P3. Write-once.** A record or object is never modified after it is committed. Corrections
+  are new records.
+- **P4. Every record carries a format version.** Readers refuse versions they don't know, and they
+  never guess.
+
+### 4.2 Layout
+```
+<store-root>/
+  xin-store.json            store header (D-5)
+  o/<sh>/<oh>               objects: materialized trees or single files (D-6).
+  m/<sh>/<oh>.json          manifests: Merkle tree, sizes, references. Commit marker for o/<sh>/<oh>.
+  d/<sh>/<ih>.json          resolved recipes: the exact hashed bytes (D-24), b3sum = IH
+  r/<sh>/<ih>.json          canonical realisation claim
+  r/<sh>/<ih>.alt/<hash>.json   alternate (differing) claims
+  r/<sh>/<ih>.conflict      conflict marker (D-4)
+  acks/<sh>/<ih>.json       conflict acknowledgements (D-22); project stores only
+  x/<sh>/<ih>/<ts>-<rand>.json  execution records: every attempt, including failures
+  l/<sh>/<hash>.zst         logs (content-addressed, zstd)
+  s/<sh>/<hash>.json        snapshots (content-addressed)
+  refs/                     mutable named pointers (project stores: history, HEAD)
+  roots/                    GC roots registered by projects using this store
+  glue/                     machine-local stub symlinks (§5.3); never copied, never served
+  n/<nix-basename>.json     Nix imports: Nix store path → xin OH (§6.4)
+  ext/<sh>/<oh>.json        pinned external sources (§4.8); project stores only
+  b/<sh>/<blobhash>         blob store (remote/packed representation, §6.3), optional
+  tmp/                      staging; same filesystem as o/, so rename is atomic
+  cache/                    optional rebuildable indices; never authoritative
+```
+`<sh>` is the first two characters of the hash (a shard). Hashes are the full 256 bits. The
+encoding is **lowercase hex** (64 characters; decided, Q-9). With 2-character shards there are 256 shard directories.
+
+**D-5. Store header** (`xin-store.json`):
+```json
+{ "xin_store": 1, "store_id": "<uuid>", "hash": "blake3-256", "encoding": "hex", "shard_chars": 2,
+  "kind": "materialized", "created": "2026-12-04T11:30:00Z" }
+```
+Projects refer to stores by **name → store_id** plus a *path hint*. If the path changes, the store
+is re-found by its id, so relocation is a config update and not a rewrite.
+
+**D-6. `o/` is sharded like everything else, `o/<sh>/<oh>`, but conceptually flat.** A
+shard is a pure function of the hash, so the relative path from any object to any other is
+still fixed and computable: `../../<sh>/<oh>/...` from an object's top level. Every object
+sits at the same depth, so "siblings" in §5 means "same `o/` root". Huge single directories
+are avoided, unlike in `/nix/store`.
+
+### 4.3 Hashing objects
+**D-7.** BLAKE3-256, as a Merkle tree over a canonical model:
+
+```
+node   := file | dir | symlink
+file   := H("xin-file\0"  || exec_bit(1 byte) || size(u64 le) || blake3(content))
+symlink:= H("xin-link\0"  || target bytes)
+dir    := H("xin-dir\0"   || for each entry sorted bytewise by name:
+                               name || "\0" || node_hash)
+OH     := root node hash
+```
+- Only these are hashed: content, the executable bit, symlink targets, the directory structure, and
+  names. mtime, owner, group, other permission bits, xattrs and ACLs are not.
+- Names are **arbitrary bytes** except `/` and `\0`, and must not be `.` or `..`. Names are
+  hashed as raw bytes. Nothing is enforced about encoding or case (decided, Q-6): a move to a
+  different platform breaks reproducibility anyway. Materializing an object on a filesystem that
+  can't represent it (case collisions on APFS, non-UTF-8 names on some filesystems) is a
+  *runtime* error at that moment, not a format error.
+- JSON records (manifests) can't hold arbitrary bytes. A name is written as a JSON string if it
+  is valid UTF-8, and otherwise as `{"b64": "..."}`.
+- Special files (devices, FIFOs, sockets) are rejected. Hardlinks inside an output are treated as
+  separate files.
+- On commit, objects are normalized: files get mode 0444/0555 and mtime 1, and directories get
+  mode 0775 (group-writable, setgid in shared stores; see §6.2).
+- A single-file output is stored as a file at `o/<sh>/<oh>`, not wrapped in a directory.
+
+The per-file hashes are kept **outside** the object directory, in its manifest (`m/`, §4.4).
+The object folder contains exactly the payload and nothing else.
+
+Why a Merkle tree and not a flat archive hash (like Nix's NAR): per-file hashes come for free. That
+enables file-level dedup, partial remote fetches, verifying one file of a 2 TB output, and
+**file-level diffs between two realisations of the same job**. The diffs are central to the
+"what changed between run 3 and run 4" workflow.
+
+**D-8. The object path has no human-readable name** (it is `o/<sh>/<oh>`, not `o/<sh>/<oh>-counts`). **Decided.**. Two
+jobs that produce identical bytes share one object. Names live in recipes, snapshots and a
+regenerable `cache/by-name/` symlink farm. A navigation tool (`xin ls`, `xin show`) has to make up
+for the less readable `ls`. (→ Q-5)
+
+### 4.4 Manifests (`m/`)
+A manifest is written for each object. It is the **validity marker**: an object without a manifest
+does not exist.
+```json
+{ "v": 1, "oh": "...", "type": "dir",
+  "size": 123456789, "files": 42,
+  "tree": { "counts.tsv": {"t":"f","x":false,"size":1234,"h":"..."}, "sub": {"t":"d", ...} },
+  "refs":      ["<oh>", ...],              // xin objects referenced (runtime closure edges)
+  "nix_refs":  ["/nix/store/<hash>-...", ...],
+  "abs_refs":  ["/usr/bin/env", ...],       // allowed ambient absolute paths that were found (D-15)
+  "scanned_with": "xin 0.1.0" }
+```
+Recursive outputs can make the `tree` huge, so above a threshold it is moved to a separate blob.
+(→ Q-7)
+
+**Commit protocol** (works without locks on NFS):
+1. The builder writes the output into `tmp/<rand>/`.
+2. It hashes the output, scans for references (§5.2), normalizes permissions and mtimes, and writes the manifest to `tmp/`.
+3. It checks the closure invariant (§5.3): every `ref` is valid in this store.
+4. `rename(tmp/<rand>, o/<sh>/<oh>)`. If the target exists, the same object is already there. Our
+   copy is deleted, and that counts as success.
+5. `rename(tmp/<manifest>, m/<sh>/<oh>.json)`. **This is the commit point.**
+
+If the process crashes between steps 4 and 5, an orphan object remains. `xin fsck` and GC remove it.
+
+### 4.5 Realisations (`r/`)
+```json
+{ "v": 1, "ih": "...", "outputs": {"out": "<oh>", "plots": "<oh>"},
+  "first_seen": "...", "by": {"store_id": "...", "host": "...", "user": "..."},
+  "exec": "x/<sh>/<ih>/<ts>-<rand>.json",
+  "sig": null }                                                         // H-1: signatures
+```
+- The canonical claim is created with `link(2)`/`O_EXCL` semantics, so the first writer wins.
+- If a later build produces *different* outputs, its claim goes to `<ih>.alt/<hash-of-outputs>.json`,
+  and `r/<sh>/<ih>.conflict` is created (empty, `O_EXCL`). That way a lookup finds the conflict with one
+  extra `stat`/`GET` and doesn't have to list a directory. A rebuild that produces *the same* outputs
+  only adds an execution record.
+- Lookups take one `GET`/`stat` of a known path, which suits HTTP remotes.
+
+### 4.6 Execution records (`x/`): provenance and costs
+Every attempt is recorded, successful or not:
+```json
+{ "v": 1, "ih": "...", "job_id": "align/sample_07", "snapshot": "<s-hash>",
+  "start": "...", "end": "...", "exit": 0,
+  "host": "...", "user": "...", "xin": "0.1.0",
+  "resources": {"requested": {"cores": 8, "ram_gb": 32},
+                "used": {"wall_s": 812.4, "cpu_s": 5911.0, "max_rss_b": 2.1e10,
+                         "read_b": 0, "write_b": 0}},
+  "logs": {"stdout": "<l-hash>", "stderr": "<l-hash>"},
+  "outputs": {"out": "<oh>"},
+  "accessed": null }                                                     // H-2: input reduction
+```
+This one record type covers:
+- **provenance** (who, where, when, with which xin version),
+- **GC cost** (`wall_s × cores` = the cost to reproduce),
+- **resource learning** for the scheduler (H-3: it predicts RAM from past `max_rss`),
+- **input reduction**: if the sandbox can trace file accesses, `accessed` lists the input paths
+  that were actually opened. Declared inputs that were never opened become a hint to drop them.
+
+### 4.7 Snapshots and history (`s/`, `refs/`)
+A snapshot is a content-addressed record of one evaluation of the graph:
+```json
+{ "v": 1, "parent": "<s-hash>|null", "time": "...", "project_vcs": {"git": "<commit>", "dirty": true},
+  "config_before": "<oh>", "config_after": "<oh>",            // §4.7a
+  "jobs": { "align/sample_07": {"ih": "...", "outputs": {"out": "<oh>"}, "state": "built"}, ... } }
+```
+- The project store's `refs/history` is an append-only log of snapshot hashes, and `refs/HEAD`
+  points to the current one. A rollback writes a new HEAD that points at an old snapshot. A diff
+  is computed *by job id* (stable across changes), then by IH, then by file-level manifest diff.
+- Snapshots, recipes, realisations, execution records, logs and *source/config objects* are
+  **precious**: GC does not delete them by default.
+- **Bookmarks:** `refs/bookmarks/<name>` → snapshot hash. They are user-created, named and mutable (like git
+  tags). Rollback and diff accept bookmark names.
+- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** Every snapshot is kept as metadata.
+  However, in watch mode a snapshot is created for every change, and if all of them kept their outputs alive, GC
+  could never delete anything. Only **HEAD, bookmarks, and a recent window of history** act as GC
+  roots for outputs. The window is user policy. **GC only runs on command, never automatically.**
+  The default window is deferred until GC is designed (Q-14). Older snapshots can still be rebuilt, since their recipes and
+  realisations are kept.
+
+### 4.7a Trust on first use (TOFU) and before/after capture
+Some inputs are written *unpinned* by the user, e.g. a download without a hash. On first use xin
+fetches it, computes the hash and records the pin.
+
+**D-23. Pins go into a lock file (`xin.lock`), not into the user's sources** (decided, Q-13). The jobs
+will eventually be generated by a higher-level language (Nickel is the candidate), so xin can't
+rewrite the user's source reliably. A lock file is the only option that can be automated.
+A lock file has known problems, and each one is addressed:
+- **"Renaming a job loses the pin":** lock entries are **keyed by the unpinned spec, not
+  by job id.** The key is H(kind, URL(s), unpack mode, output names). Renaming a job doesn't touch the lock.
+  Two jobs that fetch the same URL share one pin.
+- **"Changing the URL keeps the stale hash":** this can't happen, because the URL is part of the key.
+  A changed URL is a new key, so it is fetched again and pinned again. If the content is the same,
+  the OH is the same and nothing downstream rebuilds. All it costs is one download.
+- **"It hides what is going on":**
+  - every entry carries the job ids that used it, as a non-key annotation;
+  - `xin lock explain` shows the pins for the current graph;
+  - the navigator shows the pin next to every unpinned input;
+  - `xin lock promote <job>` prints the pinned spec, ready to paste into the source and make it explicit.
+- **Format:** entries sorted by key, one self-contained block per entry, deterministic
+  serialization. That keeps diffs minimal and makes VCS merge conflicts rare and local. Entries
+  that the current graph doesn't use are pruned on write. They are not lost, because every snapshot holds the
+  lock state (below).
+- A lock entry is generic: `{key, kind, spec, pin, used_by, first_pinned}`. Downloads are
+  the first kind. Others (e.g. resolving "latest" versions, Nix flake-like inputs) can come later.
+
+- **Identity of an unpinned FOD:** before pinning, its IH can't be H(expected hash) (D-17), because there
+  is no expected hash yet. It is temporarily H(kind=tofu, url, unpack mode). After pinning
+  it becomes an ordinary FOD. **No downstream job is affected**, because consumers hash the
+  OH and not the FOD's IH. This is exactly where output-based tracking pays off.
+- **Capture:** each run records **two** configuration states. `config_before` is the user's
+  configuration plus the lock as it was before the run, and `config_after` is the same with the lock
+  after TOFU. Both are content-addressed
+  objects that are precious. They are recorded in the snapshot:
+  ```json
+  { ..., "config_before": "<oh>", "config_after": "<oh>", "pinned": [{"what": "...", "oh": "..."}] }
+  ```
+  If nothing was pinned, `config_before == config_after`, and the two cost nothing extra.
+- **Watch mode:** each detected change of the configuration produces a snapshot with the same
+  before/after capture, so "before/after every change" is just the general case. Snapshots
+  that differ only in TOFU pins should be shown as one step in history.
+- **A pin mismatch later** (the upstream file changed under the same URL) is a hard error. It
+  is the same class of problem as D-4 and is reported the same way.
+
+### 4.8 Sources (user inputs)
+**D-18.** There are two ways in:
+1. **Ingest:** hash the data, then reflink, hardlink or copy it into `o/`. This is the default.
+2. **Pinned external source** (for multi-TB raw data that can't be moved): the data stays
+   where it is. The project store records `ext/<sh>/<oh>.json`:
+   ```json
+   { "v": 1, "oh": "...", "path": "../../raw/run_2026_11",          // relative to the project root if possible
+     "stat": [{"rel": "a.fastq.gz", "size": 123, "mtime_ns": 0, "ino": 0, "dev": 0}, ...] }
+   ```
+   Recipes refer to the data by **OH only**, so IH is unaffected by where it lives. The stat
+   cache avoids rehashing on every run, and any stat mismatch forces a rehash. Relocating the
+   data is a manual step: `xin source relocate <oh> <new path>` updates the path and then
+   rehashes to verify. In the sandbox the data is bind-mounted read-only at its sibling
+   position (`o/<sh>/<oh>`), so jobs can't tell the difference.
+   External sources can't be pushed to closure-complete stores unless they are ingested there.
+
+---
+
+## 5. References and relocation
+
+### 5.1 The rule
+**D-9.** An object may refer to other things only as follows:
+1. **Inside itself:** with relative paths.
+2. **To another xin object:** with the relative path `../../<sh>/<oh>/...` (plus one `../` per directory level inside the referring object). That
+   object becomes a runtime reference and is recorded in the manifest's `refs`.
+3. **Into `/nix/store`:** with the absolute path. This is allowed because `/nix/store` is globally
+   fixed and content-addressed. It is recorded in `nix_refs`, and those paths get registered as
+   Nix GC roots while the object is alive.
+4. **To an allowlist of ambient absolute paths** (`/usr/bin/env`, `/bin/sh` in shebangs, …), which
+   is configurable. These are recorded in `abs_refs` and reported as impurities.
+
+Anything else is an **absolute-path capture** and fails the build by default.
+
+The rule has some useful consequences:
+- **Self-references are not a problem.** Software often writes its own install location into its
+  output: an RPATH `/nix/store/<h>-foo/lib`, `prefix=` lines in `.pc` files, `sys.prefix`. In a
+  content-addressed store that is circular, because the path contains the output hash, the hash is computed over
+  the content, and the content contains the path. Nix CA derivations solve this by building at a
+  placeholder path, hashing with the self-references masked, then rewriting the placeholder to the
+  final hash. xin never needs to do this: an object can only refer to itself with relative paths
+  (`./lib`), so its content never contains its own OH.
+  - *Long-term caveat:* once xin builds software, tools that insist on absolute self-paths
+    become captures. The fix is the relocatable-build toolbox: `$ORIGIN` RPATHs,
+    `${pcfiledir}`, a relocatable Python, and so on. Masking and rewriting the way Nix does would
+    only be needed as a last resort. The format doesn't block either option.
+- A relative path works **outside the sandbox too**, provided the objects are siblings (§5.3).
+
+### 5.2 Detecting captures and references
+After every build, one pass over the output does both the hashing and the scanning, so each
+byte of a 100 GB BAM is read only once:
+- **Reference scan:** search for the OH strings of every object in the *build closure*, the way
+  Nix does it. Each hit becomes a `refs` edge. Build-time-only inputs that are never referenced
+  don't end up in the runtime closure.
+- **Capture scan:** search for the following:
+  - the **sandbox nonce**. The sandbox mounts the store set at `/xin-<random-nonce>/`, a fresh
+    path for every build, so any absolute path into the sandbox's store contains a string we can
+    find, and it would be nondeterministic anyway.
+  - every **physical store root** of the store set,
+  - the project root, `$HOME` and the build's tmpdir.
+- **Help the job get it right in the first place:** the job runs with `cwd` set to its output
+  directory, and the paths to its inputs are passed as *relative* paths (`../../<sh>/<oh>/counts.tsv`).
+  When a tool writes "the path it was given" into its output, the path is relative automatically.
+
+Text-embedded paths are covered. Compressed or encoded paths (e.g. inside a gzipped
+header) are not; we accept that and document it. (→ Q-8: also scan known container formats?)
+
+### 5.3 Turning the store set into one flat namespace
+Relative `../../<sh>/<oh>` references need all the referenced objects to be **physical siblings**.
+Symlinks alone don't provide that: if `view/A → /shared/o/A`, then `..` inside A resolves to
+`/shared/o/` and not to `view/`. This is the main trap in "relocatable + multiple stores".
+
+**D-10. The closure invariant:** for every object in store S, each `ref` must resolve as a sibling
+in S's `o/`, in one of two ways:
+- **a real object:** this is required for read-only, remote and *shared* stores. Such stores are
+  closure-complete, so they make sense on their own and stay relocatable.
+- **a glue stub:** `o/<sh>/<oh> → <absolute path in another store>`. This is allowed only in
+  *writable* stores and only for "upward" references, i.e. into stores of the same project's
+  store set. Stubs are recorded in `glue/` and are machine-local. `xin attach` regenerates them
+  after a store has moved. They are never copied, pushed or served.
+
+Inside the sandbox none of this matters: bubblewrap bind-mounts every object in the build closure
+at `/xin-<nonce>/o/<sh>/<oh>`, the same shape as a store. Each output dir is mounted at the same
+depth (`/xin-<nonce>/o/_out/<name>`), so relative references written during the build resolve
+exactly as they will later.
+
+**Consequence for placement (D-11):** a job placed in shared store S needs its *runtime*
+closure copied into S (reflink or hardlink where possible). Its *build* closure does not have to
+be in S. For data products, runtime closures are almost always empty or tiny.
+
+---
+
+## 6. Store topology
+
+### 6.1 Store kinds
+| Kind | Writes | Representation | Typical location |
+|---|---|---|---|
+| project-local | yes | materialized (`o/`) | `<project>/.xin/store` |
+| shared on-disk | yes (group) | materialized | `/data/shared/xin/genomes` |
+| remote, read-only | no | blob (`b/`) + metadata, static HTTP | lab web server, S3 |
+| remote, pushable | yes | blob + metadata | S3, an SSH host |
+
+**D-12.** A project's **store set** is an ordered list, which is used for lookups (realisations and
+objects). In addition there are **placement rules** for writes (default: the project-local store; a job can
+say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then remote.
+
+### 6.2 Shared on-disk stores without a daemon
+- Directories are `0775` with setgid on the store group. Files are `0444`/`0555` and owned by
+  the builder. Any group member can *delete*, which is all that GC needs, because unlinking
+  requires write permission on the parent directory only. Nobody can modify file content without
+  first chmod-ing it, which only the owner can do. Verification (`xin verify`) catches tampering.
+- **Roots:** every project that uses a shared store registers a root at
+  `roots/<project-uuid>.json`, containing the snapshot hashes it keeps alive plus a last-seen
+  path hint and a timestamp. **Anyone with write access may run GC** (decided). GC must honour
+  every registered root, and treats stale roots (not refreshed for N days) as reportable, not
+  as deletable. Removing a stale root is an explicit, separate command.
+- **The GC race** (a builder is about to reference an object while GC deletes it): GC takes a store-wide
+  lock file. Builders create *temp roots* in `roots/tmp/<pid>-<host>` before they resolve.
+  Both use `O_EXCL` files, which works on NFS. GC is rare and builds are frequent, so this is cheap.
+
+### 6.3 Remote stores: blobs instead of trees
+A directory can't be `GET`. **D-13.** Remote stores hold **blobs** (`b/<blake3 of file
+content>`) and **manifests**. The manifest reconstructs the tree. Transfers are therefore
+file-level dedup'd and resumable, and verification uses the per-file hashes. Metadata (`r/`, `d/`,
+`x/`, `s/`, `l/`) uses the same layout as on disk. A read-only remote is just a static file server
+of that layout. Pushing means uploading blobs and manifest first, then the realisation
+(commit order again).
+
+Realisation trust: a remote's claim "IH → OH" can't be verified without a rebuild. H-1 (`sig`)
+reserves room for ed25519 signatures. The project config lists which keys it trusts for which
+stores.
+
+### 6.4 Nix integration
+**D-14.** Tools come from Nix for now. A recipe refers to `/nix/store/<hash>-python3-…` by its
+Nix store path, and that path is part of IH. The Nix path is the identity, because that is what
+Nix's own references use. xin keeps such paths alive by *importing* them. Each import is
+recorded per path in `n/<nix-basename>.json`:
+```json
+{ "v": 1, "store_path": "/nix/store/<h>-python3-3.12.8", "nar_hash": "sha256:…",
+  "nix_refs": ["/nix/store/…", …], "sigs": ["cache.nixos.org-1:…"],
+  "mode": "copied", "oh": "<xin OH of the verbatim tree>" }
+```
+- **`copied`:** a verbatim copy of the tree is stored as an ordinary xin object. It is lossless,
+  because Nix's file model (files, exec bit, symlinks, dirs) is a subset of D-7's. In the sandbox
+  it is bind-mounted back at its *original* `/nix/store/...` path, so it needs neither the host's
+  Nix nor its store. Absolute `/nix/store` references inside are expected and allowed (D-9.3). It
+  is not subject to Nix GC.
+- **`rooted`:** this is the cheap mode. Nothing is copied. xin registers an indirect Nix GC root
+  that points into the xin store. If the xin store moves, that root dangles, so `xin attach` has
+  to re-register it.
+- **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
+  with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
+  trusted-user rights if the narinfo signatures (`sigs`) were kept, which is why they are stored.
+- A Nix import always brings in its whole Nix closure (`nix_refs`).
+
+**D-16. The base environment is explicit.** Nothing is ambient in the sandbox. The "default
+busybox" is a named object that the graph library adds to the recipe by default. It is
+visible in the recipe, part of IH, and replaceable per job. Shell environments from the
+caller never leak in.
+
+**D-15.** The ambient absolute paths allowlist (D-9.4) is part of the *sandbox profile*, and
+therefore part of IH.
+
+### 6.5 Push selectors
+**D-19.** A push (or copy between stores) takes a set of **roots** (job ids, globs, a
+snapshot) and a **selector**. The selector is a union of these atoms:
+
+| Atom | Contents |
+|---|---|
+| `out` | the roots' output objects |
+| `runtime` | the runtime closure of everything selected (via manifest `refs`, `nix_refs`) |
+| `build` | the roots' direct inputs, plus their runtime closures: enough to rebuild the roots |
+| `build*` | the transitive version of `build`: every intermediate output back to the leaves |
+| `fod` | the FOD, source and Nix-import leaves of the roots' transitive build graph: enough to rebuild from scratch **offline** |
+| `fod-all` | the FODs of every job in the snapshot |
+| `prov` | execution records and logs (opt-in, because logs can be large) |
+
+- **Metadata always travels.** Recipes and realisations for the whole transitive build graph
+  of the roots are always pushed, because they are small and they make "is this rebuildable?"
+  answerable at the destination.
+- **The closure invariant (D-10) is enforced at the destination.** Into a closure-complete
+  store, `runtime` is implied. "Just the job" is only allowed if the destination already holds
+  the runtime closure. Otherwise the push is refused, or `runtime` is added with a notice.
+- Examples: `xin push lab-remote 'align/*' out` and `xin push archive @snapshot fod,build*,prov`
+  (a full archival copy).
+
+---
+
+## 7. Interactive / iterative execution (sketch; not today)
+- **Graph diffing on change:** a node is the same as before if its IH is the same. For a node
+  whose IH isn't known yet (its upstream isn't built), we compare the *unresolved* recipe plus the
+  job id. Running jobs whose unresolved recipe is unchanged keep running. Jobs that are gone from
+  the new graph get cancelled. New jobs are queued.
+- **Resources:** each job declares `cores ∈ {1, n, all}` and optionally RAM. The scheduler
+  packs jobs within the machine budget and learns from execution records (H-3).
+- **Units of work:** sandboxed shell scripts come first. Python code sent to a forked process is
+  in scope.
+- **Fork hosts are transparent (D-20).** A recipe that is fork-eligible has a **prelude**
+  (the fork-host code) and a **body** (the job code). The *meaning* of the recipe is "run the
+  prelude, then the body, with the union of the prelude's and the job's dependencies". That is
+  what IH hashes: prelude, body and the union of deps. Whether execution actually reuses a warm
+  forked host is an unhashed execution hint. A fork host produces no files, so it has no OH of
+  its own. Its identity is H(prelude, prelude deps), which is only used to decide which jobs can share a host.
+  - Requirements for transparency: every job forks from the pristine parent, and children are
+    never reused. The prelude must not write anything that the job's outputs could depend on,
+    apart from process memory.
+  - The requirements are **testable**: `xin check --cold <job>` runs prelude and body in a
+    fresh process and compares the OH with the forked run. A mismatch means the transparency is
+    broken. It is reported like nondeterminism (§3.5).
+  - Implementation note: the forked child enters a new mount namespace for its own inputs,
+    which needs the host to run inside a user namespace. This is not a format issue.
+- **Input reduction:** H-2. A traced sandbox (seccomp-notify/fanotify/LD_PRELOAD) records the
+  files that were opened.
+
+## 8. Garbage collection (format implications only)
+- Classes: **precious** (recipes, realisations, execution records, logs, snapshots, sources,
+  config) and **disposable** (job outputs).
+- Disposable objects are ranked by `cost_to_reproduce / size`, weighted by age and by
+  distance from the snapshots the user cares about. `cost` comes from the execution records, and
+  `size` from the manifests. Both are already in the format.
+- Deleting an object never deletes its realisation (D-1). The realisation is what lets us skip
+  the object entirely later.
+
+## 9. Parked topics
+Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
+remote execution.
+
+## 10. Prior art to borrow from
+- **Nix CA derivations (RFC 62):** realisations, resolved derivations, self-reference rewriting
+  (which D-9 avoids), and signatures on realisations.
+- **Bazel / REAPI:** action cache vs CAS, build without the bytes, Merkle directory digests.
+- **Shake, redo:** early cutoff.
+- **git:** Merkle trees, plain-file object stores, refs and reflog.
+- **pypipegraph2, Snakemake, Nextflow:** the scientific workflow UX, and what users actually iterate on.
+- **DVC:** a data CAS next to a VCS, cache placement on shared drives.
+
+---
+
+## 11. Open questions
+
+### Resolved in round 1
+- ~~Q-1~~ Nix supplies the toolchains for now, through imports (D-14). Building software is in scope
+  long term.
+- ~~Q-2~~ Shell scripts come first, and Python callables in forked processes are in scope. Fork hosts are transparent (D-20).
+- ~~Q-3~~ Both ingest and pinned external sources are supported (D-18).
+- ~~Q-4~~ Anyone with write access may run GC. GC honours all roots (§6.2).
+- ~~Q-5~~ Object paths carry no name, and the navigator takes care of readability (D-8).
+- ~~Q-9~~ Hashes are the full 256 bits, in lowercase hex.
+- ~~Q-6~~ Names are arbitrary bytes; nothing is enforced about encoding or case (§4.3).
+- ~~Q-12~~ Conflicts block downstream jobs until acknowledged (D-22).
+- ~~Q-13~~ TOFU pins go into a lock file keyed by the unpinned spec (D-23).
+- ~~Recipe serialization~~ RFC 8785 JSON, b64 for non-UTF-8 bytes, no floats, integers within ±2^53 (D-24).
+- ~~Hash prefixes~~ Typed `oh_`/`ih_`/`blob_`/`snap_`/`log_`/`lock_` in values, bare hex in paths (D-25).
+
+### Open
+- **Q-7** At what size should a manifest's tree move to a separate blob?
+- **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
+- **Q-10** How are job ids assigned by default? The proposal is "the location in the result view" (§3.7).
+  This depends on the graph-definition language, which doesn't exist yet.
+- **Q-11** How do input configurations compose? (Parked. Nickel is the candidate for the higher-level
+  language. Flakes are the negative example; write down *why* before designing.)
+- **Q-14** (deferred until GC) What is the default history window that roots outputs? It's user policy either way.
+- **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
+  can acknowledge a known-nondeterministic tool once?

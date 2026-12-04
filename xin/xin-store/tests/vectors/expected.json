@@ -1,0 +1,103 @@
+{
+  "bytes": [
+    {
+      "encoded": "\"hello\"",
+      "name": "ASCII"
+    },
+    {
+      "encoded": "\"héllo\"",
+      "name": "UTF-8"
+    },
+    {
+      "encoded": "\"\"",
+      "name": "empty"
+    },
+    {
+      "encoded": "{\"b64\":\"Zm//AA==\"}",
+      "name": "invalid UTF-8"
+    },
+    {
+      "encoded": "{\"b64\":\"7aCA\"}",
+      "name": "lone surrogate encoded as UTF-8 (invalid)"
+    },
+    {
+      "encoded": "{\"b64\":\"4oI=\"}",
+      "name": "truncated sequence"
+    }
+  ],
+  "canon": [
+    {
+      "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "ih": "ih_1d92db223ed85aff50243cf33830f0388abf422d5ce8cd0f2875b2c71ebc933d",
+      "name": "RFC 8785 key-sorting example"
+    },
+    {
+      "canonical": "\"\\u0000\\u001f\\b\\t\\n\\f\\r\\\"\\\\/é\"",
+      "ih": "ih_f47bdba1e0773cef296901987f6de3dba90dab613fe1a914ed2ea566123992b2",
+      "name": "string escaping"
+    },
+    {
+      "canonical": "[9007199254740991,-9007199254740991,0,-1]",
+      "ih": "ih_a8e545e3dedfea5db96b9a4a0705f583d37b83808b399ccd41017091132cd079",
+      "name": "safe integer bounds"
+    },
+    {
+      "canonical": "{\"a\":{\"y\":[],\"z\":{}},\"b\":[1,-2,true,false,null]}",
+      "ih": "ih_1bf92fff7e07cfa35081eacdff3f33305cf89d4b25ed7a2e4651b7167389f0dd",
+      "name": "whitespace, nesting, literals"
+    },
+    {
+      "canonical": "[\"é\",\"é\"]",
+      "ih": "ih_233cab2289920406564b4eb9b5f205ae8a8e537b9239bac72d62fd0fb11ff081",
+      "name": "NFC vs NFD are different"
+    },
+    {
+      "canonical": "{\"base\":[\"oh_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\"],\"builder\":{\"argv\":[\"/bin/sh\",\"-c\",\"wc -l ../../af/af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262 > n\",{\"b64\":\"/w==\"}],\"env\":{\"LC_ALL\":\"C\"}},\"inputs\":{\"reads\":\"oh_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\"},\"outputs\":[\"out\"],\"platform\":\"x86_64-linux\",\"salt\":\"\",\"sandbox\":{\"network\":false},\"v\":1}",
+      "ih": "ih_52fa9dfdfd2398699df27247f8034bf0755dafea89b1ee3f8365cfde5b18961e",
+      "name": "recipe-shaped record"
+    }
+  ],
+  "tree": [
+    {
+      "blob": "blob_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "name": "empty file",
+      "oh": "oh_fd95b4d646701a997e30f083ba9fafef5d25119d7392bd1beaed806d92f338fc"
+    },
+    {
+      "blob": "blob_8e4c7c1b99dbfd50e7a95185fead5ee1448fa904a2fdd778eaf5f2dbfd629a99",
+      "name": "small file",
+      "oh": "oh_6d59820a4d19e43c034601fe1f04261f70fe0ba3a13b6e07daf477088c05ee72"
+    },
+    {
+      "blob": "blob_8e4c7c1b99dbfd50e7a95185fead5ee1448fa904a2fdd778eaf5f2dbfd629a99",
+      "name": "small file, executable",
+      "oh": "oh_87dabe2311d77de8c977e5b3df620334e88bd4e2d2f0b9a20b7b0d4d3134031b"
+    },
+    {
+      "blob": "blob_d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+      "name": "multi-chunk file (1025 bytes)",
+      "oh": "oh_d4a6d5882ec931026c655dea06a314c0294d4df62c1c13f78fef80520e15c0d0"
+    },
+    {
+      "blob": "blob_bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085",
+      "name": "large file (102400 bytes)",
+      "oh": "oh_498cd686a5eac029e7a5ff49ca25e9fec8f2f95fbfbf30bfd3570370af2dcc68"
+    },
+    {
+      "name": "symlink to sibling object",
+      "oh": "oh_0feb2985e7b9771a7ce88d3a59a0399caa4c337262fc8d4bb2e9ab432dd49525"
+    },
+    {
+      "name": "empty dir",
+      "oh": "oh_a692d805432f8497ca933fad0cd3cfcbe7655583f1e9a4cb96dbbf25c6415daf"
+    },
+    {
+      "name": "dir: case-distinct, non-UTF-8 and non-BMP names",
+      "oh": "oh_02739138955fd4f0bf8b494762e2b12243155e7b4a702b4885bd6abcca9689d9"
+    },
+    {
+      "name": "nested result tree",
+      "oh": "oh_b54925fbf3ea10990413c05bbd84523e49fb902a8dc246c44898f21c6cd1812c"
+    }
+  ]
+}
