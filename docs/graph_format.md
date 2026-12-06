@@ -8,6 +8,11 @@ with sorted keys, so that diffs of the graph stay readable.
 `xin build [-f xin.json] [job id…]` evaluates it. The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`.
+`xin watch` does the same and then keeps going: when the graph file or the source of an ingest
+node (or a project-local flake) changes, it takes the new version at once (D-53). Jobs whose
+recipe and inputs are unchanged keep running or keep their result; running jobs that are no
+longer wanted are cancelled. A graph that doesn't parse is reported; the previous version
+goes on.
 Other stores (e.g. a lab's shared store) are declared in the graph's `stores`. Builds, pinned
 fetches and ingests look there for results and data the project store doesn't have, and glue
 them in instead of building, downloading or copying (D-42). Build nodes can place their outputs
@@ -167,6 +172,7 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 |---|---|---|
 | `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`). See below. |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
+| `group` | optional | which jobs are alike (job id syntax), for time and memory estimates (D-53). Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
 
 **Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
 xin may use and 90% of the memory available at the start (`xin build -j N --memory 16G`
@@ -175,7 +181,8 @@ lower both).
 - `"all"`: every CPU; at most one single-CPU job runs beside it.
 - `"exclusive"`: every CPU, and nothing else runs meanwhile.
 - `memory` is a limit (an OOM kills the job) and its reservation. Without it, the job is not
-  limited, and reserves its peak from the last run plus a quarter, or 1 GiB the first time.
+  limited, and reserves its peak from the last run plus a quarter; a job without history
+  reserves the biggest recent peak of its `group` plus a quarter (D-53), or 1 GiB.
 
 Changing `meta.store` doesn't move existing results: `xin store locations verify` lists jobs that
 aren't where the graph wants them, and `xin store locations makeitso [--remove]` moves them (D-45).
@@ -219,5 +226,7 @@ unused lock entries.
 
 ## After evaluation
 
-Every `xin build` records a snapshot (D-38): the graph, the lock before and after, and each
-evaluated job's state and outputs. `xin history [job]`, `xin show`, `xin diff`, `xin bookmark`.
+Every `xin build` (and every version `xin watch` takes) records a snapshot when it starts
+(D-38, D-53): the graph and the lock before; when it is done, the lock after and each
+evaluated job's state and outputs (`superseded` for what a newer version took over or
+cancelled). `xin history [job]`, `xin show`, `xin diff`, `xin bookmark`.

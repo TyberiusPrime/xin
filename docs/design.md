@@ -485,7 +485,8 @@ A snapshot is a content-addressed record of one evaluation of the graph:
   "config_before": "<oh>|null", "config_after": "<oh>|null",   // the lock file (§4.7a)
   "jobs": { "align/sample_07": {"state": "built", "ih": "...", "outputs": {"out": "<oh>"}, ...}, ... } }
 ```
-**D-38. Every `xin build` writes a snapshot** (implemented: `xin-store/src/history.rs`,
+**D-38. Every `xin build` writes a snapshot** (amended by D-53: written when the graph arrives,
+its jobs in a separate result; implemented: `xin-store/src/history.rs`,
 `xin-graph/src/snapshot.rs`). It is a canonical record in `s/<sh>/<hex>.json` (`snap_` id) of the
 jobs that the run evaluated (with targets given, only those and what they need). Then a history
 entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
@@ -875,11 +876,10 @@ snapshot) and a **selector**. The selector is a union of these atoms:
 
 ---
 
-## 7. Interactive / iterative execution (sketch; not today)
-- **Graph diffing on change:** a node is the same as before if its IH is the same. For a node
-  whose IH isn't known yet (its upstream isn't built), we compare the *unresolved* recipe plus the
-  job id. Running jobs whose unresolved recipe is unchanged keep running. Jobs that are gone from
-  the new graph get cancelled. New jobs are queued.
+## 7. Interactive / iterative execution (D-53 implements the first part)
+- **Graph diffing on change** (D-53, `xin watch`): a node is kept if its job id, its
+  unresolved recipe and (transitively) its dependencies are unchanged. Running jobs that are
+  kept keep running; other running jobs are cancelled. Everything else is evaluated anew.
 - **Resources:** each job declares `cpus ∈ {n, all, exclusive}` and optionally RAM. The scheduler
   packs jobs within the machine budget and learns from execution records (H-3; D-46). Measuring and enforcing
   them is described in §7.1.
@@ -1039,9 +1039,8 @@ adds nothing once a generator exists.
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling: done (D-46, D-47);
-  - **remote stores and runtime closures:** when a remote store has a realisation, it should
-    also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
-    whole closure can start before the downstream jobs ask for them.
+  - remote stores and runtime closures: done (D-50); downloading a remote hit's closure as soon
+    as it is known, rather than when a downstream job asks, is still open.
 
 ### 7.4a Fetch nodes
 **D-39. `fetch` nodes, URL and git** (implemented: `xin-sandbox/src/fetch.rs`). They are the
@@ -1500,6 +1499,55 @@ job is built; after `meta.store` changes, results stay where they are until move
   content stream following its manifest; the receiver answers `{"error"}` at the first problem
   and stops, and the sender reports that. No resume: a broken push is simply repeated, and what
   was committed is not sent again.
+
+**D-53. Iterative execution: job groups, estimates, snapshots on arrival, `xin watch`.**
+- **Job groups** say which jobs are alike, for estimates. `meta.group` (unhashed, job-id
+  syntax) is set by the composition layer for the jobs one parameterized definition makes
+  (`align` for `align/sample_01..96`). Without it, the **automatic group** is the job id's
+  parent path plus the recipe's *shape*: H(`base`, the `script` (for `argv`: its first word),
+  input names, output names, env *keys*), leaving out what usually carries the parameters
+  (references, env values, the rest of `argv`). `align/s01..s96` with one script are one
+  group; `qc/fastqc` and `qc/multiqc` are not. Its name is `<parent>/*~<12 hex of shape>`.
+  Execution records carry `group`.
+- **Estimates** (H-3, D-46): same job id (its latest result's record), else its group, else
+  the defaults. A group's memory estimate is the **maximum** of its recent peaks (an OOM costs a
+  run; plus 25% as for a job's own peak), its time estimate the **median** wall time. Sources:
+  the graph's other members of the group with history, and `cache/estimates/<H(group)>.json`
+  (the last 32 runs per group, written after each run; derived, deletable), so a new batch of
+  samples is estimated from the last one. Later: scaling by input size.
+- **A snapshot is written when a graph arrives, not when it is done** (amends D-38). Every
+  job then started knows where it comes from: execution records carry `snapshot`. The snapshot
+  holds what was given: parent, time, VCS, graph, lock before, targets; HEAD and a history
+  entry advance at once. What happened is the snapshot's **result**, written once when that
+  version is done or superseded: `s/<shard>/<snap>.result.json` (pretty; named after the
+  snapshot, not its own hash) with `jobs` and the lock after. Jobs not finished when it was
+  superseded are `superseded` (with their IH if known; the cancelled ones also have an
+  execution record `status: cancelled`). A snapshot without result was interrupted. Readers
+  see the two merged (`Store::snapshot`, with `finished`). (Fetch and Nix records don't carry
+  the snapshot yet.)
+- **`xin watch [targets…]`** evaluates like `xin build`, then keeps watching: the graph file and
+  the paths of ingest nodes (and project-local flakes) are watched with **inotify** (their
+  directories, all of a source tree's; new ones are added as they appear). An event only
+  prompts a look: whether something changed is decided by the graph text and the sources'
+  fingerprints, so writes of xin's own (`xin.lock`, `xin-results/`) make no version. No
+  polling fallback: project trees on NFS, where inotify misses other hosts' writes, are not
+  supported for watching. A graph
+  that doesn't parse is reported and the running version continues (a generator may be
+  half-way through writing it). Each change makes a new version, with a snapshot.
+- **Taking a new version while running.** A node is **kept** if the new graph has a node of
+  the same job id with the same recipe (`drv`; `meta` may change), all its dependencies are
+  kept, and for an ingest node its source didn't change. A kept node's finished status carries
+  over (as `cached`: nothing was done for it in this version), and a kept running node keeps
+  running and finishes into the new version. Every other
+  running job is **cancelled at once** (its cgroup killed; execution record `status: cancelled`),
+  and everything else is evaluated anew (cheap for what is done: lookups and the ingest stat
+  cache). Downloads in flight finish (they are store-level); fetch, ingest and Nix tasks that are
+  no longer wanted finish and are dropped. The result view follows each finished version, not
+  a superseded one. `stores` and `remotes` are those of the first version (a change needs a
+  restart). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval.rs`,
+  `xin-cli/src/watch.rs`.
+- **Not yet:** rename detection across versions (`renamed_from`), size-scaled estimates,
+  an ETA in the progress display.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

@@ -8,6 +8,7 @@ use std::process::Command;
 use fs_err as fs;
 use xin_graph::results::{self, RESULTS_DIR};
 use xin_graph::snapshot;
+use xin_graph::eval::{Version, Watch, evaluate_versions};
 use xin_graph::{Budget, Context, Evaluation, Status, evaluate, evaluate_with, parse};
 use xin_sandbox::{How, Supervisor};
 use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
@@ -85,10 +86,10 @@ impl Project {
             &snapshot::SnapshotInput {
                 graph: graph.as_bytes(),
                 lock_before: lock_before.as_deref(),
-                lock_after: lock_after.as_deref(),
                 targets: &targets,
                 root: &self.root,
             },
+            lock_after.as_deref(),
             &e,
         )
         .unwrap();
@@ -117,6 +118,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Failed { .. } => "failed",
         Status::Blocked { .. } => "blocked",
         Status::Skipped { .. } => "skipped",
+        Status::Superseded { .. } => "superseded",
     }
 }
 
@@ -163,6 +165,14 @@ fn pipeline_caches_and_cuts_off_early() {
     // The result link is relative, into the project store.
     let link = fs::read_link(p.root.join(RESULTS_DIR).join("report/out")).unwrap();
     assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
+    // Runs are remembered per group (D-53), for estimates of its other members.
+    let Status::Built { ih, .. } = status(&e, "count") else { panic!() };
+    let recs = p.store.exec_records(ih).unwrap();
+    let Value::Object(rec) = &recs.last().unwrap().1 else { panic!() };
+    let Some(Value::Str(group)) = rec.get("group") else { panic!("{rec:?}") };
+    assert!(group.starts_with("*~"), "{group}");
+    let cached: Vec<_> = fs::read_dir(p.store.root().join("cache/estimates")).unwrap().collect();
+    assert_eq!(cached.len(), 2, "count and report");
 
     // Nothing changed: everything is answered from the store.
     let e = p.eval(PIPELINE, &[]);
@@ -345,6 +355,25 @@ fn every_build_is_a_snapshot() {
     let Value::Object(m3) = p.store.snapshot(&s3).unwrap() else { panic!() };
     assert_eq!(m3["parent"], Value::id(s2));
     assert_eq!(m3["targets"], Value::Array(vec![Value::str("count")]));
+    assert_eq!(m3["finished"], Value::Bool(true));
+
+    // Written when the graph arrives (D-53): until its result is, it has no jobs.
+    let (s4, _) = snapshot::begin(
+        &p.store,
+        &snapshot::SnapshotInput {
+            graph: graph.as_bytes(),
+            lock_before: None,
+            targets: &[],
+            root: &p.root,
+        },
+    )
+    .unwrap();
+    assert_eq!(p.store.head().unwrap(), Some(s4));
+    let Value::Object(m4) = p.store.snapshot(&s4).unwrap() else { panic!() };
+    assert_eq!((m4["finished"].clone(), m4["jobs"].clone()), (Value::Bool(false), Value::object::<&str>([])));
+    // Results come from the last finished snapshot.
+    let latest = xin_graph::locations::latest_results(&p.store).unwrap();
+    assert!(latest.contains_key("count"));
 
     // The failed run is on record with its IH (for `xin log count`).
     let failed = snap_job(&p, &s2, "count");
@@ -711,4 +740,131 @@ fn remote_hits_build_without_the_bytes() {
     let m = &e.soft_misses["lab"];
     assert_eq!(m.jobs, ["count", "report"]);
     assert!(m.why.contains("marked down"), "the second wave doesn't ask: {}", m.why);
+}
+
+/// Versions handed over by the test, as `xin watch` hands over the graph file's changes.
+struct Feed(std::sync::Mutex<std::sync::mpsc::Receiver<Version>>);
+
+impl Watch for Feed {
+    fn next(&mut self, stop: &std::sync::atomic::AtomicBool) -> Option<Version> {
+        let rx = self.0.get_mut().unwrap();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(v) => return Some(v),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.load(std::sync::atomic::Ordering::Relaxed) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+fn watched(nodes: &str) -> String {
+    format!(
+        r#"{{"xin":1,"defaults":{{"drv":{{"base":"base"}}}},"nodes":{{"base":{{"kind":"ingest","drv":{{"path":"base"}}}},{nodes}}}}}"#
+    )
+}
+
+#[test]
+fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
+    if !scoped("a_new_version_keeps_what_is_unchanged_and_cancels_the_rest") {
+        return;
+    }
+    let budget = Budget::detect().limited(Some(3), None);
+    if budget.cpus.len() < 3 {
+        eprintln!("needs 3 CPUs: skipped");
+        return;
+    }
+    let p = project();
+    let keep = r#""keep":{"kind":"build","drv":{"script":"sleep 2; echo k > k"}}"#;
+    let slow = r#""slow":{"kind":"build","drv":{"script":"sleep 60; echo s > s"}}"#;
+    let quick = |v: &str| format!(r#""quick":{{"kind":"build","drv":{{"script":"echo {v} > q"}}}}"#);
+    let after = r#""after":{"kind":"build","drv":{"inputs":{"k":"keep"},"script":"cat $in_k/k > a"}}"#;
+    let v1 = parse(&watched(&[keep, slow, &quick("1")].join(","))).unwrap();
+    let v2 = parse(&watched(&[keep, &quick("2"), after].join(","))).unwrap();
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+    };
+    let (feed, versions) = std::sync::mpsc::channel();
+    let (events, seen) = std::sync::mpsc::channel::<String>();
+    let mut watch = Feed(std::sync::Mutex::new(versions));
+    let mut done: Vec<(Option<xin_store::Id>, Evaluation)> = vec![];
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        let evaluator = s.spawn(|| {
+            let mut v1 = Version::new(v1);
+            v1.snapshot = Some(xin_store::Id::new(xin_store::HashKind::Snap, xin_store::Digest::of(b"v1")));
+            let ev = events.clone();
+            evaluate_versions(&cx, v1, &[], budget.clone(), Some(&mut watch), &mut |id, _| ev.send(id.to_owned()).unwrap(), &mut |v, e| {
+                done.push((v.snapshot, e));
+                events.send("#done".into()).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        });
+        // `quick` is done; `keep` and `slow` run.
+        while seen.recv().unwrap() != "quick" {}
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        feed.send(Version::new(v2.clone())).unwrap();
+        // v1 superseded, then v2 done.
+        let mut after_v2 = vec![];
+        for _ in 0..2 {
+            loop {
+                let e = seen.recv().unwrap();
+                if e == "#done" {
+                    break;
+                }
+                after_v2.push(e);
+            }
+        }
+        assert!(after_v2.contains(&"after".to_owned()), "{after_v2:?}");
+        // The same again: everything carries over, nothing is evaluated.
+        feed.send(Version::new(v2.clone())).unwrap();
+        assert_eq!(seen.recv().unwrap(), "#done");
+        // The same, but `base`'s source changed (as the watcher says): evaluated anew.
+        let mut v4 = Version::new(v2.clone());
+        v4.changed = ["base".to_owned()].into();
+        feed.send(v4).unwrap();
+        let mut again: Vec<String> = seen.iter().take_while(|e| e != "#done").collect();
+        again.sort();
+        assert_eq!(again, ["after", "base", "keep", "quick"]);
+        drop(feed);
+        evaluator.join().unwrap();
+    });
+    assert!(t.elapsed() < std::time::Duration::from_secs(30), "slow was cancelled: {:?}", t.elapsed());
+    assert_eq!(done.len(), 4, "{:?}", done.iter().map(|(_, e)| &e.nodes).collect::<Vec<_>>());
+
+    // The first version: superseded, `slow` cancelled, `keep` handed over.
+    let (snap, e1) = &done[0];
+    assert!(e1.superseded && snap.is_some());
+    assert_eq!(e1.cancelled, ["slow"]);
+    assert!(matches!(status(e1, "keep"), Status::Superseded { ih: Some(_) }));
+    assert_eq!(kind(status(e1, "quick")), "built");
+    // `slow` was killed: its record says so, and names the snapshot it was started for.
+    let Status::Superseded { ih: Some(slow_ih) } = status(e1, "slow") else { panic!() };
+    let recs = p.store.exec_records(slow_ih).unwrap();
+    let Value::Object(r) = &recs[0].1 else { panic!() };
+    assert_eq!((r["status"].clone(), r["snapshot"].clone()), (Value::str("cancelled"), Value::id(snap.unwrap())));
+
+    // The second: `keep` finished into it (built once), the rest new or carried.
+    let e2 = &done[1].1;
+    assert!(!e2.superseded && e2.ok(), "{:?}", e2.nodes);
+    assert_eq!(
+        kinds(e2),
+        v(&[("base", "ingest-cached"), ("keep", "built"), ("after", "built"), ("quick", "built")])
+    );
+    let Status::Built { ih, .. } = status(e2, "keep") else { panic!() };
+    assert_eq!(p.store.exec_records(ih).unwrap().len(), 1, "keep ran once");
+
+    // The third, unchanged: everything carried over, nothing run.
+    let e3 = &done[2].1;
+    assert_eq!(
+        kinds(e3),
+        v(&[("base", "ingest-cached"), ("keep", "cached"), ("after", "cached"), ("quick", "cached")])
+    );
+    assert_eq!(kinds(e3), kinds(&done[3].1));
 }

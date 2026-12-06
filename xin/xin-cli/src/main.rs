@@ -2,6 +2,7 @@
 
 mod history;
 mod log;
+mod watch;
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
@@ -31,6 +32,24 @@ enum Cmd {
     /// Build a graph (D-36): ingest and resolve its leaves, build what isn't in the
     /// store yet, and link the outputs into `xin-results/<job id>/<output>`.
     Build {
+        /// The graph file; its directory is the project root.
+        #[arg(short, long, default_value = "xin.json")]
+        file: PathBuf,
+        /// Job ids to build (with what they need); default: all.
+        targets: Vec<String>,
+        /// Use at most this many CPUs for builds (default: all this process may use).
+        #[arg(short = 'j', long)]
+        cores: Option<usize>,
+        /// Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what
+        /// is available now).
+        #[arg(long, value_parser = parse_memory)]
+        memory: Option<u64>,
+    },
+    /// Build, then keep watching (D-53): when the graph file or an ingest node's source
+    /// changes, take the new version at once. Jobs whose recipe and inputs are unchanged keep
+    /// running; running jobs that are no longer wanted are cancelled. Every version is a
+    /// snapshot.
+    Watch {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
@@ -310,13 +329,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Res<ExitCode> {
-    if let Cmd::Build { file, targets, cores, memory } = &cli.cmd {
+    if let Cmd::Build { file, targets, cores, memory } | Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file, targets, budget);
+        return build(cli.store.clone(), file, targets, budget, matches!(cli.cmd, Cmd::Watch { .. }));
     }
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
-        Cmd::Build { .. } => unreachable!("handled above"),
+        Cmd::Build { .. } | Cmd::Watch { .. } => unreachable!("handled above"),
         Cmd::History { job, limit } => {
             let s = Store::open(&store_path, None)?;
             history::history(&s, job.as_deref(), limit)?;
@@ -554,7 +573,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], budget: xin_graph::Budget) -> Res<ExitCode> {
+fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], budget: xin_graph::Budget, watching: bool) -> Res<ExitCode> {
     use xin_graph::Status;
     let text = fs::read_to_string(file)?;
     let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -593,7 +612,36 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
     let lock_path = root.join("xin.lock");
     let read_lock = || fs::read(&lock_path).ok();
     let lock_before = read_lock();
-    let eval = xin_graph::evaluate_with(&cx, &graph, targets, budget, &mut |id, st| {
+    // The snapshot first: every job then started knows where it comes from (D-53).
+    let (snap, _) = xin_graph::snapshot::begin(
+        &store,
+        &xin_graph::snapshot::SnapshotInput {
+            graph: text.as_bytes(),
+            lock_before: lock_before.as_deref(),
+            targets,
+            root: &root,
+        },
+    )?;
+    let mut watcher = match watching {
+        true => Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph)?),
+        false => None,
+    };
+    if watching {
+        println!("--- watching {} and the sources of its ingest nodes (Ctrl-C to stop)", file.display());
+    }
+    let first = xin_graph::eval::Version {
+        graph: std::sync::Arc::new(graph.clone()),
+        snapshot: Some(snap),
+        changed: Default::default(),
+    };
+    let mut failed_nodes = 0;
+    let result = xin_graph::eval::evaluate_versions(
+        &cx,
+        first,
+        targets,
+        budget,
+        watcher.as_mut().map(|w| w as &mut dyn xin_graph::eval::Watch),
+        &mut |id, st| {
         let line = match st {
             Status::Ingested { oh, how } => format!(
                 "ingested  {id}  {}{}",
@@ -638,48 +686,58 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             },
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
+            Status::Superseded { .. } => return,
         };
         println!("{line}");
-    });
+        },
+        &mut |version, eval| {
+            let snap = version.snapshot.expect("the CLI writes snapshots");
+            let lock_after = read_lock();
+            if eval.superseded {
+                xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval)?;
+                let kept = eval.nodes.iter().filter(|(_, s)| matches!(s, Status::Superseded { .. })).count() - eval.cancelled.len();
+                let cancelled = match eval.cancelled.as_slice() {
+                    [] => String::new(),
+                    c => format!("; cancelled: {}", c.join(" ")),
+                };
+                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", watch::short(&snap));
+                return Ok(());
+            }
+            refresh_roots(&store, &attached, &root, &version.graph);
+            let upd = xin_graph::results::update(&root, &store, &version.graph, &eval).map_err(|e| xin_graph::EvalError::Store(e.into()))?;
+            xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval)?;
+            for (name, t) in &eval.transfers {
+                let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
+                println!("downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}", t.objects, human(t.bytes), human(t.received));
+            }
+            for (name, m) in &eval.soft_misses {
+                eprintln!("xin: remote {name} was down: {}", m.why);
+                if !m.jobs.is_empty() {
+                    eprintln!("xin: decided without it (it may have had them): {}", m.jobs.join(" "));
+                }
+            }
+            if upd.absent > 0 {
+                println!("{} output(s) are on remotes only (not linked; name them as targets to download them)", upd.absent);
+            }
+            failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
+            println!(
+                "{} node(s), {} failed; {} result link(s) in {}/; snapshot {}",
+                eval.nodes.len(),
+                failed_nodes,
+                upd.linked,
+                xin_graph::results::RESULTS_DIR,
+                watch::short(&snap)
+            );
+            if watching {
+                println!("--- watching for changes");
+            }
+            Ok(())
+        },
+    );
     // Register what we glued, also after an error: our temp roots end with this process.
     refresh_roots(&store, &attached, &root, &graph);
-    let eval = eval?;
-    let upd = xin_graph::results::update(&root, &store, &graph, &eval)?;
-    let lock_after = read_lock();
-    let (snap, _) = xin_graph::snapshot::record(
-        &store,
-        &xin_graph::snapshot::SnapshotInput {
-            graph: text.as_bytes(),
-            lock_before: lock_before.as_deref(),
-            lock_after: lock_after.as_deref(),
-            targets,
-            root: &root,
-        },
-        &eval,
-    )?;
-    for (name, t) in &eval.transfers {
-        let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
-        println!("downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}", t.objects, human(t.bytes), human(t.received));
-    }
-    for (name, m) in &eval.soft_misses {
-        eprintln!("xin: remote {name} was down: {}", m.why);
-        if !m.jobs.is_empty() {
-            eprintln!("xin: decided without it (it may have had them): {}", m.jobs.join(" "));
-        }
-    }
-    if upd.absent > 0 {
-        println!("{} output(s) are on remotes only (not linked; name them as targets to download them)", upd.absent);
-    }
-    let bad = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
-    println!(
-        "{} node(s), {} failed; {} result link(s) in {}/; snapshot {}",
-        eval.nodes.len(),
-        bad,
-        upd.linked,
-        xin_graph::results::RESULTS_DIR,
-        &snap.to_string()[..17]
-    );
-    Ok(if bad == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    result?;
+    Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// Take over our delegated cgroup scope, re-executing via systemd-run if we're not in
@@ -1097,10 +1155,10 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                     &xin_graph::snapshot::SnapshotInput {
                         graph: &text,
                         lock_before: lock.as_deref(),
-                        lock_after: lock.as_deref(),
                         targets: &targets,
                         root: &root,
                     },
+                    lock.as_deref(),
                     &eval,
                 )?;
                 println!("snapshot {}", &snap.to_string()[..17]);

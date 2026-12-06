@@ -42,8 +42,47 @@ impl Store {
         Ok(id)
     }
 
-    pub fn snapshot(&self, snap: &Id) -> Result<Value> {
+    /// A snapshot as it was recorded when its graph arrived (D-53), without its result.
+    pub fn snapshot_record(&self, snap: &Id) -> Result<Value> {
         Ok(Value::decode_canonical(&fs::read(self.snapshot_path(snap))?)?)
+    }
+
+    fn result_path(&self, snap: &Id) -> PathBuf {
+        self.root().join("s").join(format!("{}.result.json", snap.digest.sharded_path()))
+    }
+
+    /// Record what happened to a snapshot's jobs (D-53), once: `jobs` and `config_after`.
+    pub fn put_snapshot_result(&self, snap: &Id, result: &Value) -> Result<()> {
+        self.put_immutable(&self.result_path(snap), &result.pretty())
+    }
+
+    /// What happened to a snapshot's jobs; `None` while it runs or if it was interrupted.
+    pub fn snapshot_result(&self, snap: &Id) -> Result<Option<Value>> {
+        match fs::read(self.result_path(snap)) {
+            Ok(b) => Ok(Some(Value::decode_lenient(&b)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A snapshot with its result merged in (D-53): `jobs` and `config_after` from the
+    /// result, and `finished` (false: running, or interrupted; then `jobs` is empty).
+    pub fn snapshot(&self, snap: &Id) -> Result<Value> {
+        let Value::Object(mut m) = self.snapshot_record(snap)? else {
+            return Err(StoreError::Invalid(format!("{snap}: not an object")));
+        };
+        let result = match self.snapshot_result(snap)? {
+            Some(Value::Object(r)) => Some(r),
+            Some(_) => return Err(StoreError::Invalid(format!("{snap}: its result is not an object"))),
+            None => None,
+        };
+        m.insert("finished".into(), Value::Bool(result.is_some()));
+        let mut r = result.unwrap_or_default();
+        for k in ["jobs", "config_after", "end_ms"] {
+            let empty = if k == "jobs" { Value::object::<&str>([]) } else { Value::Null };
+            m.insert(k.into(), r.remove(k).unwrap_or(empty));
+        }
+        Ok(Value::Object(m))
     }
 
     /// Record `snap` as the newest state: a history entry, then HEAD.

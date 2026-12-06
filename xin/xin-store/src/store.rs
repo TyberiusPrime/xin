@@ -1077,7 +1077,8 @@ impl Store {
     }
 
     /// Replace a file below `cache/` (rebuildable data, never authoritative).
-    pub(crate) fn write_cache_entry(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+    /// Write a file under `cache/` (derived data: ingest stat cache, estimates), atomically.
+    pub fn write_cache_entry(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let mut dir = PathBuf::new();
         for c in path.parent().expect("cache path").strip_prefix(&self.root).expect("in store").components() {

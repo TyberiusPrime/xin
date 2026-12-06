@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value as J};
 use xin_sandbox::{FetchSpec, Select, Unpack};
-use xin_store::{HashKind, Id, NixPath};
+use xin_store::{Digest, HashKind, Id, NixPath, Value};
 
 pub const FORMAT_VERSION: u64 = 1;
 
@@ -92,6 +92,48 @@ pub struct BuildNode {
     pub resources: Resources,
     /// The attached store the outputs go to (D-43); `None`: the project store. Not hashed.
     pub store: Option<String>,
+    /// `meta.group` (D-53): which jobs are alike, for estimates. Not hashed.
+    pub group: Option<String>,
+}
+
+impl BuildNode {
+    /// The job's group (D-53): `meta.group`, else `<parent>/*~<12 hex>` of its job id's
+    /// parent path and its recipe's shape (what stays the same when one definition is
+    /// applied to other parameters: base, script or command, input, output and env names).
+    pub fn group(&self, id: &str) -> String {
+        if let Some(g) = &self.group {
+            return g.clone();
+        }
+        let r = |r: &RefExpr| match r {
+            RefExpr::Node { id, output } => Value::str(format!("{id}:{output}")),
+            RefExpr::Object(oh) => Value::id(*oh),
+            RefExpr::Nix(p) => Value::str(p.as_str()),
+        };
+        // A script is the definition; for a command, only the program.
+        let command = match self.argv.as_slice() {
+            [sh, ec, script] if sh == b"/bin/sh" && ec == b"-ec" => script.as_slice(),
+            argv => argv.first().map_or(&[][..], Vec::as_slice),
+        };
+        let shape = Value::object([
+            ("base", r(&self.base)),
+            ("command", Value::bytes(command)),
+            ("inputs", Value::Array(self.inputs.keys().map(Value::str).collect())),
+            ("outputs", Value::Array(self.outputs.iter().map(Value::str).collect())),
+            ("env", Value::Array(self.env.keys().map(Value::str).collect())),
+        ]);
+        let hex = Digest::of(&shape.encode()).to_hex();
+        let parent = id.rsplit_once('/').map_or("", |(p, _)| p);
+        match parent {
+            "" => format!("*~{}", &hex[..12]),
+            p => format!("{p}/*~{}", &hex[..12]),
+        }
+    }
+
+    /// The same recipe (`drv`), whatever the hints (`meta`) say (D-53).
+    pub fn same_recipe(&self, other: &BuildNode) -> bool {
+        (&self.base, &self.argv, &self.env, &self.inputs, &self.path, &self.outputs, &self.salt)
+            == (&other.base, &other.argv, &other.env, &other.inputs, &other.path, &other.outputs, &other.salt)
+    }
 }
 
 /// The graph's `defaults` for build nodes: `drv.base` and `meta.store`.
@@ -185,6 +227,21 @@ impl Node {
     }
 
     /// Ids of the nodes this one depends on.
+    /// The same recipe, whatever the hints (`meta`) say (D-53).
+    pub fn same_recipe(&self, other: &Node) -> bool {
+        match (self, other) {
+            (Node::Build(a), Node::Build(b)) => a.same_recipe(b),
+            (a, b) => a == b,
+        }
+    }
+
+    /// For a Nix node with a flake in the project (a path), that path (D-53: watched).
+    pub fn local_flake(&self) -> Option<&str> {
+        let Node::Nix { flake, .. } = self else { return None };
+        let p = flake.strip_prefix("path:").unwrap_or(flake);
+        (p.starts_with('.') || p.starts_with('/')).then_some(p)
+    }
+
     pub fn deps(&self) -> BTreeSet<&str> {
         let Node::Build(b) = self else { return BTreeSet::new() };
         b.inputs
@@ -610,6 +667,11 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         Some(r) => parse_resources(meta.at("resources"), r)?,
     };
     let store = parse_store_name(meta, stores, remotes)?.or_else(|| defaults.store.clone());
+    let group = match meta.str("group")? {
+        None => None,
+        Some(g) if valid_job_id(g) => Some(g.to_owned()),
+        Some(_) => return invalid(meta.at("group"), "invalid group (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])"),
+    };
     Ok(BuildNode {
         base,
         argv,
@@ -620,6 +682,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         salt,
         resources,
         store,
+        group,
     })
 }
 
@@ -900,6 +963,41 @@ mod tests {
                 "nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},"a":{{"kind":"build","drv":{{"script":"x"}},"meta":{{"store":"c"}}}}}}}}"#
         );
         assert!(err(&placed).contains("a.meta.store: \"c\" is a remote"), "{}", err(&placed));
+    }
+
+    #[test]
+    fn groups_explicit_and_automatic() {
+        let g = |nodes: &str| parse(&format!(r#"{{"xin":1,"defaults":{{"drv":{{"base":"b"}}}},"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#)).unwrap();
+        let sample = |id: &str, n: &str, extra: &str| {
+            format!(r#""{id}":{{"kind":"build","drv":{{"script":"align $in_r","inputs":{{"r":"b"}},"env":{{"SAMPLE":"{n}"}}}}{extra}}}"#)
+        };
+        let graph = g(&[
+            sample("align/s1", "1", ""),
+            sample("align/s2", "2", ""),
+            sample("other/s3", "3", ""),
+            sample("align/s4", "4", r#","meta":{"group":"aligners"}"#),
+            r#""align/qc":{"kind":"build","drv":{"script":"qc","inputs":{"r":"b"}}}"#.into(),
+        ]
+        .join(","));
+        let group = |id: &str| {
+            let Node::Build(b) = &graph.nodes[id] else { panic!() };
+            b.group(id)
+        };
+        // One definition, other parameters: one group; named after the parent.
+        assert_eq!(group("align/s1"), group("align/s2"));
+        assert!(group("align/s1").starts_with("align/*~"), "{}", group("align/s1"));
+        // Another place, another script, or an explicit group: not that group.
+        assert_ne!(group("align/s1"), group("other/s3"));
+        assert_ne!(group("align/s1"), group("align/qc"));
+        assert_eq!(group("align/s4"), "aligners");
+        let bad = format!(r#"{{"xin":1,"nodes":{{"a":{{"kind":"build","drv":{{"script":"x","base":"oh_{}"}},"meta":{{"group":"../x"}}}}}}}}"#, "0".repeat(64));
+        assert!(err(&bad).contains("a.meta.group"), "{}", err(&bad));
+        // `meta` is not the recipe.
+        let (Node::Build(a), Node::Build(b)) = (&graph.nodes["align/s1"], &graph.nodes["align/s4"]) else { panic!() };
+        let mut a2 = (**a).clone();
+        a2.group = Some("x".into());
+        a2.resources.memory_bytes = Some(1);
+        assert!(a.same_recipe(&a2) && !a.same_recipe(b));
     }
 
     #[test]

@@ -29,13 +29,15 @@ design doc or the code, those win.
 ├── roots/<project id>.json              roots of the projects that use this store (D-42)
 ├── gc.lock                              exists while `xin gc` runs (D-41)
 │
-├── s/<sh>/<hex>.json                     snapshots: one per `xin build` (D-38)
+├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version (D-38, D-53)
+├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
 ├── refs/bookmarks/<name>                named snapshots
 │
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
 ├── cache/ingest/<hash of path>.json     stat cache for ingested data (rebuildable)
+├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates (D-53)
 ├── tmp/<rand>/…                         staging areas, one per lease
 ├── tmp/<rand>/roots                     temp roots of that lease (shared stores, D-42)
 │
@@ -153,17 +155,25 @@ realisation, and every download writes an `x/` record (`kind: fetch`) with the s
 
 ## Snapshots and history — `s/`, `refs/` (D-38)
 
-Every `xin build` writes a **snapshot**, `s/<sh>/<hex>.json` (`snap_` id, canonical JSON):
+A **snapshot** is written when a graph arrives (every `xin build`, every version `xin watch`
+takes, D-53): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was given:
 ```json
-{"v":1,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
- "graph":"oh_…","config_before":"oh_…","config_after":"oh_…","targets":[],
+{"v":2,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
+ "graph":"oh_…","config_before":"oh_…","targets":[]}
+```
+`graph` is the graph file and `config_before` the lock file, stored as single-file objects in
+`o/`. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
+`refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
+records name the snapshot they were started for. When that version is done or superseded,
+its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what happened:
+```json
+{"v":1,"end_ms":…,"config_after":"oh_…",
  "jobs":{"count":{"state":"built","ih":"ih_…","outputs":{"out":"oh_…"},"store":null,"wall_ms":12,"conflict":false},
          "analyse":{"state":"failed","ih":"ih_…","why":"exit code 2","record":"x/…","kept":"failed/…"},
+         "slow":{"state":"superseded","ih":"ih_…"},
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
-`graph` is the graph file and `config_*` the lock file before and after the run, stored as
-single-file objects in `o/`. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the
-entry) and `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written.
+A snapshot without a result was interrupted (or is still running). Readers see both merged.
 Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `xin diff`,
 `xin bookmark`; `xin log <job id>` uses them to find failed jobs.
 

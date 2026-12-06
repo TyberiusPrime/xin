@@ -461,7 +461,14 @@ fn snapshots_history_bookmarks() {
     assert_eq!(s.head().unwrap(), Some(a));
     let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.snap).collect();
     assert_eq!(h, vec![a, b, a]);
-    assert_eq!(s.snapshot(&b).unwrap(), Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]));
+    assert_eq!(s.snapshot_record(&b).unwrap(), Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]));
+    // Merged with its result (D-53): none yet.
+    let Value::Object(m) = s.snapshot(&b).unwrap() else { panic!() };
+    assert_eq!((&m["finished"], &m["jobs"]), (&Value::Bool(false), &Value::object::<&str>([])));
+    let result = Value::object([("jobs", Value::object([("j", Value::str("x"))])), ("config_after", Value::Null)]);
+    s.put_snapshot_result(&b, &result).unwrap();
+    let Value::Object(m) = s.snapshot(&b).unwrap() else { panic!() };
+    assert_eq!((&m["finished"], &m["jobs"], &m["n"]), (&Value::Bool(true), &Value::object([("j", Value::str("x"))]), &Value::Int(2)));
 
     s.set_bookmark("submitted-v1", &b).unwrap();
     assert_eq!(s.bookmark("submitted-v1").unwrap(), Some(b));
@@ -508,9 +515,9 @@ fn gc_keeps_what_snapshots_need() {
             ("v", Value::Int(1)),
             ("graph", Value::id(graph)),
             ("config_before", Value::Null),
-            ("config_after", Value::Null),
-            ("jobs", Value::object([("a", job(ih_live, live))])),
         ]))
+        .unwrap();
+    s.put_snapshot_result(&snap, &Value::object([("config_after", Value::Null), ("jobs", Value::object([("a", job(ih_live, live))]))]))
         .unwrap();
     s.advance_head(&snap).unwrap();
     // A kept failure and an unused Nix root.

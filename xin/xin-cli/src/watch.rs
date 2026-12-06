@@ -1,0 +1,314 @@
+//! `xin watch` (D-53): watch the graph file and the sources of ingest nodes (and of Nix
+//! nodes with a flake in the project) with inotify; each change is a new version of the
+//! graph, with its snapshot written at once. inotify only says *that* something may have
+//! changed: whether it did is decided by comparing the file and the sources' fingerprints.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use fs_err as fs;
+use xin_graph::eval::{Version, Watch};
+use xin_graph::{Graph, Node};
+use xin_store::{Digest, Id, Store};
+
+/// How often `stop` is checked while nothing happens.
+const TICK: Duration = Duration::from_millis(100);
+/// Events are collected until this long has been quiet (an editor's or generator's burst of
+/// writes is one change).
+const SETTLE: Duration = Duration::from_millis(200);
+/// …but no longer than this.
+const SETTLE_MAX: Duration = Duration::from_secs(2);
+
+pub struct FileWatch<'a> {
+    pub file: PathBuf,
+    pub root: PathBuf,
+    pub store: &'a Store,
+    pub targets: Vec<String>,
+    /// The graph file the current version was made from.
+    text: String,
+    /// The graph file as last read (also when it didn't parse: reported once).
+    seen: String,
+    /// Per watched node: its source's fingerprint (`None`: missing or unreadable).
+    sources: BTreeMap<String, Option<Digest>>,
+    inotify: Inotify,
+    /// Something may have changed since the last look.
+    dirty: bool,
+}
+
+impl<'a> FileWatch<'a> {
+    /// Watch from this state on: `text` is what the first version was made from.
+    pub fn new(file: PathBuf, root: PathBuf, store: &'a Store, targets: Vec<String>, text: String, graph: &Graph) -> io::Result<Self> {
+        let sources = fingerprints(&root, graph);
+        let mut w = FileWatch {
+            file,
+            root,
+            store,
+            targets,
+            seen: text.clone(),
+            text,
+            sources,
+            inotify: Inotify::new()?,
+            // What changed between reading the graph and setting up the watches is found
+            // by the first look.
+            dirty: true,
+        };
+        w.watch(graph)?;
+        Ok(w)
+    }
+
+    /// Watch the directories that hold the graph file and the sources (all of a source
+    /// tree's directories: inotify isn't recursive). Adding a watch again is a no-op, so this
+    /// is redone after every look, to cover new directories and sources.
+    fn watch(&mut self, graph: &Graph) -> io::Result<()> {
+        let mut dirs = BTreeSet::new();
+        dirs.insert(existing_dir(&self.file));
+        for path in source_paths(&self.root, graph).into_values() {
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => tree_dirs(&path, &mut dirs),
+                // A file is watched through its directory: editors replace files by renaming.
+                _ => {
+                    dirs.insert(existing_dir(&path));
+                }
+            }
+        }
+        for d in &dirs {
+            self.inotify.add(d)?;
+        }
+        Ok(())
+    }
+
+    /// Wait for inotify events (until a quiet [`SETTLE`]), checking `stop`. False if stopped.
+    fn wait(&mut self, stop: &AtomicBool) -> io::Result<bool> {
+        while !self.dirty {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            self.dirty = self.inotify.wait(TICK)?;
+        }
+        let start = Instant::now();
+        while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE)? {}
+        self.dirty = false;
+        Ok(true)
+    }
+
+    /// One look: a new version if something changed (and the graph is usable).
+    fn poll(&mut self) -> Option<Version> {
+        let text = fs::read_to_string(&self.file).unwrap_or_default();
+        let parsed = xin_graph::parse(&text).map_err(|e| e.to_string()).and_then(|g| {
+            let t = (!self.targets.is_empty()).then_some(&self.targets[..]);
+            xin_graph::topo_order(&g, t).map_err(|e| e.to_string())?;
+            Ok(g)
+        });
+        let graph = match parsed {
+            Ok(g) => g,
+            Err(e) => {
+                if text != self.seen {
+                    // Perhaps half-written by a generator: wait for the next change.
+                    eprintln!("xin: {}: {e} (still evaluating the previous version)", self.file.display());
+                    self.seen = text;
+                }
+                return None;
+            }
+        };
+        self.seen.clone_from(&text);
+        if let Err(e) = self.watch(&graph) {
+            eprintln!("xin: can't watch the sources: {e}");
+        }
+        let sources = fingerprints(&self.root, &graph);
+        if text == self.text && sources == self.sources {
+            return None;
+        }
+        let changed: BTreeSet<String> = sources
+            .iter()
+            .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let lock_before = fs::read(self.root.join("xin.lock")).ok();
+        let snapshot = match xin_graph::snapshot::begin(
+            self.store,
+            &xin_graph::snapshot::SnapshotInput {
+                graph: text.as_bytes(),
+                lock_before: lock_before.as_deref(),
+                targets: &self.targets,
+                root: &self.root,
+            },
+        ) {
+            Ok((snap, _)) => snap,
+            Err(e) => {
+                eprintln!("xin: can't write a snapshot: {e}");
+                return None;
+            }
+        };
+        let what = match (text != self.text, changed.is_empty()) {
+            (true, true) => format!("{} changed", self.file.display()),
+            (true, false) => format!("{} and the sources of {} changed", self.file.display(), names(&changed)),
+            (false, _) => format!("the sources of {} changed", names(&changed)),
+        };
+        println!("--- {what}: new version, snapshot {}", short(&snapshot));
+        self.text = text;
+        self.sources = sources;
+        Some(Version {
+            graph: Arc::new(graph),
+            snapshot: Some(snapshot),
+            changed,
+        })
+    }
+}
+
+impl Watch for FileWatch<'_> {
+    fn next(&mut self, stop: &AtomicBool) -> Option<Version> {
+        loop {
+            match self.wait(stop) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(e) => {
+                    eprintln!("xin: watching stopped: {e}");
+                    return None;
+                }
+            }
+            if let Some(v) = self.poll() {
+                return Some(v);
+            }
+        }
+    }
+}
+
+pub fn short(id: &Id) -> String {
+    id.to_string()[..17].to_owned()
+}
+
+fn names(ids: &BTreeSet<String>) -> String {
+    ids.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+}
+
+/// The watched sources of `graph`: ingest paths and project-local flakes.
+fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
+    graph
+        .nodes
+        .iter()
+        .filter_map(|(id, n)| {
+            let path = match n {
+                Node::Ingest { path } => root.join(path),
+                n => root.join(n.local_flake()?),
+            };
+            Some((id.clone(), fs::canonicalize(&path).unwrap_or(path)))
+        })
+        .collect()
+}
+
+fn fingerprints(root: &Path, graph: &Graph) -> BTreeMap<String, Option<Digest>> {
+    source_paths(root, graph)
+        .into_iter()
+        .map(|(id, p)| (id, xin_store::ingest::fingerprint(&p).ok()))
+        .collect()
+}
+
+/// The directory to watch for `path`: its parent, or the nearest one that exists (a missing
+/// source shows up when its parents are created).
+fn existing_dir(path: &Path) -> PathBuf {
+    let mut d = path.parent().unwrap_or(Path::new("/"));
+    while !d.is_dir() {
+        match d.parent() {
+            Some(p) => d = p,
+            None => break,
+        }
+    }
+    let d = if d.as_os_str().is_empty() { Path::new(".") } else { d };
+    d.to_owned()
+}
+
+/// `dir` and the directories below it (symlinks not followed).
+fn tree_dirs(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    out.insert(dir.to_owned());
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            tree_dirs(&e.path(), out);
+        }
+    }
+}
+
+/// An inotify instance, used as a doorbell: events are read and dropped.
+struct Inotify {
+    fd: OwnedFd,
+}
+
+impl Inotify {
+    fn new() -> io::Result<Self> {
+        // SAFETY: plain syscall; the fd is owned from here on.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::other(format!("inotify_init1: {}", io::Error::last_os_error())));
+        }
+        // SAFETY: a fresh fd nothing else owns.
+        Ok(Inotify { fd: unsafe { OwnedFd::from_raw_fd(fd) } })
+    }
+
+    fn add(&self, dir: &Path) -> io::Result<()> {
+        let mask = libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_MODIFY
+            | libc::IN_ATTRIB
+            | libc::IN_CLOSE_WRITE
+            | libc::IN_MOVED_FROM
+            | libc::IN_MOVED_TO
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF
+            | libc::IN_ONLYDIR;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: valid fd and NUL-terminated path.
+        if unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), c.as_ptr(), mask) } < 0 {
+            let e = io::Error::last_os_error();
+            // Gone in the meantime: the next look finds out what happened.
+            if e.kind() == io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            let hint = if e.raw_os_error() == Some(libc::ENOSPC) {
+                " (fs.inotify.max_user_watches is too low)"
+            } else {
+                ""
+            };
+            return Err(io::Error::new(e.kind(), format!("inotify_add_watch {}: {e}{hint}", dir.display())));
+        }
+        Ok(())
+    }
+
+    /// Wait up to `timeout` for events; true if there were any (all of them are read).
+    fn wait(&self, timeout: Duration) -> io::Result<bool> {
+        let mut p = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        let n = unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(io::Error::other(format!("poll on inotify: {e}"))) };
+        }
+        if n == 0 {
+            return Ok(false);
+        }
+        let mut buf = [0u8; 16384];
+        loop {
+            // SAFETY: reading into a buffer of the given size.
+            let r = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                return match e.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(true),
+                    _ => Err(io::Error::other(format!("read from inotify: {e}"))),
+                };
+            }
+            if r == 0 {
+                return Ok(true);
+            }
+        }
+    }
+}

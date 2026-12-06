@@ -1,6 +1,8 @@
-//! Snapshots (§4.7, D-38): after every evaluation, one content-addressed record of what
-//! the graph was, what the lock was before and after (§4.7a), and what happened to
-//! every evaluated job. HEAD and a dated history entry point to it.
+//! Snapshots (§4.7, D-38, D-53): when a graph arrives, one content-addressed record of what
+//! was given (the graph, the lock before, the targets); HEAD and a dated history entry point
+//! to it at once, and the jobs then run carry it in their execution records. When that
+//! version is done (or superseded), its result: what happened to every evaluated job, and
+//! the lock after.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,44 +13,60 @@ use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Store, StoreError, Val
 
 use crate::eval::{Evaluation, Status};
 
-/// What a snapshot is made of, besides the evaluation.
+/// What a snapshot is made of.
 pub struct SnapshotInput<'a> {
     /// The graph document as read.
     pub graph: &'a [u8],
-    /// The lock file before and after the evaluation (`None`: there was none).
+    /// The lock file before the evaluation (`None`: there was none).
     pub lock_before: Option<&'a [u8]>,
-    pub lock_after: Option<&'a [u8]>,
     /// The job ids asked for (empty: all).
     pub targets: &'a [String],
     pub root: &'a Path,
 }
 
-/// Write the snapshot and advance HEAD. Returns the snapshot id and history entry.
-pub fn record(store: &Store, input: &SnapshotInput, eval: &Evaluation) -> Result<(Id, HistoryEntry), StoreError> {
-    let graph = store.put_bytes_object(input.graph)?;
-    let obj = |b: Option<&[u8]>| -> Result<Value, StoreError> {
-        Ok(match b {
-            Some(b) => Value::id(store.put_bytes_object(b)?),
-            None => Value::Null,
-        })
-    };
-    let lock_before = obj(input.lock_before)?;
-    let lock_after = if input.lock_after == input.lock_before { lock_before.clone() } else { obj(input.lock_after)? };
-    let jobs: BTreeMap<String, Value> = eval.nodes.iter().map(|(id, st)| (id.clone(), job_entry(st))).collect();
-    let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, StoreError> {
+    Ok(match b {
+        Some(b) => Value::id(store.put_bytes_object(b)?),
+        None => Value::Null,
+    })
+}
+
+/// A graph arrived: write its snapshot and advance HEAD. Returns the snapshot id and history entry.
+pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry), StoreError> {
     let snap = Value::object([
-        ("v", Value::Int(1)),
+        ("v", Value::Int(2)),
         ("parent", store.head()?.map_or(Value::Null, Value::id)),
-        ("time_ms", Value::Int(time_ms)),
+        ("time_ms", Value::Int(now_ms())),
         ("project_vcs", vcs(input.root)),
-        ("graph", Value::id(graph)),
-        ("config_before", lock_before),
-        ("config_after", lock_after),
+        ("graph", Value::id(store.put_bytes_object(input.graph)?)),
+        ("config_before", bytes_object(store, input.lock_before)?),
         ("targets", Value::Array(input.targets.iter().map(Value::str).collect())),
-        ("jobs", Value::object(jobs)),
     ]);
     let id = store.put_snapshot(&snap)?;
     let entry = store.advance_head(&id)?;
+    Ok((id, entry))
+}
+
+/// The version of `snap` is done (or superseded): record what happened to its jobs.
+pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(), StoreError> {
+    let jobs: BTreeMap<String, Value> = eval.nodes.iter().map(|(id, st)| (id.clone(), job_entry(st))).collect();
+    let result = Value::object([
+        ("v", Value::Int(1)),
+        ("end_ms", Value::Int(now_ms())),
+        ("config_after", bytes_object(store, lock_after)?),
+        ("jobs", Value::object(jobs)),
+    ]);
+    store.put_snapshot_result(snap, &result)
+}
+
+/// [`begin`] and [`finish`] at once, for what is recorded after the fact (moves, D-45).
+pub fn record(store: &Store, input: &SnapshotInput, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(Id, HistoryEntry), StoreError> {
+    let (id, entry) = begin(store, input)?;
+    finish(store, &id, lock_after, eval)?;
     Ok((id, entry))
 }
 
@@ -96,6 +114,7 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("kept", opt_str(kept)));
         }
         Status::Blocked { ih } => m.push(("ih", Value::id(*ih))),
+        Status::Superseded { ih } => m.push(("ih", ih.map_or(Value::Null, Value::id))),
         Status::Skipped { because } => m.push(("why", Value::str(because))),
     }
     // Where the outputs went (or were found): an attached store's name, null for the

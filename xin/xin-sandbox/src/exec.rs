@@ -311,10 +311,16 @@ impl BuildJob {
 #[derive(Clone, Debug, Default)]
 pub struct Hints {
     pub job_id: Option<String>,
+    /// Which jobs are alike, for estimates (D-53).
+    pub group: Option<String>,
     pub limits: Limits,
     pub walltime: Option<Duration>,
     /// Extra strings that must not appear in outputs (project root, `$HOME`, …).
     pub forbidden: Vec<Forbidden>,
+    /// The snapshot the job was started for (D-53).
+    pub snapshot: Option<Id>,
+    /// Set to stop the job: it is killed and reported as [`Failure::Cancelled`] (D-53).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,6 +330,8 @@ pub enum Failure {
     /// Killed by the OOM killer: the memory limit was too small (D-32).
     OutOfMemory,
     Timeout,
+    /// Cancelled: it is no longer wanted (D-53).
+    Cancelled,
     /// The outputs could not be committed (capture, closure violation, …).
     Commit(String),
 }
@@ -524,13 +532,14 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let start_wall = SystemTime::now();
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(io_ctx("spawning bwrap"))?;
-    let mut timed_out = false;
+    let mut stopped = None;
     let exit = loop {
         if let Some(st) = child.try_wait().map_err(io_ctx("waiting for bwrap"))? {
             break st;
         }
-        if hints.walltime.is_some_and(|w| start.elapsed() > w) {
-            timed_out = true;
+        let cancelled = hints.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        if cancelled || hints.walltime.is_some_and(|w| start.elapsed() > w) {
+            stopped = Some(if cancelled { Failure::Cancelled } else { Failure::Timeout });
             cg.kill_and_wait(Duration::from_secs(10))?;
             break child.wait().map_err(io_ctx("waiting for bwrap"))?;
         }
@@ -545,10 +554,12 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let stdout = store.put_log_file(&stdout_p)?;
     let stderr = store.put_log_file(&stderr_p)?;
 
-    let mut failure = if usage.oom_kills > 0 {
+    let mut failure = if stopped == Some(Failure::Cancelled) {
+        stopped
+    } else if usage.oom_kills > 0 {
         Some(Failure::OutOfMemory)
-    } else if timed_out {
-        Some(Failure::Timeout)
+    } else if stopped.is_some() {
+        stopped
     } else if let Some(code) = exit.code() {
         (code != 0).then_some(Failure::Exit(code))
     } else {
@@ -595,7 +606,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
 
     // Keep what the failed job left behind, for `xin failed enter`.
     let mut failed = None;
-    if failure.is_some() {
+    if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled) {
         let attempt = format!("{}-{}", unix_now(), random_hex(4));
         for (name, st) in out_stages {
             failed = Some(store.keep_failed(st, &ih, &attempt, &name)?);
@@ -744,6 +755,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Signal(s)) => ("signal", Value::Int(i64::from(*s))),
         Some(Failure::OutOfMemory) => ("oom", Value::Null),
         Some(Failure::Timeout) => ("timeout", Value::Null),
+        Some(Failure::Cancelled) => ("cancelled", Value::Null),
         Some(Failure::Commit(e)) => ("commit", Value::str(e)),
     };
     let start_ms = i.start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -752,6 +764,8 @@ fn exec_record(i: &ExecInfo) -> Value {
         ("v", Value::Int(1)),
         ("ih", Value::id(*i.ih)),
         ("job_id", i.hints.job_id.as_deref().map_or(Value::Null, Value::str)),
+        ("group", i.hints.group.as_deref().map_or(Value::Null, Value::str)),
+        ("snapshot", i.hints.snapshot.map_or(Value::Null, Value::id)),
         ("start_ms", int(start_ms)),
         ("wall_ms", int(i.wall.as_millis() as u64)),
         ("status", Value::str(status)),

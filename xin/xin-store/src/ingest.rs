@@ -96,7 +96,9 @@ fn read_cache(path: &Path, fp: &Digest) -> Option<Id> {
 }
 
 /// Hash of the stat information of every entry under `root`, in sorted order.
-fn fingerprint(root: &Path) -> Result<Digest> {
+///
+/// Public for `xin watch` (D-53), which polls it to see sources change.
+pub fn fingerprint(root: &Path) -> Result<Digest> {
     let mut h = blake3::Hasher::new();
     fn walk(path: &Path, rel: &[u8], h: &mut blake3::Hasher) -> Result<()> {
         let m = fs::symlink_metadata(path)?;
