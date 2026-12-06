@@ -642,7 +642,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
     )?;
     for (name, t) in &eval.transfers {
         let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
-        println!("downloaded {} object(s), {} from remote {name}{resumed}", t.objects, human(t.bytes));
+        println!("downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}", t.objects, human(t.bytes), human(t.received));
     }
     for (name, m) in &eval.soft_misses {
         eprintln!("xin: remote {name} was down: {}", m.why);

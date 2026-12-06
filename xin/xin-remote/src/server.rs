@@ -38,7 +38,12 @@ enum Body {
     Json(Value),
     /// A content stream (D-49) and its length.
     Stream(Box<dyn Read + Send>, u64),
+    /// A content stream, zstd-compressed (D-51): length unknown, sent chunked.
+    Zstd(Box<dyn Read + Send>),
 }
+
+/// zstd's default level: about as fast as a disk on one core, and it shrinks text a lot.
+const ZSTD_LEVEL: i32 = 3;
 
 fn json(body: Value) -> Reply {
     Reply {
@@ -99,20 +104,25 @@ impl Server {
 
     fn respond(&self, mut rq: tiny_http::Request) {
         let reply = self.handle(&mut rq);
-        let (kind, data, len): (&str, Box<dyn Read + Send>, u64) = match reply.body {
+        let mut headers = vec![];
+        let (kind, data, len): (&str, Box<dyn Read + Send>, Option<u64>) = match reply.body {
             Body::Json(v) => {
                 let b = v.pretty();
                 let n = b.len() as u64;
-                ("application/json", Box::new(std::io::Cursor::new(b)), n)
+                ("application/json", Box::new(std::io::Cursor::new(b)), Some(n))
             }
-            Body::Stream(r, n) => ("application/octet-stream", r, n),
+            Body::Stream(r, n) => ("application/octet-stream", r, Some(n)),
+            Body::Zstd(r) => {
+                headers.push(tiny_http::Header::from_bytes("Content-Encoding", "zstd").expect("a valid header"));
+                ("application/octet-stream", r, None)
+            }
         };
-        let header = tiny_http::Header::from_bytes("Content-Type", kind).expect("a valid header");
+        headers.push(tiny_http::Header::from_bytes("Content-Type", kind).expect("a valid header"));
         let resp = tiny_http::Response::new(
             tiny_http::StatusCode(reply.status),
-            vec![header],
+            headers,
             data,
-            Some(usize::try_from(len).unwrap_or(usize::MAX)),
+            len.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             None,
         );
         // The client may be gone; nothing to do about it.
@@ -127,7 +137,10 @@ impl Server {
             return self.manifest(rq.method(), rest);
         }
         if let Some(rest) = path.strip_prefix("/v1/o/") {
-            return self.content(rq.method(), rest, query);
+            let zstd = rq.headers().iter().any(|h| {
+                h.field.equiv("Accept-Encoding") && h.value.as_str().split(',').any(|e| e.split(';').next().unwrap_or("").trim() == "zstd")
+            });
+            return self.content(rq.method(), rest, query, zstd);
         }
         match (rq.method(), path) {
             (Get, "/v1/info") => json(Value::object([
@@ -182,8 +195,9 @@ impl Server {
         }
     }
 
-    /// `GET /v1/o/<oh>?offset=N`: its content stream from byte N (D-49).
-    fn content(&self, method: &tiny_http::Method, oh: &str, query: &str) -> Reply {
+    /// `GET /v1/o/<oh>?offset=N`: its content stream from byte N (D-49), zstd-compressed if
+    /// the client accepts it (D-51; N still counts uncompressed bytes).
+    fn content(&self, method: &tiny_http::Method, oh: &str, query: &str, zstd: bool) -> Reply {
         let oh = match self.object(method, oh) {
             Ok(oh) => oh,
             Err(r) => return r,
@@ -210,13 +224,15 @@ impl Server {
         if offset > node.total_size() {
             return err(416, format!("offset {offset} beyond the end ({})", node.total_size()));
         }
-        Reply {
-            status: 200,
-            body: Body::Stream(
-                Box::new(archive::ContentReader::new(&root, &node, offset)),
-                archive::ContentReader::len_from(&node, offset),
-            ),
-        }
+        let stream = archive::ContentReader::new(&root, &node, offset);
+        let body = match zstd {
+            true => match zstd::stream::read::Encoder::new(stream, ZSTD_LEVEL) {
+                Ok(z) => Body::Zstd(Box::new(z)),
+                Err(e) => return err(500, format!("zstd: {e}")),
+            },
+            false => Body::Stream(Box::new(stream), archive::ContentReader::len_from(&node, offset)),
+        };
+        Reply { status: 200, body }
     }
 
     /// Hits are claims whose outputs this store has; they come signed, with the

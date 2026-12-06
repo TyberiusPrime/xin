@@ -486,6 +486,7 @@ pub fn evaluate_with(
                                 t.objects += f.objects;
                                 t.bytes += f.bytes;
                                 t.resumed += f.resumed;
+                                t.received += f.received;
                                 transfers.arrived(oh)
                             }
                             Err(FetchError::Store(e)) => {

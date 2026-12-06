@@ -6,6 +6,7 @@
 //! successful lookup clears the mark.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +41,8 @@ pub struct Fetched {
     pub bytes: u64,
     /// Times a broken stream was resumed.
     pub resumed: usize,
+    /// Bytes received for the content streams (compressed, D-51).
+    pub received: u64,
 }
 
 pub const DOWN_FOR: Duration = Duration::from_secs(5 * 60);
@@ -335,7 +338,7 @@ impl Remote {
         let mut resumes = 0;
         while !u.done() {
             let before = u.offset();
-            match self.stream_into(&oh, &mut u) {
+            match self.stream_into(&oh, &mut u, &mut stats.received) {
                 Ok(()) => {}
                 Err(StreamError::Archive(e)) => return Err(e.into()),
                 Err(StreamError::Transport(why)) => {
@@ -362,16 +365,29 @@ impl Remote {
         Ok(())
     }
 
-    /// Feed `u` from the content stream at its offset until the stream ends.
-    fn stream_into(&self, oh: &Id, u: &mut Unpacker) -> Result<(), StreamError> {
-        use std::io::Read;
+    /// Feed `u` from the content stream at its offset until the stream ends; `received`
+    /// counts the bytes that came over the wire.
+    fn stream_into(&self, oh: &Id, u: &mut Unpacker, received: &mut u64) -> Result<(), StreamError> {
         let url = format!("{}/v1/o/{oh}?offset={}", self.url, u.offset());
-        let resp = self.transfer.get(&url).call().map_err(|e| StreamError::Transport(format!("{url}: {e}")))?;
+        let resp = self
+            .transfer
+            .get(&url)
+            .header("Accept-Encoding", "zstd")
+            .call()
+            .map_err(|e| StreamError::Transport(format!("{url}: {e}")))?;
         let status = resp.status().as_u16();
         if status != 200 {
             return Err(StreamError::Transport(format!("{url}: status {status}")));
         }
-        let mut r = resp.into_body().into_reader();
+        let zstd = resp.headers().get("Content-Encoding").is_some_and(|v| v.as_bytes() == b"zstd");
+        let raw = Counting {
+            inner: resp.into_body().into_reader(),
+            n: received,
+        };
+        let mut r: Box<dyn Read + '_> = match zstd {
+            true => Box::new(zstd::stream::read::Decoder::new(raw).map_err(|e| StreamError::Transport(format!("{url}: zstd: {e}")))?),
+            false => Box::new(raw),
+        };
         let mut buf = vec![0u8; 1 << 20];
         loop {
             match r.read(&mut buf) {
@@ -381,6 +397,20 @@ impl Remote {
                 Err(e) => return Err(StreamError::Transport(format!("{url}: {e}"))),
             }
         }
+    }
+}
+
+/// Counts the bytes read through it.
+struct Counting<'a, R> {
+    inner: R,
+    n: &'a mut u64,
+}
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        *self.n += n as u64;
+        Ok(n)
     }
 }
 

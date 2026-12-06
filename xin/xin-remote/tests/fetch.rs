@@ -58,7 +58,19 @@ fn objects_download_with_their_references_and_resume() {
     // A: a directory with a big file; B: references A.
     let a_dir = tmp.path().join("a");
     fs::create_dir_all(a_dir.join("sub")).unwrap();
-    fs::write(a_dir.join("sub/big"), (0..3_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+    // Incompressible (xorshift), so that the stream is still cut after 1 MB with zstd.
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let noise: Vec<u8> = (0..3_000_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    fs::write(a_dir.join("sub/big"), noise).unwrap();
+    // And a file zstd shrinks a lot.
+    fs::write(a_dir.join("text"), "chr1\t1000\t2000\tgene\n".repeat(50_000)).unwrap();
     fs::write(a_dir.join("small"), "s").unwrap();
     let (a, _) = served.ingest_from(&a_dir, &[]).unwrap();
     let st = served.stage().unwrap();
@@ -85,7 +97,9 @@ fn objects_download_with_their_references_and_resume() {
     let local = Store::init(&tmp.path().join("local"), InitOptions::default()).unwrap();
     let got = remote.fetch_closure(&local, [b]).unwrap();
     assert_eq!((got.objects, got.resumed), (2, 1), "{got:?}");
-    assert_eq!(got.bytes, 3_000_001 + 70);
+    assert_eq!(got.bytes, 3_000_001 + 1_000_000 + 70);
+    // Compressed on the wire (D-51): the megabyte of text shrinks, the noise doesn't.
+    assert!(got.received < 3_300_000, "{got:?}");
     assert!(local.has_object(&a) && local.has_object(&b));
     assert_eq!(local.refs(&b).unwrap(), [a]);
     assert_eq!(fs::read(local.object_path(&a).join("sub/big")).unwrap().len(), 3_000_000);

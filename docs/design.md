@@ -1403,8 +1403,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   connection it asks for `?offset=N` (up to 5 resumes per object, as long as each attempt
   made progress). A connection that fails without progress marks the remote down (D-47).
   Resume is within one process for now; a partial stage does not survive the process.
-- **Compression** would be a transfer encoding of the stream (offsets count uncompressed
-  bytes, so resume is unaffected); not yet.
+- **Compression** is a transfer encoding of the stream (offsets count uncompressed
+  bytes, so resume is unaffected): zstd, D-51.
 - **Static remotes** (later) store the same: `m/` manifests and `o/<oh>` as the (compressed)
   content stream, resumed with HTTP `Range`.
 
@@ -1452,6 +1452,12 @@ job is built; after `meta.store` changes, results stay where they are until move
   it, D-46). If it is killed again, it fails ("…; also when run alone"). A declared `memory` is
   a limit: running out of it fails at once (raise it). Not tested end to end: a global OOM kill
   can't be provoked reliably in a test.
+- **Content streams are zstd-compressed** (implemented: `server.rs`, `client.rs`) when the client
+  sends `Accept-Encoding: zstd` (ours always does): level 3, compressed on the fly from the
+  requested offset, sent chunked with `Content-Encoding: zstd`. Offsets still count uncompressed
+  bytes (D-49), so resuming starts a new compressed stream there. Level 3 runs at about disk
+  speed on one core and costs little on data that is already compressed (BAM, gzip); text
+  shrinks several-fold. `Fetched.received` counts bytes on the wire; `xin build` prints both.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
