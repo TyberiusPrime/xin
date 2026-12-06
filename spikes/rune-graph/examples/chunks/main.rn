@@ -1,0 +1,67 @@
+// IFD: the graph's shape depends on what jobs produce.
+use std::future;
+
+const NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b";
+
+pub async fn main() {
+    let base = xin::nix("tools/base", #{
+        flake: NIXPKGS,
+        expr: "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnugrep pkgs.gawk ]; }",
+    });
+    xin::defaults(#{ drv: #{ base: base } });
+    let samples = xin::ingest("raw/samples", "data/samples.tsv");
+
+    let groups = xin::build("list/groups", #{
+        inputs: #{ samples: samples },
+        script: "tail -n +2 $in_samples | cut -f2 | sort -u > groups.txt",
+    });
+    let names = xin::build("list/names", #{
+        inputs: #{ samples: samples },
+        script: "tail -n +2 $in_samples | cut -f1 > names.txt",
+    });
+
+    // Two independent reads: one IFD round builds both.
+    let (per_group, per_sample) = future::join((by_group(samples, groups), by_sample(samples, names))).await;
+
+    // Round two: which groups have at least 3 samples? One read per group, all in one round.
+    let counts = future::join(per_group.iter().map(|g| count(g)).collect::<Vec>()).await;
+    let big = #{};
+    for c in counts {
+        if c.1 >= 3 {
+            let name = c.0.id.split("/").collect::<Vec>()[1];
+            big[name] = c.0;
+        }
+    }
+    xin::build("summary", #{
+        inputs: #{ big: big, samples: per_sample },
+        script: "echo $in_big_labels > big.txt; for s in $in_samples; do cat $s/value.txt; done > all.txt",
+    });
+}
+
+fn lines(s) {
+    s.split("\n").filter(|l| l != "").collect::<Vec>()
+}
+
+async fn by_group(samples, groups) {
+    let gs = lines(xin::read(groups, "groups.txt").await);
+    gs.iter().map(|g| xin::build(`group/${g}`, #{
+        inputs: #{ samples: samples },
+        env: #{ GROUP: g },
+        script: "awk -F'\\t' -v g=\"$GROUP\" '$2 == g' $in_samples > rows.tsv",
+        group: "group",
+    })).collect::<Vec>()
+}
+
+async fn by_sample(samples, names) {
+    let ns = lines(xin::read(names, "names.txt").await);
+    ns.iter().map(|n| xin::build(`sample/${n}`, #{
+        inputs: #{ samples: samples },
+        env: #{ NAME: n },
+        script: "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt",
+    })).collect::<Vec>()
+}
+
+async fn count(job) {
+    let rows = lines(xin::read(job, "rows.tsv").await);
+    (job, rows.len())
+}
