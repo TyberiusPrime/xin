@@ -21,7 +21,8 @@ count as built, and are downloaded only where they are needed (D-50).
 
 Every node has a `kind`, a **`drv`** (everything that determines its result; for a build that
 is exactly what goes into its hash, IH) and an optional **`meta`** (hints that don't change the
-result: resources, placement). Editing `meta` never causes a rebuild (D-44).
+result: resources, placement). Editing `meta` never causes a rebuild (D-44), except switching on
+`trace`, which runs a built job once more to trace it (D-57).
 
 ## Example
 
@@ -166,13 +167,14 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 | `env` | optional | extra environment variables (strings). It can't override the fixed profile or `PATH` |
 | `salt` | optional | a string mixed into the hash, to force a rebuild |
 
-`meta`, hints that don't change the result (no rebuild when they change):
+`meta`, hints that don't change the result (no rebuild when they change, except for `trace`):
 
 | Field | | |
 |---|---|---|
 | `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`). See below. |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
 | `group` | optional | which jobs are alike (job id syntax), for time and memory estimates (D-53). Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
+| `trace` | optional | `true`: record which files the job opens and executes (D-57), shown by `xin accessed <job>`. A job already built runs once more to get a trace |
 
 **Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
 xin may use and 90% of the memory available at the start (`xin build -j N --memory 16G`

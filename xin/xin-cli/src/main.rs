@@ -1,6 +1,7 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
 mod history;
+mod accessed;
 mod log;
 mod watch;
 
@@ -78,6 +79,16 @@ enum Cmd {
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
         all: bool,
+    },
+    /// What the latest traced run of a job opened and executed, per input (D-57). Inputs
+    /// it never touched may be unneeded. Tracing is enabled with `"trace": true` in a
+    /// job's `meta`.
+    Accessed {
+        /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
+        what: String,
+        /// List the paths, too.
+        #[arg(long, short)]
+        paths: bool,
     },
     /// The dated history of builds (snapshots), newest first; with a job id, that
     /// job's states and outputs over time.
@@ -457,6 +468,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Log { what, stdout, list, all } => {
             let s = Store::open(&store_path, None)?;
             let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, stdout, list, all)?;
+            return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
+        Cmd::Accessed { what, paths } => {
+            let s = Store::open(&store_path, None)?;
+            let found = accessed::accessed(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, paths)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Cmd::Store(StoreCmd::Init { path, shared, world }) => {

@@ -9,14 +9,14 @@ use xin_store::{Digest, HashKind, Id, Producer, Store, Value};
 use crate::Res;
 
 /// What the user asked about.
-enum Target {
+pub(crate) enum Target {
     Object(Id),
     Job(Id),
 }
 
 /// `job[:output]` (via the result view in `results`), or a hex prefix of an OH or IH
 /// (optionally `oh_`/`ih_`-prefixed).
-fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
+pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
     // A job id: its latest appearance in the history (failed runs included).
     if let Some((_, j)) = crate::history::latest_job(store, job)? {

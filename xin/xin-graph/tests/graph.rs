@@ -955,3 +955,32 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
     );
     assert_eq!(kinds(e3), kinds(&done[3].1));
 }
+
+#[test]
+fn trace_reruns_a_cached_job_once() {
+    if !scoped("trace_reruns_a_cached_job_once") {
+        return;
+    }
+    let p = project();
+    fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    let e = p.eval(PIPELINE, &[]);
+    assert_eq!(kind(status(&e, "count")), "built");
+
+    // meta.trace on a job that is in the store: it runs once more, traced (D-57), and
+    // its dependents stay cached (same output).
+    let traced = PIPELINE.replace(
+        r#""script": "wc -l < $in_data > n"}"#,
+        r#""script": "wc -l < $in_data > n"}, "meta": {"trace": true}"#,
+    );
+    assert_ne!(traced, PIPELINE);
+    let e = p.eval(&traced, &[]);
+    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "cached"));
+    let Status::Built { ih, .. } = status(&e, "count") else { panic!() };
+    let recs = p.store.exec_records(ih).unwrap();
+    let accessed: Vec<bool> = recs.iter().map(|(_, r)| matches!(r, Value::Object(m) if matches!(m["accessed"], Value::Object(_)))).collect();
+    assert_eq!(accessed.iter().filter(|a| **a).count(), 1, "{recs:?}");
+
+    // Traced once is enough.
+    let e = p.eval(&traced, &[]);
+    assert_eq!(kind(status(&e, "count")), "cached");
+}

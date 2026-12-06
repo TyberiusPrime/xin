@@ -162,6 +162,8 @@ struct Ready {
     id: String,
     job: BuildJob,
     ih: Id,
+    /// `meta.trace` (D-57).
+    trace: bool,
 }
 
 /// What waits for CPUs and memory: a build that missed, or an ingest or Nix node.
@@ -405,7 +407,8 @@ fn supersede(old: &mut Run, new: &mut Run, cancels: &HashMap<u64, Arc<AtomicBool
         let same = old_order.contains(id.as_str())
             && old.version.graph.nodes.get(id).is_some_and(|o| o.same_recipe(node))
             && node.deps().iter().all(|d| kept.contains(d))
-            && !new.version.changed.contains(id);
+            && !new.version.changed.contains(id)
+            && !trace_turned_on(&old.version.graph.nodes[id], node);
         if same {
             kept.insert(id);
         }
@@ -910,7 +913,7 @@ impl Sched {
                 let job = build_job(b, &self.values);
                 let ih = job.recipe().encode_with_id(HashKind::Ih).1;
                 self.ihs.insert(id.to_owned(), ih);
-                self.lookups.push(Ready { id: id.to_owned(), job, ih });
+                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace });
             }
             _ => self.leaves.push_back(id.to_owned()),
         }
@@ -1117,6 +1120,8 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
         .map(|r| {
             let hit = match local.get(&r.ih) {
                 Some(real) if real.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
+                // A trace is wanted and there is none yet: run it again (D-57).
+                _ if r.trace && !traced(cx.store, &r.ih)? => None,
                 Some(_) if usable(&r) => {
                     let outputs = local[&r.ih].outputs.clone();
                     let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
@@ -1150,6 +1155,19 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
         .collect()
 }
 
+/// `meta.trace` was switched on (D-57): the node is not kept, so it gets its traced run.
+fn trace_turned_on(old: &Node, new: &Node) -> bool {
+    matches!((old, new), (Node::Build(o), Node::Build(n)) if n.trace && !o.trace)
+}
+
+/// Whether `ih` has a successful traced run in `store` (D-57).
+fn traced(store: &Store, ih: &Id) -> Result<bool, EvalError> {
+    Ok(store.exec_records(ih)?.iter().any(|(_, rec)| {
+        matches!(rec, Value::Object(m) if m.get("status") == Some(&Value::str("ok"))
+            && matches!(m.get("accessed"), Some(Value::Object(_))))
+    }))
+}
+
 /// Run a build that missed, pinned to `cpus`. The flag: it was killed by the OOM killer
 /// although it declares no memory limit. Then what a successful run used.
 fn run_build_node(
@@ -1175,6 +1193,7 @@ fn run_build_node(
         forbidden: forbidden.to_vec(),
         snapshot,
         cancel: Some(cancel),
+        trace: b.trace,
     };
     let result = run_build_inner(cx, r, b, hints, &oom, &used);
     (result, oom.get(), used.get())

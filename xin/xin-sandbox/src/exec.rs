@@ -20,6 +20,7 @@ use xin_store::{
 
 use crate::bwrap::{self, SandboxSpec};
 use crate::cgroup::{CgroupError, Limits, Supervisor, Usage};
+use crate::trace::{self, Seen, Tracer};
 
 pub const PLATFORM: &str = "x86_64-linux";
 /// Where the machine-readable input description lives inside the sandbox.
@@ -321,6 +322,8 @@ pub struct Hints {
     pub snapshot: Option<Id>,
     /// Set to stop the job: it is killed and reported as [`Failure::Cancelled`] (D-53).
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Trace which files the job opens and executes (D-57): `accessed` in the record.
+    pub trace: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -528,10 +531,20 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let hook = cg.pre_exec_hook()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
+    let mut tracer = if hints.trace { Some(Tracer::start()?) } else { None };
+    if let Some(t) = &tracer {
+        // SAFETY: prctl(2), seccomp(2), sendmsg(2) and close(2). It runs last: the calls it
+        // traces wait for the tracer thread from then on.
+        unsafe { cmd.pre_exec(t.pre_exec_hook()) };
+    }
 
     let start_wall = SystemTime::now();
     let start = Instant::now();
-    let mut child = cmd.spawn().map_err(io_ctx("spawning bwrap"))?;
+    let spawned = cmd.spawn();
+    if let Some(t) = &mut tracer {
+        t.spawned();
+    }
+    let mut child = spawned.map_err(io_ctx("spawning bwrap"))?;
     let mut stopped = None;
     let exit = loop {
         if let Some(st) = child.try_wait().map_err(io_ctx("waiting for bwrap"))? {
@@ -550,6 +563,10 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     cg.kill_and_wait(Duration::from_secs(10))?;
     let usage = cg.usage()?;
     drop(cg);
+    let accessed = match tracer {
+        Some(t) => accessed(&t.finish()?, job, &prep, &nonce),
+        None => Value::Null,
+    };
 
     let stdout = store.put_log_file(&stdout_p)?;
     let stderr = store.put_log_file(&stderr_p)?;
@@ -627,6 +644,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         failed: failed.as_deref(),
         captures: &captures,
         captures_total,
+        accessed,
     });
     let record_path = store.put_exec_record(&ih, &record)?;
 
@@ -745,6 +763,7 @@ struct ExecInfo<'a> {
     failed: Option<&'a str>,
     captures: &'a [Capture],
     captures_total: u64,
+    accessed: Value,
 }
 
 fn exec_record(i: &ExecInfo) -> Value {
@@ -829,7 +848,65 @@ fn exec_record(i: &ExecInfo) -> Value {
             ),
         ),
         ("captures_total", int(i.captures_total)),
-        ("accessed", Value::Null),
+        ("accessed", i.accessed.clone()),
+    ])
+}
+
+/// Paths kept per object in `accessed`; `total` has the full count.
+pub const MAX_ACCESSED_PATHS: usize = 1000;
+
+/// The `accessed` field (D-57): per mounted object or Nix path the job opened something
+/// in, the paths relative to its root (`""`: the root itself), sorted.
+fn accessed<'a>(seen: &'a Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value {
+    let objects = format!("/xin-{nonce}/o/");
+    let mut by_ref: BTreeMap<String, BTreeSet<&'a [u8]>> = BTreeMap::new();
+    for p in &seen.paths {
+        // A root and the rest of the path below it, if any.
+        let below = |p: &'a [u8]| -> Option<&'a [u8]> {
+            match p {
+                [] => Some(&[]),
+                [b'/', rest @ ..] => Some(rest),
+                _ => None,
+            }
+        };
+        let found: Option<(String, &[u8])> = if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
+            // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
+            let mut parts = rest.splitn(3, |&b| b == b'/');
+            let (_, hex, rel) = (parts.next(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            std::str::from_utf8(hex)
+                .ok()
+                .and_then(|h| Digest::from_hex(h).ok())
+                .map(|d| Id::new(HashKind::Oh, d))
+                .filter(|oh| prep.closure.contains(oh))
+                .map(|oh| (oh.to_string(), rel))
+        } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
+            below(rest).map(|rel| (base.to_string(), rel))
+        } else if let Some(rest) = p.strip_prefix(b"/nix/store/") {
+            let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
+            std::str::from_utf8(&p[..11 + end])
+                .ok()
+                .and_then(|r| NixPath::new(r).ok())
+                .filter(|np| prep.nix_closure.contains(np))
+                .and_then(|np| Some((np.as_str().to_owned(), below(&rest[end..])?)))
+        } else {
+            None
+        };
+        if let Some((key, rel)) = found {
+            by_ref.entry(key).or_default().insert(rel);
+        }
+    }
+    let int = |x: usize| Value::Int(x.min(xin_store::canon::MAX_SAFE_INT as usize) as i64);
+    Value::object([
+        ("method", Value::str(trace::METHOD)),
+        ("calls", int(seen.calls as usize)),
+        (
+            "objects",
+            Value::object(by_ref.into_iter().map(|(k, paths)| {
+                let total = paths.len();
+                let kept = paths.into_iter().take(MAX_ACCESSED_PATHS).map(Value::bytes).collect();
+                (k, Value::object([("total", int(total)), ("paths", Value::Array(kept))]))
+            })),
+        ),
     ])
 }
 

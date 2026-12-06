@@ -684,3 +684,49 @@ fn nix_from_nixpkgs() {
 fn json(s: &str) -> Value {
     Value::decode_lenient(s.as_bytes()).unwrap()
 }
+
+#[test]
+fn traced_execution_records_what_was_opened() {
+    if !scoped("traced_execution_records_what_was_opened") {
+        return;
+    }
+    let e = env();
+    let make = |content: &str| {
+        let o = run_build(&e.store, &e.sup, &sh(&e, &format!("echo {content} > f; echo {content} > g"), &[], &["out"]), &Hints::default()).unwrap();
+        built(&o).0["out"]
+    };
+    let (used, unused, linked) = (make("used"), make("unused"), make("linked"));
+    // `linked` is reached through a symlink in /tmp: it counts for its target.
+    let job = sh(
+        &e,
+        "cat $in_used/f > copy; ls $in_unused > /dev/null 2>&1 || true; test -e $in_unused/g; \
+         ln -s $PWD/$in_linked/g /tmp/lnk; cat /tmp/lnk >> copy; cat $in_used/missing 2>/dev/null || true",
+        &[("used", used), ("unused", unused), ("linked", linked)],
+        &["out"],
+    );
+    // Untraced: `accessed` is null.
+    let plain = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let rec = |o: &Outcome| {
+        let Value::Object(m) = Value::decode_lenient(&fs::read(e.store.root().join(&o.record)).unwrap()).unwrap() else { panic!() };
+        m["accessed"].clone()
+    };
+    assert_eq!(rec(&plain), Value::Null);
+
+    let traced = run_build(&e.store, &e.sup, &job, &Hints { trace: true, ..Hints::default() }).unwrap();
+    assert_eq!(built(&traced), (built(&plain).0, &ClaimOutcome::Same), "tracing doesn't change the result");
+    let Value::Object(acc) = rec(&traced) else { panic!("no accessed: {:?}", rec(&traced)) };
+    assert_eq!(acc["method"], Value::str("seccomp-notify-1"));
+    let Value::Object(objects) = &acc["objects"] else { panic!() };
+    let paths = |id: &Id| -> Vec<String> {
+        let Some(Value::Object(o)) = objects.get(&id.to_string()) else { return vec![] };
+        let Value::Array(a) = &o["paths"] else { panic!() };
+        a.iter().map(|p| String::from_utf8(p.as_bytes().unwrap()).unwrap()).collect()
+    };
+    assert_eq!(paths(&used), ["f"], "a missing file is not counted");
+    // `ls` opens the directory; `test -e` only stats.
+    assert_eq!(paths(&unused), [""]);
+    assert_eq!(paths(&linked), ["g"]);
+    // The shell and its applets come from the base environment, by exec.
+    assert!(paths(&e.base).contains(&"bin/busybox".to_string()), "{:?}", paths(&e.base));
+    assert!(matches!(acc["calls"], Value::Int(n) if n > 3));
+}

@@ -94,6 +94,8 @@ pub struct BuildNode {
     pub store: Option<String>,
     /// `meta.group` (D-53): which jobs are alike, for estimates. Not hashed.
     pub group: Option<String>,
+    /// `meta.trace` (D-57): record which files the job opens. Not hashed.
+    pub trace: bool,
 }
 
 impl BuildNode {
@@ -672,6 +674,11 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         Some(g) if valid_job_id(g) => Some(g.to_owned()),
         Some(_) => return invalid(meta.at("group"), "invalid group (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])"),
     };
+    let trace = match meta.get("trace") {
+        None => false,
+        Some(J::Bool(b)) => *b,
+        Some(_) => return invalid(meta.at("trace"), "expected true or false"),
+    };
     Ok(BuildNode {
         base,
         argv,
@@ -683,6 +690,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         resources,
         store,
         group,
+        trace,
     })
 }
 
