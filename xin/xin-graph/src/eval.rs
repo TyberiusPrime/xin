@@ -169,7 +169,8 @@ struct Queued {
 enum Done {
     /// `token`: its admission; `None` for a fetch (a fetch slot).
     Leaf { id: String, token: Option<u64>, result: NodeResult, lock: LockFile },
-    Build { id: String, token: u64, result: NodeResult },
+    /// `oom`: killed by the OOM killer without a declared limit; it may run again.
+    Build { id: String, token: u64, result: NodeResult, oom: Option<Box<Ready>> },
     /// An object and its closure from remote number `remote`.
     Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
 }
@@ -301,6 +302,7 @@ pub fn evaluate_with(
     let mut fetches_running = 0usize;
     let mut fatal: Option<EvalError> = None;
     let mut transfers = Transfers::new(cx.remotes.len());
+    let mut retried: BTreeSet<String> = BTreeSet::new();
     let wanted = wanted(graph, &order, targets);
     let (tx, rx) = mpsc::channel::<Done>();
 
@@ -413,8 +415,10 @@ pub fn evaluate_with(
                             let Node::Build(b) = &graph.nodes[&r.id] else { unreachable!() };
                             let forbidden = &forbidden;
                             scope.spawn(move || {
-                                let result = run_build_node(cx, forbidden, &r, b, cpus);
-                                let _ = tx.send(Done::Build { id: r.id.clone(), token, result });
+                                let (result, oom) = run_build_node(cx, forbidden, &r, b, cpus);
+                                let id = r.id.clone();
+                                let oom = oom.then_some(r);
+                                let _ = tx.send(Done::Build { id, token, result, oom });
                             });
                         }
                         Work::Leaf(id) => {
@@ -447,8 +451,30 @@ pub fn evaluate_with(
                         lock.merge(l);
                         (id, result)
                     }
-                    Done::Build { id, token, result } => {
+                    Done::Build { id, token, result, oom } => {
                         admission.release(token);
+                        // Undeclared memory is only a reservation: another job's growth
+                        // may have caused the kill. Once more, with the whole budget
+                        // reserved, i.e. alone (D-51).
+                        if let Some(r) = oom
+                            && fatal.is_none()
+                            && retried.insert(id.clone())
+                        {
+                            let Node::Build(b) = &graph.nodes[&id] else { unreachable!() };
+                            queue.push(Queued {
+                                cpus: b.resources.cpus,
+                                reserve: admission.budget().memory_bytes,
+                                priority: priority[&id],
+                                work: Work::Build(r),
+                            });
+                            continue;
+                        }
+                        let result = match result {
+                            Ok((Status::Failed { why, ih, record, kept }, v)) if retried.contains(&id) => {
+                                Ok((Status::Failed { why: format!("{why}; also when run alone"), ih, record, kept }, v))
+                            }
+                            r => r,
+                        };
                         (id, result)
                     }
                     Done::Download { oh, remote, result } => {
@@ -825,8 +851,22 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
         .collect()
 }
 
-/// Run a build that missed, pinned to `cpus`.
-fn run_build_node(cx: &Context, forbidden: &[Forbidden], r: &Ready, b: &BuildNode, cpus: Vec<usize>) -> NodeResult {
+/// Run a build that missed, pinned to `cpus`. The flag: it was killed by the OOM killer
+/// although it declares no memory limit.
+fn run_build_node(cx: &Context, forbidden: &[Forbidden], r: &Ready, b: &BuildNode, cpus: Vec<usize>) -> (NodeResult, bool) {
+    let oom = std::cell::Cell::new(false);
+    let result = run_build_inner(cx, forbidden, r, b, cpus, &oom);
+    (result, oom.get())
+}
+
+fn run_build_inner(
+    cx: &Context,
+    forbidden: &[Forbidden],
+    r: &Ready,
+    b: &BuildNode,
+    cpus: Vec<usize>,
+    oom: &std::cell::Cell<bool>,
+) -> NodeResult {
     let ih = r.ih;
     // Placement (D-43): the outputs go to an attached store.
     let target = match &b.store {
@@ -866,15 +906,22 @@ fn run_build_node(cx: &Context, forbidden: &[Forbidden], r: &Ready, b: &BuildNod
                 Some(value),
             )
         }
-        BuildStatus::Failed(f) => (
-            Status::Failed {
-                why: describe_failure(&f),
-                ih: Some(o.ih),
-                record: Some(o.record),
-                kept: o.failed,
-            },
-            None,
-        ),
+        BuildStatus::Failed(f) => {
+            oom.set(matches!(f, xin_sandbox::Failure::OutOfMemory) && b.resources.memory_bytes.is_none());
+            let why = match f {
+                xin_sandbox::Failure::OutOfMemory if b.resources.memory_bytes.is_none() => "out of memory (declare resources.memory)".into(),
+                f => describe_failure(&f),
+            };
+            (
+                Status::Failed {
+                    why,
+                    ih: Some(o.ih),
+                    record: Some(o.record),
+                    kept: o.failed,
+                },
+                None,
+            )
+        }
     })
 }
 

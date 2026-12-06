@@ -1299,8 +1299,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   1 ms), summed along the longest chain of dependents. **The head of the queue is not
   overtaken:** when it doesn't fit, nothing behind it starts, so a big job is not starved
   by a stream of small ones (it reserves the room it waits for).
-- **Not yet:** retrying OOM-killed jobs with more memory; learning ingest and Nix
-  reservations. (Per-remote download slots: D-50.)
+- **Not yet:** learning ingest and Nix reservations. (Per-remote download slots: D-50; OOM
+  retry: D-51.)
 
 **D-47. Lookups in waves; remote stores** (waves implemented; the remote is design).
 - **Waves:** with output addressing, a build's IH is only known once its inputs' outputs
@@ -1443,6 +1443,15 @@ job is built; after `meta.store` changes, results stay where they are until move
   one, so filling it is D-45's copy primitive (closure re-sealed, Nix paths as copied
   imports, GC roots, recipe, claim) with the destination reached over ssh; access control is
   ssh's. The server keeps signing whatever its store claims. Not implemented yet.
+
+**D-51. Follow-ups to D-46 and D-49.**
+- **Out of memory without a declared limit: once more, alone** (implemented: `eval.rs`). An
+  undeclared memory is only a reservation (D-46), so an OOM kill may be another job's fault
+  (a peak bigger than last time, or a neighbour's). Such a job is queued once more with the
+  whole memory budget reserved, so it runs alone (at the head of the queue nothing overtakes
+  it, D-46). If it is killed again, it fails ("…; also when run alone"). A declared `memory` is
+  a limit: running out of it fails at once (raise it). Not tested end to end: a global OOM kill
+  can't be provoked reliably in a test.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
