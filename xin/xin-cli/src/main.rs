@@ -562,13 +562,16 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             eprintln!("xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC");
         }
     }
+    let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
     let cx = xin_graph::Context {
         store: &store,
         sup: &sup,
         root: &root,
         lock: &root.join("xin.lock"),
         attached: &attached,
+        remotes: &remotes,
     };
+    let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
     let lock_path = root.join("xin.lock");
     let read_lock = || fs::read(&lock_path).ok();
@@ -596,6 +599,10 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             }
             Status::Placed { into, .. } => format!("placed    {id}  (into store {})", store_label(into)),
             Status::Cached { from: None, .. } => format!("cached    {id}"),
+            Status::Cached { from: Some(s), outputs, .. } if is_remote(s) => {
+                let here = outputs.values().all(|oh| store.available(oh));
+                format!("cached    {id}  (on remote {s}{})", if here { ", downloaded" } else { "" })
+            }
             Status::Cached { from: Some(s), .. } => format!("cached    {id}  (from store {s})"),
             Status::Built { wall, claim, ih, into, .. } => {
                 let conflict = match claim {
@@ -633,6 +640,19 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
         },
         &eval,
     )?;
+    for (name, t) in &eval.transfers {
+        let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
+        println!("downloaded {} object(s), {} from remote {name}{resumed}", t.objects, human(t.bytes));
+    }
+    for (name, m) in &eval.soft_misses {
+        eprintln!("xin: remote {name} was down: {}", m.why);
+        if !m.jobs.is_empty() {
+            eprintln!("xin: decided without it (it may have had them): {}", m.jobs.join(" "));
+        }
+    }
+    if upd.absent > 0 {
+        println!("{} output(s) are on remotes only (not linked; name them as targets to download them)", upd.absent);
+    }
     let bad = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
     println!(
         "{} node(s), {} failed; {} result link(s) in {}/; snapshot {}",
@@ -977,7 +997,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                 let text = fs::read(root.join("xin.json"))?;
                 let lock = fs::read(root.join("xin.lock")).ok();
                 let targets: Vec<String> = done.placed.iter().map(|(j, _)| j.clone()).collect();
-                let eval = xin_graph::Evaluation { nodes: done.placed };
+                let eval = xin_graph::Evaluation { nodes: done.placed, ..Default::default() };
                 let (snap, _) = xin_graph::snapshot::record(
                     &project,
                     &xin_graph::snapshot::SnapshotInput {

@@ -38,6 +38,7 @@ struct Project {
     store: Store,
     sup: Supervisor,
     attached: Vec<(String, Store)>,
+    remotes: Vec<xin_remote::Remote>,
 }
 
 fn project() -> Project {
@@ -59,6 +60,7 @@ fn project() -> Project {
         store,
         sup,
         attached: Vec::new(),
+        remotes: Vec::new(),
     }
 }
 
@@ -71,6 +73,7 @@ impl Project {
             root: &self.root,
             lock: &self.root.join("xin.lock"),
             attached: &self.attached,
+            remotes: &self.remotes,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let lock_before = fs::read(self.root.join("xin.lock")).ok();
@@ -595,6 +598,7 @@ fn independent_jobs_run_in_parallel() {
             root: &p.root,
             lock: &p.root.join("xin.lock"),
             attached: &p.attached,
+            remotes: &[],
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
@@ -627,9 +631,84 @@ fn independent_jobs_run_in_parallel() {
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
     let ok = parse(&sleepers("4", "c")).unwrap();
-    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached };
+    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[] };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
     assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
     assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
     assert!(matches!(status(&e, "base"), Status::Ingested { .. }));
+}
+
+#[test]
+fn remote_hits_build_without_the_bytes() {
+    if !scoped("remote_hits_build_without_the_bytes") {
+        return;
+    }
+    use std::sync::Arc;
+    use xin_remote::{Remote, SecretKey, Server};
+    // A builds the pipeline and serves its store.
+    let a = project();
+    fs::write(a.root.join("data/samples.txt"), "a\nb\nc\n").unwrap();
+    assert!(a.eval(PIPELINE, &[]).ok());
+    let key = SecretKey::generate("lab-1").unwrap();
+    let public = key.public();
+    let server = Arc::new(Server::bind("127.0.0.1:0", Store::open(a.store.root(), None).unwrap(), key, 2).unwrap());
+    let url = format!("http://{}", server.addr().unwrap());
+    let running = std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+    let marks = a.root.join("marks");
+    let client = |p: &mut Project| {
+        fs::write(p.root.join("data/samples.txt"), "a\nb\nc\n").unwrap();
+        let r = Remote::new("lab", &url, vec![public.clone()], &marks).with_lookup_timeout(std::time::Duration::from_secs(2));
+        p.remotes.push(r);
+    };
+    let out = |e: &Evaluation, id: &str| match status(e, id) {
+        Status::Cached { outputs, .. } | Status::Built { outputs, .. } => outputs["out"],
+        s => panic!("{id}: {s:?}"),
+    };
+
+    // B has the same inputs: both builds are remote hits. Only the end of the graph is
+    // downloaded; `count` stays on the remote.
+    let mut b = project();
+    client(&mut b);
+    let e = b.eval(PIPELINE, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    for id in ["count", "report"] {
+        assert!(matches!(status(&e, id), Status::Cached { from: Some(f), .. } if f == "lab"), "{id}: {:?}", status(&e, id));
+    }
+    assert_eq!(b.result("report", "report.txt"), "lines: 3\n");
+    assert!(!b.store.available(&out(&e, "count")), "not needed here");
+    assert!(!b.root.join(RESULTS_DIR).join("count").exists());
+    assert_eq!(e.transfers["lab"].objects, 1);
+    assert!(e.soft_misses.is_empty());
+
+    // A changed report needs count's output to run: it is downloaded first.
+    let changed = PIPELINE.replace("echo lines:", "echo n:");
+    let e = b.eval(&changed, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(kind(status(&e, "count")), "cached");
+    assert_eq!(kind(status(&e, "report")), "built");
+    assert!(b.store.available(&out(&e, "count")));
+    assert_eq!(b.result("report", "report.txt"), "n: 3\n");
+    assert_eq!(e.transfers["lab"].objects, 1);
+
+    // Named as a target, an intermediate result is downloaded too.
+    let mut c = project();
+    client(&mut c);
+    let e = c.eval(PIPELINE, &["count"]);
+    assert!(e.ok() && c.store.available(&out(&e, "count")));
+    assert_eq!(c.result("count", "n").trim(), "3");
+
+    // With the server gone, D builds everything itself, and says the remote was down.
+    server.stop();
+    running.join().unwrap();
+    let mut d = project();
+    client(&mut d);
+    let e = d.eval(PIPELINE, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    let m = &e.soft_misses["lab"];
+    assert_eq!(m.jobs, ["count", "report"]);
+    assert!(m.why.contains("marked down"), "the second wave doesn't ask: {}", m.why);
 }

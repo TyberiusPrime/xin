@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use xin_remote::{FetchError, Fetched, Remote};
 use xin_sandbox::{BuildJob, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
 use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Store, StoreError, Value};
 
@@ -86,9 +87,22 @@ impl Status {
     }
 }
 
+#[derive(Default)]
 pub struct Evaluation {
     /// In evaluation order.
     pub nodes: Vec<(String, Status)>,
+    /// What was downloaded, per remote (D-50).
+    pub transfers: BTreeMap<String, Fetched>,
+    /// Remotes that were down, and the jobs decided while they were (D-47): built here, or
+    /// failed, although that remote might have had them.
+    pub soft_misses: BTreeMap<String, SoftMisses>,
+}
+
+/// A remote was down during a lookup: why, and the jobs that missed everywhere else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoftMisses {
+    pub why: String,
+    pub jobs: Vec<String>,
 }
 
 impl Evaluation {
@@ -106,11 +120,15 @@ pub struct Context<'a> {
     pub lock: &'a Path,
     /// Other stores, by name, in lookup order after `store` (D-12, D-42).
     pub attached: &'a [(String, Store)],
+    /// xin servers, in lookup order after `attached` (D-47, D-50).
+    pub remotes: &'a [Remote],
 }
 
 /// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
 /// against the budget (D-46).
 const FETCH_SLOTS: usize = 4;
+/// Downloads from one remote at once (D-47, D-50).
+const DOWNLOAD_SLOTS: usize = 2;
 /// The memory reserved for a build that declares none and has no history (D-46).
 const DEFAULT_RESERVATION: u64 = 1 << 30;
 /// Ingest hashes and copies on one CPU, streaming.
@@ -152,6 +170,104 @@ enum Done {
     /// `token`: its admission; `None` for a fetch (a fetch slot).
     Leaf { id: String, token: Option<u64>, result: NodeResult, lock: LockFile },
     Build { id: String, token: u64, result: NodeResult },
+    /// An object and its closure from remote number `remote`.
+    Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
+}
+
+/// What a job does once the objects it waits for are downloaded.
+enum After {
+    /// A build that missed: queue it for the machine.
+    Run(Queued),
+    /// A remote hit the user wants (a target): it is done.
+    Finish(Status, Option<BTreeMap<String, Ref>>),
+}
+
+/// Remote-only objects and their downloads (D-47, D-50). An object is downloaded once
+/// (with its closure), however many jobs wait for it, from the first remote that
+/// announced it; a failed download tries the next one.
+struct Transfers {
+    /// Per object announced in a remote's lookup answer: the remotes that have it.
+    sources: HashMap<Id, Vec<usize>>,
+    /// Per object being downloaded: which of its sources is being tried.
+    tried: HashMap<Id, usize>,
+    /// Per remote: objects waiting for a slot, and downloads running.
+    queues: Vec<VecDeque<Id>>,
+    running: Vec<usize>,
+    waiters: HashMap<Id, Vec<String>>,
+    pending: HashMap<String, (After, BTreeSet<Id>)>,
+    stats: BTreeMap<String, Fetched>,
+    soft_misses: BTreeMap<String, SoftMisses>,
+}
+
+impl Transfers {
+    fn new(remotes: usize) -> Self {
+        Transfers {
+            sources: HashMap::new(),
+            tried: HashMap::new(),
+            queues: vec![VecDeque::new(); remotes],
+            running: vec![0; remotes],
+            waiters: HashMap::new(),
+            pending: HashMap::new(),
+            stats: BTreeMap::new(),
+            soft_misses: BTreeMap::new(),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.running.iter().all(|n| *n == 0) && self.queues.iter().all(VecDeque::is_empty)
+    }
+
+    /// Job `id` needs `missing` before `after`. Objects no remote announced can't be
+    /// downloaded and are left out; if that leaves nothing, `after` is returned to go on now.
+    fn need(&mut self, id: String, after: After, missing: BTreeSet<Id>) -> Option<After> {
+        let missing: BTreeSet<Id> = missing.into_iter().filter(|o| self.sources.contains_key(o)).collect();
+        if missing.is_empty() {
+            return Some(after);
+        }
+        for oh in &missing {
+            let w = self.waiters.entry(*oh).or_default();
+            if w.is_empty() {
+                let i = self.sources[oh][0];
+                self.tried.insert(*oh, 0);
+                self.queues[i].push_back(*oh);
+            }
+            w.push(id.clone());
+        }
+        self.pending.insert(id, (after, missing));
+        None
+    }
+
+    /// `oh` is here: the jobs that waited for nothing else.
+    fn arrived(&mut self, oh: Id) -> Vec<(String, After)> {
+        self.tried.remove(&oh);
+        let mut out = vec![];
+        for id in self.waiters.remove(&oh).unwrap_or_default() {
+            let Some((_, missing)) = self.pending.get_mut(&id) else { continue };
+            missing.remove(&oh);
+            if missing.is_empty() {
+                let (after, _) = self.pending.remove(&id).expect("pending");
+                out.push((id, after));
+            }
+        }
+        out
+    }
+
+    /// A download of `oh` failed: try its next source, else give up the jobs waiting for it.
+    fn failed(&mut self, oh: Id) -> Vec<(String, After)> {
+        let next = self.tried.get(&oh).map_or(usize::MAX, |t| t + 1);
+        if let Some(i) = self.sources.get(&oh).and_then(|s| s.get(next)) {
+            self.tried.insert(oh, next);
+            self.queues[*i].push_back(oh);
+            return vec![];
+        }
+        self.tried.remove(&oh);
+        self.waiters
+            .remove(&oh)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| self.pending.remove(&id).map(|(after, _)| (id, after)))
+            .collect()
+    }
 }
 
 /// Evaluate `targets` (all nodes if empty) and what they need, in parallel (D-46, D-47):
@@ -184,6 +300,8 @@ pub fn evaluate_with(
     let mut fetches: VecDeque<String> = VecDeque::new();
     let mut fetches_running = 0usize;
     let mut fatal: Option<EvalError> = None;
+    let mut transfers = Transfers::new(cx.remotes.len());
+    let wanted = wanted(graph, &order, targets);
     let (tx, rx) = mpsc::channel::<Done>();
 
     std::thread::scope(|scope| {
@@ -222,24 +340,55 @@ pub fn evaluate_with(
                         let _ = tx.send(Done::Leaf { id, token: None, result, lock: task_lock });
                     });
                 }
+                for (i, remote) in cx.remotes.iter().enumerate() {
+                    while transfers.running[i] < DOWNLOAD_SLOTS
+                        && let Some(oh) = transfers.queues[i].pop_front()
+                    {
+                        transfers.running[i] += 1;
+                        let tx = tx.clone();
+                        scope.spawn(move || {
+                            let result = remote.fetch_closure(cx.store, [oh]);
+                            let _ = tx.send(Done::Download { oh, remote: i, result });
+                        });
+                    }
+                }
                 if !sched.lookups.is_empty() {
                     let wave = std::mem::take(&mut sched.lookups);
-                    match lookup_wave(cx, wave) {
+                    match lookup_wave(cx, wave, &mut transfers) {
                         Err(e) => fatal = Some(e),
                         Ok(results) => {
                             for (ready, hit) in results {
-                                match hit {
-                                    Some((s, v)) => sched.finish(ready.id, s, v, progress),
+                                let (id, after) = match hit {
+                                    Some((s, v)) => {
+                                        // A remote hit: its outputs are only fetched for a target.
+                                        let absent = match &s {
+                                            Status::Cached { outputs, .. } if wanted.contains(ready.id.as_str()) => absent(cx, outputs.values()),
+                                            _ => BTreeSet::new(),
+                                        };
+                                        let id = ready.id;
+                                        match transfers.need(id.clone(), After::Finish(s, v), absent) {
+                                            Some(after) => (id, after),
+                                            None => continue,
+                                        }
+                                    }
                                     None => {
                                         let Node::Build(b) = &graph.nodes[&ready.id] else { unreachable!() };
-                                        queue.push(Queued {
+                                        let missing = absent(cx, job_objects(&ready.job).iter());
+                                        let id = ready.id.clone();
+                                        let q = Queued {
                                             cpus: b.resources.cpus,
                                             reserve: reservation(b, learned.get(&ready.id)),
                                             priority: priority[&ready.id],
                                             work: Work::Build(Box::new(ready)),
-                                        });
+                                        };
+                                        // Its inputs' closure must be here before it is admitted.
+                                        match transfers.need(id.clone(), After::Run(q), missing) {
+                                            Some(after) => (id, after),
+                                            None => continue,
+                                        }
                                     }
-                                }
+                                };
+                                proceed(&mut sched, &mut queue, id, after, progress);
                             }
                         }
                     }
@@ -281,8 +430,9 @@ pub fn evaluate_with(
                     }
                 }
             }
-            let idle = fetches_running == 0 && admission.idle();
-            let nothing_left = sched.leaves.is_empty() && sched.lookups.is_empty() && queue.is_empty() && fetches.is_empty();
+            let idle = fetches_running == 0 && admission.idle() && transfers.running.iter().all(|n| *n == 0);
+            let nothing_left =
+                sched.leaves.is_empty() && sched.lookups.is_empty() && queue.is_empty() && fetches.is_empty() && transfers.idle();
             if idle && (fatal.is_some() || nothing_left) {
                 break;
             }
@@ -300,6 +450,42 @@ pub fn evaluate_with(
                     Done::Build { id, token, result } => {
                         admission.release(token);
                         (id, result)
+                    }
+                    Done::Download { oh, remote, result } => {
+                        transfers.running[remote] -= 1;
+                        let name = &cx.remotes[remote].name;
+                        let go_on = match result {
+                            Ok(f) => {
+                                let t = transfers.stats.entry(name.clone()).or_default();
+                                t.objects += f.objects;
+                                t.bytes += f.bytes;
+                                t.resumed += f.resumed;
+                                transfers.arrived(oh)
+                            }
+                            Err(FetchError::Store(e)) => {
+                                fatal.get_or_insert(e.into());
+                                vec![]
+                            }
+                            Err(e) => {
+                                let why = format!("needs {oh}, which is on remotes only; downloading it from {name} failed: {e}");
+                                transfers
+                                    .failed(oh)
+                                    .into_iter()
+                                    .map(|(id, after)| {
+                                        let ih = match &after {
+                                            After::Run(Queued { work: Work::Build(r), .. }) => Some(r.ih),
+                                            After::Finish(Status::Cached { ih, .. }, _) => Some(*ih),
+                                            _ => None,
+                                        };
+                                        (id, After::Finish(failed_status(ih, why.clone()), None))
+                                    })
+                                    .collect()
+                            }
+                        };
+                        for (id, after) in go_on {
+                            proceed(&mut sched, &mut queue, id, after, progress);
+                        }
+                        continue;
                     }
                 };
                 match result {
@@ -320,8 +506,50 @@ pub fn evaluate_with(
                 .iter()
                 .filter_map(|id| sched.statuses.remove(id).map(|s| (id.clone(), s)))
                 .collect(),
+            transfers: transfers.stats,
+            soft_misses: transfers.soft_misses,
         }),
     }
+}
+
+/// A job whose downloads are done (or not needed) goes on.
+fn proceed(sched: &mut Sched, queue: &mut Vec<Queued>, id: String, after: After, progress: &mut dyn FnMut(&str, &Status)) {
+    match after {
+        After::Run(q) => queue.push(q),
+        After::Finish(s, v) => sched.finish(id, s, v, progress),
+    }
+}
+
+/// The nodes whose results the user wants on disk (D-50): the targets, or without targets
+/// the nodes nothing else in the graph depends on. Remote hits of other nodes stay remote
+/// until a local build needs them.
+fn wanted<'g>(graph: &'g Graph, order: &'g [String], targets: &'g [String]) -> BTreeSet<&'g str> {
+    if !targets.is_empty() {
+        return targets.iter().map(String::as_str).collect();
+    }
+    let used: BTreeSet<&str> = order.iter().flat_map(|id| graph.nodes[id].deps()).collect();
+    order.iter().map(String::as_str).filter(|id| !used.contains(id)).collect()
+}
+
+/// The objects a job binds (its base and inputs).
+fn job_objects(job: &BuildJob) -> Vec<Id> {
+    let refs = job.inputs.values().flat_map(|i| match i {
+        Input::One(r) => vec![r],
+        Input::List(v) => v.iter().collect(),
+        Input::Labelled(m) => m.values().collect(),
+    });
+    std::iter::once(&job.base)
+        .chain(refs)
+        .filter_map(|r| match r {
+            Ref::Object(oh) => Some(*oh),
+            Ref::Nix(_) => None,
+        })
+        .collect()
+}
+
+/// Which of `ohs` the project store can't give a job.
+fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Id>) -> BTreeSet<Id> {
+    ohs.filter(|oh| !cx.store.available(oh)).copied().collect()
 }
 
 /// Which nodes wait for which, and what is known so far.
@@ -508,9 +736,11 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
 }
 
 /// Look up one wave of ready builds (D-47): the project store for all of them, then each
-/// attached store once for what the project store lacks. Hits in an attached store are
-/// glued into the project store (D-42).
-fn lookup_wave(cx: &Context, wave: Vec<Ready>) -> Result<Vec<(Ready, Hit)>, EvalError> {
+/// attached store once for what the project store lacks, then each remote for what is still
+/// missing. Hits in an attached store are glued into the project store (D-42); remote hits
+/// are not downloaded here: the closure the remote announced is noted in `transfers`
+/// (D-50). A remote that is down answers soft misses, noted there too.
+fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, EvalError> {
     let ihs: Vec<Id> = wave.iter().map(|r| r.ih).collect();
     let local = cx.store.lookup_many(&ihs)?;
     let usable = |r: &Ready| {
@@ -528,6 +758,35 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>) -> Result<Vec<(Ready, Hit)>, Eval
         let found = s.lookup_many(&rest)?;
         rest.retain(|ih| !found.contains_key(ih));
         elsewhere.extend(found.into_keys());
+    }
+    let mut remote_hits: HashMap<Id, (usize, xin_remote::Hit)> = HashMap::new();
+    let mut down = vec![];
+    for (i, remote) in cx.remotes.iter().enumerate() {
+        if rest.is_empty() {
+            break;
+        }
+        let answer = remote.lookup_many(&rest);
+        if let Some(why) = answer.down {
+            down.push((remote.name.clone(), why));
+            continue;
+        }
+        for oh in answer.objects.into_keys() {
+            let s = transfers.sources.entry(oh).or_default();
+            if !s.contains(&i) {
+                s.push(i);
+            }
+        }
+        rest.retain(|ih| !answer.hits.contains_key(ih));
+        remote_hits.extend(answer.hits.into_iter().map(|(ih, h)| (ih, (i, h))));
+    }
+    if !down.is_empty() {
+        let rest: BTreeSet<Id> = rest.into_iter().collect();
+        let jobs: Vec<String> = wave.iter().filter(|r| rest.contains(&r.ih)).map(|r| r.id.clone()).collect();
+        for (name, why) in down {
+            let m = transfers.soft_misses.entry(name).or_default();
+            m.why = why;
+            m.jobs.extend(jobs.iter().cloned());
+        }
     }
     wave.into_iter()
         .map(|r| {
@@ -549,7 +808,17 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>) -> Result<Vec<(Ready, Hit)>, Eval
                         AttachedHit::Miss => None,
                     }
                 }
-                _ => None,
+                _ => match remote_hits.get(&r.ih) {
+                    Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
+                    Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
+                        cx.store.put_recipe(&r.job.recipe())?;
+                        let outputs = h.outputs.clone();
+                        let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+                        let from = Some(cx.remotes[*i].name.clone());
+                        Some((Status::Cached { ih: r.ih, outputs, from }, Some(value)))
+                    }
+                    _ => None,
+                },
             };
             Ok((r, hit))
         })

@@ -1299,8 +1299,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   1 ms), summed along the longest chain of dependents. **The head of the queue is not
   overtaken:** when it doesn't fit, nothing behind it starts, so a big job is not starved
   by a stream of small ones (it reserves the room it waits for).
-- **Not yet:** retrying OOM-killed jobs with more memory; per-remote network slots (D-47);
-  learning ingest and Nix reservations.
+- **Not yet:** retrying OOM-killed jobs with more memory; learning ingest and Nix
+  reservations. (Per-remote download slots: D-50.)
 
 **D-47. Lookups in waves; remote stores** (waves implemented; the remote is design).
 - **Waves:** with output addressing, a build's IH is only known once its inputs' outputs
@@ -1375,10 +1375,8 @@ job is built; after `meta.store` changes, results stay where they are until move
   and return soft misses with the reason; a successful lookup removes it. A server that
   accepts connections but never answers (seen in the test: a kept-alive connection to a
   stopped server) costs one lookup timeout per 5 minutes per user, not one per job.
-- **Next slices:** Nix paths from the server (copied imports, D-14; one transport, so no
-  Nix binary cache of its own); push (authenticated, closure and Nix paths
-  included, D-47); remotes in the graph's `stores` (`{"name", "url", "keys"}`) and as a tier in
-  the evaluator's waves, with remote-only results ("build without the bytes").
+- **Next slices:** remotes in the graph and as a tier in the evaluator's waves, with
+  remote-only results: done (D-50). Push and Nix paths from the server: D-50.
 
 **D-49. Objects travel whole: manifest plus content stream** (implemented:
 `xin-store/src/archive.rs`; `GET /v1/m/<oh>`, `GET /v1/o/<oh>?offset=N`;
@@ -1409,6 +1407,42 @@ job is built; after `meta.store` changes, results stay where they are until move
   bytes, so resume is unaffected); not yet.
 - **Static remotes** (later) store the same: `m/` manifests and `o/<oh>` as the (compressed)
   content stream, resumed with HTTP `Range`.
+
+**D-50. Remotes in the evaluator; push is a copy over ssh** (implemented: `remotes` in
+`xin-graph/src/format.rs`, `Transfers` in `eval.rs`).
+- **Declared in the graph's `remotes`** (`[{"name", "url", "keys"}]`), not in `stores`:
+  remotes are always asked after every local store (D-47), can't be placed into and hold no
+  project roots, so one array with an order rule would only invite mistakes. Names share
+  one namespace. `keys` is required: without a trusted key no claim could ever count.
+- **The tier:** each wave asks the remotes, in order, for what no local store had (one
+  request per remote per wave). A hit signed by a trusted key with the job's outputs is
+  **cached, `from` the remote**; a conflicted one blocks (D-22). The recipe is stored in
+  `d/`; no claim is written locally, so the next run asks again (as for attached stores,
+  D-42). The lookup answer's closure (`objects`) records which remote has which object.
+- **Build without the bytes:** dependents compute their IH from the remote outputs' OHs, so a
+  chain of remote hits needs no transfer. Objects are downloaded (D-49, closure included)
+  only when (a) a build that missed needs them as inputs: it is queued for the machine only
+  once they are here (D-47), or (b) the node is *wanted*: a target named on the command line,
+  or without targets a node nothing in the graph depends on. Intermediate results stay remote;
+  naming them as targets downloads them. The result view links only what is here.
+- **Downloads are scheduler tasks,** 2 slots per remote, one task per object (with its
+  closure), however many jobs wait for it. A failed download tries the next remote that
+  announced the object; when none is left, the jobs waiting for it **fail** (not skipped, and
+  nothing remembers it, so the next run tries again). A content stream that stalls for 60 s is
+  broken and resumed (D-49). Store errors stop the evaluation as usual.
+- **Soft misses are reported:** the evaluation lists each remote that was down, why, and the
+  jobs that then missed everywhere (`xin build` prints them).
+- **Nix paths need no transfer:** an IH includes its Nix inputs by path, and a build can only
+  reference Nix paths in the closure of its inputs. Those come from the graph's own Nix
+  nodes, which every client resolves (realises and roots) before any build is looked up; so
+  every Nix path a remote result references is already on the machine, down a chain of remote
+  hits too. The exception is a literal `/nix/store/…` reference in the graph that is not on
+  the machine: the download then fails naming the path (`MissingNix`, D-49). Hence the
+  "Nix paths from the server" slice of D-48 is dropped.
+- **Push is a copy over ssh, not an HTTP upload:** the server's store is a store like a shared
+  one, so filling it is D-45's copy primitive (closure re-sealed, Nix paths as copied
+  imports, GC roots, recipe, claim) with the destination reached over ssh; access control is
+  ssh's. The server keeps signing whatever its store claims. Not implemented yet.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

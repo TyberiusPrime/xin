@@ -11,4 +11,4 @@ pub mod snapshot;
 
 pub use eval::{Context, EvalError, Evaluation, Status, evaluate, evaluate_with};
 pub use sched::Budget;
-pub use format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, Resources, StoreDecl, parse, topo_order};
+pub use format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, RemoteDecl, Resources, StoreDecl, parse, topo_order};

@@ -11,7 +11,8 @@ root**: relative paths are resolved against it, the project store defaults to
 Other stores (e.g. a lab's shared store) are declared in the graph's `stores`. Builds, pinned
 fetches and ingests look there for results and data the project store doesn't have, and glue
 them in instead of building, downloading or copying (D-42). Build nodes can place their outputs
-there (D-43).
+there (D-43). xin servers (remote caches) are declared in `remotes`: their signed results
+count as built, and are downloaded only where they are needed (D-50).
 
 Every node has a `kind`, a **`drv`** (everything that determines its result; for a build that
 is exactly what goes into its hash, IH) and an optional **`meta`** (hints that don't change the
@@ -62,6 +63,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44).
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
+| `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys"}]` (D-50) |
 | `defaults.drv.base` | optional | the base environment for build nodes that don't name one |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
 
@@ -71,6 +73,12 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44).
 of a silent switch. A missing store is an error; after a move, fix `path` and run `xin attach`.
 Removing a store from the graph leaves the project's root in it until it goes stale or
 `xin --store <path> store unroot <project id>` removes it.
+
+**Remotes** are xin servers (`xin serve`, D-48), asked after the local stores. `name` shares
+the namespace of `stores`; `url` is `http://` or `https://`; `keys` (required) are the public
+keys, `<name>:<base64>` as `xin key public` prints them, whose signatures the project trusts.
+A claim signed by none of them is a miss. A remote can't be a build's `meta.store`: results
+get onto a server by copying its store over ssh.
 
 **Job ids** (§3.7) are `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`.
 They are the node's identity across edits and its place in the result view. They are not part
@@ -187,6 +195,11 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 2. `ingest`, `fetch` and `nix` nodes produce their value (an object or a store path).
 3. A `build` node's recipe is assembled from its inputs' values, and its hash (IH) is looked up:
    - a realisation exists and all its outputs are present → **cached**;
+   - not here, but in one of `stores` (glued in) or on one of `remotes` (signed by a trusted
+     key) → **cached**, `from` that store. A remote's outputs are downloaded only when a build
+     here needs them as inputs, or when the node is a target (named on the command line, or,
+     without targets, a node nothing else depends on). A remote that doesn't answer is skipped
+     for 5 minutes; jobs decided meanwhile are listed after the build;
    - the realisation is conflicted (non-deterministic outputs, D-4) → **blocked**, and dependents don't run;
    - otherwise it is **built**.
 4. A failed node stops its dependents (**skipped**), not its siblings. Its outputs are kept for
@@ -194,13 +207,13 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 5. **Early cutoff:** dependents see the *outputs'* content hashes. A rebuild that produces
    identical outputs leaves everything downstream cached.
 6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store, for
-   build, ingest and fetch nodes.
+   build, ingest and fetch nodes. Outputs that are only on a remote get no link.
    Links of nodes that failed, were skipped or were removed from the graph are deleted. The other
    links stay when building a subset.
 
 ## Not yet
 
-Several graph files or includes; parallel execution; result links as GC roots; pruning
+Several graph files or includes; result links as GC roots; pruning
 unused lock entries.
 
 ## After evaluation

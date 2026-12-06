@@ -961,6 +961,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "xin-remote",
  "xin-sandbox",
  "xin-store",
 ]

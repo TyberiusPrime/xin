@@ -22,6 +22,8 @@ pub const RESULTS_DIR: &str = "xin-results";
 pub struct ResultsUpdate {
     pub linked: usize,
     pub removed: usize,
+    /// Outputs that are only on a remote (D-50): not linked.
+    pub absent: usize,
 }
 
 pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> io::Result<ResultsUpdate> {
@@ -39,6 +41,10 @@ pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> i
             _ => continue,
         };
         for (name, oh) in outputs {
+            if !store.available(oh) {
+                upd.absent += 1;
+                continue;
+            }
             let link = dir.join(id).join(name);
             fs::create_dir_all(link.parent().expect("has parent"))?;
             let target = relative_to(&fs::canonicalize(store.object_path(oh))?, &fs::canonicalize(link.parent().expect("parent"))?);

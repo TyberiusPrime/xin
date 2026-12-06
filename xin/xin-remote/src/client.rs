@@ -44,6 +44,8 @@ pub struct Fetched {
 
 pub const DOWN_FOR: Duration = Duration::from_secs(5 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A content stream that sends nothing for this long is broken (and resumed, D-49).
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// A lookup answers from metadata: a server that takes longer is treated as down.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -109,6 +111,7 @@ impl Remote {
         let agent = agent(LOOKUP_TIMEOUT);
         let transfer = ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_per_read(Some(STALL_TIMEOUT))
             .http_status_as_error(false)
             .build()
             .into();

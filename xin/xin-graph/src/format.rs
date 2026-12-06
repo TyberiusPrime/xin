@@ -35,6 +35,8 @@ fn invalid<T>(at: impl Into<String>, why: impl Into<String>) -> Result<T> {
 pub struct Graph {
     /// Other stores the project uses, in lookup order (D-12, D-42).
     pub stores: Vec<StoreDecl>,
+    /// xin servers the project uses, in lookup order after `stores` (D-47, D-50).
+    pub remotes: Vec<RemoteDecl>,
     /// By job id (§3.7).
     pub nodes: BTreeMap<String, Node>,
 }
@@ -47,6 +49,15 @@ pub struct StoreDecl {
     pub path: PathBuf,
     /// The store's `store_id`; if given, a different store at `path` is an error.
     pub id: Option<String>,
+}
+
+/// A xin server the project uses (D-50): `{"name", "url", "keys"}`. Its claims count only
+/// when signed by one of `keys` (D-48).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDecl {
+    pub name: String,
+    pub url: String,
+    pub keys: Vec<xin_remote::PublicKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +156,14 @@ impl Graph {
             })
             .collect();
         xin_store::open_attached(project, &list)
+    }
+
+    /// Clients for the declared `remotes`, with down marks in `marks` (D-47).
+    pub fn open_remotes(&self, marks: &std::path::Path) -> Vec<xin_remote::Remote> {
+        self.remotes
+            .iter()
+            .map(|r| xin_remote::Remote::new(&r.name, &r.url, r.keys.clone(), marks))
+            .collect()
     }
 }
 
@@ -282,6 +301,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         _ => return invalid("graph.xin", format!("expected format version {FORMAT_VERSION}")),
     }
     let stores = parse_stores(top.get("stores"))?;
+    let remotes = parse_remotes(top.get("remotes"), &stores)?;
     let defaults = match top.get("defaults") {
         None => Defaults::default(),
         Some(d) => {
@@ -299,7 +319,7 @@ pub fn parse(text: &str) -> Result<Graph> {
                 None => None,
                 Some(v) => {
                     let mut meta = Fields::new("defaults.meta".into(), v)?;
-                    let store = parse_store_name(&mut meta, &stores)?;
+                    let store = parse_store_name(&mut meta, &stores, &remotes)?;
                     meta.finish()?;
                     store
                 }
@@ -318,9 +338,9 @@ pub fn parse(text: &str) -> Result<Graph> {
         if !valid_job_id(id) {
             return invalid(id, "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])");
         }
-        nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores)?);
+        nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
     }
-    let g = Graph { stores, nodes };
+    let g = Graph { stores, remotes, nodes };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
@@ -358,9 +378,46 @@ fn parse_stores(v: Option<&J>) -> Result<Vec<StoreDecl>> {
     Ok(out)
 }
 
+/// `remotes`: an array in lookup order, like `stores`; names are unique across both.
+fn parse_remotes(v: Option<&J>, stores: &[StoreDecl]) -> Result<Vec<RemoteDecl>> {
+    let items = match v {
+        None => return Ok(Vec::new()),
+        Some(J::Array(a)) => a,
+        Some(_) => return invalid("remotes", "expected an array of {name, url, keys}"),
+    };
+    let mut out: Vec<RemoteDecl> = Vec::new();
+    for (i, v) in items.iter().enumerate() {
+        let mut f = Fields::new(format!("remotes[{i}]"), v)?;
+        let name = match f.str("name")? {
+            Some(n) if store_name_ok(n) => n.to_owned(),
+            _ => return invalid(f.at("name"), "required: [A-Za-z0-9._-]+"),
+        };
+        if out.iter().any(|s| s.name == name) || stores.iter().any(|s| s.name == name) {
+            return invalid(f.at("name"), format!("store {name:?} is declared twice"));
+        }
+        let url = match f.str("url")? {
+            Some(u) if u.starts_with("http://") || u.starts_with("https://") => u.to_owned(),
+            _ => return invalid(f.at("url"), "required: an http:// or https:// URL"),
+        };
+        let keys = f
+            .strings("keys")?
+            .unwrap_or_default()
+            .iter()
+            .map(|k| xin_remote::PublicKey::parse(k).or_else(|e| invalid(f.at("keys"), e.to_string())))
+            .collect::<Result<Vec<_>>>()?;
+        if keys.is_empty() {
+            // Unsigned claims are never used (D-48): without a key it could never hit.
+            return invalid(f.at("keys"), "required: the public keys whose signatures this project trusts (`<name>:<base64>`)");
+        }
+        f.finish()?;
+        out.push(RemoteDecl { name, url, keys });
+    }
+    Ok(out)
+}
+
 /// A node: `kind`, `drv` (what determines its result; for builds exactly the hashed recipe,
 /// D-2) and `meta` (hints that don't change the result).
-fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl]) -> Result<Node> {
+fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remotes: &[RemoteDecl]) -> Result<Node> {
     let mut node_f = Fields::new(id.to_owned(), v)?;
     let kind = node_f.str("kind")?.unwrap_or("");
     let Some(drv_json) = node_f.get("drv") else { return invalid(node_f.at("drv"), "required") };
@@ -388,7 +445,7 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl]) -> Res
             }
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
-        "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores)?)),
+        "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores, remotes)?)),
         other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
     };
     f.finish()?;
@@ -441,9 +498,13 @@ fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
     }
 }
 
-/// `meta.store`: one of the graph's `stores` (D-43).
-fn parse_store_name(f: &mut Fields, stores: &[StoreDecl]) -> Result<Option<String>> {
+/// `meta.store`: one of the graph's `stores` (D-43). Not a remote: results get there by
+/// copying the store over ssh, not by building into it (D-50).
+fn parse_store_name(f: &mut Fields, stores: &[StoreDecl], remotes: &[RemoteDecl]) -> Result<Option<String>> {
     let Some(s) = f.str("store")? else { return Ok(None) };
+    if remotes.iter().any(|r| r.name == s) {
+        return invalid(f.at("store"), format!("{s:?} is a remote: outputs can't be placed there"));
+    }
     if !stores.iter().any(|d| d.name == s) {
         let known: Vec<&str> = stores.iter().map(|d| d.name.as_str()).collect();
         return invalid(f.at("store"), format!("no store {s:?} in `stores` (declared: {})", known.join(", ")));
@@ -451,7 +512,7 @@ fn parse_store_name(f: &mut Fields, stores: &[StoreDecl]) -> Result<Option<Strin
     Ok(Some(s.to_owned()))
 }
 
-fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &[StoreDecl]) -> Result<BuildNode> {
+fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &[StoreDecl], remotes: &[RemoteDecl]) -> Result<BuildNode> {
     let base = match f.str("base")? {
         Some(b) => parse_ref(&f.at("base"), b)?,
         None => match &defaults.base {
@@ -534,7 +595,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         None => Resources::default(),
         Some(r) => parse_resources(meta.at("resources"), r)?,
     };
-    let store = parse_store_name(meta, stores)?.or_else(|| defaults.store.clone());
+    let store = parse_store_name(meta, stores, remotes)?.or_else(|| defaults.store.clone());
     Ok(BuildNode {
         base,
         argv,
@@ -800,6 +861,28 @@ mod tests {
         assert_eq!((store("a"), store("c")), (Some("lab".into()), Some("archive".into())));
         let names: Vec<&str> = g.stores.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["lab", "archive"], "declaration order is lookup order");
+    }
+
+    #[test]
+    fn remotes_need_trusted_keys() {
+        let key = xin_remote::SecretKey::generate("lab-1").unwrap().public().to_string();
+        let g = parse(&format!(
+            r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],
+                "remotes":[{{"name":"cache","url":"https://cache.example.org","keys":["{key}"]}}],"nodes":{{}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(g.remotes.len(), 1);
+        assert_eq!((g.remotes[0].name.as_str(), g.remotes[0].keys[0].to_string()), ("cache", key.clone()));
+        let remote = |r: &str| format!(r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"remotes":[{r}],"nodes":{{}}}}"#);
+        assert!(err(&remote(r#"{"name":"c","url":"https://x"}"#)).contains("remotes[0].keys: required"));
+        assert!(err(&remote(r#"{"name":"c","url":"https://x","keys":["nope"]}"#)).contains("remotes[0].keys"));
+        assert!(err(&remote(&format!(r#"{{"name":"c","url":"ftp://x","keys":["{key}"]}}"#))).contains("remotes[0].url"));
+        assert!(err(&remote(&format!(r#"{{"name":"lab","url":"https://x","keys":["{key}"]}}"#))).contains("declared twice"));
+        let placed = format!(
+            r#"{{"xin":1,"remotes":[{{"name":"c","url":"https://x","keys":["{key}"]}}],"defaults":{{"drv":{{"base":"b"}}}},
+                "nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},"a":{{"kind":"build","drv":{{"script":"x"}},"meta":{{"store":"c"}}}}}}}}"#
+        );
+        assert!(err(&placed).contains("a.meta.store: \"c\" is a remote"), "{}", err(&placed));
     }
 
     #[test]
