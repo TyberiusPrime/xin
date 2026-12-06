@@ -15,24 +15,16 @@ use crate::hash::{Digest, HashKind, Id};
 use crate::nix::{ImportMode, NixPath};
 use crate::store::{Result, Store, StoreError, hostname, random_hex, unix_now, write_file};
 
-/// The attachments file, in `<project>/.xin/`.
-pub const STORES_FILE: &str = "stores.json";
 /// Temp roots, in a lease's directory `tmp/<lease>/`.
 const TEMP_ROOTS: &str = "roots";
 
-/// One attached store: name → (store id, path hint).
+/// A store a project uses besides its own, as the graph's `stores` declares it (D-42).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
-    pub store_id: String,
+    /// If given, the store at `path` must have this `store_id`.
+    pub store_id: Option<String>,
     pub path: PathBuf,
-}
-
-/// `<project>/.xin/stores.json`: the project's other stores, in lookup order (D-12, D-42).
-#[derive(Debug)]
-pub struct Attachments {
-    file: PathBuf,
-    pub stores: Vec<Attachment>,
 }
 
 fn corrupt(path: &Path, why: impl Into<String>) -> StoreError {
@@ -49,114 +41,31 @@ fn read_object(path: &Path) -> Result<std::collections::BTreeMap<String, Value>>
     }
 }
 
-impl Attachments {
-    /// Load the attachments file; a missing file means no attached stores.
-    pub fn load(file: &Path) -> Result<Self> {
-        let mut a = Attachments {
-            file: file.to_owned(),
-            stores: Vec::new(),
-        };
-        let m = match read_object(file) {
-            Ok(m) => m,
-            Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(a),
-            Err(e) => return Err(e),
-        };
-        if m.get("v") != Some(&Value::Int(1)) {
-            return Err(corrupt(file, "unsupported version"));
+/// Open a project's other stores, in lookup order (D-12). A missing store or one with
+/// another id is an error, never a silent search (D-27); so is declaring the project
+/// store itself or one store twice.
+pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String, Store)>> {
+    let mut out: Vec<(String, Store)> = Vec::new();
+    for a in list {
+        let s = Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e {
+            StoreError::NotAStore(p) => StoreError::Invalid(format!(
+                "store {:?}: {} is not a xin store (moved or not mounted?); \
+                 after a move, fix its path in the graph and run `xin attach`",
+                a.name,
+                p.display()
+            )),
+            e => e,
+        })?;
+        let id = &s.header().store_id;
+        if *id == project.header().store_id {
+            return Err(StoreError::Invalid(format!("store {:?} is the project store itself", a.name)));
         }
-        let Some(Value::Array(list)) = m.get("stores") else { return Err(corrupt(file, "no stores")) };
-        for e in list {
-            let Value::Object(e) = e else { return Err(corrupt(file, "entry is not an object")) };
-            let s = |k: &str| match e.get(k) {
-                Some(Value::Str(s)) => Ok(s.clone()),
-                _ => Err(corrupt(file, format!("entry without {k}"))),
-            };
-            let path = e.get("path").ok_or_else(|| corrupt(file, "entry without path"))?.as_bytes()?;
-            a.stores.push(Attachment {
-                name: s("name")?,
-                store_id: s("store_id")?,
-                path: PathBuf::from(std::ffi::OsStr::from_bytes(&path)),
-            });
+        if let Some((other, _)) = out.iter().find(|(_, o)| o.header().store_id == *id) {
+            return Err(StoreError::Invalid(format!("stores {other:?} and {:?} are the same store ({id})", a.name)));
         }
-        Ok(a)
+        out.push((a.name.clone(), s));
     }
-
-    pub fn save(&self) -> Result<()> {
-        let list = self
-            .stores
-            .iter()
-            .map(|a| {
-                Value::object([
-                    ("name", Value::str(&a.name)),
-                    ("store_id", Value::str(&a.store_id)),
-                    ("path", Value::bytes(a.path.as_os_str().as_bytes())),
-                ])
-            })
-            .collect();
-        let doc = Value::object([("v", Value::Int(1)), ("stores", Value::Array(list))]);
-        if let Some(dir) = self.file.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = self.file.with_file_name(format!(".{STORES_FILE}.tmp-{}", random_hex(4)));
-        write_file(&tmp, &doc.pretty(), 0o644)?;
-        fs::rename(&tmp, &self.file)?;
-        Ok(())
-    }
-
-    /// Attach `store` as `name` (appended to the lookup order). Attaching the same store
-    /// under its name again updates its path in place (it moved); another store under a
-    /// name in use is an error.
-    pub fn attach(&mut self, name: &str, store: &Store) -> Result<()> {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-            return Err(StoreError::Invalid(format!("bad store name {name:?} (use [A-Za-z0-9._-])")));
-        }
-        let entry = Attachment {
-            name: name.to_owned(),
-            store_id: store.header().store_id.clone(),
-            path: fs::canonicalize(store.root())?,
-        };
-        if let Some(other) = self.stores.iter().find(|a| a.store_id == entry.store_id && a.name != name) {
-            return Err(StoreError::Invalid(format!("this store is already attached as {:?}", other.name)));
-        }
-        if let Some(old) = self.stores.iter().find(|a| a.name == name && a.store_id != entry.store_id) {
-            return Err(StoreError::Invalid(format!(
-                "{name:?} is another store ({}); detach it first",
-                old.store_id
-            )));
-        }
-        match self.stores.iter_mut().find(|a| a.name == name) {
-            Some(a) => *a = entry,
-            None => self.stores.push(entry),
-        }
-        Ok(())
-    }
-
-    pub fn detach(&mut self, name: &str) -> Option<Attachment> {
-        let i = self.stores.iter().position(|a| a.name == name)?;
-        Some(self.stores.remove(i))
-    }
-
-    /// Open every attached store (checking its id). Missing or replaced stores are errors:
-    /// we never search for them (D-27).
-    pub fn open_all(&self) -> Result<Vec<(String, Store)>> {
-        self.stores
-            .iter()
-            .map(|a| {
-                let s = Store::open(&a.path, Some(&a.store_id)).map_err(|e| match e {
-                    StoreError::NotAStore(p) => StoreError::Invalid(format!(
-                        "attached store {:?}: {} is not a xin store (moved or not mounted?); \
-                         `xin store attach {} <new path>` after a move, `xin store detach {}` forgets it",
-                        a.name,
-                        p.display(),
-                        a.name,
-                        a.name
-                    )),
-                    e => e,
-                })?;
-                Ok((a.name.clone(), s))
-            })
-            .collect()
-    }
+    Ok(out)
 }
 
 /// What [`Store::lookup_attached`] found.

@@ -490,7 +490,8 @@ A snapshot is a content-addressed record of one evaluation of the graph:
 jobs that the run evaluated (with targets given, only those and what they need). Then a history
 entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
 - A job entry has `state` (built, cached, ingested, fetched, resolved, failed, blocked, skipped)
-  and what identifies its result: `ih`, `outputs`, `nix_path`. Failures carry `why`, the exec
+  and what identifies its result: `ih`, `outputs`, `nix_path`, and for outputs the `store` they
+  are in (D-43). Failures carry `why`, the exec
   record and the kept failed directory. **Failed jobs are recorded with their IH**, so
   `xin log <job id>` finds them by name, which the result view can't (it has no failed links).
 - The graph and the lock (before and after) are stored as single-file objects. A snapshot
@@ -1018,8 +1019,9 @@ interface between the layer that composes jobs (Nickel via `nickel export`, scri
 and xin. xin reads JSON, so the composition layer can change without touching xin. Generators
 pretty-print with sorted keys, so the graph diffs well. TOML was rejected: it is awkward for nested graph data and
 adds nothing once a generator exists.
-- **Nodes** by job id (§3.7), of kind `build`, `ingest` or `nix`. **References** are strings: `job:output`,
-  or literal `oh_…` / `/nix/store/…`. Inputs have the D-33 shapes. `defaults.base` supplies D-16's
+- **Nodes** by job id (§3.7), of kind `build`, `ingest`, `fetch` or `nix`, each with a `drv` and a `meta`
+  part (D-44). **References** are strings: `job:output`,
+  or literal `oh_…` / `/nix/store/…`. Inputs have the D-33 shapes. `defaults.drv.base` supplies D-16's
   base environment. Parsing is strict: unknown fields, dangling references and cycles are
   errors, reported with node and field.
 - **The project root** is the graph file's directory. It holds `.xin/store` (the default project store,
@@ -1139,11 +1141,12 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 **D-42. Shared stores: attachments, project roots, temp roots** (implemented:
 `xin-store/src/shared.rs`, `gc.rs`). The first slice that lets a project *use* a shared store,
 and the GC that goes with it.
-- **Attaching:** `<project>/.xin/stores.json` lists the project's other stores, in lookup order
-  (D-12): `{v, stores: [{name, store_id, path}]}`. It holds absolute paths, so it is
-  machine-local and lives next to the project store, not in the graph and not in VCS.
-  `xin store attach <name> <path>`, `xin store detach <name>`, `xin store list`. An attached store
-  that is missing or has another `store_id` is an error ("store moved"), never a silent search.
+- **Attaching:** the graph's `stores` lists the project's other stores, in lookup order
+  (D-12): `[{name, path, id}]`, `path` relative to the project root or absolute, `id` the
+  optional `store_id` (D-44; this replaced a machine-local `.xin/stores.json`: the stores a
+  project uses are part of its definition and belong in VCS). `xin store list` shows them. A
+  declared store that is missing or has another `store_id` is an error ("store moved"), never a
+  silent search; so are the project store itself and one store declared twice.
 - **Lookups fall through:** a build node whose IH has no usable realisation in the project store
   is looked up in the attached stores, in order. On a hit, the outputs' runtime closure is glued
   into the project store (D-10: stubs for every object, import records for its Nix closure), the
@@ -1182,12 +1185,11 @@ and the GC that goes with it.
   Trash is swept by its owners (§6.2).
 - **Stale roots** (not refreshed for `--stale-days`, default 90) are reported, never ignored.
   `xin store roots` lists the roots of a store; `xin store unroot <project id>` removes one
-  explicitly; `xin store detach` removes the project's own.
+  explicitly. A store removed from the graph keeps the project's root until then.
 - **Moving** (`xin attach`): stubs and Nix GC roots hold absolute paths. Nix records where a
   root *link* is, so a moved store's `roots/nix/*` are no roots at all until registered again.
-  A moved attached store is attached again under its name (`xin store attach <name> <new path>`:
-  same `store_id`, so only the path changes; another store under a name in use is refused). That,
-  or `xin attach` after the project itself moved, re-registers every Nix root that Nix doesn't
+  After a store moved, its `path` in the graph is edited (its `id` stays). Then, as after the
+  project itself moved, `xin attach` re-registers every Nix root that Nix doesn't
   know at its current path (in each store we can write), points each broken stub at the attached
   store that has its object (content addressing makes any such store a correct target) and
   refreshes the project roots. Nothing is searched for: the user names the new path.
@@ -1200,9 +1202,11 @@ and the GC that goes with it.
 **D-43. Placement** (implemented: `xin-sandbox/src/exec.rs` `run_build_into`,
 `xin-store/src/shared.rs`). Which store a build's outputs go to (§6.1, D-12). It is not part
 of IH (D-2).
-- **In the graph:** a build node's `"store": "<name>"`, or `defaults.store`, names an
-  *attached* store (D-42). Names, not paths: attachments are machine-local. Not attached or
-  not writable for us: the node fails and says so. Without it, outputs go to the project store.
+- **In the graph:** a build node's `meta.store`, or `defaults.meta.store`, names one of the
+  graph's `stores` (D-42, D-44; an undeclared name is a parse error). Not writable for us: the
+  node fails and says so. Without it, outputs go to the project store.
+- **Snapshots record where each job's outputs are:** `store` in every job entry with outputs,
+  the store's name or null for the project store (built into, or found in, D-38).
 - **Only a build places.** A result that already exists (in the project store or an attached
   one) is used where it is; placement doesn't move it.
 - **The job runs as usual** against the project store: inputs, mounts, logs, execution
@@ -1218,6 +1222,22 @@ of IH (D-2).
   project store; the claim's `by` says who built it). The project store gets glue stubs for the
   runtime closure and no claim of its own: later builds find the result in the attached store
   (D-42), and the project root there keeps it alive.
+
+**D-44. Node definitions are split into `drv` and `meta`; stores are part of the graph**
+(implemented: `xin-graph/src/format.rs`). The graph format is still fluid (greenfield).
+- **`drv`** is everything that determines a node's result. For a build it is exactly the
+  hashed recipe (D-2): base, script/argv, env, inputs, path, outputs, salt. For leaves it is
+  what they get: ingest `path`, nix `flake`/`attr`/`expr`, fetch `url`/`git`/`sha256`/`unpack`/
+  `strip`/`rev`/`submodules`. (A fetch's identity is narrower than its `drv`: the URL is
+  how, the pin is what, D-39.)
+- **`meta`** is hints that never change a result: build `resources` and `store`. Editing
+  `meta` never rebuilds. Leaves have no `meta` fields yet. Unknown fields are errors in both
+  parts, so a hint put into `drv` (or the reverse) fails to parse instead of silently changing,
+  or not changing, the hash.
+- `defaults` has the same split: `defaults.drv.base`, `defaults.meta.store`.
+- **`stores`** (top level, an array: the lookup order) declares the project's other stores
+  (D-42). They are part of the project's definition and live in VCS with it; paths may be
+  relative to the project root. `xin store init --shared` prints a ready declaration.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

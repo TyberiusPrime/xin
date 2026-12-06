@@ -100,6 +100,9 @@ fn job_line(job: &BTreeMap<String, Value>) -> String {
     if !s(job, "nix_path").is_empty() {
         parts.push(s(job, "nix_path").to_owned());
     }
+    if !s(job, "store").is_empty() {
+        parts.push(format!("[store {}]", s(job, "store")));
+    }
     if !s(job, "why").is_empty() {
         parts.push(format!("({})", s(job, "why").lines().next().unwrap_or("")));
     }

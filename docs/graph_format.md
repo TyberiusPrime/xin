@@ -8,38 +8,48 @@ with sorted keys, so that diffs of the graph stay readable.
 `xin build [-f xin.json] [job id…]` evaluates it. The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`.
-Other stores (e.g. a lab's shared store) are attached per machine with `xin store attach`
-(`.xin/stores.json`); builds, pinned fetches and ingests look there for results and data the
-project store doesn't have, and glue them in instead of building, downloading or copying (D-42).
+Other stores (e.g. a lab's shared store) are declared in the graph's `stores`. Builds, pinned
+fetches and ingests look there for results and data the project store doesn't have, and glue
+them in instead of building, downloading or copying (D-42). Build nodes can place their outputs
+there (D-43).
+
+Every node has a `kind`, a **`drv`** (everything that determines its result; for a build that
+is exactly what goes into its hash, IH) and an optional **`meta`** (hints that don't change the
+result: resources, placement). Editing `meta` never causes a rebuild (D-44).
 
 ## Example
 
 ```json
 {
   "xin": 1,
-  "defaults": {"base": "tools/base"},
+  "stores": [{"name": "lab", "path": "/data/shared/xin/lab", "id": "<store_id>"}],
+  "defaults": {"drv": {"base": "tools/base"}},
   "nodes": {
-    "tools/base": {"kind": "nix", "flake": "github:NixOS/nixpkgs/<rev>",
-                   "expr": "pkgs: pkgs.buildEnv { name = \"base\"; paths = [ pkgs.bash pkgs.coreutils ]; }"},
-    "tools/samtools": {"kind": "nix", "flake": "github:NixOS/nixpkgs/<rev>", "attr": "samtools"},
-    "tools/aligner":  {"kind": "nix", "flake": "./tools/aligner"},
+    "tools/base": {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/<rev>",
+                   "expr": "pkgs: pkgs.buildEnv { name = \"base\"; paths = [ pkgs.bash pkgs.coreutils ]; }"}},
+    "tools/samtools": {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/<rev>", "attr": "samtools"}},
+    "tools/aligner":  {"kind": "nix", "drv": {"flake": "./tools/aligner"}},
 
-    "raw/reads":  {"kind": "ingest", "path": "data/reads"},
-    "raw/genome": {"kind": "ingest", "path": "/data/shared/genome.fa"},
+    "raw/reads":  {"kind": "ingest", "drv": {"path": "data/reads"}},
+    "raw/genome": {"kind": "ingest", "drv": {"path": "/data/shared/genome.fa"}},
 
     "align/s1": {
       "kind": "build",
-      "inputs": {"reads": "raw/reads", "genome": "raw/genome",
-                 "aligner": "tools/aligner", "samtools": "tools/samtools"},
-      "path": ["aligner", "samtools"],
-      "script": "aligner $in_genome $in_reads/s1.fq | samtools sort -o aligned.bam -; samtools flagstat aligned.bam > $out_stats/flagstat.txt",
-      "outputs": ["out", "stats"],
-      "resources": {"cpus": 8, "memory": "32G", "walltime": "4h"}
+      "drv": {
+        "inputs": {"reads": "raw/reads", "genome": "raw/genome",
+                   "aligner": "tools/aligner", "samtools": "tools/samtools"},
+        "path": ["aligner", "samtools"],
+        "script": "aligner $in_genome $in_reads/s1.fq | samtools sort -o aligned.bam -; samtools flagstat aligned.bam > $out_stats/flagstat.txt",
+        "outputs": ["out", "stats"]
+      },
+      "meta": {"resources": {"cpus": 8, "memory": "32G", "walltime": "4h"}, "store": "lab"}
     },
     "report": {
       "kind": "build",
-      "inputs": {"stats": {"s1": "align/s1:stats"}},
-      "script": "for s in $in_stats_labels; do echo $s; done > samples.txt"
+      "drv": {
+        "inputs": {"stats": {"s1": "align/s1:stats"}},
+        "script": "for s in $in_stats_labels; do echo $s; done > samples.txt"
+      }
     }
   }
 }
@@ -51,8 +61,16 @@ project store doesn't have, and glue them in instead of building, downloading or
 |---|---|---|
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
-| `defaults.base` | optional | the base environment for build nodes that don't name one |
-| `defaults.store` | optional | the attached store for build nodes that don't name one (D-43) |
+| `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
+| `defaults.drv.base` | optional | the base environment for build nodes that don't name one |
+| `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
+
+**Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;
+`path` is relative to the project root or absolute; `id` (optional, recommended) is the store's
+`store_id`, as `xin store init` prints it: a different store at `path` is then an error instead
+of a silent switch. A missing store is an error; after a move, fix `path` and run `xin attach`.
+Removing a store from the graph leaves the project's root in it until it goes stale or
+`xin --store <path> store unroot <project id>` removes it.
 
 **Job ids** (§3.7) are `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`.
 They are the node's identity across edits and its place in the result view. They are not part
@@ -75,7 +93,7 @@ A reference is a string:
 
 ### `ingest`: local data
 ```json
-{"kind": "ingest", "path": "data/reads"}
+{"kind": "ingest", "drv": {"path": "data/reads"}}
 ```
 A file or directory, relative to the project root or absolute. It is copied into the store
 (reflinked where the filesystem can; never hardlinked) and identified by its content (OH).
@@ -83,8 +101,8 @@ A stat cache avoids re-reading unchanged data. Output: `out`.
 
 ### `nix`: tools from Nix (D-35)
 ```json
-{"kind": "nix", "flake": "<flake ref>", "attr": "<attribute>"}
-{"kind": "nix", "flake": "<flake ref>", "expr": "pkgs: <nix expression>"}
+{"kind": "nix", "drv": {"flake": "<flake ref>", "attr": "<attribute>"}}
+{"kind": "nix", "drv": {"flake": "<flake ref>", "expr": "pkgs: <nix expression>"}}
 ```
 - `flake`: any flake reference: `github:owner/repo/<rev>`, `./tools/x` (relative to the project
   root), `git+file:…`.
@@ -98,9 +116,9 @@ A stat cache avoids re-reading unchanged data. Output: `out`.
 
 ### `fetch`: downloads (D-39)
 ```json
-{"kind": "fetch", "url": "https://…/data.csv"}
-{"kind": "fetch", "url": "https://…/tool-1.2.tar.gz", "sha256": "<hex or sha256-…>", "unpack": "tar", "strip": 1}
-{"kind": "fetch", "git": "https://github.com/org/repo", "rev": "v1.2"}
+{"kind": "fetch", "drv": {"url": "https://…/data.csv"}}
+{"kind": "fetch", "drv": {"url": "https://…/tool-1.2.tar.gz", "sha256": "<hex or sha256-…>", "unpack": "tar", "strip": 1}}
+{"kind": "fetch", "drv": {"git": "https://github.com/org/repo", "rev": "v1.2"}}
 ```
 | Field | | |
 |---|---|---|
@@ -119,23 +137,29 @@ A stat cache avoids re-reading unchanged data. Output: `out`.
   (trust on first use). Later downloads must match the pin: a mismatch is an error.
   `xin lock update <job id>` forgets the pin; `xin lock list` shows the pins.
 
+The fields in this section's tables are those of `drv`. These kinds have no `meta` fields yet.
+
 ### `build`: a computation in the sandbox
+`drv`, all of it part of the node's identity (IH):
+
 | Field | | |
 |---|---|---|
 | `script` *or* `argv` | required | `script` runs as `/bin/sh -ec <script>`; `argv` is the command as a list |
-| `base` | required unless `defaults.base` | the base environment: provides `/bin/sh` and the tail of `PATH` |
+| `base` | required unless `defaults.drv.base` | the base environment: provides `/bin/sh` and the tail of `PATH` |
 | `inputs` | optional | name → reference, list of references, or labelled object of references |
 | `path` | optional | input names whose `bin/` goes on `PATH`, in order |
 | `outputs` | optional | output names, default `["out"]` |
 | `env` | optional | extra environment variables (strings). It can't override the fixed profile or `PATH` |
 | `salt` | optional | a string mixed into the hash, to force a rebuild |
+
+`meta`, hints that don't change the result (no rebuild when they change):
+
+| Field | | |
+|---|---|---|
 | `resources` | optional | `cpus` (count), `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`) |
-| `store` | optional | the attached store the outputs go to (default: `defaults.store`, else the project store; D-43) |
+| `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
 
 Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
-
-Everything except `resources`, `store` (and the job id) is part of the node's identity (IH).
-`resources` and `store` are hints: changing them doesn't trigger a rebuild.
 
 **Inside the sandbox** (§7.2):
 - `$in_<name>`: the input's path (relative for xin objects, absolute for Nix paths). A list

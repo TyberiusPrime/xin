@@ -33,8 +33,20 @@ fn invalid<T>(at: impl Into<String>, why: impl Into<String>) -> Result<T> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Graph {
+    /// Other stores the project uses, in lookup order (D-12, D-42).
+    pub stores: Vec<StoreDecl>,
     /// By job id (§3.7).
     pub nodes: BTreeMap<String, Node>,
+}
+
+/// A store the project uses besides its own (D-42): `{"name", "path", "id"}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreDecl {
+    pub name: String,
+    /// Relative paths are relative to the project root.
+    pub path: PathBuf,
+    /// The store's `store_id`; if given, a different store at `path` is an error.
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +74,7 @@ pub struct BuildNode {
     pub store: Option<String>,
 }
 
-/// The graph's `defaults` for build nodes.
+/// The graph's `defaults` for build nodes: `drv.base` and `meta.store`.
 #[derive(Default)]
 struct Defaults {
     base: Option<RefExpr>,
@@ -100,6 +112,22 @@ impl InputExpr {
             InputExpr::List(v) => v.iter().collect(),
             InputExpr::Labelled(m) => m.values().collect(),
         }
+    }
+}
+
+impl Graph {
+    /// Open the declared `stores` (D-42), relative paths against the project `root`.
+    pub fn open_stores(&self, root: &std::path::Path, project: &xin_store::Store) -> Result<Vec<(String, xin_store::Store)>, xin_store::StoreError> {
+        let list: Vec<xin_store::Attachment> = self
+            .stores
+            .iter()
+            .map(|d| xin_store::Attachment {
+                name: d.name.clone(),
+                store_id: d.id.clone(),
+                path: root.join(&d.path),
+            })
+            .collect();
+        xin_store::open_attached(project, &list)
     }
 }
 
@@ -236,12 +264,29 @@ pub fn parse(text: &str) -> Result<Graph> {
         Some(J::Number(n)) if n.as_u64() == Some(FORMAT_VERSION) => {}
         _ => return invalid("graph.xin", format!("expected format version {FORMAT_VERSION}")),
     }
+    let stores = parse_stores(top.get("stores"))?;
     let defaults = match top.get("defaults") {
         None => Defaults::default(),
         Some(d) => {
             let mut f = Fields::new("defaults".into(), d)?;
-            let base = f.str("base")?.map(|b| parse_ref("defaults.base", b)).transpose()?;
-            let store = parse_store_name(&mut f)?;
+            let base = match f.get("drv") {
+                None => None,
+                Some(v) => {
+                    let mut drv = Fields::new("defaults.drv".into(), v)?;
+                    let base = drv.str("base")?.map(|b| parse_ref("defaults.drv.base", b)).transpose()?;
+                    drv.finish()?;
+                    base
+                }
+            };
+            let store = match f.get("meta") {
+                None => None,
+                Some(v) => {
+                    let mut meta = Fields::new("defaults.meta".into(), v)?;
+                    let store = parse_store_name(&mut meta, &stores)?;
+                    meta.finish()?;
+                    store
+                }
+            };
             f.finish()?;
             Defaults { base, store }
         }
@@ -256,17 +301,56 @@ pub fn parse(text: &str) -> Result<Graph> {
         if !valid_job_id(id) {
             return invalid(id, "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])");
         }
-        nodes.insert(id.clone(), parse_node(id, v, &defaults)?);
+        nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores)?);
     }
-    let g = Graph { nodes };
+    let g = Graph { stores, nodes };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
 }
 
-fn parse_node(id: &str, v: &J, defaults: &Defaults) -> Result<Node> {
-    let mut f = Fields::new(id.to_owned(), v)?;
-    let kind = f.str("kind")?.unwrap_or("");
+fn store_name_ok(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// `stores`: an array, because its order is the lookup order.
+fn parse_stores(v: Option<&J>) -> Result<Vec<StoreDecl>> {
+    let items = match v {
+        None => return Ok(Vec::new()),
+        Some(J::Array(a)) => a,
+        Some(_) => return invalid("stores", "expected an array of {name, path, id}"),
+    };
+    let mut out: Vec<StoreDecl> = Vec::new();
+    for (i, v) in items.iter().enumerate() {
+        let mut f = Fields::new(format!("stores[{i}]"), v)?;
+        let name = match f.str("name")? {
+            Some(n) if store_name_ok(n) => n.to_owned(),
+            _ => return invalid(f.at("name"), "required: [A-Za-z0-9._-]+"),
+        };
+        if out.iter().any(|s| s.name == name) {
+            return invalid(f.at("name"), format!("store {name:?} is declared twice"));
+        }
+        let path = match f.str("path")? {
+            Some(p) if !p.is_empty() => PathBuf::from(p),
+            _ => return invalid(f.at("path"), "required"),
+        };
+        let id = f.str("id")?.map(str::to_owned);
+        f.finish()?;
+        out.push(StoreDecl { name, path, id });
+    }
+    Ok(out)
+}
+
+/// A node: `kind`, `drv` (what determines its result; for builds exactly the hashed recipe,
+/// D-2) and `meta` (hints that don't change the result).
+fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl]) -> Result<Node> {
+    let mut node_f = Fields::new(id.to_owned(), v)?;
+    let kind = node_f.str("kind")?.unwrap_or("");
+    let Some(drv_json) = node_f.get("drv") else { return invalid(node_f.at("drv"), "required") };
+    let meta_json = node_f.get("meta");
+    let empty = J::Object(Map::new());
+    let mut meta = Fields::new(format!("{id}.meta"), meta_json.unwrap_or(&empty))?;
+    let mut f = Fields::new(format!("{id}.drv"), drv_json)?;
     let node = match kind {
         "ingest" => Node::Ingest {
             path: match f.str("path")? {
@@ -287,10 +371,12 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults) -> Result<Node> {
             }
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
-        "build" => Node::Build(Box::new(parse_build(&mut f, defaults)?)),
-        other => return invalid(f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
+        "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores)?)),
+        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
     };
     f.finish()?;
+    meta.finish()?;
+    node_f.finish()?;
     Ok(node)
 }
 
@@ -338,22 +424,22 @@ fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
     }
 }
 
-/// `store`: the name of an attached store (D-43). Whether it is attached is checked when
-/// the node is built, because attachments are machine-local.
-fn parse_store_name(f: &mut Fields) -> Result<Option<String>> {
+/// `meta.store`: one of the graph's `stores` (D-43).
+fn parse_store_name(f: &mut Fields, stores: &[StoreDecl]) -> Result<Option<String>> {
     let Some(s) = f.str("store")? else { return Ok(None) };
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-        return invalid(f.at("store"), "a store name ([A-Za-z0-9._-]+, as in `xin store attach`)");
+    if !stores.iter().any(|d| d.name == s) {
+        let known: Vec<&str> = stores.iter().map(|d| d.name.as_str()).collect();
+        return invalid(f.at("store"), format!("no store {s:?} in `stores` (declared: {})", known.join(", ")));
     }
     Ok(Some(s.to_owned()))
 }
 
-fn parse_build(f: &mut Fields, defaults: &Defaults) -> Result<BuildNode> {
+fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &[StoreDecl]) -> Result<BuildNode> {
     let base = match f.str("base")? {
         Some(b) => parse_ref(&f.at("base"), b)?,
         None => match &defaults.base {
             Some(b) => b.clone(),
-            None => return invalid(f.at("base"), "required (or set defaults.base)"),
+            None => return invalid(f.at("base"), "required (or set defaults.drv.base)"),
         },
     };
     let argv: Vec<Vec<u8>> = match (f.str("script")?, f.strings("argv")?) {
@@ -427,11 +513,11 @@ fn parse_build(f: &mut Fields, defaults: &Defaults) -> Result<BuildNode> {
         }
     }
     let salt = f.str("salt")?.unwrap_or("").to_owned();
-    let resources = match f.get("resources") {
+    let resources = match meta.get("resources") {
         None => Resources::default(),
-        Some(r) => parse_resources(f.at("resources"), r)?,
+        Some(r) => parse_resources(meta.at("resources"), r)?,
     };
-    let store = parse_store_name(f)?.or_else(|| defaults.store.clone());
+    let store = parse_store_name(meta, stores)?.or_else(|| defaults.store.clone());
     Ok(BuildNode {
         base,
         argv,
@@ -524,11 +610,11 @@ fn check_refs(g: &Graph) -> Result<()> {
         for (field, r) in all.chain([("base".to_owned(), &b.base)]) {
             if let RefExpr::Node { id: dep, output } = r {
                 let Some(target) = g.nodes.get(dep) else {
-                    return invalid(format!("{id}.{field}"), format!("no node {dep:?}"));
+                    return invalid(format!("{id}.drv.{field}"), format!("no node {dep:?}"));
                 };
                 if !target.outputs().contains(output) {
                     return invalid(
-                        format!("{id}.{field}"),
+                        format!("{id}.drv.{field}"),
                         format!("{dep:?} has no output {output:?} (it has: {})", target.outputs().join(", ")),
                     );
                 }
@@ -598,23 +684,28 @@ mod tests {
 
     const EXAMPLE: &str = r#"{
       "xin": 1,
-      "defaults": {"base": "tools/base"},
+      "stores": [{"name": "lab", "path": "/data/xin/lab"}],
+      "defaults": {"drv": {"base": "tools/base"}},
       "nodes": {
-        "tools/base":   {"kind": "nix", "flake": "github:NixOS/nixpkgs/abc", "expr": "pkgs: pkgs.bash"},
-        "tools/samtools": {"kind": "nix", "flake": "github:NixOS/nixpkgs/abc", "attr": "samtools"},
-        "raw/reads":    {"kind": "ingest", "path": "data/reads.sam"},
+        "tools/base":   {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/abc", "expr": "pkgs: pkgs.bash"}},
+        "tools/samtools": {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/abc", "attr": "samtools"}},
+        "raw/reads":    {"kind": "ingest", "drv": {"path": "data/reads.sam"}},
         "align/s1": {
           "kind": "build",
-          "inputs": {"reads": "raw/reads", "samtools": "tools/samtools"},
-          "path": ["samtools"],
-          "script": "samtools view -b $in_reads > aligned.bam",
-          "outputs": ["out", "stats"],
-          "resources": {"cpus": 4, "memory": "8G", "walltime": "2h"}
+          "drv": {
+            "inputs": {"reads": "raw/reads", "samtools": "tools/samtools"},
+            "path": ["samtools"],
+            "script": "samtools view -b $in_reads > aligned.bam",
+            "outputs": ["out", "stats"]
+          },
+          "meta": {"resources": {"cpus": 4, "memory": "8G", "walltime": "2h"}, "store": "lab"}
         },
         "report": {
           "kind": "build",
-          "inputs": {"bams": ["align/s1"], "stats": {"s1": "align/s1:stats"}},
-          "argv": ["/bin/sh", "-c", "true"]
+          "drv": {
+            "inputs": {"bams": ["align/s1"], "stats": {"s1": "align/s1:stats"}},
+            "argv": ["/bin/sh", "-c", "true"]
+          }
         }
       }
     }"#;
@@ -622,10 +713,13 @@ mod tests {
     #[test]
     fn example_parses_and_orders() {
         let g = parse(EXAMPLE).unwrap();
+        assert_eq!(g.stores, [StoreDecl { name: "lab".into(), path: "/data/xin/lab".into(), id: None }]);
         let Node::Build(b) = &g.nodes["align/s1"] else { panic!() };
         assert_eq!(b.base, RefExpr::Node { id: "tools/base".into(), output: "out".into() });
         assert_eq!(b.resources.memory_bytes, Some(8 << 30));
         assert_eq!(b.resources.walltime, Some(Duration::from_secs(7200)));
+        assert_eq!(b.store.as_deref(), Some("lab"));
+        assert!(matches!(&g.nodes["report"], Node::Build(b) if b.store.is_none()));
         let order = topo_order(&g, Some(&["report".into()])).unwrap();
         assert_eq!(order, ["raw/reads", "tools/base", "tools/samtools", "align/s1", "report"]);
     }
@@ -636,24 +730,37 @@ mod tests {
 
     #[test]
     fn errors_name_the_place() {
-        let wrap = |nodes: &str| format!(r#"{{"xin":1,"defaults":{{"base":"b"}},"nodes":{{"b":{{"kind":"ingest","path":"x"}},{nodes}}}}}"#);
-        assert!(err(&wrap(r#""a":{"kind":"build","script":"x","inptus":{}}"#)).contains("a: unknown field \"inptus\""));
-        assert!(err(&wrap(r#""a":{"kind":"build","script":"x","inputs":{"i":"nope"}}"#)).contains("a.inputs.i: no node \"nope\""));
-        assert!(err(&wrap(r#""a":{"kind":"build","script":"x","inputs":{"i":"b:plots"}}"#)).contains("has no output \"plots\""));
-        let cyc = wrap(r#""a":{"kind":"build","script":"x","inputs":{"i":"c"}},"c":{"kind":"build","script":"x","inputs":{"i":"a"}}"#);
+        let wrap = |nodes: &str| {
+            format!(
+                r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"defaults":{{"drv":{{"base":"b"}}}},
+                   "nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#
+            )
+        };
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inptus":{}}}"#)).contains("a.drv: unknown field \"inptus\""));
+        // Hints are not part of the result: they go in `meta`, not `drv`.
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","resources":{}}}"#)).contains("a.drv: unknown field \"resources\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field \"salt\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","script":"x"}"#)).contains("a.drv: required"));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));
+        let cyc = wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"c"}}},"c":{"kind":"build","drv":{"script":"x","inputs":{"i":"a"}}}"#);
         assert!(err(&cyc).contains("dependency cycle: a -> c -> a"), "{}", err(&cyc));
-        assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","script":"x"}}}"#).contains("a.base: required"));
-        assert!(err(&wrap(r#""../x":{"kind":"ingest","path":"x"}"#)).contains("invalid job id"));
+        assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv.base: required"));
+        assert!(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)).contains("invalid job id"));
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
-        assert!(err(&wrap(r#""a":{"kind":"build","script":"x","store":"../lab"}"#)).contains("a.store: a store name"));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x"},"meta":{"store":"archive"}}"#)).contains("a.meta.store: no store \"archive\""));
+        let twice = r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
+        assert!(err(twice).contains("stores[1].name: store \"l\" is declared twice"));
     }
 
     #[test]
     fn placement_is_per_node_or_a_default() {
         let g = parse(
-            r#"{"xin":1,"defaults":{"base":"b","store":"lab"},"nodes":{"b":{"kind":"ingest","path":"x"},
-                "a":{"kind":"build","script":"x"},"c":{"kind":"build","script":"x","store":"archive"}}}"#,
+            r#"{"xin":1,"stores":[{"name":"lab","path":"lab","id":"x"},{"name":"archive","path":"/a"}],
+                "defaults":{"drv":{"base":"b"},"meta":{"store":"lab"}},
+                "nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
+                "a":{"kind":"build","drv":{"script":"x"}},"c":{"kind":"build","drv":{"script":"x"},"meta":{"store":"archive"}}}}"#,
         )
         .unwrap();
         let store = |id: &str| match &g.nodes[id] {
@@ -661,8 +768,8 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!((store("a"), store("c")), (Some("lab".into()), Some("archive".into())));
-        let g = parse(EXAMPLE).unwrap();
-        assert!(matches!(&g.nodes["report"], Node::Build(b) if b.store.is_none()));
+        let names: Vec<&str> = g.stores.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["lab", "archive"], "declaration order is lookup order");
     }
 
     #[test]

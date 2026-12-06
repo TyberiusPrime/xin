@@ -8,4 +8,4 @@ pub mod results;
 pub mod snapshot;
 
 pub use eval::{Context, EvalError, Evaluation, Status, evaluate};
-pub use format::{BuildNode, FormatError, Graph, InputExpr, Node, RefExpr, Resources, parse, topo_order};
+pub use format::{BuildNode, FormatError, Graph, InputExpr, Node, RefExpr, Resources, StoreDecl, parse, topo_order};

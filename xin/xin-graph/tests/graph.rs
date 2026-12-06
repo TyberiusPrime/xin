@@ -126,12 +126,12 @@ fn v(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
 
 const PIPELINE: &str = r#"{
   "xin": 1,
-  "defaults": {"base": "tools/base"},
+  "defaults": {"drv": {"base": "tools/base"}},
   "nodes": {
-    "tools/base": {"kind": "ingest", "path": "base"},
-    "raw": {"kind": "ingest", "path": "data/samples.txt"},
-    "count": {"kind": "build", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"},
-    "report": {"kind": "build", "inputs": {"count": "count"}, "script": "echo lines: $(cat $in_count/n) > report.txt"}
+    "tools/base": {"kind": "ingest", "drv": {"path": "base"}},
+    "raw": {"kind": "ingest", "drv": {"path": "data/samples.txt"}},
+    "count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},
+    "report": {"kind": "build", "drv": {"inputs": {"count": "count"}, "script": "echo lines: $(cat $in_count/n) > report.txt"}}
   }
 }"#;
 
@@ -186,11 +186,11 @@ fn failures_stop_dependents_only() {
     let p = project();
     let graph = |flaky: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"base": "base"}}, "nodes": {{
-              "base": {{"kind": "ingest", "path": "base"}},
-              "flaky": {{"kind": "build", "script": "{flaky}"}},
-              "after": {{"kind": "build", "inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}},
-              "other": {{"kind": "build", "script": "echo fine > f"}}
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "flaky": {{"kind": "build", "drv": {{"script": "{flaky}"}}}},
+              "after": {{"kind": "build", "drv": {{"inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}}}},
+              "other": {{"kind": "build", "drv": {{"script": "echo fine > f"}}}}
             }}}}"#
         )
     };
@@ -218,11 +218,11 @@ fn targets_and_removed_nodes() {
         return;
     }
     let p = project();
-    let g = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
-      "base": {"kind": "ingest", "path": "base"},
-      "a": {"kind": "build", "script": "echo a > f"},
-      "b": {"kind": "build", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"},
-      "c": {"kind": "build", "script": "echo c > f"}
+    let g = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+      "base": {"kind": "ingest", "drv": {"path": "base"}},
+      "a": {"kind": "build", "drv": {"script": "echo a > f"}},
+      "b": {"kind": "build", "drv": {"inputs": {"a": "a"}, "script": "cat $in_a/f > f"}},
+      "c": {"kind": "build", "drv": {"script": "echo c > f"}}
     }}"#;
     let e = p.eval(g, &["b"]);
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
@@ -235,10 +235,10 @@ fn targets_and_removed_nodes() {
     p.eval(g, &["a"]);
     assert_eq!(p.result("c", "f"), "c\n");
     // A node removed from the graph loses its result link.
-    let without_c = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
-      "base": {"kind": "ingest", "path": "base"},
-      "a": {"kind": "build", "script": "echo a > f"},
-      "b": {"kind": "build", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"}
+    let without_c = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+      "base": {"kind": "ingest", "drv": {"path": "base"}},
+      "a": {"kind": "build", "drv": {"script": "echo a > f"}},
+      "b": {"kind": "build", "drv": {"inputs": {"a": "a"}, "script": "cat $in_a/f > f"}}
     }}"#;
     p.eval(without_c, &[]);
     assert!(!p.root.join(RESULTS_DIR).join("c").exists());
@@ -281,10 +281,10 @@ fn nix_node_with_a_project_local_flake() {
         .status()
         .unwrap();
     assert!(st.success());
-    let g = r#"{"xin": 1, "defaults": {"base": "base"}, "nodes": {
-      "base": {"kind": "ingest", "path": "base"},
-      "tools/shout": {"kind": "nix", "flake": "./tools/shout"},
-      "loud": {"kind": "build", "inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}
+    let g = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+      "base": {"kind": "ingest", "drv": {"path": "base"}},
+      "tools/shout": {"kind": "nix", "drv": {"flake": "./tools/shout"}},
+      "loud": {"kind": "build", "drv": {"inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}}
     }}"#;
     let e = p.eval(g, &[]);
     assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "tools/shout"));
@@ -322,10 +322,10 @@ fn every_build_is_a_snapshot() {
     let file = p.root.join("upstream.txt");
     fs::write(&file, "from upstream\n").unwrap();
     let graph = PIPELINE.replace(
-        r#""raw": {"kind": "ingest", "path": "data/samples.txt"},"#,
+        r#""raw": {"kind": "ingest", "drv": {"path": "data/samples.txt"}},"#,
         &format!(
-            r#""raw": {{"kind": "ingest", "path": "data/samples.txt"}},
-               "dl": {{"kind": "fetch", "url": "file://{}"}},"#,
+            r#""raw": {{"kind": "ingest", "drv": {{"path": "data/samples.txt"}}}},
+               "dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},"#,
             file.display()
         ),
     );
@@ -372,10 +372,10 @@ fn nodes_fall_through_to_attached_stores() {
     let upstream = lab.root.join("upstream.txt");
     fs::write(&upstream, "from upstream\n").unwrap();
     let graph = PIPELINE.replace(
-        r#""raw": {"kind": "ingest", "path": "data/samples.txt"},"#,
+        r#""raw": {"kind": "ingest", "drv": {"path": "data/samples.txt"}},"#,
         &format!(
-            r#""raw": {{"kind": "ingest", "path": "data/samples.txt"}},
-               "dl": {{"kind": "fetch", "url": "file://{}"}},"#,
+            r#""raw": {{"kind": "ingest", "drv": {{"path": "data/samples.txt"}}}},
+               "dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},"#,
             upstream.display()
         ),
     );
@@ -442,15 +442,20 @@ fn builds_are_placed_into_attached_stores() {
     Store::init(&lab_dir, InitOptions { shared: true, ..Default::default() }).unwrap();
     // `count` goes to the lab; its output names its input (a reference), which is only
     // in the project store until then.
-    let graph = PIPELINE.replace(
-        r#""count": {"kind": "build", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"},"#,
-        r#""count": {"kind": "build", "inputs": {"data": "raw"}, "store": "lab",
-                     "script": "wc -l < $in_data > n; echo $in_data > data"},"#,
-    );
+    let graph = PIPELINE
+        .replace(
+            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
+            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n; echo $in_data > data"},
+                         "meta": {"store": "lab"}},"#,
+        )
+        .replace(r#""xin": 1,"#, &format!(r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#, lab_dir.display()));
+    // The CLI opens the declared stores (`Graph::open_stores`).
+    let g = xin_graph::parse(&graph).unwrap();
+    assert_eq!(g.open_stores(&p.root, &p.store).unwrap()[0].0, "lab");
 
-    // Not attached: the node fails and says what to do.
+    // A declared store that isn't open: the node fails.
     let e = p.eval(&graph, &[]);
-    assert!(matches!(status(&e, "count"), Status::Failed { why, .. } if why.contains("not attached")), "{:?}", status(&e, "count"));
+    assert!(matches!(status(&e, "count"), Status::Failed { why, .. } if why.contains("store lab")), "{:?}", status(&e, "count"));
 
     p.attached = vec![("lab".into(), Store::open(&lab_dir, None).unwrap())];
     let e = p.eval(&graph, &[]);

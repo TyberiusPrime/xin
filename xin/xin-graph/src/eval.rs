@@ -48,6 +48,17 @@ impl Status {
         )
     }
 
+    /// The store a successful job's outputs are in: an attached one by name, or `None` for
+    /// the project store (D-42, D-43). Recorded in snapshots.
+    pub fn store(&self) -> Option<&str> {
+        match self {
+            Status::Ingested { how: xin_store::Ingested::Glued { from }, .. } => Some(from),
+            Status::Fetched { from, .. } | Status::Cached { from, .. } => from.as_deref(),
+            Status::Built { into, .. } => into.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The word recorded in snapshots and shown by `xin history`.
     pub fn state(&self) -> &'static str {
         match self {
@@ -264,12 +275,7 @@ fn eval_build(
         Some(name) => match cx.attached.iter().find(|(n, _)| n == name) {
             Some((_, s)) if s.writable() => s,
             Some(_) => return failed_ih(Some(ih), format!("store {name} is read-only for us; can't place outputs there")),
-            None => {
-                return failed_ih(
-                    Some(ih),
-                    format!("store {name} is not attached to this project (`xin store attach {name} <path>`)"),
-                );
-            }
+            None => return failed_ih(Some(ih), format!("store {name} is not open (is it in the graph's `stores`?)")),
         },
     };
     let limits = match &b.resources.cpus {

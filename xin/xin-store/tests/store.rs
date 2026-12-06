@@ -587,32 +587,30 @@ fn commit_with_refs(s: &Store, marker: &str, refs: &[Id]) -> Id {
 }
 
 #[test]
-fn attachments_roundtrip() {
+fn opening_declared_stores() {
     let tmp = tempfile::tempdir().unwrap();
     let shared = shared_store(tmp.path());
-    let file = tmp.path().join("proj/.xin").join(STORES_FILE);
-    let mut a = Attachments::load(&file).unwrap();
-    assert!(a.stores.is_empty(), "no file: nothing attached");
-    a.attach("genomes", &shared).unwrap();
-    assert!(a.attach("../x", &shared).is_err());
-    assert!(a.attach("again", &shared).is_err(), "one name per store");
-    let other = Store::init(&tmp.path().join("other"), InitOptions { shared: true, ..Default::default() }).unwrap();
-    assert!(a.attach("genomes", &other).is_err(), "another store under a name in use");
-    a.save().unwrap();
-    let text = fs::read(&file).unwrap();
-    assert_eq!(Value::decode_lenient(&text).unwrap().pretty(), text, "pretty JSON (D-40)");
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let decl = |name: &str, path: &Path, id: Option<&str>| Attachment {
+        name: name.into(),
+        store_id: id.map(str::to_owned),
+        path: path.to_owned(),
+    };
+    let id = shared.header().store_id.clone();
+    let open = open_attached(&project, &[decl("genomes", shared.root(), Some(&id))]).unwrap();
+    assert_eq!((open[0].0.as_str(), &open[0].1.header().store_id), ("genomes", &id));
+    assert_eq!(open_attached(&project, &[decl("genomes", shared.root(), None)]).unwrap().len(), 1, "the id is optional");
 
-    let b = Attachments::load(&file).unwrap();
-    assert_eq!(b.stores, a.stores);
-    let open = b.open_all().unwrap();
-    assert_eq!(open[0].0, "genomes");
-    assert_eq!(open[0].1.header().store_id, shared.header().store_id);
-
-    // A different store at the attached path is an error, never a silent switch.
-    let mut c = Attachments::load(&file).unwrap();
-    c.stores[0].store_id = "00000000-0000-4000-8000-000000000000".into();
-    assert!(matches!(c.open_all(), Err(StoreError::WrongStore { .. })));
-    assert!(c.detach("genomes").is_some() && c.stores.is_empty());
+    // A different store at the declared path is an error, never a silent switch.
+    let wrong = decl("genomes", shared.root(), Some("00000000-0000-4000-8000-000000000000"));
+    assert!(matches!(open_attached(&project, &[wrong]), Err(StoreError::WrongStore { .. })));
+    // The same store twice, or the project store itself.
+    let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
+    assert!(open_attached(&project, &twice).unwrap_err().to_string().contains("same store"));
+    assert!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string().contains("project store itself"));
+    // Missing: says what to do.
+    let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
+    assert!(gone.to_string().contains("xin attach"), "{gone}");
 }
 
 #[test]
@@ -765,27 +763,20 @@ fn a_moved_store_gets_its_glue_back() {
     let tmp = tempfile::tempdir().unwrap();
     let shared = shared_store(tmp.path());
     let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
-    let file = tmp.path().join("proj/.xin").join(STORES_FILE);
     let dep = commit_with_refs(&shared, "dep", &[]);
     let used = commit_with_refs(&shared, "used", &[dep]);
     assert!(project.glue_closure(&shared, &[used]).unwrap());
-    let mut a = Attachments::load(&file).unwrap();
-    a.attach("lab", &shared).unwrap();
-    a.save().unwrap();
     let id = shared.header().store_id.clone();
     drop(shared);
 
     // The store moves: the stubs dangle, and opening it at the old path is an error.
     fs::rename(tmp.path().join("shared"), tmp.path().join("moved")).unwrap();
     assert!(!project.available(&used) && project.is_glue(&used));
-    assert!(Attachments::load(&file).unwrap().open_all().is_err());
+    let at = |p: &Path| Attachment { name: "lab".into(), store_id: Some(id.clone()), path: p.to_owned() };
+    assert!(open_attached(&project, &[at(&tmp.path().join("shared"))]).is_err());
 
-    // Attaching it again under its name updates the path; then the stubs are repointed.
-    let moved = Store::open(&tmp.path().join("moved"), Some(&id)).unwrap();
-    let mut a = Attachments::load(&file).unwrap();
-    a.attach("lab", &moved).unwrap();
-    assert_eq!(a.stores.len(), 1);
-    assert_eq!(a.stores[0].path, fs::canonicalize(tmp.path().join("moved")).unwrap());
+    // With the new path (in the graph), the stubs are repointed (`xin attach`).
+    let moved = open_attached(&project, &[at(&tmp.path().join("moved"))]).unwrap().remove(0).1;
     assert_eq!(project.repoint_glue(&moved).unwrap(), 2);
     assert!(project.available(&used) && project.available(&dep));
     assert_eq!(project.stubs_into(&moved).unwrap(), [used, dep].into());

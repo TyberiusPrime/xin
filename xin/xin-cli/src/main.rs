@@ -110,9 +110,9 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
         sweep: bool,
     },
-    /// Repair the project after it or one of its attached stores moved: re-register
-    /// Nix GC roots, point glue stubs at the attached stores, refresh the project's roots.
-    /// (A moved attached store: `xin store attach <name> <new path>` first.)
+    /// Repair the project after it or one of its stores moved: re-register Nix GC roots,
+    /// point glue stubs at the graph's `stores`, refresh the project's roots there. (A moved
+    /// store: fix its path in the graph first.)
     Attach,
     /// Create and remove stores.
     #[command(subcommand)]
@@ -174,15 +174,7 @@ enum StoreCmd {
         #[arg(long)]
         world: bool,
     },
-    /// Attach another store (e.g. a shared one) to the project: builds look there for
-    /// results they don't have, and the project registers a root there for what it uses.
-    Attach {
-        name: String,
-        path: PathBuf,
-    },
-    /// Detach a store from the project and drop the project's root in it.
-    Detach { name: String },
-    /// List the project's attached stores.
+    /// List the project's stores: its own and those its graph (`xin.json`) declares.
     List,
     /// List the project roots registered in a store (at --store).
     Roots {
@@ -343,57 +335,27 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 s.header().store_id,
                 path.display()
             );
-        }
-        Cmd::Store(StoreCmd::Attach { name, path }) => {
-            let file = attachments_file(&store_path)?;
-            let mut a = xin_store::Attachments::load(&file)?;
-            let other = Store::open(&path, None)?;
-            if fs::canonicalize(&path).ok() == fs::canonicalize(&store_path).ok() {
-                return Err("that is the project store itself".into());
-            }
-            let moved = a.stores.iter().any(|s| s.name == name && s.store_id == other.header().store_id);
-            a.attach(&name, &other)?;
-            a.save()?;
-            println!(
-                "{} {}store {name} ({}) at {}",
-                if moved { "moved" } else { "attached" },
-                if other.header().shared { "shared " } else { "" },
-                other.header().store_id,
-                fs::canonicalize(&path)?.display()
-            );
-            if moved {
-                reattach(&store_path)?;
+            if shared {
+                let decl = xin_store::Value::object([
+                    ("name", xin_store::Value::str("<name>")),
+                    ("path", xin_store::Value::str(fs::canonicalize(&path)?.to_string_lossy())),
+                    ("id", xin_store::Value::str(&s.header().store_id)),
+                ]);
+                print!("for a project's graph (`stores`):\n{}", String::from_utf8_lossy(&decl.pretty()));
             }
         }
         Cmd::Attach => reattach(&store_path)?,
-        Cmd::Store(StoreCmd::Detach { name }) => {
-            let file = attachments_file(&store_path)?;
-            let mut a = xin_store::Attachments::load(&file)?;
-            let gone = a.detach(&name).ok_or_else(|| format!("no attached store {name:?}"))?;
-            a.save()?;
-            println!("detached {name}");
-            // Drop our root there, if we can reach it.
-            let project = Store::open(&store_path, None).ok();
-            match (project, Store::open(&gone.path, Some(&gone.store_id))) {
-                (Some(p), Ok(other)) => {
-                    if other.remove_project_root(&p.header().store_id)? {
-                        println!("removed this project's root in {name}");
-                    }
-                }
-                (_, Err(e)) => eprintln!("xin: could not remove this project's root in {name}: {e}"),
-                (None, _) => {}
-            }
-        }
         Cmd::Store(StoreCmd::List) => {
-            let a = xin_store::Attachments::load(&attachments_file(&store_path)?)?;
+            let (root, graph) = project_graph(&store_path)?;
             println!("{:<16} {}", "(project)", store_path.display());
-            for s in &a.stores {
-                let state = match Store::open(&s.path, Some(&s.store_id)) {
+            for s in &graph.stores {
+                let path = root.join(&s.path);
+                let state = match Store::open(&path, s.id.as_deref()) {
                     Ok(o) if o.header().shared => "shared".to_owned(),
                     Ok(_) => "ok".to_owned(),
                     Err(e) => format!("unavailable: {e}"),
                 };
-                println!("{:<16} {}  ({state})", s.name, s.path.display());
+                println!("{:<16} {}  ({state})", s.name, path.display());
             }
         }
         Cmd::Store(StoreCmd::Roots { stale_days }) => {
@@ -509,7 +471,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
             }
         }
     };
-    let attached = xin_store::Attachments::load(&root.join(".xin").join(xin_store::STORES_FILE))?.open_all()?;
+    let attached = graph.open_stores(&root, &store).map_err(|e| format!("{}: {e}", file.display()))?;
     for (name, s) in &attached {
         if !s.writable() {
             eprintln!("xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC");
@@ -681,15 +643,15 @@ fn human(bytes: u64) -> String {
     if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", units[u]) }
 }
 
-/// `<project>/.xin/stores.json` for the project store at `store_path` (D-42).
-fn attachments_file(store_path: &std::path::Path) -> Res<PathBuf> {
-    let abs = std::path::absolute(store_path)?;
-    match (abs.file_name(), abs.parent()) {
-        (Some(n), Some(xin)) if n == "store" && xin.file_name().is_some_and(|x| x == ".xin") => {
-            Ok(xin.join(xin_store::STORES_FILE))
-        }
-        _ => Err(format!("{}: not a project store (<project>/.xin/store); attachments belong to a project", store_path.display()).into()),
-    }
+/// The project root of the project store at `store_path`, and its graph (`xin.json`),
+/// which declares the project's other stores (D-42).
+fn project_graph(store_path: &std::path::Path) -> Res<(PathBuf, xin_graph::Graph)> {
+    let root = project_of(store_path)
+        .ok_or_else(|| format!("{}: not a project store (<project>/.xin/store)", store_path.display()))?;
+    let file = root.join("xin.json");
+    let text = fs::read_to_string(&file)?;
+    let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((root, graph))
 }
 
 /// Rewrite this project's root in each attached store (D-42). Failures are reported,
@@ -699,8 +661,8 @@ fn attachments_file(store_path: &std::path::Path) -> Res<PathBuf> {
 /// that have their objects, and refresh the project's roots.
 fn reattach(store_path: &std::path::Path) -> Res<()> {
     let project = Store::open(store_path, None)?;
-    let root = project_of(store_path).ok_or("not a project store (<project>/.xin/store)")?;
-    let attached = xin_store::Attachments::load(&attachments_file(store_path)?)?.open_all()?;
+    let (root, graph) = project_graph(store_path)?;
+    let attached = graph.open_stores(&root, &project)?;
     let stores = std::iter::once(("(project)", &project)).chain(attached.iter().map(|(n, s)| (n.as_str(), s)));
     for (name, s) in stores {
         if !s.writable() {
@@ -839,8 +801,15 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
         }
     }
     // A project store: tell the stores we use what we still need (dead stubs are gone).
-    if let Some(root) = project.filter(|_| !dry_run) {
-        let attached = xin_store::Attachments::load(&root.join(".xin").join(xin_store::STORES_FILE))?.open_all()?;
+    if project.is_some() && !dry_run {
+        let (root, graph) = match project_graph(store_path) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("xin: can't refresh this project's roots in its other stores: {e}");
+                return Ok(());
+            }
+        };
+        let attached = graph.open_stores(&root, s)?;
         refresh_roots(s, &attached, &root);
         for (name, other) in &attached {
             println!("roots:     refreshed in store {name} ({} object(s))", s.stubs_into(other)?.len());

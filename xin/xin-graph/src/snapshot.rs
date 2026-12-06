@@ -93,6 +93,11 @@ pub fn job_entry(st: &Status) -> Value {
         Status::Blocked { ih } => m.push(("ih", Value::id(*ih))),
         Status::Skipped { because } => m.push(("why", Value::str(because))),
     }
+    // Where the outputs went (or were found): an attached store's name, null for the
+    // project store (D-43).
+    if m.iter().any(|(k, _)| *k == "outputs") {
+        m.push(("store", st.store().map_or(Value::Null, Value::str)));
+    }
     Value::object(m)
 }
 

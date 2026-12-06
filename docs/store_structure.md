@@ -157,7 +157,7 @@ Every `xin build` writes a **snapshot**, `s/<sh>/<hex>.json` (`snap_` id, canoni
 ```json
 {"v":1,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
  "graph":"oh_…","config_before":"oh_…","config_after":"oh_…","targets":[],
- "jobs":{"count":{"state":"built","ih":"ih_…","outputs":{"out":"oh_…"},"wall_ms":12,"conflict":false},
+ "jobs":{"count":{"state":"built","ih":"ih_…","outputs":{"out":"oh_…"},"store":null,"wall_ms":12,"conflict":false},
          "analyse":{"state":"failed","ih":"ih_…","why":"exit code 2","record":"x/…","kept":"failed/…"},
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
@@ -183,12 +183,11 @@ Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `
 The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
 `xin-results/<job id>/<output>` (relative symlinks into `o/`). See `docs/graph_format.md`.
 
-## Shared stores and attachments (D-42)
+## Shared stores (D-42)
 
 A store created with `xin store init --shared` is meant for several users and projects. A
-project uses it by **attaching** it: `xin store attach <name> <path>` records
-`{name, store_id, path}` in `<project>/.xin/stores.json` (machine-local, next to the project
-store). When a build node's IH has no usable realisation in the project store, the attached
+project uses it by declaring it in its graph's `stores` (`{name, path, id}`, in lookup order;
+see `docs/graph_format.md`). When a build node's IH has no usable realisation in the project store, the attached
 stores are asked in order (also for fetch nodes with a known pin, and for ingested data by its
 hash). A hit is **glued** in: a stub `o/<sh>/<oh>` → the object in the
 shared store for every object of the outputs' runtime closure, plus copies of the `n/` records
@@ -197,18 +196,18 @@ of its Nix closure. A shared store never holds stubs itself.
 - **`roots/<project id>.json`** in the shared store: `{v, project, path, host, uid, updated,
   objects}`, the project store's stubs into this store. The project id is the project store's
   `store_id`. It is rewritten after every `xin build` and `xin gc` of the project, and removed
-  when the project has no stubs there any more, or by `xin store detach`.
+  when the project has no stubs there any more, or by `xin store unroot`.
 - **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, appended by the lease's process
   before it uses an object (commits, cache hits, build inputs, glue, Nix imports). Then it waits
   for a running GC, then it checks the object is there.
-- `xin store list` (the project's attachments), `xin store roots` and `xin store unroot <id>` (a
+- `xin store list` (the project's stores), `xin store roots` and `xin store unroot <id>` (a
   store's project roots).
-- **Placement** (D-43): a build node with `"store": "<name>"` stages its outputs in that store,
+- **Placement** (D-43): a build node with `meta.store` stages its outputs in that store,
   copies in what they reference (objects and Nix imports), commits and claims there; the
   project store gets stubs. Logs, the execution record and failed attempts stay in the project.
 - **Moving:** stubs and Nix GC roots (`roots/nix/*`) hold absolute paths. After a shared store
-  moved, `xin store attach <name> <new path>` (same name, same `store_id`); after the project
-  moved, `xin attach`. Both re-register the Nix roots and repoint broken stubs.
+  moved, fix its `path` in the graph; then (as after the project moved) `xin attach`
+  re-registers the Nix roots and repoints broken stubs.
 
 ## How an object gets in (D-28)
 
