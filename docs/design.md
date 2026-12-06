@@ -1045,7 +1045,8 @@ adds nothing once a generator exists.
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling: done (D-46, D-47);
   - remote stores and runtime closures: done (D-50); downloading a remote hit's closure as soon
-    as it is known, rather than when a downstream job asks, is still open.
+    as it is known, rather than when a downstream job asks, is still open;
+  - registering pushed jobs as GC roots on a server, for archives (D-52).
 
 ### 7.4a Fetch nodes
 **D-39. `fetch` nodes, URL and git** (implemented: `xin-sandbox/src/fetch.rs`). They are the
@@ -1504,6 +1505,17 @@ job is built; after `meta.store` changes, results stay where they are until move
   content stream following its manifest; the receiver answers `{"error"}` at the first problem
   and stops, and the sender reports that. No resume: a broken push is simply repeated, and what
   was committed is not sent again.
+- **GC on the server: nothing pushed is a root yet.** `xin store receive` writes no history
+  entry and no project root, and clients register nothing (D-50), so a `xin gc` on a server's
+  store deletes every pushed output (claims, recipes and records stay). That degrades rather than
+  corrupts: lookups only answer hits whose outputs are there, so clients then miss and rebuild,
+  and a download already under way fails its jobs for this run. Don't run `xin gc` on a server
+  store until the following exists. **Decided:** no retention by time or use on a server: no
+  "keep what was looked up in the last N days", no access tracking. A time rule is a trap that
+  goes off months later. **If a server is to be an archive,** pushed jobs can be registered as GC
+  roots explicitly, with metadata: project, user, host, date, job ids and outputs, perhaps a
+  name. They stay until removed explicitly, like D-42's project roots. Later (not needed for the
+  alpha).
 
 **D-53. Iterative execution: job groups, estimates, snapshots on arrival, `xin watch`.**
 - **Job groups** say which jobs are alike, for estimates. `meta.group` (unhashed, job-id
@@ -1579,9 +1591,11 @@ and empty directories. The default directory is `<root>/xin-results@<bookmark>` 
 it links alive, D-41); a view elsewhere is not, and `xin view` says so. **A bookmark is such a
 view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
 rewrites it, and deleting the bookmark removes it (its links; other files stay). A view of a
-snapshot without a result (interrupted, or still running) is refused. Not yet: outputs in an
-attached store are linked through the project store's stubs, so a view doesn't yet register
-them in that store's project root (D-42). Implemented: `results::{view, remove_view,
+snapshot without a result (interrupted, or still running) is refused. Outputs in an attached
+store are linked through the project store's stubs. A view keeps those stubs alive, and through
+them the project root keeps the objects in the attached store (D-42). Not yet: when an old
+snapshot's stub was already collected, the view lists the output as missing even if the
+attached store still has it (it could make the stub again). Implemented: `results::{view, remove_view,
 view_dirs}`, `xin-cli/src/history.rs`.
 
 **D-56. Network file shares are out of scope.** A store on NFS, SMB or another file share is
