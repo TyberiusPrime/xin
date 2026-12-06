@@ -1,0 +1,23 @@
+{
+  "mode": "rooted",
+  "nar_hash": "sha256-ikBCJOSnoCN5lt9ATxyxfjm60nbyc0Ak0lNz6HKaXhM=",
+  "nar_size": 136880,
+  "nix_refs": [
+    "/nix/store/0hq8fc3ihp7clficpl72lxybfb23qvfc-gzip-1.14",
+    "/nix/store/6hcyzg88adcz37hn5pslwb06ck6pnq07-findutils-4.10.0",
+    "/nix/store/737jwbhw8ji13x9s88z3wpp8pxaqla92-gnugrep-3.12",
+    "/nix/store/7ylvy12ylwy8wxya9i2ly8qkhiz7173r-diffutils-3.12",
+    "/nix/store/bapl1694cs6ca2hqf49xbhg2nci6zn9a-gawk-5.3.2-man",
+    "/nix/store/f43k3lffqlz3n864inxz8zf28jvks1q6-bash-interactive-5.3p3",
+    "/nix/store/gh0ijwnyv6csn59yars8z8kxbnd31y8f-gawk-5.3.2",
+    "/nix/store/iiishysy5bzkjrawxl4rld1s04qj0k0c-coreutils-9.8",
+    "/nix/store/l5ibq1yp8m7jibzgqbmpc46hkcnvv8fq-gnutar-1.35",
+    "/nix/store/m66q42w7gb05rynwjv1k0rh27q3q3735-gzip-1.14-man",
+    "/nix/store/rm3yhwgahfrmshmcrv6cr28x4rz7881s-gnused-4.9",
+    "/nix/store/xiy38xjh8vsxby3w262jl6705rmk1lc3-bash-interactive-5.3p3-man"
+  ],
+  "oh": null,
+  "sigs": [],
+  "store_path": "/nix/store/y1swz8kngqln78k4gh9nfjz463r2qr31-xin-base",
+  "v": 1
+}

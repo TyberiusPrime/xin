@@ -1,0 +1,49 @@
+{
+  "config_after": "oh_39dbfb017e3afe879ddbd8389cd44204f3285d0470ab8715b4ce9f522e0bcea6",
+  "end_ms": 1796594930271,
+  "jobs": {
+    "groups": {
+      "conflict": false,
+      "ih": "ih_f9045cbe418ef4be27a60fbc1bf9357bd8512e6a3500ea2eef85068bfdcca8f2",
+      "outputs": {
+        "out": "oh_9015ab8e5961c88732c4a59474929741ca3f49fa8f5979563a98a05d6c4c2f16"
+      },
+      "state": "built",
+      "store": null,
+      "wall_ms": 33
+    },
+    "means": {
+      "conflict": false,
+      "ih": "ih_fe0bdcb04b10914ce2e8acc6e0a2f005018a60e407e7f60e3f8ac209c526ce7c",
+      "outputs": {
+        "out": "oh_3ab2d741b022d9228a89f371afaaadce8911a5d465a2f30e24c2bb2545c64aea"
+      },
+      "state": "built",
+      "store": null,
+      "wall_ms": 32
+    },
+    "raw/samples": {
+      "changed": true,
+      "outputs": {
+        "out": "oh_4dc4035e70ffe19973596a3860a814013e64c13f61f10213a957e0b0a6d822f3"
+      },
+      "state": "ingested",
+      "store": null
+    },
+    "report": {
+      "conflict": false,
+      "ih": "ih_78dfedd8a80fe21346f0b5be2e989e122302754560bbf4d655fa323d2fb6a873",
+      "outputs": {
+        "out": "oh_19fcdf6e7756a58e7c315f8d9a37cf149fd09caa24e7b5fbad25d5daa6424aed"
+      },
+      "state": "built",
+      "store": null,
+      "wall_ms": 28
+    },
+    "tools/base": {
+      "nix_path": "/nix/store/y1swz8kngqln78k4gh9nfjz463r2qr31-xin-base",
+      "state": "resolved"
+    }
+  },
+  "v": 1
+}

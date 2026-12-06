@@ -373,6 +373,16 @@ fn prepare(
     interactive: bool,
 ) -> Result<Prepared> {
     let refs = job.all_refs();
+    // In a shared store, nothing we mount may be collected meanwhile (D-42). GC closes
+    // temp roots over `refs` and Nix references, so the direct ones suffice.
+    store.protect(refs.iter().filter_map(|r| match r {
+        Ref::Object(oh) => Some(*oh),
+        Ref::Nix(_) => None,
+    }))?;
+    store.protect_nix(refs.iter().filter_map(|r| match r {
+        Ref::Nix(p) => Some(p),
+        Ref::Object(_) => None,
+    }))?;
     let mut objects = Vec::new();
     let mut nix_roots = Vec::new();
     for r in refs {

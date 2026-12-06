@@ -8,6 +8,8 @@ with sorted keys, so that diffs of the graph stay readable.
 `xin build [-f xin.json] [job id…]` evaluates it. The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`.
+Other stores (e.g. a lab's shared store) are attached per machine with `xin store attach`
+(`.xin/stores.json`); builds look there for results the project store doesn't have (D-42).
 
 ## Example
 

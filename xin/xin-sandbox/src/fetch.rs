@@ -182,6 +182,7 @@ pub fn fetch(store: &Store, lock: &mut LockFile, spec: &FetchSpec, job_id: Optio
         let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
         if let Some(r) = store.lookup(&ih)?
             && let Some(oh) = r.outputs.get("out")
+            && store.protect([*oh]).is_ok()
             && store.available(oh)
         {
             if explicit.is_none() {

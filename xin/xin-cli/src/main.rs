@@ -102,6 +102,9 @@ enum Cmd {
         /// List every kept snapshot.
         #[arg(short, long)]
         verbose: bool,
+        /// Report project roots (of a shared store) not refreshed for this many days.
+        #[arg(long, default_value_t = 90)]
+        stale_days: i64,
     },
     /// Create and remove stores.
     #[command(subcommand)]
@@ -153,7 +156,38 @@ enum LockCmd {
 #[derive(Subcommand)]
 enum StoreCmd {
     /// Create a store (at PATH, or at --store).
-    Init { path: Option<PathBuf> },
+    Init {
+        path: Option<PathBuf>,
+        /// A store for several users (one group): its directories are group-writable and
+        /// setgid, and its GC honours other processes instead of needing the store alone.
+        #[arg(long)]
+        shared: bool,
+        /// Objects readable by everyone, not just the group.
+        #[arg(long)]
+        world: bool,
+    },
+    /// Attach another store (e.g. a shared one) to the project: builds look there for
+    /// results they don't have, and the project registers a root there for what it uses.
+    Attach {
+        name: String,
+        path: PathBuf,
+    },
+    /// Detach a store from the project and drop the project's root in it.
+    Detach { name: String },
+    /// List the project's attached stores.
+    List,
+    /// List the project roots registered in a store (at --store).
+    Roots {
+        /// Mark roots not refreshed for this many days as stale.
+        #[arg(long, default_value_t = 90)]
+        stale_days: i64,
+    },
+    /// Remove a project's root from a store (at --store): what only it kept alive becomes
+    /// collectable. For projects that are gone; a live project re-registers on its next build.
+    Unroot {
+        /// The project id (as `xin store roots` shows it), or a unique prefix.
+        project: String,
+    },
     /// Remove a store and everything in it (at PATH, or at --store).
     Rm {
         path: Option<PathBuf>,
@@ -244,9 +278,9 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
             }
         }
-        Cmd::Gc { dry_run, remove_ingested, days, verbose } => {
+        Cmd::Gc { dry_run, remove_ingested, days, verbose, stale_days } => {
             let s = Store::open(&store_path, None)?;
-            gc(&s, &store_path, dry_run, remove_ingested, days, verbose)?;
+            gc(&s, &store_path, &GcArgs { dry_run, remove_ingested, days, verbose, stale_days })?;
         }
         Cmd::Lock(LockCmd::List { lock }) => {
             let l = LockFile::load(&lock)?;
@@ -279,10 +313,100 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, stdout, list, all)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
-        Cmd::Store(StoreCmd::Init { path }) => {
+        Cmd::Store(StoreCmd::Init { path, shared, world }) => {
             let path = path.unwrap_or(store_path.clone());
-            let s = Store::init(&path, InitOptions::default())?;
-            println!("created store {} at {}", s.header().store_id, path.display());
+            let read = if world { xin_store::ReadPolicy::World } else { xin_store::ReadPolicy::Group };
+            let s = Store::init(&path, InitOptions { read, shared })?;
+            println!(
+                "created {}store {} at {}",
+                if shared { "shared " } else { "" },
+                s.header().store_id,
+                path.display()
+            );
+        }
+        Cmd::Store(StoreCmd::Attach { name, path }) => {
+            let file = attachments_file(&store_path)?;
+            let mut a = xin_store::Attachments::load(&file)?;
+            let other = Store::open(&path, None)?;
+            if fs::canonicalize(&path).ok() == fs::canonicalize(&store_path).ok() {
+                return Err("that is the project store itself".into());
+            }
+            a.attach(&name, &other)?;
+            a.save()?;
+            println!(
+                "attached {}store {name} ({}) at {}",
+                if other.header().shared { "shared " } else { "" },
+                other.header().store_id,
+                fs::canonicalize(&path)?.display()
+            );
+        }
+        Cmd::Store(StoreCmd::Detach { name }) => {
+            let file = attachments_file(&store_path)?;
+            let mut a = xin_store::Attachments::load(&file)?;
+            let gone = a.detach(&name).ok_or_else(|| format!("no attached store {name:?}"))?;
+            a.save()?;
+            println!("detached {name}");
+            // Drop our root there, if we can reach it.
+            let project = Store::open(&store_path, None).ok();
+            match (project, Store::open(&gone.path, Some(&gone.store_id))) {
+                (Some(p), Ok(other)) => {
+                    if other.remove_project_root(&p.header().store_id)? {
+                        println!("removed this project's root in {name}");
+                    }
+                }
+                (_, Err(e)) => eprintln!("xin: could not remove this project's root in {name}: {e}"),
+                (None, _) => {}
+            }
+        }
+        Cmd::Store(StoreCmd::List) => {
+            let a = xin_store::Attachments::load(&attachments_file(&store_path)?)?;
+            println!("{:<16} {}", "(project)", store_path.display());
+            for s in &a.stores {
+                let state = match Store::open(&s.path, Some(&s.store_id)) {
+                    Ok(o) if o.header().shared => "shared".to_owned(),
+                    Ok(_) => "ok".to_owned(),
+                    Err(e) => format!("unavailable: {e}"),
+                };
+                println!("{:<16} {}  ({state})", s.name, s.path.display());
+            }
+        }
+        Cmd::Store(StoreCmd::Roots { stale_days }) => {
+            let s = Store::open(&store_path, None)?;
+            let roots = s.project_roots()?;
+            if roots.is_empty() {
+                println!("no project roots");
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            for r in roots {
+                let stale = now - r.updated > stale_days * 86_400;
+                println!(
+                    "{}  {:>6} object(s)  updated {} UTC{}  uid {} on {}  {}",
+                    r.project,
+                    r.objects.len(),
+                    log::utc(r.updated * 1000),
+                    if stale { " (STALE)" } else { "" },
+                    r.uid,
+                    r.host,
+                    String::from_utf8_lossy(&r.path)
+                );
+            }
+        }
+        Cmd::Store(StoreCmd::Unroot { project }) => {
+            let s = Store::open(&store_path, None)?;
+            let matching: Vec<_> = s.project_roots()?.into_iter().filter(|r| r.project.starts_with(&project)).collect();
+            match matching.as_slice() {
+                [] => return Err(format!("no project root matches {project:?}").into()),
+                [r] => {
+                    s.remove_project_root(&r.project)?;
+                    println!(
+                        "removed the root of project {} ({}, {} objects); the next `xin gc` may collect them",
+                        r.project,
+                        String::from_utf8_lossy(&r.path),
+                        r.objects.len()
+                    );
+                }
+                _ => return Err(format!("{project:?} is ambiguous ({} projects)", matching.len()).into()),
+            }
         }
         Cmd::Store(StoreCmd::Rm { path, yes, force }) => {
             let path = path.unwrap_or(store_path.clone());
@@ -359,11 +483,18 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
             }
         }
     };
+    let attached = xin_store::Attachments::load(&root.join(".xin").join(xin_store::STORES_FILE))?.open_all()?;
+    for (name, s) in &attached {
+        if !s.writable() {
+            eprintln!("xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC");
+        }
+    }
     let cx = xin_graph::Context {
         store: &store,
         sup: &sup,
         root: &root,
         lock: &root.join("xin.lock"),
+        attached: &attached,
     };
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
     let lock_path = root.join("xin.lock");
@@ -381,7 +512,8 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
                 };
                 format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
             }
-            Status::Cached { .. } => format!("cached    {id}"),
+            Status::Cached { from: None, .. } => format!("cached    {id}"),
+            Status::Cached { from: Some(s), .. } => format!("cached    {id}  (from store {s})"),
             Status::Built { wall, claim, ih, .. } => {
                 let conflict = match claim {
                     xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
@@ -400,7 +532,10 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
         };
         println!("{line}");
-    })?;
+    });
+    // Register what we glued, also after an error: our temp roots end with this process.
+    refresh_roots(&store, &attached, &root);
+    let eval = eval?;
     let upd = xin_graph::results::update(&root, &store, &graph, &eval)?;
     let lock_after = read_lock();
     let (snap, _) = xin_graph::snapshot::record(
@@ -510,9 +645,43 @@ fn human(bytes: u64) -> String {
     if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", units[u]) }
 }
 
-fn gc(s: &Store, store_path: &std::path::Path, dry_run: bool, remove_ingested: bool, days: usize, verbose: bool) -> Res<()> {
-    let extra_roots = match project_of(store_path) {
-        Some(root) => xin_graph::results::linked_objects(&root)?,
+/// `<project>/.xin/stores.json` for the project store at `store_path` (D-42).
+fn attachments_file(store_path: &std::path::Path) -> Res<PathBuf> {
+    let abs = std::path::absolute(store_path)?;
+    match (abs.file_name(), abs.parent()) {
+        (Some(n), Some(xin)) if n == "store" && xin.file_name().is_some_and(|x| x == ".xin") => {
+            Ok(xin.join(xin_store::STORES_FILE))
+        }
+        _ => Err(format!("{}: not a project store (<project>/.xin/store); attachments belong to a project", store_path.display()).into()),
+    }
+}
+
+/// Rewrite this project's root in each attached store (D-42). Failures are reported,
+/// not fatal: the next build or gc tries again.
+fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path::Path) {
+    for (name, s) in attached {
+        if s.writable()
+            && let Err(e) = project.refresh_root_in(s, root)
+        {
+            eprintln!("xin: could not register this project's root in store {name}: {e}");
+        }
+    }
+}
+
+struct GcArgs {
+    dry_run: bool,
+    remove_ingested: bool,
+    days: usize,
+    verbose: bool,
+    stale_days: i64,
+}
+
+fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
+    let GcArgs { dry_run, remove_ingested, days, verbose, stale_days } = *a;
+    let project = project_of(store_path);
+    let extra_roots = match &project {
+        Some(root) => xin_graph::results::linked_objects(root)?,
+        None if s.header().shared => Vec::new(),
         None => {
             eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive");
             Vec::new()
@@ -523,6 +692,7 @@ fn gc(s: &Store, store_path: &std::path::Path, dry_run: bool, remove_ingested: b
         remove_ingested,
         active_days: days,
         extra_roots,
+        stale_days,
     })?;
     let would = if dry_run { "would be " } else { "" };
     println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
@@ -578,7 +748,41 @@ fn gc(s: &Store, store_path: &std::path::Path, dry_run: bool, remove_ingested: b
             println!("  /nix/store/{n}");
         }
     }
-    println!("failed:    {} attempt(s) {would}removed", r.failed_removed);
+    println!(
+        "failed:    {} {}attempt(s) {would}removed",
+        r.failed_removed,
+        if s.header().shared { "of your " } else { "" }
+    );
+    if !r.project_roots.is_empty() || r.temp_roots > 0 {
+        let stale: Vec<_> = r.project_roots.iter().filter(|x| x.stale).collect();
+        println!(
+            "roots:     {} project(s) use this store, {} object(s) in use by running processes",
+            r.project_roots.len(),
+            r.temp_roots
+        );
+        if !stale.is_empty() {
+            println!("\n{} project root(s) not refreshed for {stale_days} days; still honoured. `xin store unroot <id>` drops one:", stale.len());
+            for x in stale {
+                println!(
+                    "  {}  {} object(s), updated {} UTC by uid {} on {}: {}",
+                    x.root.project,
+                    x.root.objects.len(),
+                    log::utc(x.root.updated * 1000),
+                    x.root.uid,
+                    x.root.host,
+                    String::from_utf8_lossy(&x.root.path)
+                );
+            }
+        }
+    }
+    // A project store: tell the stores we use what we still need (dead stubs are gone).
+    if let Some(root) = project.filter(|_| !dry_run) {
+        let attached = xin_store::Attachments::load(&root.join(".xin").join(xin_store::STORES_FILE))?.open_all()?;
+        refresh_roots(s, &attached, &root);
+        for (name, other) in &attached {
+            println!("roots:     refreshed in store {name} ({} object(s))", s.stubs_into(other)?.len());
+        }
+    }
     Ok(())
 }
 

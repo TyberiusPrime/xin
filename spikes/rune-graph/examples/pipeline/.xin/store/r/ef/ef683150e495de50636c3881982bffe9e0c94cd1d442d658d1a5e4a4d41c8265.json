@@ -1,0 +1,15 @@
+{
+  "by": {
+    "host": "claude-sandbox",
+    "store_id": "eaaebfca-c1c9-40c1-bc45-b5e8b7e69118",
+    "uid": 1001
+  },
+  "exec": "x/ef/ef683150e495de50636c3881982bffe9e0c94cd1d442d658d1a5e4a4d41c8265/1796594938-067473a9.json",
+  "first_seen": 1796594938,
+  "ih": "ih_ef683150e495de50636c3881982bffe9e0c94cd1d442d658d1a5e4a4d41c8265",
+  "outputs": {
+    "out": "oh_f35fa6decfd3dc3789f2b08c2fb4303a04aaac1f8eac198f085795c351cd3697"
+  },
+  "sig": null,
+  "v": 1
+}

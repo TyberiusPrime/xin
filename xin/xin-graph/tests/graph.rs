@@ -37,6 +37,7 @@ struct Project {
     root: PathBuf,
     store: Store,
     sup: Supervisor,
+    attached: Vec<(String, Store)>,
 }
 
 fn project() -> Project {
@@ -57,6 +58,7 @@ fn project() -> Project {
         root,
         store,
         sup,
+        attached: Vec::new(),
     }
 }
 
@@ -68,6 +70,7 @@ impl Project {
             sup: &self.sup,
             root: &self.root,
             lock: &self.root.join("xin.lock"),
+            attached: &self.attached,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let lock_before = fs::read(self.root.join("xin.lock")).ok();
@@ -354,4 +357,54 @@ fn every_build_is_a_snapshot() {
     assert_eq!(m2["config_before"], m2["config_after"]);
     assert_eq!(snap_job(&p, &s1, "dl")["state"], Value::str("fetched"));
     assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl/out")).unwrap(), "from upstream\n");
+}
+
+#[test]
+fn builds_fall_through_to_attached_stores() {
+    if !scoped("builds_fall_through_to_attached_stores") {
+        return;
+    }
+    // The lab builds into a shared store.
+    let mut lab = project();
+    lab.store = Store::init(&lab.root.join("lab-store"), InitOptions { shared: true, ..Default::default() }).unwrap();
+    fs::write(lab.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    let e = lab.eval(PIPELINE, &[]);
+    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+
+    // A project with the same data attaches the lab's store: nothing is built.
+    let mut p = project();
+    fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
+    let e = p.eval(PIPELINE, &[]);
+    for id in ["count", "report"] {
+        assert!(matches!(status(&e, id), Status::Cached { from: Some(s), .. } if s == "lab"), "{id}: {:?}", status(&e, id));
+    }
+    assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
+    let Status::Cached { outputs, .. } = status(&e, "count") else { unreachable!() };
+    let count_out = outputs["out"];
+    assert!(p.store.is_glue(&count_out));
+    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root).unwrap(), 2);
+    // A second run asks the lab again (the claim lives there); the stubs are reused.
+    let e = p.eval(PIPELINE, &[]);
+    assert!(matches!(status(&e, "count"), Status::Cached { from: Some(_), outputs, .. } if outputs["out"] == count_out));
+
+    // The lab forgets its history; its GC keeps what the project uses.
+    fs::remove_dir_all(lab.store.root().join("refs/history")).unwrap();
+    fs::remove_file(lab.store.root().join("refs/HEAD")).unwrap();
+    lab.store.gc(&xin_store::GcOptions::default()).unwrap();
+    assert!(lab.store.has_object(&count_out));
+
+    // Without the project's root it is still in use: the project's process has it open
+    // (temp roots). Once that process is gone, it is collected, and the project builds
+    // it itself.
+    assert!(lab.store.remove_project_root(&p.store.header().store_id).unwrap());
+    let r = lab.store.gc(&xin_store::GcOptions::default()).unwrap();
+    assert!(r.deleted.iter().all(|(o, _)| *o != count_out) && r.temp_roots >= 2);
+    p.attached.clear();
+    let r = lab.store.gc(&xin_store::GcOptions::default()).unwrap();
+    assert!(r.deleted.iter().any(|(o, _)| *o == count_out));
+    p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
+    let e = p.eval(PIPELINE, &[]);
+    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
 }

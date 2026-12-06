@@ -1,0 +1,10 @@
+{
+  "group": "*~5fe8d6b9df83",
+  "runs": [
+    {
+      "job": "summary",
+      "memory_peak_bytes": 1937408,
+      "wall_ms": 34
+    }
+  ]
+}

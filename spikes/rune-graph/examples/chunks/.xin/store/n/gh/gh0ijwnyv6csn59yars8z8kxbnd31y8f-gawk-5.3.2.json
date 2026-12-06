@@ -1,0 +1,14 @@
+{
+  "mode": "rooted",
+  "nar_hash": "sha256-IJJAvl5bJ7h47FznVEvceGYAxUWuHQGykPZzWHpRAX4=",
+  "nar_size": 3046184,
+  "nix_refs": [
+    "/nix/store/wqfs0wh0wp6vdcbbck3wzk5v15qy17m7-glibc-2.40-66"
+  ],
+  "oh": null,
+  "sigs": [
+    "cache.nixos.org-1:v4r9rbbJ+csGwqMSBY7DGkXZbS96zgshNREaI+lurZG5T0TsOHYcysL1m/sizZUH85grA162aNaVBVS31Yz8Ag=="
+  ],
+  "store_path": "/nix/store/gh0ijwnyv6csn59yars8z8kxbnd31y8f-gawk-5.3.2",
+  "v": 1
+}

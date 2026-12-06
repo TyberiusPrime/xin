@@ -26,6 +26,7 @@ design doc or the code, those win.
 ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
+├── roots/<project id>.json              roots of the projects that use this store (D-42)
 ├── gc.lock                              exists while `xin gc` runs (D-41)
 │
 ├── s/<sh>/<hex>.json                     snapshots: one per `xin build` (D-38)
@@ -36,6 +37,7 @@ design doc or the code, those win.
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
 ├── cache/ingest/<hash of path>.json     stat cache for ingested data (rebuildable)
 ├── tmp/<rand>/…                         staging areas, one per lease
+├── tmp/<rand>/roots                     temp roots of that lease (shared stores, D-42)
 │
 ├── glue/   acks/   ext/   b/            created, but not used yet
 ```
@@ -181,6 +183,26 @@ Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `
 The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
 `xin-results/<job id>/<output>` (relative symlinks into `o/`). See `docs/graph_format.md`.
 
+## Shared stores and attachments (D-42)
+
+A store created with `xin store init --shared` is meant for several users and projects. A
+project uses it by **attaching** it: `xin store attach <name> <path>` records
+`{name, store_id, path}` in `<project>/.xin/stores.json` (machine-local, next to the project
+store). When a build node's IH has no usable realisation in the project store, the attached
+stores are asked in order. A hit is **glued** in: a stub `o/<sh>/<oh>` → the object in the
+shared store for every object of the outputs' runtime closure, plus copies of the `n/` records
+of its Nix closure. A shared store never holds stubs itself.
+
+- **`roots/<project id>.json`** in the shared store: `{v, project, path, host, uid, updated,
+  objects}`, the project store's stubs into this store. The project id is the project store's
+  `store_id`. It is rewritten after every `xin build` and `xin gc` of the project, and removed
+  when the project has no stubs there any more, or by `xin store detach`.
+- **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, appended by the lease's process
+  before it uses an object (commits, cache hits, build inputs, glue, Nix imports). Then it waits
+  for a running GC, then it checks the object is there.
+- `xin store list` (the project's attachments), `xin store roots` and `xin store unroot <id>` (a
+  store's project roots).
+
 ## How an object gets in (D-28)
 
 1. The job writes into `tmp/<lease>/<stage>/`.
@@ -217,6 +239,12 @@ today, the last earlier day with changes, and the earliest and median build of e
 30 days with changes before that. It removes unused `roots/nix` links and all of `failed/`, and
 lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
-then the owner sweeps it (also on every open). Realisations and all records stay. GC needs
-the store to itself: it refuses while other processes have it open, and builds that start
-meanwhile wait for it.
+then the owner sweeps it (also on every open). Realisations and all records stay. GC of a project
+store needs the store to itself: it refuses while other processes have it open, and builds that
+start meanwhile wait for it.
+
+GC also honours the project roots (`roots/*.json`) of every store, and the temp roots of every
+other lease. In a **shared store** it doesn't need the store to itself: it takes `gc.lock`, then
+reads the temp roots, while users write their temp root, then check the lock (D-42). Roots not
+refreshed for `--stale-days` (90) are reported but honoured; `xin store unroot` drops one. Of
+`failed/`, a shared store's GC removes only the user's own attempts.

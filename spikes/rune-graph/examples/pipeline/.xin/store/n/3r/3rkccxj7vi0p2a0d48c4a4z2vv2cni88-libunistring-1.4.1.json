@@ -1,0 +1,12 @@
+{
+  "mode": "rooted",
+  "nar_hash": "sha256-njRx9Anbs3Ms1q8esiW9mSsk/IE/BTbasdPDYddlkbc=",
+  "nar_size": 2078896,
+  "nix_refs": [],
+  "oh": null,
+  "sigs": [
+    "cache.nixos.org-1:Bz3L/Abnp/5dh+roSGzbVbQyB1K8sdXUtEO3noEeD4dfej5o1kaC+jwStF+SlaC8VY3S/LkMzZ7CTZXaTLkZCw=="
+  ],
+  "store_path": "/nix/store/3rkccxj7vi0p2a0d48c4a4z2vv2cni88-libunistring-1.4.1",
+  "v": 1
+}

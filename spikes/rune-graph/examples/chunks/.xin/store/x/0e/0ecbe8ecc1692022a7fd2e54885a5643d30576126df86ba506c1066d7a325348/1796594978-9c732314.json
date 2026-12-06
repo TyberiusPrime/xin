@@ -1,0 +1,47 @@
+{
+  "accessed": null,
+  "captures": [],
+  "captures_total": 0,
+  "detail": null,
+  "failed": null,
+  "group": "sample/*~ba31b492e13c",
+  "host": "claude-sandbox",
+  "ih": "ih_0ecbe8ecc1692022a7fd2e54885a5643d30576126df86ba506c1066d7a325348",
+  "job_id": "sample/s1",
+  "logs": {
+    "stderr": "log_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    "stdout": "log_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+  },
+  "outputs": {
+    "out": "oh_12fb7105844e6008ea315e117a2ae9a32f649e2800e443e1eb3a95161b154fef"
+  },
+  "resources": {
+    "requested": {
+      "cpus": [
+        0
+      ],
+      "memory_bytes": null,
+      "pids": null,
+      "walltime_ms": null
+    },
+    "used": {
+      "cores_method": "affinity",
+      "cpu_system_us": 10253,
+      "cpu_user_us": 0,
+      "memory_peak_bytes": 1708032,
+      "method": "cgroup2",
+      "oom_kills": 0,
+      "pids_peak": 5,
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "scanner": "0.1.0",
+  "snapshot": "snap_16b682ab5ff9ee768ff51fb9d4252a43a2cc9fc84fbee832ccf1bbf3705768c3",
+  "start_ms": 1796594978909,
+  "status": "ok",
+  "uid": 1001,
+  "v": 1,
+  "wall_ms": 21,
+  "xin": "0.1.0"
+}

@@ -557,3 +557,195 @@ fn gc_keeps_what_snapshots_need() {
     drop(again);
     s.gc(&GcOptions::default()).unwrap();
 }
+
+fn shared_store(dir: &Path) -> Store {
+    Store::init(&dir.join("shared"), InitOptions { shared: true, ..Default::default() }).unwrap()
+}
+
+/// Commit a directory object whose `data.tsv` holds `marker` and which references `refs`.
+fn commit_with_refs(s: &Store, marker: &str, refs: &[Id]) -> Id {
+    let st = s.stage().unwrap();
+    let p = st.payload();
+    fs::create_dir(&p).unwrap();
+    fs::write(p.join("data.tsv"), marker).unwrap();
+    for (i, r) in refs.iter().enumerate() {
+        symlink(format!("../../{}/data.tsv", r.digest.sharded_path()), p.join(format!("ref{i}"))).unwrap();
+    }
+    let spec = ScanSpec {
+        candidates: refs.iter().map(|r| r.digest).collect(),
+        ..Default::default()
+    };
+    s.commit(&st, &spec).unwrap().oh
+}
+
+#[test]
+fn attachments_roundtrip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let file = tmp.path().join("proj/.xin").join(STORES_FILE);
+    let mut a = Attachments::load(&file).unwrap();
+    assert!(a.stores.is_empty(), "no file: nothing attached");
+    a.attach("genomes", &shared).unwrap();
+    assert!(a.attach("../x", &shared).is_err());
+    assert!(a.attach("again", &shared).is_err(), "one name per store");
+    a.save().unwrap();
+    let text = fs::read(&file).unwrap();
+    assert_eq!(Value::decode_lenient(&text).unwrap().pretty(), text, "pretty JSON (D-40)");
+
+    let b = Attachments::load(&file).unwrap();
+    assert_eq!(b.stores, a.stores);
+    let open = b.open_all().unwrap();
+    assert_eq!(open[0].0, "genomes");
+    assert_eq!(open[0].1.header().store_id, shared.header().store_id);
+
+    // A different store at the attached path is an error, never a silent switch.
+    let mut c = Attachments::load(&file).unwrap();
+    c.stores[0].store_id = "00000000-0000-4000-8000-000000000000".into();
+    assert!(matches!(c.open_all(), Err(StoreError::WrongStore { .. })));
+    assert!(c.detach("genomes").is_some() && c.stores.is_empty());
+}
+
+#[test]
+fn shared_store_gc_honours_project_and_temp_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let dep = commit_with_refs(&shared, "dep", &[]);
+    let used = commit_with_refs(&shared, "used", &[dep]);
+    let unused = commit_with_refs(&shared, "unused", &[]);
+    let in_flight = commit_with_refs(&shared, "in flight", &[]);
+    let stale_only = commit_with_refs(&shared, "stale", &[]);
+
+    // Shared stores are closure-complete: no glue in them.
+    assert!(shared.add_glue(&used, &project).is_err());
+
+    // The project uses `used`: stubs for its whole closure, then a root.
+    assert!(project.glue_closure(&shared, &[used]).unwrap());
+    assert!(project.is_glue(&used) && project.is_glue(&dep) && project.available(&dep));
+    assert_eq!(project.stubs_into(&shared).unwrap(), [used, dep].into());
+    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj")).unwrap(), 2);
+    let roots = shared.project_roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].project, project.header().store_id);
+    assert_eq!(roots[0].path, b"/somewhere/proj");
+
+    // An old root of a project nobody has seen for a year: reported, still honoured.
+    let old = ProjectRoot {
+        project: "11111111-1111-4111-8111-111111111111".into(),
+        path: b"/gone".to_vec(),
+        host: "elsewhere".into(),
+        uid: 4242,
+        updated: 1,
+        objects: [stale_only].into(),
+    };
+    shared.set_project_root(&old).unwrap();
+
+    // Another process is about to use `in_flight`; its lease doesn't block the GC.
+    let user = Store::open(shared.root(), None).unwrap();
+    user.protect([in_flight]).unwrap();
+    let r = shared.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![unused]);
+    assert_eq!(r.temp_roots, 1);
+    assert_eq!(r.project_roots.len(), 2);
+    assert_eq!(r.project_roots.iter().filter(|x| x.stale).map(|x| x.root.project.as_str()).collect::<Vec<_>>(), vec![old.project.as_str()]);
+    assert!(shared.has_object(&in_flight) && shared.has_object(&used) && shared.has_object(&dep) && shared.has_object(&stale_only));
+
+    // The lease ends: its temp roots go with it.
+    drop(user);
+    let r = shared.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![in_flight]);
+
+    // Unrooting the old project frees what only it kept.
+    assert!(shared.remove_project_root(&old.project).unwrap());
+    assert!(shared.remove_project_root("../../etc").is_err());
+    shared.gc(&GcOptions::default()).unwrap();
+    assert!(!shared.has_object(&stale_only) && shared.has_object(&used));
+
+    // The project's own GC drops stubs no snapshot needs (they are not "ingested
+    // data"), and the refreshed root releases them in the shared store.
+    let r = project.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.deleted.len(), 2);
+    assert!(r.dead_ingests.is_empty());
+    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj")).unwrap(), 0);
+    assert!(shared.project_roots().unwrap().is_empty());
+    shared.gc(&GcOptions::default()).unwrap();
+    assert!(!shared.has_object(&used) && !shared.has_object(&dep));
+}
+
+#[test]
+fn glue_of_a_collected_object_fails_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let gone = commit_with_refs(&shared, "gone", &[]);
+    shared.gc(&GcOptions::default()).unwrap();
+    assert!(!project.glue_closure(&shared, &[gone]).unwrap());
+    assert!(!project.is_glue(&gone));
+}
+
+#[test]
+fn protect_waits_for_a_running_gc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let oh = commit_with_refs(&shared, "x", &[]);
+    // A live GC: this very process holds the lock.
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let lock = shared.root().join(xin_store::gc::GC_LOCK);
+    let info = Value::object([
+        ("host", Value::str(host.trim())),
+        ("boot_id", Value::str(boot.trim())),
+        ("pid", Value::Int(i64::from(std::process::id()))),
+        ("since", Value::Int(0)),
+    ]);
+    fs::write(&lock, info.pretty()).unwrap();
+    // Opening a shared store doesn't wait for the GC ...
+    let user = Store::open(shared.root(), None).unwrap();
+    assert!(user.writable());
+    let remover = std::thread::spawn({
+        let lock = lock.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            fs::remove_file(lock).unwrap();
+        }
+    });
+    // ... but using an object does: our temp root is written first, then we wait.
+    let t0 = std::time::Instant::now();
+    user.protect([oh]).unwrap();
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(250));
+    remover.join().unwrap();
+    // Protecting again is free (no second line, no waiting).
+    user.protect([oh]).unwrap();
+    let roots: Vec<_> = fs::read_dir(shared.root().join("tmp"))
+        .unwrap()
+        .filter_map(|e| fs::read_to_string(e.unwrap().path().join("roots")).ok())
+        .collect();
+    // One line in the committer's lease, one in ours.
+    assert_eq!(roots, vec![format!("{oh}\n"); 2]);
+}
+
+#[test]
+fn a_commit_replaces_a_glue_stub() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let dir = commit_with_refs(&shared, "d", &[]);
+    let st = shared.stage().unwrap();
+    fs::write(st.payload(), "single file").unwrap();
+    let file = shared.commit(&st, &ScanSpec::default()).unwrap().oh;
+    assert!(project.glue_closure(&shared, &[dir, file]).unwrap());
+    // The shared copies go away; the project's stubs dangle.
+    drop(project);
+    shared.gc(&GcOptions::default()).unwrap();
+    let project = Store::open(&tmp.path().join("proj/.xin/store"), None).unwrap();
+    assert!(project.is_glue(&dir) && !project.available(&dir));
+    // Building the same objects at home replaces the stubs.
+    assert_eq!(commit_with_refs(&project, "d", &[]), dir);
+    let st = project.stage().unwrap();
+    fs::write(st.payload(), "single file").unwrap();
+    let c = project.commit(&st, &ScanSpec::default()).unwrap();
+    assert_eq!(c.oh, file);
+    for oh in [dir, file] {
+        assert!(!project.is_glue(&oh) && project.has_object(&oh));
+    }
+}

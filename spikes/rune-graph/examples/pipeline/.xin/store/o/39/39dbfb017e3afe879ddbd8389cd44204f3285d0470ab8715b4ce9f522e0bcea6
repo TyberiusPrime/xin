@@ -1,0 +1,26 @@
+{
+  "entries": [
+    {
+      "first_pinned": 1796594930,
+      "key": "lock_0b69f00fdc242ae35fc1ef81ebedb88764c2aa5e1861cf9fa31e594ec1b8b4f6",
+      "kind": "nix",
+      "pin": {
+        "locked": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b?narHash=sha256-OrnyENZJ4xqUE2KOBKTtMzrCROTPg1Iyk1Vjm8oI4Cs%3D",
+        "paths": [
+          "/nix/store/y1swz8kngqln78k4gh9nfjz463r2qr31-xin-base"
+        ],
+        "source_nar_hash": "sha256-OrnyENZJ4xqUE2KOBKTtMzrCROTPg1Iyk1Vjm8oI4Cs="
+      },
+      "spec": {
+        "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
+        "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b",
+        "kind": "nix",
+        "system": "x86_64-linux"
+      },
+      "used_by": [
+        "tools/base"
+      ]
+    }
+  ],
+  "v": 1
+}

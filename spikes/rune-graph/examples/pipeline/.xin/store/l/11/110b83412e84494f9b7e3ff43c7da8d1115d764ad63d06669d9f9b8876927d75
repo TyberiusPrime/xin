@@ -1,0 +1,2 @@
+awk: cmd. line:1: {s[$2]+=$3; n[$2]++} END {for (g in s) printf "%s	%.2f
+awk: cmd. line:1:                                               ^ unterminated string

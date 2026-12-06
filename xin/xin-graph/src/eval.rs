@@ -27,8 +27,9 @@ pub enum Status {
     Ingested { oh: Id, how: Ingested },
     Resolved { path: NixPath, how: How },
     Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String },
-    /// A realisation existed and all its outputs are present.
-    Cached { ih: Id, outputs: BTreeMap<String, Id> },
+    /// A realisation existed and all its outputs are present; `from` names the attached
+    /// store it was found in (its outputs are glued into the project store, D-42).
+    Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
     Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration },
     Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
@@ -78,6 +79,8 @@ pub struct Context<'a> {
     /// must not appear in outputs.
     pub root: &'a Path,
     pub lock: &'a Path,
+    /// Other stores, by name, in lookup order after `store` (D-12, D-42).
+    pub attached: &'a [(String, Store)],
 }
 
 /// Evaluate `targets` (all nodes if empty) and what they need. The lock file is saved
@@ -238,7 +241,20 @@ fn eval_build(
         }
         if r.outputs.keys().eq(job.outputs.iter()) && r.outputs.values().all(|oh| cx.store.available(oh)) {
             let value = r.outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
-            return Ok((Status::Cached { ih, outputs: r.outputs }, Some(value)));
+            return Ok((Status::Cached { ih, outputs: r.outputs, from: None }, Some(value)));
+        }
+    }
+    // Then in the attached stores: glue a hit into the project store (D-42).
+    for (name, other) in cx.attached {
+        let Some(r) = other.lookup(&ih)? else { continue };
+        if r.conflicted {
+            return Ok((Status::Blocked { ih }, None));
+        }
+        let outs: Vec<Id> = r.outputs.values().copied().collect();
+        if r.outputs.keys().eq(job.outputs.iter()) && cx.store.glue_closure(other, &outs)? {
+            cx.store.put_recipe(&job.recipe())?;
+            let value = r.outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+            return Ok((Status::Cached { ih, outputs: r.outputs, from: Some(name.clone()) }, Some(value)));
         }
     }
 

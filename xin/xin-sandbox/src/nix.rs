@@ -196,6 +196,8 @@ fn parse_pin(v: &Value) -> Result<Resolved> {
 /// record per path, one indirect Nix GC root per requested path (Nix keeps the rest
 /// of each closure alive).
 pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
+    // A concurrent GC of a shared store must not release the roots we are adding (D-42).
+    store.protect_nix(paths)?;
     for p in paths {
         let link = store.nix_root_link(p)?;
         if !link.exists() {

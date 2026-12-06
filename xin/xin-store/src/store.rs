@@ -217,6 +217,8 @@ pub struct Store {
     root: PathBuf,
     header: Header,
     lease: Option<Lease>,
+    /// Temp roots already written to our lease (shared stores, D-42).
+    pub(crate) protected: std::sync::Mutex<BTreeSet<String>>,
 }
 
 #[derive(Debug)]
@@ -285,13 +287,17 @@ impl Store {
             root: root.to_owned(),
             header,
             lease: None,
+            protected: Default::default(),
         };
         // Best-effort recovery before taking our own lease, so we never see ourselves.
         store.recover();
         store.lease = store.take_lease().ok();
-        // A running GC (D-41) needs the store to itself. Lease first, then check the
-        // lock (GC does the reverse), so one of us always sees the other.
-        while store.lease.is_some() && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some() {
+        // A running GC (D-41) needs a project store to itself. Lease first, then check
+        // the lock (GC does the reverse), so one of us always sees the other. In a shared
+        // store, the use of objects waits instead (temp roots, D-42).
+        while !store.header.shared
+            && store.lease.is_some()
+            && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some() {
             store.drop_lease();
             crate::gc::wait_for_gc(root);
             store.lease = store.take_lease().ok();
@@ -309,6 +315,11 @@ impl Store {
 
     pub fn writable(&self) -> bool {
         self.lease.is_some()
+    }
+
+    /// Our lease's directory in `tmp/` (it also holds our temp roots, D-42).
+    pub(crate) fn lease_dir(&self) -> Option<&Path> {
+        self.lease.as_ref().map(|l| l.tmp.as_path())
     }
 
     pub fn object_path(&self, oh: &Id) -> PathBuf {
@@ -368,10 +379,21 @@ impl Store {
 
         // 4. Durability: the data is on disk before anything points at it.
         syncfs(&self.root)?;
+        // In a shared store, a concurrent GC must not take the object away between
+        // "already present" and our use of it (D-42).
+        self.protect([oh])?;
 
         // 5. Place.
         let dst = self.object_path(&oh);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
+        // A real object replaces a glue stub (whose target may be gone, D-42).
+        if self.is_glue(&oh) {
+            match fs::remove_file(&dst) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let is_dir = matches!(node, Node::Dir { .. });
         let already_present = if is_dir {
             match fs::rename(&payload, &dst) {
@@ -435,7 +457,7 @@ impl Store {
 
     /// Root of the store a glue stub points into (`<root>/o/<sh>/<hex>`), if it is one
     /// and the target object is committed there.
-    fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {
+    pub(crate) fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {
         let target = fs::canonicalize(self.object_path(oh)).ok()?;
         let root = target.parent()?.parent()?.parent()?.to_owned();
         root.join("m").join(format!("{}.json", oh.digest.sharded_path())).exists().then_some(root)
@@ -444,6 +466,12 @@ impl Store {
     /// Create a glue stub for an object committed in `other` (D-10). Stubs are
     /// machine-local; `xin attach` rewrites them when a store moves.
     pub fn add_glue(&self, oh: &Id, other: &Store) -> Result<()> {
+        if self.header.shared {
+            return Err(StoreError::Invalid(format!(
+                "{}: a shared store must be closure-complete; it can't hold glue stubs (D-10)",
+                self.root.display()
+            )));
+        }
         if !other.has_object(oh) {
             return Err(StoreError::MissingRef(*oh));
         }
@@ -1179,7 +1207,7 @@ fn read_trimmed(path: &str) -> String {
     fs::read_to_string(path).map(|s| s.trim().to_owned()).unwrap_or_default()
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     read_trimmed("/proc/sys/kernel/hostname")
 }
 

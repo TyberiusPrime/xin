@@ -593,7 +593,8 @@ A lock file has known problems, and each one is addressed:
   3. *Lease.* Create `roots/tmp/<rand>`, containing `{host, boot_id, pid, since}`, plus its
      staging directory `tmp/<rand>/`. The lease holds this process's temp roots (§6.2) and marks
      our stages as alive. Host names can contain any separator, so this information goes in the file and
-     not in the name. If `gc.lock` exists, wait.
+     not in the name. If `gc.lock` exists, wait (project stores only; in a shared store the use of objects
+     waits instead, D-42).
   4. *Glue* (writable project stores only). Regenerate stub symlinks whose targets vanished (§5.3).
   5. *Recovery* (best effort). Delete stages and leases from *this* host whose boot id or pid is
      dead. Leases from other hosts are only reported once they're stale. Sweep `.trash-*`
@@ -746,12 +747,12 @@ say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then r
   2. *Physical reclaim:* each user's xin sweeps the trash entries they own whenever it opens the store.
      For users who never come back, a root-run `xin gc --sweep` (e.g. from cron) reclaims the rest.
 - **Roots:** every project that uses a shared store registers a root at
-  `roots/<project-uuid>.json`, containing the snapshot hashes it keeps alive plus a last-seen
-  path hint and a timestamp. **Anyone with write access may run GC** (decided). GC must honour
+  `roots/<project-uuid>.json`, containing the objects it keeps alive plus a last-seen
+  path hint and a timestamp (D-42). **Anyone with write access may run GC** (decided). GC must honour
   every registered root, and treats stale roots (not refreshed for N days) as reportable, not
   as deletable. Removing a stale root is an explicit, separate command.
 - **The GC race** (a builder is about to reference an object while GC deletes it): GC takes a store-wide
-  lock file. Builders record *temp roots* in their lease, `roots/tmp/<rand>` (D-27), before they resolve.
+  lock file. Builders record *temp roots* in their lease (`tmp/<lease>/roots`, D-27, D-42) before they use an object.
   Both use `O_EXCL` files, which works on NFS. GC is rare and builds are frequent, so this is cheap.
 
 ### 6.3 Remote stores: blobs instead of trees
@@ -1133,8 +1134,50 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
   live leases and refuses if there are any. `Store::open` takes its lease *first*, then waits
   while a live `gc.lock` exists. So either the GC sees the lease, or the opener sees the lock. A
   stale `gc.lock` of a dead process on this host is ignored. `--dry-run` takes no lock.
-- Later: ranking by cost to reproduce divided by size, with a size target; shared stores with
-  `roots/<project>.json` and temp roots instead of exclusivity.
+- Later: ranking by cost to reproduce divided by size, with a size target. Shared stores: D-42.
+
+**D-42. Shared stores: attachments, project roots, temp roots** (implemented:
+`xin-store/src/shared.rs`, `gc.rs`). The first slice that lets a project *use* a shared store,
+and the GC that goes with it.
+- **Attaching:** `<project>/.xin/stores.json` lists the project's other stores, in lookup order
+  (D-12): `{v, stores: [{name, store_id, path}]}`. It holds absolute paths, so it is
+  machine-local and lives next to the project store, not in the graph and not in VCS.
+  `xin store attach <name> <path>`, `xin store detach <name>`, `xin store list`. An attached store
+  that is missing or has another `store_id` is an error ("store moved"), never a silent search.
+- **Lookups fall through:** a build node whose IH has no usable realisation in the project store
+  is looked up in the attached stores, in order. On a hit, the outputs' runtime closure is glued
+  into the project store (D-10: stubs for every object, import records for its Nix closure), the
+  recipe is copied to `d/`, and the node counts as cached. A conflicted claim there blocks, as
+  at home (D-22). Shared stores never hold glue stubs themselves (they are closure-complete).
+- **The project id** is the `store_id` of the project store. It survives moving the project; a
+  re-created project store is a new project, and its old roots go stale.
+- **Project roots:** `roots/<project id>.json` in each attached store,
+  `{v, project, path, host, uid, updated, objects}`. `objects` are the project store's glue
+  stubs that point into this store. It is not the snapshot list §6.2 first proposed: the snapshots
+  live in the project store, which other users of the shared store usually can't read, and the
+  project's own GC already knows what it needs. `path` (the project root) is a hint for humans only
+  (who to ask), so P2 is not affected. The root is rewritten (temp file, rename) after every
+  `xin build` and after the project's `xin gc`, which deletes dead stubs first; so a root
+  over-approximates between two project GCs and shrinks with them. A project without stubs into the
+  store removes its root.
+- **Temp roots:** a process with a lease on a shared store appends what it is about to use to
+  `tmp/<lease>/roots`, one `oh_…` or `/nix/store/…` per line (one writer, so appending is safe on
+  NFS). Then, if a GC is running, it waits for it to finish, and only then checks that the object is
+  there. Users: glueing (the outputs), commits (after sealing, before placing), cache hits of
+  builds, fetches and ingests, the inputs and Nix closure of a build, and Nix imports.
+- **GC of a shared store** (`header.shared`) is not exclusive: it takes `gc.lock`, *then* reads
+  the project roots and every lease's temp roots. A writer writes its temp root *then* checks the lock.
+  So either GC sees the temp root, or the writer sees the lock and re-checks after the GC. Opening a
+  shared store doesn't wait for a GC; only the use of objects does. Live in addition to D-41
+  (which still applies to the store's own history, if any): every project root (closed over
+  `refs` and `nix_refs`) and every temp root. Of `failed/` only the attempts the GC's user owns are removed.
+  Trash is swept by its owners (§6.2).
+- **Stale roots** (not refreshed for `--stale-days`, default 90) are reported, never ignored.
+  `xin store roots` lists the roots of a store; `xin store unroot <project id>` removes one
+  explicitly; `xin store detach` removes the project's own.
+- **Not yet:** placement (building *into* a shared store, D-11), fetch and ingest
+  nodes falling through to attached stores, `xin attach` for moved stores, and a root-run
+  `xin gc --sweep` for trash of users who never come back.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

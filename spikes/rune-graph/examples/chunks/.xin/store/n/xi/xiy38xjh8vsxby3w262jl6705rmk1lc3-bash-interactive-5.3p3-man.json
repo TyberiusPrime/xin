@@ -1,0 +1,12 @@
+{
+  "mode": "rooted",
+  "nar_hash": "sha256-PMT39dfJSouhOe22vI5y9grFe1pOCF+7Q5kj3qHiZoo=",
+  "nar_size": 110024,
+  "nix_refs": [],
+  "oh": null,
+  "sigs": [
+    "cache.nixos.org-1:6JEwJKDGP96Zb8uRwdAG/8o2zgZ3fiUgkw4gxsNamAKPSi7U/e8RUdB1dzORpU5wlzUIRWeC/OW+495SzFYgCw=="
+  ],
+  "store_path": "/nix/store/xiy38xjh8vsxby3w262jl6705rmk1lc3-bash-interactive-5.3p3-man",
+  "v": 1
+}

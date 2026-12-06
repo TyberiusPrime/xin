@@ -1,0 +1,12 @@
+{
+  "mode": "rooted",
+  "nar_hash": "sha256-XlXreTcG/fQuyMnFBl/C8GD/Llkyq+XXsS87J9Qy1q0=",
+  "nar_size": 14736,
+  "nix_refs": [],
+  "oh": null,
+  "sigs": [
+    "cache.nixos.org-1:0/3XZ1rNvPtAt+7iDNIx1t/gT5EFH/eN+lNfCnr0WjjR8PKQtLgDZvhJbhzcwEMdYoSwN0ek1qQRhe6mw1eYAw=="
+  ],
+  "store_path": "/nix/store/m66q42w7gb05rynwjv1k0rh27q3q3735-gzip-1.14-man",
+  "v": 1
+}

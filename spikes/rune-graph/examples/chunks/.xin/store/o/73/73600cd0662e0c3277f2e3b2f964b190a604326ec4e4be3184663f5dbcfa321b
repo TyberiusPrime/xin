@@ -1,0 +1,131 @@
+{
+  "defaults": {
+    "drv": {
+      "base": "tools/base"
+    }
+  },
+  "nodes": {
+    "group/control": {
+      "drv": {
+        "env": {
+          "GROUP": "control"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "awk -F'\\t' -v g=\"$GROUP\" '$2 == g' $in_samples > rows.tsv\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "group"
+      }
+    },
+    "group/treated": {
+      "drv": {
+        "env": {
+          "GROUP": "treated"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "awk -F'\\t' -v g=\"$GROUP\" '$2 == g' $in_samples > rows.tsv\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "group"
+      }
+    },
+    "list/groups": {
+      "drv": {
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "tail -n +2 $in_samples | cut -f2 | sort -u > groups.txt\n"
+      },
+      "kind": "build"
+    },
+    "list/names": {
+      "drv": {
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "tail -n +2 $in_samples | cut -f1 > names.txt\n"
+      },
+      "kind": "build"
+    },
+    "raw/samples": {
+      "drv": {
+        "path": "data/samples.tsv"
+      },
+      "kind": "ingest"
+    },
+    "sample/s1": {
+      "drv": {
+        "env": {
+          "NAME": "s1"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt\n"
+      },
+      "kind": "build"
+    },
+    "sample/s2": {
+      "drv": {
+        "env": {
+          "NAME": "s2"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt\n"
+      },
+      "kind": "build"
+    },
+    "sample/s3": {
+      "drv": {
+        "env": {
+          "NAME": "s3"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt\n"
+      },
+      "kind": "build"
+    },
+    "sample/s4": {
+      "drv": {
+        "env": {
+          "NAME": "s4"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt\n"
+      },
+      "kind": "build"
+    },
+    "sample/s5": {
+      "drv": {
+        "env": {
+          "NAME": "s5"
+        },
+        "inputs": {
+          "samples": "raw/samples"
+        },
+        "script": "grep -w \"^$NAME\" $in_samples | cut -f3 > value.txt\n"
+      },
+      "kind": "build"
+    },
+    "tools/base": {
+      "drv": {
+        "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnugrep pkgs.gawk ]; }",
+        "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+      },
+      "kind": "nix"
+    }
+  },
+  "xin": 1
+}

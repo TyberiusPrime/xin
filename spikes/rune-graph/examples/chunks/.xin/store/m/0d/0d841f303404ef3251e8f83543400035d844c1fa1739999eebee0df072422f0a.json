@@ -1,0 +1,23 @@
+{
+  "abs_refs": [],
+  "files": 1,
+  "nix_refs": [],
+  "oh": "oh_0d841f303404ef3251e8f83543400035d844c1fa1739999eebee0df072422f0a",
+  "refs": [],
+  "size": 4,
+  "tree": {
+    "e": [
+      [
+        "value.txt",
+        {
+          "h": "blob_ba611399edf7534c28f283d63edc61df1ca549b1a60a2fa0b37c4a66732671f6",
+          "size": 4,
+          "t": "f",
+          "x": false
+        }
+      ]
+    ],
+    "t": "d"
+  },
+  "v": 1
+}

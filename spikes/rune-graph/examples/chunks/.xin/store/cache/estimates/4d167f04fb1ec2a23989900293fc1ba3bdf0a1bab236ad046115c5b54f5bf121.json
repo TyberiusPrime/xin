@@ -1,0 +1,15 @@
+{
+  "group": "group",
+  "runs": [
+    {
+      "job": "group/treated",
+      "memory_peak_bytes": 1691648,
+      "wall_ms": 31
+    },
+    {
+      "job": "group/control",
+      "memory_peak_bytes": 1691648,
+      "wall_ms": 32
+    }
+  ]
+}

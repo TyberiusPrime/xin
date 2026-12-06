@@ -1,0 +1,35 @@
+{
+  "config_after": "oh_c44727022705ad097e4e6bea2c615669d8d13c6e265e7aee067203f67f425b33",
+  "end_ms": 1796594984777,
+  "jobs": {
+    "list/groups": {
+      "ih": "ih_6050ee1a94cd6a972f3372544524f07a15539f6ce3c6a96fc2ef8fad2aec9a42",
+      "outputs": {
+        "out": "oh_a82d920cef187318835e1f2de7bfd6d7f1507a25fc4d3cb70d8af765adea24c4"
+      },
+      "state": "cached",
+      "store": null
+    },
+    "list/names": {
+      "ih": "ih_67b64753b5c067817ee3348c0da29f645e94a0eeb0a5ce870216d6cce5fdb6a5",
+      "outputs": {
+        "out": "oh_a8e850a9cd0f14f416e10582b21840bb77372a268f530ae80f98de5129db35e9"
+      },
+      "state": "cached",
+      "store": null
+    },
+    "raw/samples": {
+      "changed": false,
+      "outputs": {
+        "out": "oh_4dc4035e70ffe19973596a3860a814013e64c13f61f10213a957e0b0a6d822f3"
+      },
+      "state": "ingested",
+      "store": null
+    },
+    "tools/base": {
+      "nix_path": "/nix/store/srlpns1j915wb5xjpx08np2yciwa065w-xin-base",
+      "state": "resolved"
+    }
+  },
+  "v": 1
+}

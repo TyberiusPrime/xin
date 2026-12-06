@@ -1,0 +1,23 @@
+{
+  "abs_refs": [],
+  "files": 1,
+  "nix_refs": [],
+  "oh": "oh_a8e850a9cd0f14f416e10582b21840bb77372a268f530ae80f98de5129db35e9",
+  "refs": [],
+  "size": 15,
+  "tree": {
+    "e": [
+      [
+        "names.txt",
+        {
+          "h": "blob_602bfc7724bc46eb7a9b3f4dd24d30ecfa279c272d3880c0a51c03c7fdd7d61a",
+          "size": 15,
+          "t": "f",
+          "x": false
+        }
+      ]
+    ],
+    "t": "d"
+  },
+  "v": 1
+}

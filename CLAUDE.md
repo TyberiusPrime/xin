@@ -44,6 +44,6 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
   `nix_from_nixpkgs` is `#[ignore]`d (network, nixpkgs eval): run it with
   `cargo test --test build nix_from_nixpkgs -- --ignored`.
 - Fetch tests (`xin-sandbox/tests/fetch.rs`) are offline (`file://` URLs, local git repos) but
-  need `curl`, `git` and `tar` on the host.
+  need `curl`, `git` and `tar` on the host!
 - Store objects are read-only by design (D-26): remove stores with `xin store rm`, or
   `chmod -R u+w` first.

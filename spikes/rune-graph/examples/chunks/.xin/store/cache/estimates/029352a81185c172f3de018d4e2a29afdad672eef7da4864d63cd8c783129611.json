@@ -1,0 +1,10 @@
+{
+  "group": "list/*~7d5ca84a4986",
+  "runs": [
+    {
+      "job": "list/names",
+      "memory_peak_bytes": 1691648,
+      "wall_ms": 25
+    }
+  ]
+}

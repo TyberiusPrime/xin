@@ -11,9 +11,14 @@
 //! HEAD, bookmarks, all of today, all of the last earlier day with changes, and the
 //! earliest and the median changing snapshot of each of the `active_days` days with
 //! changes before that.
+//!
+//! Stores that projects attach (D-42) also honour the projects' roots and the temp
+//! roots of running processes. A shared store's GC is not exclusive: it takes `gc.lock`,
+//! then reads the temp roots; writers write their temp root, then check the lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +41,8 @@ pub struct GcOptions {
     pub active_days: usize,
     /// More live objects (the project's result view).
     pub extra_roots: Vec<Id>,
+    /// Project roots not refreshed for this many days are reported as stale (D-42).
+    pub stale_days: i64,
 }
 
 impl Default for GcOptions {
@@ -45,6 +52,7 @@ impl Default for GcOptions {
             remove_ingested: false,
             active_days: 30,
             extra_roots: Vec::new(),
+            stale_days: 90,
         }
     }
 }
@@ -68,6 +76,13 @@ pub struct DeadIngest {
     pub sources: Vec<(Vec<u8>, i64)>,
 }
 
+/// A registered project root, as GC saw it (D-42). Stale roots are honoured too.
+#[derive(Clone, Debug)]
+pub struct RootStatus {
+    pub root: crate::shared::ProjectRoot,
+    pub stale: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GcReport {
     pub snapshots: usize,
@@ -81,6 +96,10 @@ pub struct GcReport {
     /// `roots/nix` links removed: Nix's own GC may now collect these paths.
     pub nix_released: Vec<String>,
     pub failed_removed: usize,
+    /// Project roots registered in this store (D-42).
+    pub project_roots: Vec<RootStatus>,
+    /// Objects protected by temp roots of running processes.
+    pub temp_roots: usize,
 }
 
 impl GcReport {
@@ -194,17 +213,20 @@ impl Drop for GcLock {
 }
 
 impl Store {
-    /// Collect garbage (D-41). Needs the store to ourselves: fails with `InUse` while
-    /// other processes hold leases. Builds that open the store meanwhile wait for us.
+    /// Collect garbage (D-41). A project store is needed to ourselves: fails with
+    /// `InUse` while other processes hold leases, and builds that open the store
+    /// meanwhile wait for us. A shared store honours temp roots instead (D-42).
     pub fn gc(&self, opts: &GcOptions) -> Result<GcReport> {
         if !self.writable() {
             return Err(StoreError::ReadOnly);
         }
+        let shared = self.header().shared;
         let _lock = if opts.dry_run { None } else { Some(self.take_gc_lock()?) };
-        // Take the lock first, then check the leases; `open` does it the other way
-        // round. So either they see our lock, or we see their lease.
+        // Take the lock first, then check the leases (or read their temp roots); `open`
+        // (or `protect`) does it the other way round. So either they see our lock, or
+        // we see their lease.
         let others = self.other_leases();
-        if others > 0 && !opts.dry_run {
+        if others > 0 && !opts.dry_run && !shared {
             return Err(StoreError::InUse(others));
         }
 
@@ -253,9 +275,19 @@ impl Store {
             keep.entry(b).or_default().insert(Keep::Bookmark);
         }
 
-        // Roots.
+        // Roots: the result view, the projects that use this store, running processes.
         let mut objects: BTreeSet<Id> = opts.extra_roots.iter().copied().collect();
         let mut nix: BTreeSet<NixPath> = BTreeSet::new();
+        let now_s = now_ms / 1000;
+        for root in self.project_roots()? {
+            objects.extend(root.objects.iter().copied());
+            let stale = now_s - root.updated > opts.stale_days * 86_400;
+            report.project_roots.push(RootStatus { root, stale });
+        }
+        let (temp, temp_nix) = self.temp_roots()?;
+        report.temp_roots = temp.len();
+        objects.extend(temp);
+        nix.extend(temp_nix);
         for (snap, m) in &snaps {
             for k in ["graph", "config_before", "config_after"] {
                 if let Some(id) = str_of(m, k).and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
@@ -336,7 +368,10 @@ impl Store {
                     Producer::Job(_) => None,
                 })
                 .collect();
-            let only_ingested = !sources.is_empty() && producers.iter().all(|p| matches!(p, Producer::Ingest { .. }));
+            // A glue stub is never the only copy.
+            let only_ingested = !self.is_glue(&oh)
+                && !sources.is_empty()
+                && producers.iter().all(|p| matches!(p, Producer::Ingest { .. }));
             if only_ingested {
                 report.dead_ingests.push(DeadIngest { oh, bytes, sources });
                 if !opts.remove_ingested {
@@ -361,7 +396,15 @@ impl Store {
         release.sort();
         report.nix_released = release.iter().map(|(_, n)| n.clone()).collect();
 
-        report.failed_removed = self.list_failed()?.len();
+        // In a shared store, only our own failed attempts.
+        let uid = unsafe { libc::getuid() };
+        let failed: Vec<String> = self
+            .list_failed()?
+            .into_iter()
+            .map(|(_, _, rel)| rel)
+            .filter(|rel| !shared || fs::symlink_metadata(self.root().join(rel)).is_ok_and(|m| m.uid() == uid))
+            .collect();
+        report.failed_removed = failed.len();
         if opts.dry_run {
             return Ok(report);
         }
@@ -372,7 +415,17 @@ impl Store {
         for (path, _) in &release {
             fs::remove_file(path)?;
         }
-        self.gc_failed(0)?;
+        if shared {
+            for rel in &failed {
+                crate::store::force_remove(&self.root().join(rel))?;
+                // The ih directory, once it is empty.
+                if let Some(dir) = Path::new(rel).parent() {
+                    let _ = fs::remove_dir(self.root().join(dir));
+                }
+            }
+        } else {
+            self.gc_failed(0)?;
+        }
         Ok(report)
     }
 

@@ -1,0 +1,15 @@
+{
+  "group": "*~de8de5672d57",
+  "runs": [
+    {
+      "job": "report",
+      "memory_peak_bytes": 1744896,
+      "wall_ms": 28
+    },
+    {
+      "job": "report",
+      "memory_peak_bytes": 1773568,
+      "wall_ms": 36
+    }
+  ]
+}

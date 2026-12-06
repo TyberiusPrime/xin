@@ -1,0 +1,23 @@
+{
+  "abs_refs": [],
+  "files": 1,
+  "nix_refs": [],
+  "oh": "oh_af06c01359d349a8b40657c3dc1d9f1ec6e46bcefa4aabda2801a1ddb348d2b3",
+  "refs": [],
+  "size": 26,
+  "tree": {
+    "e": [
+      [
+        "means.tsv",
+        {
+          "h": "blob_5a99082b02f6ff9d8152ec341a51a6785dfebc7c244afa720e3c26cabd4ea0dc",
+          "size": 26,
+          "t": "f",
+          "x": false
+        }
+      ]
+    ],
+    "t": "d"
+  },
+  "v": 1
+}

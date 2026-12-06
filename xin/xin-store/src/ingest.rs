@@ -35,6 +35,7 @@ impl Store {
         let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
         let cache = self.root().join("cache/ingest").join(format!("{key}.json"));
         if let Some(oh) = read_cache(&cache, &fp)
+            && self.protect([oh]).is_ok()
             && self.has_object(&oh)
         {
             self.index_ingest(&oh, &src)?;
