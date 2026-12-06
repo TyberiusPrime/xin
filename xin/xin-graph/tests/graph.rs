@@ -234,6 +234,10 @@ fn failures_stop_dependents_only() {
         assert!(!p.root.join(RESULTS_DIR).join(id).exists(), "{id}");
     }
     assert_eq!(p.result("other", "f"), "fine\n");
+
+    // A failure inside a pipe fails the job (pipefail, D-58).
+    let e = p.eval(&graph("false | cat > f"), &[]);
+    assert!(matches!(status(&e, "flaky"), Status::Failed { why, .. } if why == "exit code 1"));
 }
 
 #[test]

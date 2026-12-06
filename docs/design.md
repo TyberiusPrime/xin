@@ -1659,6 +1659,15 @@ question is which inputs a job uses at all. The paths it opened are recorded as 
 - Implemented: `xin-sandbox/src/trace.rs`, `accessed` in `xin-sandbox/src/exec.rs`, `traced` and
   `trace_turned_on` in `xin-graph/src/eval.rs`, and `xin-cli/src/accessed.rs`.
 
+**D-58. Scripts run with `pipefail`.** A `script` runs as `/bin/sh -e -o pipefail -c <script>`.
+With `-e` alone a pipeline's status is its last command's, so `broken | sort > out` "succeeds"
+with an empty output and is recorded as built. The invocation is the start of the recipe's
+`argv`, so it is hashed: the change gave every script job a new IH (one rebuild each), as it
+should, since the same script text now means something else. A base whose `/bin/sh` lacks
+`pipefail` fails every script job at once, which is visible rather than silent. Shell is not
+meant to be the main interface; this only makes the default one safe. Implemented:
+`SCRIPT_PREFIX` in `xin-graph/src/format.rs`.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
 remote execution.

@@ -159,7 +159,7 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 
 | Field | | |
 |---|---|---|
-| `script` *or* `argv` | required | `script` runs as `/bin/sh -ec <script>`; `argv` is the command as a list |
+| `script` *or* `argv` | required | `script` runs as `/bin/sh -e -o pipefail -c <script>` (D-58); `argv` is the command as a list |
 | `base` | required unless `defaults.drv.base` | the base environment: provides `/bin/sh` and the tail of `PATH` |
 | `inputs` | optional | name → reference, list of references, or labelled object of references |
 | `path` | optional | input names whose `bin/` goes on `PATH`, in order |

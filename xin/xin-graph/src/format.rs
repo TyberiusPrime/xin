@@ -98,6 +98,10 @@ pub struct BuildNode {
     pub trace: bool,
 }
 
+/// How a `script` runs: `/bin/sh -e -o pipefail -c <script>` (D-58). It is the start of `argv`,
+/// so it is part of the recipe and its hash.
+pub const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
+
 impl BuildNode {
     /// The job's group (D-53): `meta.group`, else `<parent>/*~<12 hex>` of its job id's
     /// parent path and its recipe's shape (what stays the same when one definition is
@@ -112,9 +116,9 @@ impl BuildNode {
             RefExpr::Nix(p) => Value::str(p.as_str()),
         };
         // A script is the definition; for a command, only the program.
-        let command = match self.argv.as_slice() {
-            [sh, ec, script] if sh == b"/bin/sh" && ec == b"-ec" => script.as_slice(),
-            argv => argv.first().map_or(&[][..], Vec::as_slice),
+        let command = match self.argv.split_last() {
+            Some((script, rest)) if rest.iter().map(Vec::as_slice).eq(SCRIPT_PREFIX) => script.as_slice(),
+            _ => self.argv.first().map_or(&[][..], Vec::as_slice),
         };
         let shape = Value::object([
             ("base", r(&self.base)),
@@ -595,7 +599,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
     };
     let argv: Vec<Vec<u8>> = match (f.str("script")?, f.strings("argv")?) {
         (Some(_), Some(_)) => return invalid(&f.at, "`script` and `argv` are mutually exclusive"),
-        (Some(s), None) => vec![b"/bin/sh".to_vec(), b"-ec".to_vec(), s.as_bytes().to_vec()],
+        (Some(s), None) => SCRIPT_PREFIX.iter().map(|a| a.to_vec()).chain([s.as_bytes().to_vec()]).collect(),
         (None, Some(a)) if !a.is_empty() => a.into_iter().map(String::into_bytes).collect(),
         _ => return invalid(&f.at, "needs `script` or a non-empty `argv`"),
     };

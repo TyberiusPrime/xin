@@ -110,7 +110,7 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   ```json
   {"v":1,"kind":"build","platform":"x86_64-linux","sandbox":"xin-sandbox-1",
    "base":"oh_…",                                  // or "/nix/store/…"
-   "builder":{"argv":["/bin/sh","-ec","…"],"env":{}},
+   "builder":{"argv":["/bin/sh","-e","-o","pipefail","-c","…"],"env":{}},
    "inputs":{"reads":"oh_…",                       // one
              "samples":["oh_…","oh_…"],            // list (order matters)
              "lab":{"s1":"oh_…"},                  // labelled
