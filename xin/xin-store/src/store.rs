@@ -212,6 +212,46 @@ impl Drop for Stage {
     }
 }
 
+/// A partly downloaded object (D-51): `cache/partial/<oh>`, kept across processes so a
+/// download resumes where the last one stopped. Held under an exclusive `flock` on
+/// `cache/partial/<oh>.lock`, which the kernel releases if the process dies.
+#[derive(Debug)]
+pub struct Partial {
+    path: PathBuf,
+    lock_path: PathBuf,
+    _lock: fs::File,
+}
+
+impl Partial {
+    /// Where the payload is being unpacked (it may not exist yet).
+    pub fn payload(&self) -> &Path {
+        &self.path
+    }
+
+    /// Throw away what was received (it was bad).
+    pub fn discard(&self) -> io::Result<()> {
+        force_remove(&self.path)
+    }
+
+    /// Done with it (committed, or found in the store): remove what's left, and the lock file.
+    pub fn finish(self) {
+        let _ = force_remove(&self.path);
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::WouldBlock {
+        return Ok(false);
+    }
+    Err(io::Error::new(e.kind(), format!("flock {}: {e}", path.display())))
+}
+
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
@@ -337,6 +377,50 @@ impl Store {
     /// An object exists iff its manifest exists (§4.4).
     pub fn has_object(&self, oh: &Id) -> bool {
         self.manifest_path(oh).exists()
+    }
+
+    /// The partial download of `oh` (D-51), locked for us: waits while another process
+    /// downloads it (check [`Store::has_object`] afterwards).
+    pub fn partial(&self, oh: &Id) -> Result<Partial> {
+        let dir = self.partials_dir()?;
+        let lock_path = dir.join(format!("{}.lock", oh.digest.to_hex()));
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+        flock(&lock, &lock_path, libc::LOCK_EX)?;
+        Ok(Partial {
+            path: dir.join(oh.digest.to_hex()),
+            lock_path,
+            _lock: lock,
+        })
+    }
+
+    fn partials_dir(&self) -> Result<PathBuf> {
+        if self.lease.is_none() {
+            return Err(StoreError::ReadOnly);
+        }
+        let dir = self.root.join("cache/partial");
+        self.ensure_dir(&self.root.join("cache"))?;
+        self.ensure_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// Remove partial downloads no process is working on (`xin gc`): their bytes, if
+    /// the download is ever needed again, come again. Returns what was removed.
+    pub fn clear_partials(&self) -> Result<usize> {
+        let dir = self.root.join("cache/partial");
+        let Ok(it) = fs::read_dir(&dir) else { return Ok(0) };
+        let mut n = 0;
+        for e in it.flatten() {
+            let name = e.file_name();
+            let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else { continue };
+            let lock_path = e.path();
+            let lock = fs::OpenOptions::new().write(true).open(&lock_path)?;
+            if flock(&lock, &lock_path, libc::LOCK_EX | libc::LOCK_NB)? {
+                force_remove(&dir.join(hex))?;
+                fs::remove_file(&lock_path)?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// A fresh staging area inside this store's `tmp/`.

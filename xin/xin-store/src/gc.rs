@@ -100,6 +100,8 @@ pub struct GcReport {
     /// `roots/nix` links removed: Nix's own GC may now collect these paths.
     pub nix_released: Vec<String>,
     pub failed_removed: usize,
+    /// Partial downloads no process was working on (D-51); not counted in a dry run.
+    pub partials_removed: usize,
     /// Project roots registered in this store (D-42).
     pub project_roots: Vec<RootStatus>,
     /// Objects protected by temp roots of running processes.
@@ -427,6 +429,9 @@ impl Store {
             }
         } else {
             self.gc_failed(0)?;
+        }
+        if opts.only.is_none() {
+            report.partials_removed = self.clear_partials()?;
         }
         Ok(report)
     }

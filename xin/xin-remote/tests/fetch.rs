@@ -51,6 +51,102 @@ fn flaky_proxy(to: std::net::SocketAddr, cut_after: usize) -> std::net::SocketAd
     addr
 }
 
+/// Forwards connections to `to` until `die_after` bytes went back in all, then cuts and
+/// closes every connection at once: a server that went away mid-download.
+fn dying_proxy(to: std::net::SocketAddr, die_after: usize) -> std::net::SocketAddr {
+    use std::sync::atomic::AtomicUsize;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let sent = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut client) = c else { break };
+            if sent.load(Ordering::SeqCst) >= die_after {
+                let _ = client.shutdown(Shutdown::Both);
+                continue;
+            }
+            let mut upstream = TcpStream::connect(to).unwrap();
+            let (mut c_read, mut u_write) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut c_read, &mut u_write);
+            });
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = match upstream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let before = sent.fetch_add(n, Ordering::SeqCst);
+                    let n = n.min(die_after.saturating_sub(before));
+                    if n == 0 || client.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = client.shutdown(Shutdown::Both);
+                let _ = upstream.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_process_resumes_a_broken_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let served = Store::init(&tmp.path().join("served"), InitOptions::default()).unwrap();
+    let dir = tmp.path().join("a");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("first"), "1").unwrap();
+    fs::write(dir.join("sub/big"), noise(2_000_000)).unwrap();
+    let (a, _) = served.ingest_from(&dir, &[]).unwrap();
+    let server = Arc::new(Server::bind("127.0.0.1:0", served, SecretKey::generate("lab-1").unwrap(), 4).unwrap());
+    let direct = server.addr().unwrap();
+    std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+    let marks = tmp.path().join("marks");
+    let local = Store::init(&tmp.path().join("local"), InitOptions::default()).unwrap();
+
+    // The server goes away after about a megabyte: the download fails, what came stays.
+    let dying = Remote::new("lab", &format!("http://{}", dying_proxy(direct, 1_000_000)), vec![], &marks);
+    assert!(matches!(dying.fetch_closure(&local, [a]), Err(FetchError::Remote { .. })));
+    assert!(!local.has_object(&a));
+    let partial = local.root().join("cache/partial").join(a.digest.to_hex());
+    let kept = fs::metadata(partial.join("sub/big")).unwrap().len();
+    assert!(kept > 500_000, "{kept}");
+
+    // The next process (here: another client, the same store) goes on from there.
+    let remote = Remote::new("lab", &format!("http://{direct}"), vec![], &marks);
+    let got = remote.fetch_closure(&local, [a]).unwrap();
+    assert_eq!((got.objects, got.resumed), (1, 1), "{got:?}");
+    assert!(got.received < 2_000_001 - kept + 50_000, "only the rest came: {got:?}");
+    assert!(local.has_object(&a));
+    assert!(!partial.exists() && !local.root().join(format!("cache/partial/{}.lock", a.digest.to_hex())).exists());
+
+    // Leftovers nobody works on go with `xin gc`.
+    let p = local.partial(&a).unwrap();
+    fs::write(p.payload(), "half").unwrap();
+    drop(p);
+    assert_eq!(local.clear_partials().unwrap(), 1);
+    assert!(!partial.exists());
+    server.stop();
+}
+
 #[test]
 fn objects_download_with_their_references_and_resume() {
     let tmp = tempfile::tempdir().unwrap();
@@ -58,17 +154,8 @@ fn objects_download_with_their_references_and_resume() {
     // A: a directory with a big file; B: references A.
     let a_dir = tmp.path().join("a");
     fs::create_dir_all(a_dir.join("sub")).unwrap();
-    // Incompressible (xorshift), so that the stream is still cut after 1 MB with zstd.
-    let mut x = 0x2545_f491_4f6c_dd1du64;
-    let noise: Vec<u8> = (0..3_000_000)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x as u8
-        })
-        .collect();
-    fs::write(a_dir.join("sub/big"), noise).unwrap();
+    // Incompressible, so that the stream is still cut after 1 MB with zstd.
+    fs::write(a_dir.join("sub/big"), noise(3_000_000)).unwrap();
     // And a file zstd shrinks a lot.
     fs::write(a_dir.join("text"), "chr1\t1000\t2000\tgene\n".repeat(50_000)).unwrap();
     fs::write(a_dir.join("small"), "s").unwrap();

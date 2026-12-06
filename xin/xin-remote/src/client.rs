@@ -333,23 +333,47 @@ impl Remote {
         for r in &refs {
             self.fetch_one(store, *r, done, stats)?;
         }
-        let stage = store.stage()?;
-        let mut u = Unpacker::new(&stage.payload(), &node)?;
-        let mut resumes = 0;
+        // What an earlier process received is kept (D-51); another one downloading it
+        // right now is waited for.
+        let partial = store.partial(&oh)?;
+        if store.has_object(&oh) {
+            partial.finish();
+            return Ok(());
+        }
+        let mut u = match Unpacker::resume(partial.payload(), &node) {
+            Ok(u) => u,
+            Err(_) => {
+                // Something unexpected is there (an older layout, a file where a
+                // directory goes): start over.
+                partial.discard().map_err(StoreError::from)?;
+                Unpacker::new(partial.payload(), &node)?
+            }
+        };
+        let mut resumes = usize::from(u.offset() > 0);
+        let mut retries = 0;
         while !u.done() {
             let before = u.offset();
             match self.stream_into(&oh, &mut u, &mut stats.received) {
                 Ok(()) => {}
-                Err(StreamError::Archive(e)) => return Err(e.into()),
+                Err(StreamError::Archive(e)) => {
+                    let _ = partial.discard();
+                    return Err(e.into());
+                }
                 Err(StreamError::Transport(why)) => {
-                    // Resume a stream that made progress; a dead one marks the remote down.
-                    if u.offset() == before || resumes == MAX_RESUMES {
+                    // Resume a stream that made progress; a dead one marks the remote
+                    // down. What arrived stays for the next attempt.
+                    if u.offset() == before || retries == MAX_RESUMES {
                         return Err(self.failed(why));
                     }
+                    retries += 1;
                     resumes += 1;
                 }
             }
         }
+        drop(u);
+        let stage = store.stage()?;
+        fs::rename(partial.payload(), stage.payload()).map_err(StoreError::from)?;
+        partial.finish();
         let scan = ScanSpec {
             candidates: refs.iter().map(|r| r.digest).collect(),
             nix: nix.into_iter().map(|p| (p.hash_part(), p)).collect(),

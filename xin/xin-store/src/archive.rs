@@ -173,6 +173,23 @@ impl Read for ContentReader {
     }
 }
 
+/// Directories and symlinks of `n` at `p`; with `existing`, what is there already counts.
+fn skeleton(n: &Node, p: &Path, existing: bool) -> io::Result<()> {
+    let made = match n {
+        Node::File { .. } => return Ok(()),
+        Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p),
+        Node::Dir { .. } => fs::create_dir(p),
+    };
+    match made {
+        Err(e) if existing && e.kind() == io::ErrorKind::AlreadyExists => {}
+        r => r?,
+    }
+    if let Node::Dir { entries, .. } = n {
+        entries.iter().try_for_each(|(name, c)| skeleton(c, &p.join(OsStr::from_bytes(name)), existing))?;
+    }
+    Ok(())
+}
+
 /// Unpacks a content stream into `dest` (a stage's payload path), checking each file
 /// against its hash as it completes. Feed it with [`Unpacker::write`] from
 /// [`Unpacker::offset`] on: after a broken connection, ask for the rest from there.
@@ -188,17 +205,7 @@ pub struct Unpacker {
 impl Unpacker {
     /// Create the skeleton (directories, symlinks) of `node` at `dest`.
     pub fn new(dest: &Path, node: &Node) -> Result<Unpacker> {
-        fn skeleton(n: &Node, p: &Path) -> io::Result<()> {
-            match n {
-                Node::File { .. } => Ok(()),
-                Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p),
-                Node::Dir { entries, .. } => {
-                    fs::create_dir(p)?;
-                    entries.iter().try_for_each(|(name, c)| skeleton(c, &p.join(OsStr::from_bytes(name))))
-                }
-            }
-        }
-        skeleton(node, dest)?;
+        skeleton(node, dest, false)?;
         let mut u = Unpacker {
             dest: dest.to_owned(),
             files: stream_files(node),
@@ -206,6 +213,52 @@ impl Unpacker {
             open: None,
             offset: 0,
         };
+        u.advance()?;
+        Ok(u)
+    }
+
+    /// Go on with what an earlier unpacker left at `dest` (D-51), or start if there is
+    /// nothing. Files that are complete and hash right count; the first one that doesn't
+    /// is where the stream resumes: a shorter file is re-hashed and appended to, anything
+    /// else there is written again.
+    pub fn resume(dest: &Path, node: &Node) -> Result<Unpacker> {
+        if fs::symlink_metadata(dest).is_err() {
+            return Unpacker::new(dest, node);
+        }
+        skeleton(node, dest, true)?;
+        let mut u = Unpacker {
+            dest: dest.to_owned(),
+            files: stream_files(node),
+            at: 0,
+            open: None,
+            offset: 0,
+        };
+        while u.at < u.files.len() {
+            let f = &u.files[u.at];
+            let path = under(dest, &f.rel);
+            let Ok(mut file) = fs::File::open(&path) else { break };
+            let len = file.metadata()?.len();
+            if len > f.size {
+                break;
+            }
+            let mut hasher = blake3::Hasher::new();
+            let copied = io::copy(&mut (&mut file).take(len), &mut hasher)?;
+            if copied != len {
+                break;
+            }
+            if len < f.size {
+                let append = fs::OpenOptions::new().append(true).open(&path)?;
+                u.open = Some((append, hasher, f.size - len));
+                u.offset += len;
+                break;
+            }
+            if Digest(*hasher.finalize().as_bytes()) != f.blob {
+                break;
+            }
+            fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
+            u.offset += len;
+            u.at += 1;
+        }
         u.advance()?;
         Ok(u)
     }
@@ -313,6 +366,26 @@ mod tests {
         assert!(u.done());
         assert_eq!(crate::tree::hash_path(&dest).unwrap().oh(), node.oh());
         assert!(u.write(b"x").is_err(), "nothing after the end");
+
+        // Another unpacker goes on where one left off (a new process, D-51): the complete
+        // files are checked, the partial one is re-hashed and appended to.
+        let dest = tmp.path().join("later");
+        let mut u = Unpacker::new(&dest, &back).unwrap();
+        u.write(&first).unwrap();
+        drop(u);
+        let mut u = Unpacker::resume(&dest, &back).unwrap();
+        assert_eq!(u.offset(), 50_003);
+        let mut rest = Vec::new();
+        ContentReader::new(&src, &node, u.offset()).read_to_end(&mut rest).unwrap();
+        u.write(&rest).unwrap();
+        assert!(u.done());
+        assert_eq!(crate::tree::hash_path(&dest).unwrap().oh(), node.oh());
+        // A damaged complete file is fetched again from its start.
+        fs::set_permissions(dest.join("a"), Permissions::from_mode(0o644)).unwrap();
+        fs::write(dest.join("a"), "fir5t").unwrap();
+        let u = Unpacker::resume(&dest, &back).unwrap();
+        assert_eq!(u.offset(), 0);
+        assert_eq!(Unpacker::resume(&tmp.path().join("nothing"), &back).unwrap().offset(), 0);
 
         // A corrupted byte fails at its file.
         let mut all = Vec::new();

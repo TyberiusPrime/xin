@@ -1402,7 +1402,7 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **Resume:** the receiver's offset is the bytes it has written and hashed; after a broken
   connection it asks for `?offset=N` (up to 5 resumes per object, as long as each attempt
   made progress). A connection that fails without progress marks the remote down (D-47).
-  Resume is within one process for now; a partial stage does not survive the process.
+  What arrived survives the process (D-51).
 - **Compression** is a transfer encoding of the stream (offsets count uncompressed
   bytes, so resume is unaffected): zstd, D-51.
 - **Static remotes** (later) store the same: `m/` manifests and `o/<oh>` as the (compressed)
@@ -1458,6 +1458,16 @@ job is built; after `meta.store` changes, results stay where they are until move
   bytes (D-49), so resuming starts a new compressed stream there. Level 3 runs at about disk
   speed on one core and costs little on data that is already compressed (BAM, gzip); text
   shrinks several-fold. `Fetched.received` counts bytes on the wire; `xin build` prints both.
+- **Partial downloads survive the process** (implemented: `Store::partial`,
+  `Unpacker::resume`). An object is unpacked into `cache/partial/<oh>` (rebuildable data,
+  never authoritative), not into a stage, under an exclusive `flock` on
+  `cache/partial/<oh>.lock`: the kernel drops it when the process dies (Ctrl-C included), and
+  a second process that wants the same object waits, then finds it in the store. The next
+  attempt re-hashes what is there in stream order: complete files that hash right count, a
+  shorter file is re-hashed and appended to, and the stream resumes at that offset; anything
+  else is written again. Finished, the tree is renamed into a stage and committed as before
+  (it must hash the same). Received data that doesn't match its hash is thrown away. `xin gc`
+  removes partials no process holds (`partial:` in its report).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

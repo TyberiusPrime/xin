@@ -892,6 +892,9 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
         r.failed_removed,
         if s.header().shared { "of your " } else { "" }
     );
+    if r.partials_removed > 0 {
+        println!("partial:   {} unfinished download(s) removed", r.partials_removed);
+    }
     if !r.project_roots.is_empty() || r.temp_roots > 0 {
         let stale: Vec<_> = r.project_roots.iter().filter(|x| x.stale).collect();
         println!(

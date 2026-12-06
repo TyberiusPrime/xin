@@ -24,5 +24,5 @@ pub use lock::{LockEntry, LockError, LockFile};
 pub use nix::{ImportMode, NixImport, NixPath};
 pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
-pub use store::{ClaimOutcome, Producer, Committed, InitOptions, Realisation, Stage, Store, StoreError};
+pub use store::{ClaimOutcome, Producer, Committed, InitOptions, Partial, Realisation, Stage, Store, StoreError};
 pub use tree::{Node, TreeError, hash_path};
