@@ -80,8 +80,8 @@ enum Cmd {
         #[arg(long, short)]
         all: bool,
     },
-    /// What the latest traced run of a job opened and executed, per input (D-57). Inputs
-    /// it never touched may be unneeded. Tracing is enabled with `"trace": true` in a
+    /// What the latest traced run of a job used, per input (D-57): paths opened or
+    /// executed, and paths only looked up (stat, or missing). Unused inputs may be unneeded. Tracing is enabled with `"trace": true` in a
     /// job's `meta`.
     Accessed {
         /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.

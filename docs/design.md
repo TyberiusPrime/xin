@@ -904,8 +904,8 @@ snapshot) and a **selector**. The selector is a union of these atoms:
     broken. It is reported like nondeterminism (§3.5).
   - Implementation note: the forked child enters a new mount namespace for its own inputs,
     which needs the host to run inside a user namespace. This is not a format issue.
-- **Input reduction:** H-2. A traced sandbox records the files that were opened: seccomp
-  user notification, opt-in per job (D-57), reported by `xin accessed`.
+- **Input reduction:** H-2. A traced sandbox records which input objects were used, and the
+  files that were opened: seccomp user notification, opt-in per job (D-57), reported by `xin accessed`.
 
 ### 7.1 Sandbox and resource control
 **Target platform for now:** Linux workstations with systemd. Distributed execution
@@ -1611,38 +1611,51 @@ code is touched anyway.
 
 **D-57. Traced execution: `meta.trace`, seccomp user notification, `xin accessed`.** H-2's
 `accessed` field is filled when a build node sets `"trace": true` in its `meta`. Tracing is a hint
-(D-2): not hashed, and it changes nothing the job sees.
+(D-2): not hashed, and it changes nothing the job sees. **Input reduction works on objects**: the
+question is which inputs a job uses at all. The paths it opened are recorded as a bonus.
 - **Mechanism: a seccomp filter with a user-notification listener.** It is installed in xin's
   child just before it executes bwrap (`PR_SET_NO_NEW_PRIVS`, `SECCOMP_FILTER_FLAG_NEW_LISTENER`),
   so it covers bwrap and every process of the job. The listener goes to a tracer thread over
-  a socket pair. `open`, `openat`, `openat2`, `execve` and `execveat` wait until the tracer has
-  read the path (`/proc/<pid>/mem`) and resolved it, then continue unchanged
-  (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`). Rejected: fanotify (mount marks and permission events
-  need privileges; inode marks on every input file don't scale), `LD_PRELOAD` (misses static
-  binaries, the busybox base among them), ptrace (slower, and it conflicts with debuggers in
-  the job). bwrap's `--seccomp` can't be used, because it doesn't return a listener.
+  a socket pair. Calls that take a path wait until the tracer has read the path
+  (`/proc/<pid>/mem`) and resolved it, then continue unchanged (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`).
+  The traced calls are `open`, `openat`, `openat2`, `execve`, `execveat`, `stat`, `lstat`,
+  `newfstatat`, `statx`, `access`, `faccessat`, `faccessat2`, `readlink` and `readlinkat`.
+  Rejected: fanotify (mount marks and permission events need privileges; inode marks on every
+  input file don't scale), `LD_PRELOAD` (misses static binaries, the busybox base among them),
+  ptrace (slower, and it conflicts with debuggers in the job). bwrap's `--seccomp` can't be used,
+  because it doesn't return a listener.
+- **What counts as using an object.** Opening or executing a path in it (**opened**). Also
+  looking at one without opening it (**looked up**): its metadata (stat, access, readlink), or a
+  path that doesn't exist, which counts for its nearest existing ancestor. A file's size and the
+  absence of a file are properties of the object as much as its bytes are
+  (`[ -f $in_ref/genome.fai ] || samtools faidx …`). This means a `PATH` search uses every tool
+  input it looks in, which is strictly true: the result depends on what is not there.
 - **Paths are resolved as the job sees them**: relative to its cwd or `dirfd`, then by
-  `openat2(RESOLVE_IN_ROOT)` in `/proc/<pid>/root`, following symlinks. So a symlink into another
-  object counts for its target, and a buildEnv-style base counts for the packages it links to.
-  A path that doesn't resolve (a `PATH` search, a probe for a missing file) is not counted.
-  Calls while bwrap sets up the sandbox are not counted either: counting starts with the first
-  `execve` of a process other than the one that became bwrap.
-- **Not seen:** `stat`, `access`, `readlink` and directory walks without an open, 32-bit
-  processes and the x32 ABI. That fits the purpose, because an input that is only stat'ed doesn't
-  pass its content into the outputs. Cost: two context switches and a few syscalls per traced
-  call, which is why tracing is opt-in.
-- **The record**: `"accessed": {"method": "seccomp-notify-1", "calls": n, "objects": {<oh_… or
-  /nix/store/…>: {"total": n, "paths": [...]}}}`, for every object and Nix path of the sandbox
-  (inputs, base and their closures) that the job opened something in. Paths are relative to the
-  object (`""` is its root), sorted, with at most 1000 kept per object. `total` counts all of them.
+  `openat2(RESOLVE_IN_ROOT)` in `/proc/<pid>/root`, following the final symlink where the call
+  does. So a symlink into another object counts for its target, and a buildEnv-style base counts
+  for the packages it links to. Calls while bwrap sets up the sandbox are not counted: counting
+  starts with the first `execve` of a process other than the one that became bwrap.
+- **Not seen:** `fstat`-like calls with `AT_EMPTY_PATH`, which the filter lets through without a stop
+  (glibc's `fstat`; the file's open was seen), 32-bit processes and the x32 ABI.
+- **Cost:** every traced call stops for the tracer. Measured with a release build: about 30 µs
+  per call, so 20 000 runs of a dynamically linked `cat` (760 000 traced calls, mostly the dynamic
+  loader) went from 16 s to 40 s. That is why tracing is opt-in. Cheaper would be keeping the
+  `/proc/<pid>` descriptors per process and `process_vm_readv` (not done).
+- **The record**: `"accessed": {"method": "seccomp-notify-2", "calls": n, "objects": {<oh_… or
+  /nix/store/…>: {"opened": n, "paths": [...], "looked_up": m}}}`, for every object and Nix path
+  of the sandbox (inputs, base and their closures) that the job used. `paths` are the opened ones,
+  relative to the object (`""` is its root), sorted, at most 1000 kept, and `opened` counts all of
+  them. `looked_up` is the number of further paths that were only looked up. An object that isn't
+  listed was not used.
 - **A job that is already built runs once more** when `meta.trace` is set and the project store has
   no successful traced run of its IH. Otherwise turning tracing on would do nothing until the
   inputs change. The rerun is an ordinary rebuild, so nondeterminism shows up as a conflict (D-4).
-  `xin watch` doesn't keep a node whose `meta.trace` was switched on (D-53).
+  `xin watch` doesn't keep a node whose `meta.trace` was switched on (D-53). Switching it off does
+  nothing, and neither does switching it on again while a traced run exists.
 - **`xin accessed <job>`** shows the latest traced run per declared input (list items and labels
-  separately, then the base): how many paths were opened and, with `--paths`, which ones. It also
-  shows what was reached through the inputs' runtime dependencies, and lists the inputs that were
-  never opened as candidates to drop.
+  separately, then the base): paths opened and paths looked up, and with `--paths`, the opened
+  paths themselves. It also shows what was reached through the inputs' runtime dependencies, and
+  lists the inputs that were not used at all as candidates to drop.
 - Implemented: `xin-sandbox/src/trace.rs`, `accessed` in `xin-sandbox/src/exec.rs`, `traced` and
   `trace_turned_on` in `xin-graph/src/eval.rs`, and `xin-cli/src/accessed.rs`.
 

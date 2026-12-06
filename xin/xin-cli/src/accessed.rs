@@ -1,4 +1,4 @@
-//! `xin accessed`: what a traced run of a job opened and executed, per input (D-57, H-2).
+//! `xin accessed`: what a traced run of a job used, per input (D-57, H-2).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -75,38 +75,42 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
     }
     rows.push(("(base)".into(), job.base.clone()));
     let width = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(0).max(5);
-    println!("\n  {:width$}  {:>7}  ref", "input", "opened");
+    println!("\n  {:width$}  {:>7}  {:>9}  ref", "input", "opened", "looked up");
     let mut never = Vec::new();
     for (name, r) in &rows {
-        let key = ref_key(r);
-        let (total, paths) = entry(objects.get(&key));
-        let opened = if total == 0 { "-".to_owned() } else { total.to_string() };
-        println!("  {name:width$}  {opened:>7}  {}", display(r));
-        if total == 0 && name != "(base)" {
-            never.push(name.as_str());
-        }
-        if show_paths {
-            print_paths(&paths, total);
+        let e = objects.get(&ref_key(r)).map(entry);
+        let (opened, looked_up) = match &e {
+            Some(e) => (e.opened.to_string(), e.looked_up.to_string()),
+            None => ("-".to_owned(), "-".to_owned()),
+        };
+        println!("  {name:width$}  {opened:>7}  {looked_up:>9}  {}", display(r));
+        match e {
+            None if name != "(base)" => never.push(name.as_str()),
+            Some(e) if show_paths => print_paths(&e),
+            _ => {}
         }
     }
     // What was opened in the closure of the inputs, not in the inputs themselves.
     let declared: Vec<String> = rows.iter().map(|(_, r)| ref_key(r)).collect();
-    let others: Vec<(&String, (usize, Vec<String>))> =
-        objects.iter().filter(|(k, _)| !declared.contains(k)).map(|(k, v)| (k, entry(Some(v)))).collect();
+    let others: Vec<(&String, Entry)> =
+        objects.iter().filter(|(k, _)| !declared.contains(k)).map(|(k, v)| (k, entry(v))).collect();
     if !others.is_empty() {
-        let n: usize = others.iter().map(|(_, (t, _))| t).sum();
-        println!("\n  through the inputs' runtime dependencies: {n} paths in {} objects or Nix paths", others.len());
+        let n: usize = others.iter().map(|(_, e)| e.opened).sum();
+        println!(
+            "\n  through the inputs' runtime dependencies: {} objects or Nix paths, {n} paths opened",
+            others.len()
+        );
         if show_paths {
-            for (k, (total, paths)) in &others {
+            for (k, e) in &others {
                 println!("  {}", display_key(k));
-                print_paths(paths, *total);
+                print_paths(e);
             }
         }
     }
     if !never.is_empty() {
         println!(
-            "\nnever opened or executed: {}\n  The job may not need {}: only stat, access and readlink would have gone \
-             unseen. Dropping an unused input saves reruns when it changes.",
+            "\nnot used: {}\n  Nothing in {} was opened, executed or looked up. Dropping an unused input saves \
+             reruns when it changes.",
             never.join(", "),
             if never.len() == 1 { "it" } else { "them" }
         );
@@ -133,9 +137,16 @@ fn display_key(k: &str) -> String {
     }
 }
 
-/// Total and kept paths of one entry of `accessed.objects`.
-fn entry(v: Option<&Value>) -> (usize, Vec<String>) {
-    let Some(Value::Object(m)) = v else { return (0, vec![]) };
+/// One entry of `accessed.objects`.
+struct Entry {
+    opened: usize,
+    /// The opened paths kept (at most 1000).
+    paths: Vec<String>,
+    looked_up: usize,
+}
+
+fn entry(v: &Value) -> Entry {
+    let Value::Object(m) = v else { return Entry { opened: 0, paths: vec![], looked_up: 0 } };
     let paths = match m.get("paths") {
         Some(Value::Array(a)) => a
             .iter()
@@ -143,15 +154,19 @@ fn entry(v: Option<&Value>) -> (usize, Vec<String>) {
             .collect(),
         _ => vec![],
     };
-    (int(m.get("total")) as usize, paths)
+    Entry {
+        opened: int(m.get("opened")) as usize,
+        paths,
+        looked_up: int(m.get("looked_up")) as usize,
+    }
 }
 
-fn print_paths(paths: &[String], total: usize) {
-    for p in paths {
+fn print_paths(e: &Entry) {
+    for p in &e.paths {
         println!("      {}", if p.is_empty() { "." } else { p });
     }
-    if total > paths.len() {
-        println!("      … and {} more", total - paths.len());
+    if e.opened > e.paths.len() {
+        println!("      … and {} more", e.opened - e.paths.len());
     }
 }
 

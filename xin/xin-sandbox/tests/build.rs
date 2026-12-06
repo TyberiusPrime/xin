@@ -686,8 +686,8 @@ fn json(s: &str) -> Value {
 }
 
 #[test]
-fn traced_execution_records_what_was_opened() {
-    if !scoped("traced_execution_records_what_was_opened") {
+fn traced_execution_records_what_was_used() {
+    if !scoped("traced_execution_records_what_was_used") {
         return;
     }
     let e = env();
@@ -695,13 +695,14 @@ fn traced_execution_records_what_was_opened() {
         let o = run_build(&e.store, &e.sup, &sh(&e, &format!("echo {content} > f; echo {content} > g"), &[], &["out"]), &Hints::default()).unwrap();
         built(&o).0["out"]
     };
-    let (used, unused, linked) = (make("used"), make("unused"), make("linked"));
+    let [used, listed, statted, probed, linked, unused] = ["used", "listed", "statted", "probed", "linked", "unused"].map(make);
     // `linked` is reached through a symlink in /tmp: it counts for its target.
     let job = sh(
         &e,
-        "cat $in_used/f > copy; ls $in_unused > /dev/null 2>&1 || true; test -e $in_unused/g; \
-         ln -s $PWD/$in_linked/g /tmp/lnk; cat /tmp/lnk >> copy; cat $in_used/missing 2>/dev/null || true",
-        &[("used", used), ("unused", unused), ("linked", linked)],
+        "cat $in_used/f > copy; cat $in_used/missing 2>/dev/null || true; ls $in_listed > /dev/null; \
+         test -e $in_statted/g; test -e $in_probed/nothing/deeper || true; \
+         ln -s $PWD/$in_linked/g /tmp/lnk; cat /tmp/lnk >> copy",
+        &[("used", used), ("listed", listed), ("statted", statted), ("probed", probed), ("linked", linked), ("unused", unused)],
         &["out"],
     );
     // Untraced: `accessed` is null.
@@ -715,18 +716,25 @@ fn traced_execution_records_what_was_opened() {
     let traced = run_build(&e.store, &e.sup, &job, &Hints { trace: true, ..Hints::default() }).unwrap();
     assert_eq!(built(&traced), (built(&plain).0, &ClaimOutcome::Same), "tracing doesn't change the result");
     let Value::Object(acc) = rec(&traced) else { panic!("no accessed: {:?}", rec(&traced)) };
-    assert_eq!(acc["method"], Value::str("seccomp-notify-1"));
+    assert_eq!(acc["method"], Value::str("seccomp-notify-2"));
     let Value::Object(objects) = &acc["objects"] else { panic!() };
-    let paths = |id: &Id| -> Vec<String> {
-        let Some(Value::Object(o)) = objects.get(&id.to_string()) else { return vec![] };
+    // (opened paths, number only looked up); None: not used at all.
+    let used_how = |id: &Id| -> Option<(Vec<String>, i64)> {
+        let Value::Object(o) = objects.get(&id.to_string())? else { panic!() };
         let Value::Array(a) = &o["paths"] else { panic!() };
-        a.iter().map(|p| String::from_utf8(p.as_bytes().unwrap()).unwrap()).collect()
+        let Value::Int(n) = o["looked_up"] else { panic!() };
+        Some((a.iter().map(|p| String::from_utf8(p.as_bytes().unwrap()).unwrap()).collect(), n))
     };
-    assert_eq!(paths(&used), ["f"], "a missing file is not counted");
-    // `ls` opens the directory; `test -e` only stats.
-    assert_eq!(paths(&unused), [""]);
-    assert_eq!(paths(&linked), ["g"]);
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // A missing file is looked up: in its nearest existing directory.
+    assert_eq!(used_how(&used), Some((s(&["f"]), 1)));
+    // ls opens the directory and lstats its entries.
+    assert_eq!(used_how(&listed), Some((s(&[""]), 2)));
+    assert_eq!(used_how(&statted), Some((s(&[]), 1)));
+    assert_eq!(used_how(&probed), Some((s(&[]), 1)));
+    assert_eq!(used_how(&linked), Some((s(&["g"]), 0)));
+    assert_eq!(used_how(&unused), None);
     // The shell and its applets come from the base environment, by exec.
-    assert!(paths(&e.base).contains(&"bin/busybox".to_string()), "{:?}", paths(&e.base));
+    assert!(used_how(&e.base).unwrap().0.contains(&"bin/busybox".to_string()), "{:?}", used_how(&e.base));
     assert!(matches!(acc["calls"], Value::Int(n) if n > 3));
 }

@@ -855,44 +855,61 @@ fn exec_record(i: &ExecInfo) -> Value {
 /// Paths kept per object in `accessed`; `total` has the full count.
 pub const MAX_ACCESSED_PATHS: usize = 1000;
 
-/// The `accessed` field (D-57): per mounted object or Nix path the job opened something
-/// in, the paths relative to its root (`""`: the root itself), sorted.
-fn accessed<'a>(seen: &'a Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value {
+/// The `accessed` field (D-57): per mounted object or Nix path the job used, the paths it
+/// opened or executed (relative to its root, `""` the root itself; sorted, at most
+/// [`MAX_ACCESSED_PATHS`]), their number, and the number of further paths only looked up.
+fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value {
     let objects = format!("/xin-{nonce}/o/");
-    let mut by_ref: BTreeMap<String, BTreeSet<&'a [u8]>> = BTreeMap::new();
-    for p in &seen.paths {
-        // A root and the rest of the path below it, if any.
-        let below = |p: &'a [u8]| -> Option<&'a [u8]> {
-            match p {
-                [] => Some(&[]),
-                [b'/', rest @ ..] => Some(rest),
-                _ => None,
-            }
-        };
-        let found: Option<(String, &[u8])> = if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
+    // A root and the rest of the path below it, if any.
+    fn below(p: &[u8]) -> Option<&[u8]> {
+        match p {
+            [] => Some(&[]),
+            [b'/', rest @ ..] => Some(rest),
+            _ => None,
+        }
+    }
+    let locate = |p: &'_ [u8]| -> Option<String> {
+        if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
             // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
-            let mut parts = rest.splitn(3, |&b| b == b'/');
-            let (_, hex, rel) = (parts.next(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-            std::str::from_utf8(hex)
-                .ok()
-                .and_then(|h| Digest::from_hex(h).ok())
-                .map(|d| Id::new(HashKind::Oh, d))
-                .filter(|oh| prep.closure.contains(oh))
-                .map(|oh| (oh.to_string(), rel))
+            let hex = rest.split(|&b| b == b'/').nth(1)?;
+            let oh = Id::new(HashKind::Oh, Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
+            prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
-            below(rest).map(|rel| (base.to_string(), rel))
+            below(rest).map(|_| base.to_string())
         } else if let Some(rest) = p.strip_prefix(b"/nix/store/") {
             let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
-            std::str::from_utf8(&p[..11 + end])
-                .ok()
-                .and_then(|r| NixPath::new(r).ok())
-                .filter(|np| prep.nix_closure.contains(np))
-                .and_then(|np| Some((np.as_str().to_owned(), below(&rest[end..])?)))
+            let np = NixPath::new(std::str::from_utf8(&p[..11 + end]).ok()?).ok()?;
+            prep.nix_closure.contains(&np).then(|| np.as_str().to_owned())
         } else {
             None
+        }
+    };
+    // The path relative to the root `locate` found.
+    let relative = |p: &'_ [u8], key: &str| -> Vec<u8> {
+        let root_len = if p.starts_with(objects.as_bytes()) {
+            objects.len() + 3 + 64
+        } else if p.starts_with(b"/xin-base") {
+            "/xin-base".len()
+        } else {
+            key.len()
         };
-        if let Some((key, rel)) = found {
-            by_ref.entry(key).or_default().insert(rel);
+        below(&p[root_len.min(p.len())..]).unwrap_or_default().to_vec()
+    };
+    #[derive(Default)]
+    struct Used {
+        opened: BTreeSet<Vec<u8>>,
+        looked_up: usize,
+    }
+    let mut by_ref: BTreeMap<String, Used> = BTreeMap::new();
+    for p in &seen.opened {
+        if let Some(key) = locate(p) {
+            let rel = relative(p, &key);
+            by_ref.entry(key).or_default().opened.insert(rel);
+        }
+    }
+    for p in seen.looked_up.iter().filter(|p| !seen.opened.contains(*p)) {
+        if let Some(key) = locate(p) {
+            by_ref.entry(key).or_default().looked_up += 1;
         }
     }
     let int = |x: usize| Value::Int(x.min(xin_store::canon::MAX_SAFE_INT as usize) as i64);
@@ -901,10 +918,13 @@ fn accessed<'a>(seen: &'a Seen, job: &BuildJob, prep: &Prepared, nonce: &str) ->
         ("calls", int(seen.calls as usize)),
         (
             "objects",
-            Value::object(by_ref.into_iter().map(|(k, paths)| {
-                let total = paths.len();
-                let kept = paths.into_iter().take(MAX_ACCESSED_PATHS).map(Value::bytes).collect();
-                (k, Value::object([("total", int(total)), ("paths", Value::Array(kept))]))
+            Value::object(by_ref.into_iter().map(|(k, u)| {
+                let opened = u.opened.len();
+                let kept = u.opened.iter().take(MAX_ACCESSED_PATHS).map(|p| Value::bytes(p)).collect();
+                (
+                    k,
+                    Value::object([("opened", int(opened)), ("paths", Value::Array(kept)), ("looked_up", int(u.looked_up))]),
+                )
             })),
         ),
     ])
