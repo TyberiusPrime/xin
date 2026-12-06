@@ -13,7 +13,9 @@
 //! content stream (D-49) of exactly the manifest's size.
 //! - → `{"v": 1, "xin-push": 1}` ← `{"v": 1, "store_id"}`
 //! - → `{"have?": {"objects": [oh…], "nix": [path…]}}` ← `{"missing": {"objects", "nix"}}`
-//! - → per missing Nix path `{"nix": <import record, mode copied>, "manifest"}` + content
+//! - → per missing Nix path `{"nix": <import record>, "layout"}` + content, read straight
+//!   from `/nix/store` (or `"manifest"` instead of `"layout"` for a path the sender has as
+//!   a copied import); the receiver checks it against the record's `nar_hash`
 //! - → per missing object, references first: `{"object": oh, "manifest"}` + content
 //! - → per job `{"claim": {"job", "ih", "outputs", "recipe", "record"}}`
 //! - → `{"done": true}` ← `{"claims": {ih: "new" | "same" | "conflict"}}`
@@ -24,9 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use xin_store::archive::{ArchiveError, ContentReader, Unpacker, tree_from_manifest};
-use xin_store::store::manifest_value;
-use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, ScanSpec, Store, StoreError, TreeError, Value};
+use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
+use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, ScanSpec, Store, StoreError, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PushError {
@@ -34,8 +35,8 @@ pub enum PushError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Archive(#[from] ArchiveError),
-    #[error(transparent)]
-    Tree(#[from] TreeError),
+    #[error("{path}: its NAR hash is {got}, but Nix recorded {want}")]
+    NarHash { path: NixPath, got: String, want: String },
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("push protocol: {0}")]
@@ -200,20 +201,25 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
     let missing_objects: BTreeSet<Id> = ids(missing.get("objects"), HashKind::Oh)?.into_iter().collect();
     let missing_nix = paths(missing.get("nix"))?;
 
-    // Nix paths first: objects that reference them can only be committed after.
+    // Nix paths first: objects that reference them can only be committed after. A path
+    // in /nix/store is read once, as it is sent: no hash of ours is needed, the receiver
+    // checks Nix's NAR hash.
     for p in &missing_nix {
         let rec = project.nix_import(p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
-        let (node, src) = match rec.mode {
-            ImportMode::Copied(oh) => (tree_from_manifest(&Value::Object(project.manifest(&oh)?))?, project.mount_source(&oh)?),
-            ImportMode::Rooted => (xin_store::hash_path(p.as_path())?, p.as_path().to_owned()),
+        let mut stream = match rec.mode {
+            ImportMode::Copied(oh) => {
+                let manifest = project.manifest(&oh)?;
+                let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
+                write_msg(w, &Value::object([("nix", rec.to_value()), ("manifest", Value::Object(manifest))]))?;
+                ContentReader::new(&project.mount_source(&oh)?, &node, 0)
+            }
+            ImportMode::Rooted => {
+                let layout = Layout::of(p.as_path())?;
+                write_msg(w, &Value::object([("nix", rec.to_value()), ("layout", layout.to_value())]))?;
+                ContentReader::of_layout(p.as_path(), &layout)
+            }
         };
-        let copied = NixImport {
-            mode: ImportMode::Copied(node.oh()),
-            ..rec
-        };
-        let manifest = manifest_value(&node, &BTreeSet::new(), &BTreeSet::new());
-        write_msg(w, &Value::object([("nix", copied.to_value()), ("manifest", manifest)]))?;
-        done.bytes += io::copy(&mut ContentReader::new(&src, &node, 0), w)?;
+        done.bytes += io::copy(&mut stream, w)?;
         done.nix += 1;
     }
 
@@ -343,14 +349,20 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
         }
         if let Some(rec) = m.get("nix") {
             let rec = NixImport::from_value(rec).map_err(PushError::Protocol)?;
-            let ImportMode::Copied(oh) = rec.mode else {
-                return Err(PushError::Protocol(format!("{}: only copied imports are pushed", rec.path)));
-            };
             if !want_nix.contains(&rec.path) {
                 return Err(PushError::Protocol(format!("{} was not asked for", rec.path)));
             }
-            receive_object(store, oh, m.get("manifest"), r, ScanSpec::default())?;
-            store.put_nix_import(&rec)?;
+            let shape = match (m.get("manifest"), m.get("layout")) {
+                (Some(manifest), None) => Shape::Tree(tree_from_manifest(manifest)?),
+                (None, Some(layout)) => Shape::Layout(Layout::from_value(layout)?),
+                _ => return Err(PushError::Protocol(format!("{}: expected a manifest or a layout", rec.path))),
+            };
+            let oh = receive_object(store, None, shape, r, ScanSpec::default(), Some(&rec))?;
+            // Stored as a copy here, whatever it was at the sender (D-47).
+            store.put_nix_import(&NixImport {
+                mode: ImportMode::Copied(oh),
+                ..rec
+            })?;
         } else if m.contains_key("object") {
             let oh = one_id(m.get("object"), HashKind::Oh)?;
             if !want_objects.contains(&oh) {
@@ -364,7 +376,8 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
                 nix: paths(manifest.get("nix_refs"))?.into_iter().map(|p| (p.hash_part(), p)).collect(),
                 forbidden: Vec::new(),
             };
-            receive_object(store, oh, m.get("manifest"), r, scan)?;
+            let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
+            receive_object(store, Some(oh), Shape::Tree(node), r, scan, None)?;
         } else if let Some(Value::Object(c)) = m.get("claim") {
             let ih = one_id(c.get("ih"), HashKind::Ih)?;
             let Some(Value::Object(outs)) = c.get("outputs") else {
@@ -405,17 +418,29 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
     Ok(())
 }
 
-/// Unpack an object from its manifest and the content stream that follows on `r`, and
-/// commit it: it must be `oh` by its manifest and again by its sealed content.
-fn receive_object(store: &Store, oh: Id, manifest: Option<&Value>, r: &mut impl Read, scan: ScanSpec) -> Result<()> {
-    let manifest = manifest.ok_or_else(|| PushError::Protocol("expected a manifest".into()))?;
-    let node = tree_from_manifest(manifest)?;
-    if node.oh() != oh {
-        return Err(PushError::Protocol(format!("the manifest sent for {oh} describes {}", node.oh())));
-    }
+/// How an object is described before its content: a manifest (checked per file) or a
+/// layout (a Nix path, checked whole against its NAR hash).
+enum Shape {
+    Tree(xin_store::Node),
+    Layout(Layout),
+}
+
+/// Unpack an object from its shape and the content stream that follows on `r`, check it,
+/// and commit it. `expect`: the OH it must have (by its manifest, and again sealed). `nix`:
+/// the Nix path it is a copy of: its NAR hash must be the record's. Returns its OH.
+fn receive_object(store: &Store, expect: Option<Id>, shape: Shape, r: &mut impl Read, scan: ScanSpec, nix: Option<&NixImport>) -> Result<Id> {
     let stage = store.stage()?;
-    let mut u = Unpacker::new(&stage.payload(), &node)?;
-    let mut left = node.total_size();
+    let (mut u, mut left) = match &shape {
+        Shape::Tree(node) => {
+            if let Some(oh) = expect
+                && node.oh() != oh
+            {
+                return Err(PushError::Protocol(format!("the manifest sent for {oh} describes {}", node.oh())));
+            }
+            (Unpacker::new(&stage.payload(), node)?, node.total_size())
+        }
+        Shape::Layout(layout) => (Unpacker::of_layout(&stage.payload(), layout)?, layout.total_size()),
+    };
     let mut buf = vec![0u8; 1 << 20];
     while left > 0 {
         let n = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
@@ -423,9 +448,21 @@ fn receive_object(store: &Store, oh: Id, manifest: Option<&Value>, r: &mut impl 
         u.write(&buf[..n])?;
         left -= n as u64;
     }
+    if let Some(rec) = nix {
+        let got = xin_store::nar::nar_hash(&stage.payload())?;
+        if got != rec.nar_hash {
+            return Err(PushError::NarHash {
+                path: rec.path.clone(),
+                got,
+                want: rec.nar_hash.clone(),
+            });
+        }
+    }
     let got = store.commit(&stage, &scan)?.oh;
-    if got != oh {
+    if let Some(oh) = expect
+        && got != oh
+    {
         return Err(StoreError::Invalid(format!("{oh} pushed hashes as {got}")).into());
     }
-    Ok(())
+    Ok(got)
 }

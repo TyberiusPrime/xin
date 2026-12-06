@@ -1486,8 +1486,16 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **Only what is missing travels:** the sender offers the closure (object ids and Nix paths);
   the receiver answers what it lacks. Nix paths come first, then objects, references first,
   each as its manifest plus content stream (D-49) and committed as usual (sealed; it must hash
-  the same). A copied Nix path is hashed from `/nix/store` at push time (or taken from a copied
-  import the project has).
+  the same).
+- **Nix paths are checked against Nix, not against us:** a path in `/nix/store` is sent as its
+  *layout* (names, types, sizes, exec bits, symlink targets: a walk, no reading) and its content
+  stream, so the sender reads it once. A hash the sender computed would only prove the bytes
+  survived the pipe (ssh does that already). The receiver instead computes the **NAR hash** of
+  what arrived (`xin-store/src/nar.rs`, checked against `nix hash path`) and requires the import
+  record's `nar_hash`, which Nix computed and narinfo signatures cover; a mismatch is refused,
+  naming the path, and nothing of it is kept. Then it commits the tree (computing its OH) and
+  records the import as copied. A path the sender has as a copied import is sent as that
+  object's manifest, checked both ways.
 - **The protocol** (version 1) is length-prefixed `Value::pretty` messages, each object's
   content stream following its manifest; the receiver answers `{"error"}` at the first problem
   and stops, and the sender reports that. No resume: a broken push is simply repeated, and what

@@ -9,6 +9,7 @@ pub mod hash;
 pub mod history;
 pub mod ingest;
 pub mod lock;
+pub mod nar;
 pub mod nix;
 pub mod seal;
 pub mod shared;

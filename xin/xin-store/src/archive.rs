@@ -71,13 +71,139 @@ pub fn tree_from_manifest(m: &Value) -> Result<Node> {
 }
 
 /// A file of the stream: its path relative to the object root (empty for a single-file
-/// object), size and content hash.
+/// object), size and content hash (`None` for a [`Layout`]: not checked per file).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamFile {
     pub rel: PathBuf,
     pub size: u64,
-    pub blob: Digest,
+    pub blob: Option<Digest>,
     pub exec: bool,
+}
+
+/// A tree's shape without content hashes (D-52): what a Nix path is sent as, so the sender
+/// reads it once. Its stream is in the same order as an object's; the receiver checks the
+/// whole against something else (the NAR hash).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Layout {
+    File { exec: bool, size: u64 },
+    Symlink { target: Vec<u8> },
+    Dir(std::collections::BTreeMap<Vec<u8>, Layout>),
+}
+
+impl Layout {
+    /// The layout of the tree at `path` (only metadata is read).
+    pub fn of(path: &Path) -> io::Result<Layout> {
+        let meta = fs::symlink_metadata(path)?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            Ok(Layout::Symlink {
+                target: fs::read_link(path)?.into_os_string().into_encoded_bytes(),
+            })
+        } else if ft.is_file() {
+            Ok(Layout::File {
+                exec: meta.permissions().mode() & 0o100 != 0,
+                size: meta.len(),
+            })
+        } else if ft.is_dir() {
+            let mut entries = std::collections::BTreeMap::new();
+            for e in fs::read_dir(path)? {
+                let name = e?.file_name();
+                entries.insert(name.as_bytes().to_vec(), Layout::of(&path.join(&name))?);
+            }
+            Ok(Layout::Dir(entries))
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a file, symlink or directory", path.display())))
+        }
+    }
+
+    /// Like a manifest's `tree`, without `h`.
+    pub fn to_value(&self) -> Value {
+        match self {
+            Layout::File { exec, size } => Value::object([
+                ("t", Value::str("f")),
+                ("x", Value::Bool(*exec)),
+                ("size", Value::Int(i64::try_from(*size).expect("file size within 2^53"))),
+            ]),
+            Layout::Symlink { target } => Value::object([("t", Value::str("l")), ("to", Value::bytes(target))]),
+            Layout::Dir(entries) => Value::object([
+                ("t", Value::str("d")),
+                ("e", Value::Array(entries.iter().map(|(n, c)| Value::Array(vec![Value::bytes(n), c.to_value()])).collect())),
+            ]),
+        }
+    }
+
+    pub fn from_value(v: &Value) -> Result<Layout> {
+        let bad = |why: &str| ArchiveError::Manifest(format!("layout: {why}"));
+        let Value::Object(m) = v else { return Err(bad("expected an object")) };
+        match m.get("t") {
+            Some(Value::Str(t)) if t == "f" => {
+                let Some(Value::Int(size)) = m.get("size") else { return Err(bad("file without size")) };
+                Ok(Layout::File {
+                    exec: matches!(m.get("x"), Some(Value::Bool(true))),
+                    size: u64::try_from(*size).map_err(|_| bad("negative size"))?,
+                })
+            }
+            Some(Value::Str(t)) if t == "l" => {
+                let to = m.get("to").ok_or_else(|| bad("symlink without to"))?;
+                Ok(Layout::Symlink {
+                    target: to.as_bytes().map_err(|e| bad(&e.to_string()))?,
+                })
+            }
+            Some(Value::Str(t)) if t == "d" => {
+                let Some(Value::Array(es)) = m.get("e") else { return Err(bad("dir without e")) };
+                let mut entries = std::collections::BTreeMap::new();
+                for e in es {
+                    let Value::Array(pair) = e else { return Err(bad("dir entry: expected [name, node]")) };
+                    let [name, child] = pair.as_slice() else { return Err(bad("dir entry: expected [name, node]")) };
+                    let name = name.as_bytes().map_err(|e| bad(&e.to_string()))?;
+                    if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." {
+                        return Err(bad("bad entry name"));
+                    }
+                    entries.insert(name, Layout::from_value(child)?);
+                }
+                Ok(Layout::Dir(entries))
+            }
+            _ => Err(bad("unknown type")),
+        }
+    }
+
+    /// The files in stream order.
+    pub fn files(&self) -> Vec<StreamFile> {
+        fn walk(l: &Layout, rel: &Path, out: &mut Vec<StreamFile>) {
+            match l {
+                Layout::File { exec, size } => out.push(StreamFile {
+                    rel: rel.to_owned(),
+                    size: *size,
+                    blob: None,
+                    exec: *exec,
+                }),
+                Layout::Symlink { .. } => {}
+                Layout::Dir(entries) => {
+                    for (name, child) in entries {
+                        walk(child, &rel.join(OsStr::from_bytes(name)), out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, Path::new(""), &mut out);
+        out
+    }
+
+    pub fn total_size(&self) -> u64 {
+        self.files().iter().map(|f| f.size).sum()
+    }
+
+    fn skeleton(&self, p: &Path) -> io::Result<()> {
+        match self {
+            Layout::File { .. } => Ok(()),
+            Layout::Symlink { target } => fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p),
+            Layout::Dir(entries) => {
+                fs::create_dir(p)?;
+                entries.iter().try_for_each(|(n, c)| c.skeleton(&p.join(OsStr::from_bytes(n))))
+            }
+        }
+    }
 }
 
 /// `root/rel`; `root` itself for the empty `rel` of a single-file object (a join would
@@ -93,7 +219,7 @@ pub fn stream_files(node: &Node) -> Vec<StreamFile> {
             Node::File { exec, size, blob, .. } => out.push(StreamFile {
                 rel: rel.to_owned(),
                 size: *size,
-                blob: *blob,
+                blob: Some(*blob),
                 exec: *exec,
             }),
             Node::Symlink { .. } => {}
@@ -123,9 +249,18 @@ pub struct ContentReader {
 
 impl ContentReader {
     pub fn new(root: &Path, node: &Node, offset: u64) -> ContentReader {
+        Self::of_files(root, stream_files(node), offset)
+    }
+
+    /// The stream of the tree at `root` laid out as `layout` says (D-52).
+    pub fn of_layout(root: &Path, layout: &Layout) -> ContentReader {
+        Self::of_files(root, layout.files(), 0)
+    }
+
+    fn of_files(root: &Path, files: Vec<StreamFile>, offset: u64) -> ContentReader {
         ContentReader {
             root: root.to_owned(),
-            files: stream_files(node),
+            files,
             at: 0,
             open: None,
             skip: offset,
@@ -217,6 +352,20 @@ impl Unpacker {
         Ok(u)
     }
 
+    /// Create the skeleton of `layout` at `dest`; its files are not checked one by one (D-52).
+    pub fn of_layout(dest: &Path, layout: &Layout) -> Result<Unpacker> {
+        layout.skeleton(dest)?;
+        let mut u = Unpacker {
+            dest: dest.to_owned(),
+            files: layout.files(),
+            at: 0,
+            open: None,
+            offset: 0,
+        };
+        u.advance()?;
+        Ok(u)
+    }
+
     /// Go on with what an earlier unpacker left at `dest` (D-51), or start if there is
     /// nothing. Files that are complete and hash right count; the first one that doesn't
     /// is where the stream resumes: a shorter file is re-hashed and appended to, anything
@@ -252,7 +401,7 @@ impl Unpacker {
                 u.offset += len;
                 break;
             }
-            if Digest(*hasher.finalize().as_bytes()) != f.blob {
+            if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
                 break;
             }
             fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
@@ -291,7 +440,7 @@ impl Unpacker {
         drop(file);
         let f = &self.files[self.at];
         let path = under(&self.dest, &f.rel);
-        if Digest(*hasher.finalize().as_bytes()) != f.blob {
+        if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
             return Err(ArchiveError::Mismatch {
                 path: f.rel.display().to_string(),
                 why: "hash".into(),

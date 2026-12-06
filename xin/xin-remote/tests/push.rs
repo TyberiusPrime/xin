@@ -50,7 +50,8 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         project
             .put_nix_import(&NixImport {
                 path: p.clone(),
-                nar_hash: "sha256-test".into(),
+                // As Nix records it (`nar.rs` is checked against `nix hash path`).
+                nar_hash: xin_store::nar::nar_hash(p.as_path()).unwrap(),
                 nar_size: 1,
                 refs: vec![],
                 sigs: vec![],
@@ -86,7 +87,7 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         let rec = server.nix_import(p).unwrap().unwrap();
         let ImportMode::Copied(copy) = rec.mode else { panic!("{rec:?}") };
         assert!(server.has_object(&copy));
-        assert_eq!(rec.nar_hash, "sha256-test");
+        assert_eq!(rec.nar_hash, project.nix_import(p).unwrap().unwrap().nar_hash);
         assert_eq!(fs::read(server.object_path(&copy).join("bin/busybox")).unwrap(), fs::read(p.as_path().join("bin/busybox")).unwrap());
         assert_eq!(server.nix_refs(&b).unwrap(), std::slice::from_ref(p));
     }
@@ -116,6 +117,31 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         assert!(e.to_string().contains("lost: its output"), "{e}");
         assert!(receiver.join().unwrap().is_err(), "the receiver sees the sender go");
     });
+
+    // A Nix path that isn't what Nix recorded is refused, and nothing of it is kept.
+    if let Some(p) = &nix {
+        let liar = Store::init(&tmp.path().join("liar"), InitOptions::default()).unwrap();
+        let mut rec = project.nix_import(p).unwrap().unwrap();
+        rec.nar_hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into();
+        liar.put_nix_import(&rec).unwrap();
+        let ingested = liar.ingest_from(&a_dir, &[]).unwrap().0;
+        assert_eq!(ingested, a);
+        let st = liar.stage().unwrap();
+        fs::write(st.payload(), format!("uses {}\nand {p}/bin/busybox\n", a.digest.to_hex())).unwrap();
+        assert_eq!(liar.commit(&st, &scan).unwrap().oh, b);
+        liar.claim(&ih, &outputs, None).unwrap();
+        let fresh = Store::init(&tmp.path().join("fresh"), InitOptions::default()).unwrap();
+        let (r1, w1) = std::io::pipe().unwrap();
+        let (r2, w2) = std::io::pipe().unwrap();
+        std::thread::scope(|s| {
+            let receiver = s.spawn(|| receive(&fresh, r1, w2));
+            let e = send(&liar, &jobs, "lab", r2, w1).unwrap_err().to_string();
+            assert!(e.contains(&format!("{p}: its NAR hash is sha256-")) && e.contains("but Nix recorded sha256-AAAA"), "{e}");
+            assert!(receiver.join().unwrap().is_err());
+        });
+        assert!(fresh.nix_import(p).unwrap().is_none());
+        assert!(fresh.lookup_many(&[ih]).unwrap().is_empty());
+    }
 
     // The server hands the pushed claim out, signed.
     let key = SecretKey::generate("lab-1").unwrap();
