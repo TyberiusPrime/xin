@@ -156,8 +156,17 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 
 | Field | | |
 |---|---|---|
-| `resources` | optional | `cpus` (count), `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`) |
+| `resources` | optional | `cpus`: a count (default 1), `"all"` or `"exclusive"`; `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`). See below. |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
+
+**Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
+xin may use and 90% of the memory available at the start (`xin build -j N --memory 16G`
+lower both).
+- `cpus: n` pins the job to n CPUs no other counted job uses; the default is 1.
+- `"all"`: every CPU; at most one single-CPU job runs beside it.
+- `"exclusive"`: every CPU, and nothing else runs meanwhile.
+- `memory` is a limit (an OOM kills the job) and its reservation. Without it, the job is not
+  limited, and reserves its peak from the last run plus a quarter, or 1 GiB the first time.
 
 Changing `meta.store` doesn't move existing results: `xin store locations verify` lists jobs that
 aren't where the graph wants them, and `xin store locations makeitso [--remove]` moves them (D-45).

@@ -879,8 +879,8 @@ snapshot) and a **selector**. The selector is a union of these atoms:
   whose IH isn't known yet (its upstream isn't built), we compare the *unresolved* recipe plus the
   job id. Running jobs whose unresolved recipe is unchanged keep running. Jobs that are gone from
   the new graph get cancelled. New jobs are queued.
-- **Resources:** each job declares `cores ∈ {1, n, all}` and optionally RAM. The scheduler
-  packs jobs within the machine budget and learns from execution records (H-3). Measuring and enforcing
+- **Resources:** each job declares `cpus ∈ {n, all, exclusive}` and optionally RAM. The scheduler
+  packs jobs within the machine budget and learns from execution records (H-3; D-46). Measuring and enforcing
   them is described in §7.1.
 - **Units of work:** sandboxed shell scripts come first. Python code sent to a forked process is
   in scope.
@@ -1037,7 +1037,7 @@ adds nothing once a generator exists.
   worse than none.
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
-  - parallel scheduling;
+  - parallel scheduling: done (D-46, D-47);
   - **remote stores and runtime closures:** when a remote store has a realisation, it should
     also return the outputs' runtime closure (`refs`, `nix_refs`), so that downloads of the
     whole closure can start before the downstream jobs ask for them.
@@ -1269,6 +1269,85 @@ job is built; after `meta.store` changes, results stay where they are until move
   to these outputs** runs (`GcOptions::only`): liveness is computed as always (other projects'
   roots, temp roots, the store's own history), so only what nobody else needs is deleted.
   Realisations stay (D-1).
+
+**D-46. Parallel evaluation within a budget** (implemented: `xin-graph/src/eval.rs`,
+`sched.rs`).
+- **The engine:** one scheduler thread owns the graph; nodes run on worker threads (builds
+  block in `run_build`, so OS threads suffice, no async runtime). A node is *ready* when its
+  dependencies are done; a build then has its IH and is looked up (D-47); a miss queues for
+  the machine. **Ingest and Nix nodes queue for the machine too**, one CPU each (ingest
+  hashes and copies every byte; a Nix evaluation takes a CPU and, for nixpkgs, gigabytes:
+  they reserve 256 MiB and 2 GiB). They run in xin's own thread, pinned to the granted CPU
+  by thread affinity, which the `nix` processes they start inherit. Builds the Nix *daemon*
+  runs for a resolve are outside our cgroups and budget: the daemon's own `cores`/`max-jobs`
+  govern them. **Fetches** wait on the network, not on CPUs: they run in 4 slots of their
+  own. Each leaf task works on a copy of the lock file; its pins are merged when it finishes. Store errors stop new work;
+  running jobs finish first. `progress` reports nodes as they finish; the evaluation lists
+  them in graph order.
+- **The budget:** the CPUs this process may run on and 90% of `MemAvailable` at the start;
+  `xin build -j N --memory SIZE` lowers either.
+- **`cpus`** (meta, unhashed): a count, default **1**: that many CPUs no other counted job
+  holds (cpuset or affinity, D-32), so parallel jobs never share CPUs. **`"all"`**: every
+  CPU, with at most one single-CPU job beside it. **`"exclusive"`**: every CPU, and
+  nothing else meanwhile. A count beyond the budget fails that job.
+- **Memory:** declared `memory` is the limit and the reservation. Undeclared, the job is not
+  limited, but reserves its last peak (`memory_peak_bytes` of the execution record behind
+  its latest result, H-3) plus 25%, or 1 GiB if it has none. Reservations of running jobs
+  must fit the budget, except that a job runs alone if it's bigger than the whole budget.
+- **Order:** longest remaining path first: each build weighs its last wall time (at least
+  1 ms), summed along the longest chain of dependents. **The head of the queue is not
+  overtaken:** when it doesn't fit, nothing behind it starts, so a big job is not starved
+  by a stream of small ones (it reserves the room it waits for).
+- **Not yet:** retrying OOM-killed jobs with more memory; per-remote network slots (D-47);
+  learning ingest and Nix reservations.
+
+**D-47. Lookups in waves; remote stores** (waves implemented; the remote is design).
+- **Waves:** with output addressing, a build's IH is only known once its inputs' outputs
+  are, so lookups can't all go out at once, but everything that becomes ready together is
+  looked up together: every tier is asked through `lookup_many(ihs)`, the next tier only
+  for the previous one's misses (local, then the graph's `stores`, then remotes). A
+  10,000-sample pipeline five deep costs about five requests per tier, not 50,000.
+- **A miss is a miss.** Nothing is negative-cached or re-asked within a run, and a store
+  only has what was built into it or explicitly pushed there for caching; there is no
+  "maybe it's being built elsewhere".
+- **The remote that comes first is a xin server** (static HTTP/S3 later, behind the same
+  interface). One `POST /lookup {ihs}` answers per hit:
+  - the realisation with its **signature** (H-1). **Remote claims must be signed**: a hit
+    counts only if signed by a key the project trusts for that store; unsigned or
+    untrusted claims are misses;
+  - the outputs' **runtime closure**: every object reachable through `refs`, with sizes
+    and blob lists (D-13), and the Nix closure (store paths with `nar_hash`, signatures).
+- **Build without the bytes:** a chain of remote hits resolves from this metadata alone. An
+  object is downloaded only when a *local* job needs it as an input (or the user asks for
+  it); the result view links what is present.
+- **Runtime dependencies of a remote result a local job needs:** the whole closure from the
+  lookup answer is planned at once, minus what any local tier has. Objects come as blobs
+  (file-level dedup, resumable) into the project store and are sealed as usual (they must
+  hash the same). **Nix paths, in this order:** the machine's `/nix/store` (already there:
+  only rooted); our stores' copied imports (D-14), local and shared before remote, in the
+  graph's `stores` order; **only then** Nix's substituters (`nix-store --realise`, narinfo
+  signatures checked). Our stores come first because they are under our control and keep
+  what the project used; the machine's own store comes before any remote because it costs
+  nothing.
+- **Push includes the Nix paths:** pushing a result pushes its whole runtime closure,
+  Nix paths included as copied imports, whether or not some substituter also has them. A
+  signed claim on a server is then resolvable from that server alone, also after
+  cache.nixos.org has dropped a path or for flakes that exist only on someone's disk.
+- A local job is admitted only once its inputs' closure is present; downloads are scheduler
+  tasks with their own slots per remote, started when the miss decision is made, so they
+  overlap running builds.
+- **A failing remote is blacklisted for 5 minutes,** at the first failure (connection
+  refused or timed out, TLS, 5xx; not a 404, which is a miss). Connect timeouts are short
+  (seconds). The mark is a file with its expiry in the user's cache
+  (`$XDG_CACHE_HOME/xin/down/<store id>`), so the jobs of this run, parallel runs and the next
+  run all skip it instead of each paying the timeout: no per-job retry-and-time-out as Nix
+  does with a dead substituter. While it is down its lookups are **soft misses**: the job
+  goes on to the next tier and may be built locally, but nothing remembers that answer: no
+  negative cache, no "the remote lacks X" anywhere, and the next lookup after the 5 minutes
+  asks again. The evaluation reports which jobs were decided while a store was down. Its
+  downloads go to the next source. Running transfers that fail resume from another source if there is
+  one, else the job that needs them fails (not "skipped", so a rerun after 5 minutes picks
+  it up). `xin store status` shows marks; a lookup that succeeds clears one.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

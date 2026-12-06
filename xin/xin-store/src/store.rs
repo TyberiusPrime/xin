@@ -740,6 +740,18 @@ impl Store {
         Ok(())
     }
 
+    /// Look up many IHs at once (D-47): the shape every store tier answers, so that an
+    /// evaluation asks each tier once per wave, not once per job. Locally, a `stat` each.
+    pub fn lookup_many(&self, ihs: &[Id]) -> Result<BTreeMap<Id, Realisation>> {
+        let mut out = BTreeMap::new();
+        for ih in ihs {
+            if let Some(r) = self.lookup(ih)? {
+                out.insert(*ih, r);
+            }
+        }
+        Ok(out)
+    }
+
     /// Look up the canonical realisation of `ih`.
     pub fn lookup(&self, ih: &Id) -> Result<Option<Realisation>> {
         let path = self.claim_path(ih);

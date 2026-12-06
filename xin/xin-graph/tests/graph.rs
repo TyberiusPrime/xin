@@ -8,7 +8,7 @@ use std::process::Command;
 use fs_err as fs;
 use xin_graph::results::{self, RESULTS_DIR};
 use xin_graph::snapshot;
-use xin_graph::{Context, Evaluation, Status, evaluate, parse};
+use xin_graph::{Budget, Context, Evaluation, Status, evaluate, evaluate_with, parse};
 use xin_sandbox::{How, Supervisor};
 use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
 
@@ -47,7 +47,7 @@ fn project() -> Project {
     fs::create_dir_all(&bin).unwrap();
     let bb = std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP");
     fs::copy(&bb, bin.join("busybox")).unwrap();
-    for a in ["sh", "echo", "cat", "wc", "ls", "tr"] {
+    for a in ["sh", "echo", "cat", "wc", "ls", "tr", "sleep", "nproc"] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
     fs::create_dir_all(root.join("data")).unwrap();
@@ -558,4 +558,78 @@ fn locations_are_verified_and_made_so() {
     assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [out]);
     assert!(!lab().has_object(&out));
     assert!(where_(&g, "count").placed() && where_(&g, "count").extra().is_empty());
+}
+
+/// Three one-second jobs and a join, with `cpus` for the three.
+fn sleepers(cpus: &str, tag: &str) -> String {
+    let job = |i: u32| {
+        format!(
+            r#""s{i}": {{"kind": "build", "drv": {{"base": "base", "script": "sleep 1; nproc > n; echo {i} >> n # {tag}"}}, "meta": {{"resources": {{"cpus": {cpus}}}}}}}"#
+        )
+    };
+    format!(
+        r#"{{"xin": 1, "nodes": {{"base": {{"kind": "ingest", "drv": {{"path": "base"}}}}, {}, {}, {},
+        "join": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"a": "s1", "b": "s2", "c": "s3"}}, "script": "cat $in_a/n $in_b/n $in_c/n > all"}}}}}}}}"#,
+        job(1),
+        job(2),
+        job(3)
+    )
+}
+
+#[test]
+fn independent_jobs_run_in_parallel() {
+    if !scoped("independent_jobs_run_in_parallel") {
+        return;
+    }
+    let budget = Budget::detect().limited(Some(3), None);
+    if budget.cpus.len() < 3 {
+        eprintln!("needs 3 CPUs: skipped");
+        return;
+    }
+    let p = project();
+    let run = |graph: &str| {
+        let g = parse(graph).unwrap();
+        let cx = Context {
+            store: &p.store,
+            sup: &p.sup,
+            root: &p.root,
+            lock: &p.root.join("xin.lock"),
+            attached: &p.attached,
+        };
+        let t = std::time::Instant::now();
+        let mut finished = vec![];
+        let e = evaluate_with(&cx, &g, &[], budget.clone(), &mut |id, _| finished.push(id.to_owned())).unwrap();
+        assert!(e.ok(), "{:?}", e.nodes);
+        assert_eq!(finished.last().map(String::as_str), Some("join"));
+        assert_eq!(e.nodes.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["base", "s1", "s2", "s3", "join"], "in graph order");
+        (t.elapsed(), e)
+    };
+    // One CPU each: the three overlap, on different CPUs.
+    let (took, e) = run(&sleepers("1", "a"));
+    assert!(took < std::time::Duration::from_millis(2500), "took {took:?}");
+    let mut cpus = vec![];
+    for j in ["s1", "s2", "s3"] {
+        let Status::Built { ih, .. } = status(&e, j) else { panic!() };
+        let recs = p.store.exec_records(ih).unwrap();
+        let Value::Object(r) = &recs[0].1 else { panic!() };
+        let Value::Object(res) = &r["resources"] else { panic!() };
+        let Value::Object(req) = &res["requested"] else { panic!() };
+        cpus.push(req["cpus"].clone());
+    }
+    cpus.sort_by_key(|c| format!("{c:?}"));
+    cpus.dedup();
+    assert_eq!(cpus.len(), 3, "disjoint CPUs: {cpus:?}");
+    // `exclusive`: one at a time, each seeing every CPU.
+    let (took, e) = run(&sleepers("\"exclusive\"", "b"));
+    assert!(took >= std::time::Duration::from_secs(3), "took {took:?}");
+    let Status::Built { outputs, .. } = status(&e, "join") else { panic!() };
+    let all = p.store.object_path(&outputs["out"]).join("all");
+    assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
+    // A count beyond the budget fails that job only.
+    let ok = parse(&sleepers("4", "c")).unwrap();
+    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached };
+    let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
+    assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
+    assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
+    assert!(matches!(status(&e, "base"), Status::Ingested { .. }));
 }

@@ -81,10 +81,27 @@ struct Defaults {
     store: Option<String>,
 }
 
-/// Unhashed resource requests (D-2, D-32).
+/// How many CPUs a build job gets (D-46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cpus {
+    /// This many, pinned and exclusive to the job. The default is 1.
+    Count(usize),
+    /// All of them; at most one single-CPU job runs alongside.
+    All,
+    /// All of them, and nothing else runs meanwhile.
+    Exclusive,
+}
+
+impl Default for Cpus {
+    fn default() -> Self {
+        Cpus::Count(1)
+    }
+}
+
+/// Unhashed resource requests (D-2, D-32, D-46).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
-    pub cpus: Option<usize>,
+    pub cpus: Cpus,
     pub memory_bytes: Option<u64>,
     pub pids: Option<u64>,
     pub walltime: Option<Duration>,
@@ -538,7 +555,13 @@ fn parse_resources(at: String, v: &J) -> Result<Resources> {
         Some(J::Number(n)) if n.as_u64().is_some_and(|n| n > 0) => Ok(n.as_u64()),
         Some(_) => invalid(f.at(k), "expected a positive integer"),
     };
-    let cpus = count(&mut f, "cpus")?.map(|n| n as usize);
+    let cpus = match f.get("cpus") {
+        None => Cpus::default(),
+        Some(J::Number(n)) if n.as_u64().is_some_and(|n| n > 0) => Cpus::Count(n.as_u64().unwrap_or(1) as usize),
+        Some(J::String(s)) if s == "all" => Cpus::All,
+        Some(J::String(s)) if s == "exclusive" => Cpus::Exclusive,
+        Some(_) => return invalid(f.at("cpus"), "expected a positive integer, \"all\" or \"exclusive\""),
+    };
     let pids = count(&mut f, "pids")?;
     let memory_bytes = match f.get("memory") {
         None => None,
@@ -717,6 +740,8 @@ mod tests {
         let Node::Build(b) = &g.nodes["align/s1"] else { panic!() };
         assert_eq!(b.base, RefExpr::Node { id: "tools/base".into(), output: "out".into() });
         assert_eq!(b.resources.memory_bytes, Some(8 << 30));
+        assert_eq!(b.resources.cpus, Cpus::Count(4));
+        assert!(matches!(&g.nodes["report"], Node::Build(r) if r.resources.cpus == Cpus::Count(1)), "one by default");
         assert_eq!(b.resources.walltime, Some(Duration::from_secs(7200)));
         assert_eq!(b.store.as_deref(), Some("lab"));
         assert!(matches!(&g.nodes["report"], Node::Build(b) if b.store.is_none()));
@@ -750,6 +775,11 @@ mod tests {
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x"},"meta":{"store":"archive"}}"#)).contains("a.meta.store: no store \"archive\""));
+        let cpus = |c: &str| wrap(&format!(r#""a":{{"kind":"build","drv":{{"script":"x"}},"meta":{{"resources":{{"cpus":{c}}}}}}}"#));
+        assert!(matches!(&parse(&cpus("\"all\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::All));
+        assert!(matches!(&parse(&cpus("\"exclusive\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::Exclusive));
+        assert!(err(&cpus("\"most\"")).contains("a.meta.resources.cpus: expected a positive integer"));
+        assert!(err(&cpus("0")).contains("a.meta.resources.cpus"));
         let twice = r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
         assert!(err(twice).contains("stores[1].name: store \"l\" is declared twice"));
     }

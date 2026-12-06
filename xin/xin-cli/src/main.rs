@@ -36,6 +36,13 @@ enum Cmd {
         file: PathBuf,
         /// Job ids to build (with what they need); default: all.
         targets: Vec<String>,
+        /// Use at most this many CPUs for builds (default: all this process may use).
+        #[arg(short = 'j', long)]
+        cores: Option<usize>,
+        /// Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what
+        /// is available now).
+        #[arg(long, value_parser = parse_memory)]
+        memory: Option<u64>,
     },
     /// Show the runs behind an object or job, and their logs (D-37). Run list and
     /// headers go to stderr, the log itself to stdout.
@@ -260,8 +267,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Res<ExitCode> {
-    if let Cmd::Build { file, targets } = &cli.cmd {
-        return build(cli.store.clone(), file, targets);
+    if let Cmd::Build { file, targets, cores, memory } = &cli.cmd {
+        let budget = xin_graph::Budget::detect().limited(*cores, *memory);
+        return build(cli.store.clone(), file, targets, budget);
     }
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
@@ -478,7 +486,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> Res<ExitCode> {
+fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], budget: xin_graph::Budget) -> Res<ExitCode> {
     use xin_graph::Status;
     let text = fs::read_to_string(file)?;
     let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -514,7 +522,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
     let lock_path = root.join("xin.lock");
     let read_lock = || fs::read(&lock_path).ok();
     let lock_before = read_lock();
-    let eval = xin_graph::evaluate(&cx, &graph, targets, &mut |id, st| {
+    let eval = xin_graph::evaluate_with(&cx, &graph, targets, budget, &mut |id, st| {
         let line = match st {
             Status::Ingested { oh, how } => format!(
                 "ingested  {id}  {}{}",
@@ -937,6 +945,10 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
             Ok(if done.skipped.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
     }
+}
+
+fn parse_memory(s: &str) -> Result<u64, String> {
+    xin_graph::format::parse_size(s).ok_or_else(|| format!("not a size: {s} (e.g. 512M, 16G)"))
 }
 
 #[cfg(test)]

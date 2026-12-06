@@ -40,7 +40,7 @@ pub struct LockEntry {
     pub first_pinned: i64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LockFile {
     path: PathBuf,
     entries: BTreeMap<Id, LockEntry>,
@@ -139,6 +139,25 @@ impl LockFile {
         }
         if let Some(j) = used_by {
             e.used_by.insert(j.to_owned());
+        }
+    }
+
+    /// Take over the pins `other` (a copy of this lock a parallel task worked on) made:
+    /// new entries, and changed pins if newer than ours; job ids are merged.
+    pub fn merge(&mut self, other: LockFile) {
+        for (k, e) in other.entries {
+            match self.entries.get_mut(&k) {
+                None => {
+                    self.entries.insert(k, e);
+                }
+                Some(m) => {
+                    if m.pin != e.pin && e.first_pinned >= m.first_pinned {
+                        m.pin = e.pin;
+                        m.first_pinned = e.first_pinned;
+                    }
+                    m.used_by.extend(e.used_by);
+                }
+            }
         }
     }
 

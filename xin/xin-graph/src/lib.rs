@@ -6,7 +6,9 @@ pub mod eval;
 pub mod format;
 pub mod locations;
 pub mod results;
+pub mod sched;
 pub mod snapshot;
 
-pub use eval::{Context, EvalError, Evaluation, Status, evaluate};
-pub use format::{BuildNode, FormatError, Graph, InputExpr, Node, RefExpr, Resources, StoreDecl, parse, topo_order};
+pub use eval::{Context, EvalError, Evaluation, Status, evaluate, evaluate_with};
+pub use sched::Budget;
+pub use format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, Resources, StoreDecl, parse, topo_order};
