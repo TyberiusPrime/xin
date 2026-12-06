@@ -33,6 +33,9 @@ pub enum Status {
     Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
     /// `into`: the attached store the outputs were placed into (D-43).
     Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration, into: Option<String> },
+    /// Copied into the store the graph wants it in (`xin store locations makeitso`, D-45):
+    /// `from` where the project had it, `into` where it is now (`None`: the project store).
+    Placed { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String>, into: Option<String> },
     Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked { ih: Id },
@@ -44,7 +47,12 @@ impl Status {
     pub fn ok(&self) -> bool {
         matches!(
             self,
-            Status::Ingested { .. } | Status::Fetched { .. } | Status::Resolved { .. } | Status::Cached { .. } | Status::Built { .. }
+            Status::Ingested { .. }
+                | Status::Fetched { .. }
+                | Status::Resolved { .. }
+                | Status::Cached { .. }
+                | Status::Built { .. }
+                | Status::Placed { .. }
         )
     }
 
@@ -54,7 +62,7 @@ impl Status {
         match self {
             Status::Ingested { how: xin_store::Ingested::Glued { from }, .. } => Some(from),
             Status::Fetched { from, .. } | Status::Cached { from, .. } => from.as_deref(),
-            Status::Built { into, .. } => into.as_deref(),
+            Status::Built { into, .. } | Status::Placed { into, .. } => into.as_deref(),
             _ => None,
         }
     }
@@ -67,6 +75,7 @@ impl Status {
             Status::Resolved { .. } => "resolved",
             Status::Cached { .. } => "cached",
             Status::Built { .. } => "built",
+            Status::Placed { .. } => "placed",
             Status::Failed { .. } => "failed",
             Status::Blocked { .. } => "blocked",
             Status::Skipped { .. } => "skipped",

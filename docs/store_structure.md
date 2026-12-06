@@ -205,6 +205,11 @@ of its Nix closure. A shared store never holds stubs itself.
 - **Placement** (D-43): a build node with `meta.store` stages its outputs in that store,
   copies in what they reference (objects and Nix imports), commits and claims there; the
   project store gets stubs. Logs, the execution record and failed attempts stay in the project.
+- **Locations** (D-45): `xin store locations verify` lists jobs whose latest result isn't held
+  and claimed by the store `meta.store` names; `xin store locations makeitso [--remove]` copies
+  them there (an `x/` record with `kind: copy` in both stores, and a snapshot with state
+  `placed`) and with `--remove` drops the other copies (a GC of each other store limited to
+  those objects).
 - **Moving:** stubs and Nix GC roots (`roots/nix/*`) hold absolute paths. After a shared store
   moved, fix its `path` in the graph; then (as after the project moved) `xin attach`
   re-registers the Nix roots and repoints broken stubs.

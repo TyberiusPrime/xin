@@ -110,6 +110,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Fetched { .. } => "fetched",
         Status::Cached { .. } => "cached",
         Status::Built { .. } => "built",
+        Status::Placed { .. } => "placed",
         Status::Failed { .. } => "failed",
         Status::Blocked { .. } => "blocked",
         Status::Skipped { .. } => "skipped",
@@ -400,7 +401,7 @@ fn nodes_fall_through_to_attached_stores() {
     let count_out = outputs["out"];
     assert!(p.store.is_glue(&count_out));
     // Glued: count, report, the data, the fetched file and the base environment.
-    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root).unwrap(), 5);
+    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root, &Default::default()).unwrap(), 5);
     // A second run asks the lab again (the claim lives there); the stubs are reused, and
     // the ingest's stat cache answers.
     let e = p.eval(&graph, &[]);
@@ -485,4 +486,76 @@ fn builds_are_placed_into_attached_stores() {
     let e = p.eval(&failing, &[]);
     let Status::Failed { kept: Some(k), .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
     assert!(p.store.root().join(k).join("out/n").exists());
+}
+
+#[test]
+fn locations_are_verified_and_made_so() {
+    if !scoped("locations_are_verified_and_made_so") {
+        return;
+    }
+    use xin_graph::locations::{locations, make_it_so, wanted_in};
+    let mut p = project();
+    fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    let lab_dir = p._tmp.path().join("lab-store");
+    Store::init(&lab_dir, InitOptions { shared: true, ..Default::default() }).unwrap();
+    let with_lab = PIPELINE.replace(r#""xin": 1,"#, &format!(r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#, lab_dir.display()));
+    let count_in = |store: &str| {
+        with_lab.replace(
+            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
+            &format!(r#""count": {{"kind": "build", "drv": {{"inputs": {{"data": "raw"}}, "script": "wc -l < $in_data > n"}}, "meta": {{"store": "{store}"}}}},"#),
+        )
+    };
+    let g = parse(&with_lab).unwrap();
+    p.attached = g.open_stores(&p.root, &p.store).unwrap();
+    p.eval(&with_lab, &[]);
+    let lab = || &p.attached[0].1;
+    let where_ = |g: &xin_graph::Graph, job: &str| {
+        locations(&p.store, &p.attached, g).unwrap().into_iter().find(|l| l.job == job).unwrap()
+    };
+    assert!(locations(&p.store, &p.attached, &g).unwrap().iter().all(|l| l.placed()), "built where wanted");
+
+    // The graph now wants `count` in the lab: misplaced until made so.
+    let g = parse(&count_in("lab")).unwrap();
+    let l = where_(&g, "count");
+    assert!(!l.placed());
+    assert_eq!((l.holders.clone(), l.claimed.clone()), (vec![None], vec![None]));
+    let out = l.outputs["out"];
+
+    // Copy up: the lab holds and claims it, logged; the project keeps its copy (no --remove),
+    // and its root in the lab keeps the lab's copy alive.
+    let done = make_it_so(&p.store, &p.attached, &g, false).unwrap();
+    assert!(matches!(&done.placed[..], [(j, Status::Placed { from: None, into: Some(s), .. })] if j == "count" && s == "lab"));
+    let l = where_(&g, "count");
+    assert!(l.placed() && lab().has_object(&out) && p.store.has_object(&out));
+    assert_eq!(l.extra(), [&None]);
+    assert!(wanted_in(&p.store, &g, "lab").unwrap().contains(&out));
+    let copies: Vec<_> = p.store.exec_records(&l.ih).unwrap().into_iter().filter(|(_, r)| matches!(r, Value::Object(m) if m.get("kind") == Some(&Value::str("copy")))).collect();
+    assert_eq!(copies.len(), 1, "the copy is logged in the project store");
+    assert!(!lab().exec_records(&l.ih).unwrap().is_empty(), "and in the lab");
+    // Recorded like a build: the CLI writes a snapshot of `done.placed` (state `placed`).
+    let Value::Object(entry) = snapshot::job_entry(&done.placed[0].1) else { panic!() };
+    assert_eq!((&entry["state"], &entry["store"]), (&Value::str("placed"), &Value::str("lab")));
+
+    // --remove: nothing to copy, but the project's own copy becomes a stub.
+    let done = make_it_so(&p.store, &p.attached, &g, true).unwrap();
+    assert!(done.placed.is_empty());
+    assert_eq!(done.unglued_local, 1);
+    assert!(p.store.is_glue(&out) && p.store.available(&out));
+    let e = p.eval(&count_in("lab"), &[]);
+    assert_eq!(kind(status(&e, "count")), "cached");
+    assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
+
+    // Back down, removing it from the lab: no one else needs it there.
+    let g = parse(&count_in("x")).unwrap_err();
+    assert!(g.to_string().contains("no store \"x\""));
+    let g = parse(&with_lab).unwrap();
+    assert!(!where_(&g, "count").placed());
+    let done = make_it_so(&p.store, &p.attached, &g, true).unwrap();
+    assert!(matches!(&done.placed[..], [(_, Status::Placed { from: Some(s), into: None, .. })] if s == "lab"));
+    assert!(p.store.has_object(&out) && !p.store.is_glue(&out));
+    let [(Some(name), Ok(r))] = &done.removed[..] else { panic!("{:?}", done.removed) };
+    assert_eq!(name, "lab");
+    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [out]);
+    assert!(!lab().has_object(&out));
+    assert!(where_(&g, "count").placed() && where_(&g, "count").extra().is_empty());
 }

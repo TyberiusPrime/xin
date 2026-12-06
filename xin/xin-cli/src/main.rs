@@ -188,6 +188,9 @@ enum StoreCmd {
         /// The project id (as `xin store roots` shows it), or a unique prefix.
         project: String,
     },
+    /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
+    #[command(subcommand)]
+    Locations(LocationsCmd),
     /// Remove a store and everything in it (at PATH, or at --store).
     Rm {
         path: Option<PathBuf>,
@@ -197,6 +200,28 @@ enum StoreCmd {
         /// Remove even if other processes hold a lease on the store.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum LocationsCmd {
+    /// List the jobs whose latest result is not in the store their `meta.store` names (or
+    /// the project store), and where it is instead. Exit status 1 if there are any.
+    Verify {
+        /// List every job, not only the misplaced ones.
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Copy every misplaced job's result into the store the graph wants it in (up into a
+    /// shared store, down into the project store, or across) and claim it there. Logged
+    /// like a build: execution records and a snapshot.
+    #[command(name = "makeitso")]
+    MakeItSo {
+        /// Also drop the other copies: the project's own copy of a result placed elsewhere
+        /// (needs the project store to ourselves), and in other stores whatever no other
+        /// project and no running process needs.
+        #[arg(long)]
+        remove: bool,
     },
 }
 
@@ -358,6 +383,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 println!("{:<16} {}  ({state})", s.name, path.display());
             }
         }
+        Cmd::Store(StoreCmd::Locations(cmd)) => return locations(&store_path, cmd),
         Cmd::Store(StoreCmd::Roots { stale_days }) => {
             let s = Store::open(&store_path, None)?;
             let roots = s.project_roots()?;
@@ -509,6 +535,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
                 };
                 format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
             }
+            Status::Placed { into, .. } => format!("placed    {id}  (into store {})", store_label(into)),
             Status::Cached { from: None, .. } => format!("cached    {id}"),
             Status::Cached { from: Some(s), .. } => format!("cached    {id}  (from store {s})"),
             Status::Built { wall, claim, ih, into, .. } => {
@@ -532,7 +559,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
         println!("{line}");
     });
     // Register what we glued, also after an error: our temp roots end with this process.
-    refresh_roots(&store, &attached, &root);
+    refresh_roots(&store, &attached, &root, &graph);
     let eval = eval?;
     let upd = xin_graph::results::update(&root, &store, &graph, &eval)?;
     let lock_after = read_lock();
@@ -679,18 +706,25 @@ fn reattach(store_path: &std::path::Path) -> Res<()> {
             println!("{name}: repointed {n} glue stub(s)");
         }
     }
-    refresh_roots(&project, &attached, &root);
+    refresh_roots(&project, &attached, &root, &graph);
     Ok(())
 }
 
-fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path::Path) {
-    for (name, s) in attached {
-        if s.writable()
-            && let Err(e) = project.refresh_root_in(s, root)
-        {
-            eprintln!("xin: could not register this project's root in store {name}: {e}");
+/// Rewrite this project's root in each of its stores (D-42): its stubs there, plus the
+/// outputs of jobs the graph places there (D-43). Failures are reported, not fatal: the
+/// next build or gc tries again. Returns (store, objects rooted) for the stores done.
+fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path::Path, graph: &xin_graph::Graph) -> Vec<(String, usize)> {
+    let mut done = Vec::new();
+    for (name, s) in attached.iter().filter(|(_, s)| s.writable()) {
+        let r = xin_graph::locations::wanted_in(project, graph, name)
+            .map_err(|e| e.to_string())
+            .and_then(|wanted| project.refresh_root_in(s, root, &wanted).map_err(|e| e.to_string()));
+        match r {
+            Ok(n) => done.push((name.clone(), n)),
+            Err(e) => eprintln!("xin: could not register this project's root in store {name}: {e}"),
         }
     }
+    done
 }
 
 struct GcArgs {
@@ -718,6 +752,7 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
         active_days: days,
         extra_roots,
         stale_days,
+        only: None,
     })?;
     let would = if dry_run { "would be " } else { "" };
     println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
@@ -810,12 +845,98 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
             }
         };
         let attached = graph.open_stores(&root, s)?;
-        refresh_roots(s, &attached, &root);
-        for (name, other) in &attached {
-            println!("roots:     refreshed in store {name} ({} object(s))", s.stubs_into(other)?.len());
+        for (name, n) in refresh_roots(s, &attached, &root, &graph) {
+            println!("roots:     refreshed in store {name} ({n} object(s))");
         }
     }
     Ok(())
+}
+
+fn store_label(n: &Option<String>) -> String {
+    n.clone().unwrap_or_else(|| "(project)".into())
+}
+
+/// `xin store locations verify|makeitso` (D-45).
+fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
+    use xin_graph::locations as loc;
+    let project = Store::open(store_path, None)?;
+    let (root, graph) = project_graph(store_path)?;
+    let stores = graph.open_stores(&root, &project)?;
+    match cmd {
+        LocationsCmd::Verify { all } => {
+            let mut misplaced = 0;
+            for l in loc::locations(&project, &stores, &graph)? {
+                let ok = l.placed() && !l.missing;
+                misplaced += usize::from(!ok);
+                if ok && !all {
+                    continue;
+                }
+                let held: Vec<String> = l.holders.iter().map(store_label).collect();
+                let extra = if l.extra().is_empty() { String::new() } else { "  (copies elsewhere)".into() };
+                println!(
+                    "{:<9} {}  wants {}  held by: {}{}{}",
+                    if ok { "ok" } else { "MISPLACED" },
+                    l.job,
+                    store_label(&l.wanted),
+                    if held.is_empty() { "-".into() } else { held.join(", ") },
+                    if l.missing { "  (outputs gone: rebuild)" } else { "" },
+                    extra
+                );
+            }
+            if misplaced == 0 {
+                println!("every job is where the graph wants it");
+            }
+            Ok(if misplaced == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        LocationsCmd::MakeItSo { remove } => {
+            let done = loc::make_it_so(&project, &stores, &graph, remove)?;
+            for (job, st) in &done.placed {
+                if let xin_graph::Status::Placed { from, into, .. } = st {
+                    println!("placed    {job}  {} -> {}", store_label(from), store_label(into));
+                }
+            }
+            for (job, why) in &done.skipped {
+                eprintln!("skipped   {job}: {why}");
+            }
+            if done.unglued_local > 0 {
+                println!("removed   {} local cop(ies) of results placed elsewhere", done.unglued_local);
+            }
+            for (name, r) in &done.removed {
+                match r {
+                    Ok(r) => println!(
+                        "removed   {} object(s) ({}) from {}; still in use there: kept",
+                        r.deleted.len(),
+                        human(r.freed_bytes()),
+                        store_label(name)
+                    ),
+                    Err(e) => eprintln!("xin: can't remove from {}: {e}", store_label(name)),
+                }
+            }
+            refresh_roots(&project, &stores, &root, &graph);
+            if !done.placed.is_empty() {
+                // Logged like a build: a snapshot of the moved jobs.
+                let text = fs::read(root.join("xin.json"))?;
+                let lock = fs::read(root.join("xin.lock")).ok();
+                let targets: Vec<String> = done.placed.iter().map(|(j, _)| j.clone()).collect();
+                let eval = xin_graph::Evaluation { nodes: done.placed };
+                let (snap, _) = xin_graph::snapshot::record(
+                    &project,
+                    &xin_graph::snapshot::SnapshotInput {
+                        graph: &text,
+                        lock_before: lock.as_deref(),
+                        lock_after: lock.as_deref(),
+                        targets: &targets,
+                        root: &root,
+                    },
+                    &eval,
+                )?;
+                println!("snapshot {}", &snap.to_string()[..17]);
+            } else if done.skipped.is_empty() {
+                println!("nothing to do: every job is where the graph wants it");
+            }
+            Ok(if done.skipped.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+    }
 }
 
 #[cfg(test)]

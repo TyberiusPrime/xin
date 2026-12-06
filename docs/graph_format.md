@@ -159,6 +159,9 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 | `resources` | optional | `cpus` (count), `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`) |
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
 
+Changing `meta.store` doesn't move existing results: `xin store locations verify` lists jobs that
+aren't where the graph wants them, and `xin store locations makeitso [--remove]` moves them (D-45).
+
 Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 
 **Inside the sandbox** (§7.2):

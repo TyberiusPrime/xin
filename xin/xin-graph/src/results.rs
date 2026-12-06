@@ -31,7 +31,7 @@ pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> i
     for (id, status) in &eval.nodes {
         let ingested;
         let outputs = match status {
-            Status::Built { outputs, .. } | Status::Cached { outputs, .. } => outputs,
+            Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => outputs,
             Status::Ingested { oh, .. } | Status::Fetched { oh, .. } => {
                 ingested = [("out".to_owned(), *oh)].into_iter().collect();
                 &ingested

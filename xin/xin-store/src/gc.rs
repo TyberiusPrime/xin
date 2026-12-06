@@ -43,6 +43,9 @@ pub struct GcOptions {
     pub extra_roots: Vec<Id>,
     /// Project roots not refreshed for this many days are reported as stale (D-42).
     pub stale_days: i64,
+    /// Only these objects may be deleted (`xin store locations makeitso --remove`): liveness is
+    /// computed as always, but nothing else is touched (no Nix roots, no failed attempts).
+    pub only: Option<BTreeSet<Id>>,
 }
 
 impl Default for GcOptions {
@@ -53,6 +56,7 @@ impl Default for GcOptions {
             active_days: 30,
             extra_roots: Vec::new(),
             stale_days: 90,
+            only: None,
         }
     }
 }
@@ -204,7 +208,8 @@ fn collect_refs(v: &Value, objects: &mut BTreeSet<Id>, nix: &mut BTreeSet<NixPat
 }
 
 /// Holds `gc.lock`; removed on drop.
-struct GcLock(PathBuf);
+/// `gc.lock`, held while it lives ([`Store::lock_exclusive`], GC).
+pub struct GcLock(PathBuf);
 
 impl Drop for GcLock {
     fn drop(&mut self) {
@@ -356,7 +361,7 @@ impl Store {
 
         // Dead objects.
         for oh in self.all_objects()? {
-            if live.contains(&oh) {
+            if live.contains(&oh) || opts.only.as_ref().is_some_and(|only| !only.contains(&oh)) {
                 continue;
             }
             let bytes = if self.is_glue(&oh) { 0 } else { tree_size(&self.object_path(&oh)) };
@@ -383,7 +388,7 @@ impl Store {
 
         // Nix roots no live path depends on.
         let mut release = Vec::new();
-        for (link, p) in self.nix_root_links()? {
+        for (link, p) in self.nix_root_links()?.into_iter().filter(|_| opts.only.is_none()) {
             let name = p.basename().to_owned();
             if self.nix_closure_lenient(&[p].into()).is_disjoint(&nix) {
                 release.push((link, name));
@@ -399,6 +404,7 @@ impl Store {
             .into_iter()
             .map(|(_, _, rel)| rel)
             .filter(|rel| !shared || fs::symlink_metadata(self.root().join(rel)).is_ok_and(|m| m.uid() == uid))
+            .filter(|_| opts.only.is_none())
             .collect();
         report.failed_removed = failed.len();
         if opts.dry_run {
@@ -411,7 +417,7 @@ impl Store {
         for (path, _) in &release {
             fs::remove_file(path)?;
         }
-        if shared {
+        if shared || opts.only.is_some() {
             for rel in &failed {
                 crate::store::force_remove(&self.root().join(rel))?;
                 // The ih directory, once it is empty.
@@ -463,6 +469,16 @@ impl Store {
         }
         out.sort();
         Ok(out)
+    }
+
+    /// Have this (project) store to ourselves, like a GC (D-41): take `gc.lock`, then refuse
+    /// if other processes hold leases. Builds that open the store meanwhile wait.
+    pub fn lock_exclusive(&self) -> Result<GcLock> {
+        let lock = self.take_gc_lock()?;
+        match self.other_leases() {
+            0 => Ok(lock),
+            n => Err(StoreError::InUse(n)),
+        }
     }
 
     fn take_gc_lock(&self) -> Result<GcLock> {

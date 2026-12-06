@@ -631,7 +631,7 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     assert!(project.glue_closure(&shared, &[used]).unwrap());
     assert!(project.is_glue(&used) && project.is_glue(&dep) && project.available(&dep));
     assert_eq!(project.stubs_into(&shared).unwrap(), [used, dep].into());
-    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj")).unwrap(), 2);
+    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default()).unwrap(), 2);
     let roots = shared.project_roots().unwrap();
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].project, project.header().store_id);
@@ -674,7 +674,7 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     let r = project.gc(&GcOptions::default()).unwrap();
     assert_eq!(r.deleted.len(), 2);
     assert!(r.dead_ingests.is_empty());
-    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj")).unwrap(), 0);
+    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default()).unwrap(), 0);
     assert!(shared.project_roots().unwrap().is_empty());
     shared.gc(&GcOptions::default()).unwrap();
     assert!(!shared.has_object(&used) && !shared.has_object(&dep));

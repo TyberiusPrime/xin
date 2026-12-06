@@ -1205,6 +1205,7 @@ of IH (D-2).
 - **In the graph:** a build node's `meta.store`, or `defaults.meta.store`, names one of the
   graph's `stores` (D-42, D-44; an undeclared name is a parse error). Not writable for us: the
   node fails and says so. Without it, outputs go to the project store.
+- **Changing `meta.store` moves nothing by itself;** `xin store locations` verifies and fixes (D-45).
 - **Snapshots record where each job's outputs are:** `store` in every job entry with outputs,
   the store's name or null for the project store (built into, or found in, D-38).
 - **Only a build places.** A result that already exists (in the project store or an attached
@@ -1238,6 +1239,36 @@ of IH (D-2).
 - **`stores`** (top level, an array: the lookup order) declares the project's other stores
   (D-42). They are part of the project's definition and live in VCS with it; paths may be
   relative to the project root. `xin store init --shared` prints a ready declaration.
+
+**D-45. Verifying and fixing where results are: `xin store locations`** (implemented:
+`xin-graph/src/locations.rs`, `xin-sandbox/src/place.rs`). Placement (D-43) only applies when a
+job is built; after `meta.store` changes, results stay where they are until moved.
+- **A job's location** is that of its *latest result* (the newest snapshot entry with an IH and
+  outputs; a job never built has none). A store *holds* it if it has every output as a real
+  object, and *claims* it if it has a realisation of the IH to exactly these outputs. It is
+  **placed** when its wanted store (`meta.store`, else the project store) does both. Other
+  holders are extra copies.
+- **`xin store locations verify [-a]`** lists misplaced jobs (exit status 1), with their
+  holders, extra copies and outputs that are gone.
+- **Copying** is one primitive in every direction (up into one of the project's stores, down
+  into the project store, across): from the project store's view (its objects, or stubs into
+  any of its stores) into the destination, with the runtime closure (copied and re-sealed,
+  D-43), GC roots for the Nix paths it references, the recipe, and a claim there.
+- **Logged like everything else:** every copy writes an execution record (`kind: copy`,
+  `from`, `to`, objects copied, times) in the project store and at the destination, and
+  `xin log` lists it with the job's runs. `makeitso` writes a **snapshot** whose job entries
+  have state `placed` (`ih`, `outputs`, `from`, `store`), so `xin history` shows the move.
+- **`xin store locations makeitso`** copies every misplaced job to its wanted store. The
+  project then uses that copy: its stubs are pointed there; a copy down replaces stubs with
+  real objects. Without `--remove` the project keeps its own copy of a result placed elsewhere,
+  and its root there also lists the outputs of jobs placed there (`wanted`), so that store's
+  GC keeps them although the project has no stubs to them.
+- **`--remove`** drops the other copies. The project's own copy becomes a stub into the wanted
+  store; that swap needs the project store to ourselves (`gc.lock` and no other leases, as
+  D-41). In every other store holding it, the project's root is refreshed and a **GC limited
+  to these outputs** runs (`GcOptions::only`): liveness is computed as always (other projects'
+  roots, temp roots, the store's own history), so only what nobody else needs is deleted.
+  Realisations stay (D-1).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

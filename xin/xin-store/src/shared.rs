@@ -380,6 +380,43 @@ impl Store {
         Ok(n)
     }
 
+    /// Replace this store's copy of `oh` (a real object, or a stub into another store) with
+    /// a glue stub into `other`, which has it (D-43). The caller must have this store to
+    /// itself ([`Store::lock_exclusive`]): for a moment the object is missing. Returns
+    /// whether anything changed.
+    pub fn replace_with_glue(&self, oh: &Id, other: &Store) -> Result<bool> {
+        other.protect([*oh])?;
+        if !other.has_object(oh) {
+            return Err(StoreError::MissingRef(*oh));
+        }
+        let target = fs::canonicalize(other.object_path(oh))?;
+        if self.is_glue(oh) && fs::canonicalize(self.object_path(oh)).ok() == Some(target.clone()) {
+            return Ok(false);
+        }
+        let link = self.object_path(oh);
+        let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
+        fs_err::os::unix::fs::symlink(&target, &tmp)?;
+        if self.is_glue(oh) {
+            fs::rename(&tmp, &link)?;
+        } else {
+            // Manifest first, then the object to the trash (§6.2), then the stub in its place.
+            self.trash(oh)?;
+            fs::rename(&tmp, &link)?;
+            self.sweep_trash();
+        }
+        Ok(true)
+    }
+
+    /// The recipe of `ih` (`d/`), if this store has it.
+    pub fn recipe(&self, ih: &Id) -> Result<Option<Value>> {
+        let path = self.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
+        match fs::read(&path) {
+            Ok(data) => Ok(Some(Value::decode_lenient(&data)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Every glue stub in this store (symlinks in `o/`), whether its target exists or not.
     fn glue_stubs(&self) -> Result<Vec<Id>> {
         let mut out = Vec::new();
@@ -454,10 +491,13 @@ impl Store {
         Ok(out)
     }
 
-    /// Rewrite this project store's root in `shared`: the stubs that point into it
-    /// (D-42). With no stubs, the root is removed. Returns the number of objects rooted.
-    pub fn refresh_root_in(&self, shared: &Store, project_root: &Path) -> Result<usize> {
-        let objects = self.stubs_into(shared)?;
+    /// Rewrite this project store's root in `shared`: the stubs that point into it, plus
+    /// `wanted`, what the project wants kept there although it has its own copy (outputs
+    /// of jobs placed there, D-43), as far as `shared` has them (D-42). With nothing to
+    /// root, the root is removed. Returns the number of objects rooted.
+    pub fn refresh_root_in(&self, shared: &Store, project_root: &Path, wanted: &BTreeSet<Id>) -> Result<usize> {
+        let mut objects = self.stubs_into(shared)?;
+        objects.extend(wanted.iter().filter(|oh| shared.has_object(oh)));
         let project = self.header().store_id.clone();
         if objects.is_empty() {
             shared.remove_project_root(&project)?;

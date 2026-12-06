@@ -84,6 +84,11 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("wall_ms", Value::Int(wall.as_millis() as i64)));
             m.push(("conflict", Value::Bool(matches!(claim, ClaimOutcome::Conflict { .. }))));
         }
+        Status::Placed { ih, outputs: o, from, .. } => {
+            m.push(("ih", Value::id(*ih)));
+            m.push(("outputs", outputs(o)));
+            m.push(("from", opt_str(from)));
+        }
         Status::Failed { why, ih, record, kept } => {
             m.push(("ih", ih.map_or(Value::Null, Value::id)));
             m.push(("why", Value::str(why)));

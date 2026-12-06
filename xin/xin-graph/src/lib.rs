@@ -4,6 +4,7 @@
 
 pub mod eval;
 pub mod format;
+pub mod locations;
 pub mod results;
 pub mod snapshot;
 

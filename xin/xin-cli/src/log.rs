@@ -178,7 +178,12 @@ pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: b
     runs.sort_by_key(|r| r.int("start_ms"));
     for (i, r) in runs.iter().enumerate() {
         let detail = r.str("detail");
-        let status = if detail.is_empty() { r.str("status") } else { format!("{} ({detail})", r.str("status")) };
+        let mut status = if detail.is_empty() { r.str("status") } else { format!("{} ({detail})", r.str("status")) };
+        // Copies between stores (D-45) are runs too, without logs.
+        if r.str("kind") == "copy" {
+            let to = r.str("to");
+            status = format!("copied to {} ({})", if to.is_empty() { "(project)" } else { &to }, status);
+        }
         writeln!(
             err,
             "run {}/{}  {} UTC  {:>7.1}s  {}  job {}  ih_{}  {}",
@@ -196,11 +201,12 @@ pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: b
         return Ok(ingested || !runs.is_empty());
     }
     let which = if stdout { "stdout" } else { "stderr" };
-    let shown: Vec<&Run> = if all { runs.iter().collect() } else { runs.last().into_iter().collect() };
+    let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
+    let shown: Vec<&Run> = if all { runs.iter().collect() } else { runs.iter().rfind(with_logs).into_iter().collect() };
     let n = runs.len();
     let mut out = std::io::stdout().lock();
     for (i, r) in shown.iter().enumerate() {
-        let idx = if all { i + 1 } else { n };
+        let idx = if all { i + 1 } else { runs.iter().position(|x| std::ptr::eq(x, *r)).map_or(n, |p| p + 1) };
         writeln!(err, "── {which} of run {idx}/{n} ──")?;
         err.flush()?;
         match r.log(which) {

@@ -8,6 +8,7 @@ pub mod cgroup;
 pub mod exec;
 pub mod fetch;
 pub mod nix;
+pub mod place;
 
 pub use cgroup::{CoresMethod, Limits, Supervisor, Usage};
 pub use exec::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status, enter_failed, ingest_busybox, run_build, run_build_into};
