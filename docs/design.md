@@ -1442,7 +1442,7 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **Push is a copy over ssh, not an HTTP upload:** the server's store is a store like a shared
   one, so filling it is D-45's copy primitive (closure re-sealed, Nix paths as copied
   imports, GC roots, recipe, claim) with the destination reached over ssh; access control is
-  ssh's. The server keeps signing whatever its store claims. Not implemented yet.
+  ssh's. The server keeps signing whatever its store claims. Implemented: D-52.
 
 **D-51. Follow-ups to D-46 and D-49.**
 - **Out of memory without a declared limit: once more, alone** (implemented: `eval.rs`). An
@@ -1468,6 +1468,30 @@ job is built; after `meta.store` changes, results stay where they are until move
   else is written again. Finished, the tree is renamed into a stage and committed as before
   (it must hash the same). Received data that doesn't match its hash is thrown away. `xin gc`
   removes partials no process holds (`partial:` in its report).
+
+**D-52. `xin push`: a store copy over ssh** (implemented: `xin-remote/src/push.rs`,
+`xin push`, `xin store receive`).
+- **Where to:** a remote's optional `ssh` in the graph, `[user@]host:/absolute/store/path`.
+  `xin push <remote> [job…]` runs `ssh <host> xin --store <path> store receive` (`XIN_SSH`
+  replaces `ssh`, e.g. to add options) and talks to it over the pipe. The receiver opens the
+  store like any writer (lease, temp roots, D-42), so it works next to a running `xin serve`.
+- **What:** each job's latest result (from the snapshots, as `xin store locations`, D-45), by
+  default every job of the graph that has one. Jobs whose outputs are only on a remote are
+  skipped and named. Ingested data is not pushed (it has no claim; consumers ingest their own).
+- **The copy is D-45's,** carried over the pipe: the outputs' runtime closure, every Nix path
+  in its Nix closure as a **copied** import (D-14, D-47: usable from that store alone; the
+  record's `nar_hash`, refs and sigs are kept), the recipe (it must hash to the IH), an
+  execution record `kind: copy` on both sides, and the claim. A conflicting claim there is
+  reported and makes `xin push` fail (D-4).
+- **Only what is missing travels:** the sender offers the closure (object ids and Nix paths);
+  the receiver answers what it lacks. Nix paths come first, then objects, references first,
+  each as its manifest plus content stream (D-49) and committed as usual (sealed; it must hash
+  the same). A copied Nix path is hashed from `/nix/store` at push time (or taken from a copied
+  import the project has).
+- **The protocol** (version 1) is length-prefixed `Value::pretty` messages, each object's
+  content stream following its manifest; the receiver answers `{"error"}` at the first problem
+  and stops, and the sender reports that. No resume: a broken push is simply repeated, and what
+  was committed is not sent again.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

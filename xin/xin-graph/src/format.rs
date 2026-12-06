@@ -58,6 +58,15 @@ pub struct RemoteDecl {
     pub name: String,
     pub url: String,
     pub keys: Vec<xin_remote::PublicKey>,
+    /// Where `xin push` writes its store: `[user@]host:/absolute/path` (D-52).
+    pub ssh: Option<String>,
+}
+
+impl RemoteDecl {
+    /// The host and store path of [`RemoteDecl::ssh`].
+    pub fn ssh_target(&self) -> Option<(&str, &str)> {
+        self.ssh.as_deref()?.split_once(':')
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,8 +418,13 @@ fn parse_remotes(v: Option<&J>, stores: &[StoreDecl]) -> Result<Vec<RemoteDecl>>
             // Unsigned claims are never used (D-48): without a key it could never hit.
             return invalid(f.at("keys"), "required: the public keys whose signatures this project trusts (`<name>:<base64>`)");
         }
+        let ssh = match f.str("ssh")? {
+            None => None,
+            Some(t) if t.split_once(':').is_some_and(|(h, p)| !h.is_empty() && p.starts_with('/')) => Some(t.to_owned()),
+            Some(_) => return invalid(f.at("ssh"), "expected `[user@]host:/absolute/path/of/the/store`"),
+        };
         f.finish()?;
-        out.push(RemoteDecl { name, url, keys });
+        out.push(RemoteDecl { name, url, keys, ssh });
     }
     Ok(out)
 }
@@ -875,6 +889,9 @@ mod tests {
         assert_eq!((g.remotes[0].name.as_str(), g.remotes[0].keys[0].to_string()), ("cache", key.clone()));
         let remote = |r: &str| format!(r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"remotes":[{r}],"nodes":{{}}}}"#);
         assert!(err(&remote(r#"{"name":"c","url":"https://x"}"#)).contains("remotes[0].keys: required"));
+        let with_ssh = |t: &str| remote(&format!(r#"{{"name":"c","url":"https://x","keys":["{key}"],"ssh":"{t}"}}"#));
+        assert_eq!(parse(&with_ssh("me@cache:/srv/xin")).unwrap().remotes[0].ssh_target(), Some(("me@cache", "/srv/xin")));
+        assert!(err(&with_ssh("cache:srv/xin")).contains("remotes[0].ssh"));
         assert!(err(&remote(r#"{"name":"c","url":"https://x","keys":["nope"]}"#)).contains("remotes[0].keys"));
         assert!(err(&remote(&format!(r#"{{"name":"c","url":"ftp://x","keys":["{key}"]}}"#))).contains("remotes[0].url"));
         assert!(err(&remote(&format!(r#"{{"name":"lab","url":"https://x","keys":["{key}"]}}"#))).contains("declared twice"));

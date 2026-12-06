@@ -4,10 +4,12 @@
 
 pub mod client;
 pub mod proto;
+pub mod push;
 pub mod server;
 pub mod sign;
 
 pub use client::{FetchError, Fetched, Hit, Lookup, Remote, default_marks_dir};
 pub use proto::ObjectInfo;
+pub use push::{PushError, PushJob, Pushed};
 pub use server::{Server, ServerError};
 pub use sign::{KeyError, PublicKey, SecretKey, Signature};

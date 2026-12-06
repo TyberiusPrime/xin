@@ -63,7 +63,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44).
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
-| `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys"}]` (D-50) |
+| `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
 | `defaults.drv.base` | optional | the base environment for build nodes that don't name one |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
 
@@ -78,7 +78,8 @@ Removing a store from the graph leaves the project's root in it until it goes st
 the namespace of `stores`; `url` is `http://` or `https://`; `keys` (required) are the public
 keys, `<name>:<base64>` as `xin key public` prints them, whose signatures the project trusts.
 A claim signed by none of them is a miss. A remote can't be a build's `meta.store`: results
-get onto a server by copying its store over ssh.
+get onto a server with `xin push <remote> [job…]`, which copies them into its store over ssh;
+`ssh` (optional) says where: `[user@]host:/absolute/path/of/the/store`.
 
 **Job ids** (§3.7) are `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`.
 They are the node's identity across edits and its place in the result view. They are not part

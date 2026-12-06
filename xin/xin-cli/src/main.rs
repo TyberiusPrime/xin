@@ -148,6 +148,15 @@ enum Cmd {
     /// Signing keys (D-48).
     #[command(subcommand)]
     Key(KeyCmd),
+    /// Copy jobs' latest results into a remote's store over ssh (D-52): their runtime
+    /// closure, the Nix paths it references (as copies), recipes and claims. The remote
+    /// needs `ssh` in the graph and `xin` on its PATH; `XIN_SSH` replaces the ssh command.
+    Push {
+        /// One of the graph's `remotes`.
+        remote: String,
+        /// Job ids (default: every job with a result).
+        jobs: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -202,6 +211,8 @@ enum LockCmd {
 
 #[derive(Subcommand)]
 enum StoreCmd {
+    /// Receive a push on stdin, answering on stdout (`xin push` runs this over ssh, D-52).
+    Receive,
     /// Create a store (at PATH, or at --store).
     Init {
         path: Option<PathBuf>,
@@ -410,6 +421,12 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Attach => reattach(&store_path)?,
+        Cmd::Push { remote, jobs } => return push(&store_path, &remote, &jobs),
+        Cmd::Store(StoreCmd::Receive) => {
+            let s = Store::open(&store_path, None)?;
+            let out = std::io::BufWriter::new(std::io::stdout().lock());
+            xin_remote::push::receive(&s, std::io::BufReader::new(std::io::stdin().lock()), out)?;
+        }
         Cmd::Serve { store, listen, key, threads } => {
             let key = xin_remote::SecretKey::load(&key)?;
             let public = key.public();
@@ -751,6 +768,80 @@ fn human(bytes: u64) -> String {
 
 /// The project root of the project store at `store_path`, and its graph (`xin.json`),
 /// which declares the project's other stores (D-42).
+/// `xin push` (D-52).
+fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<ExitCode> {
+    let (_, graph) = project_graph(store_path)?;
+    let decl = graph
+        .remotes
+        .iter()
+        .find(|r| r.name == remote)
+        .ok_or_else(|| format!("no remote {remote:?} in the graph's `remotes`"))?;
+    let (host, path) = decl.ssh_target().ok_or_else(|| format!("remote {remote} has no `ssh` (`[user@]host:/path/of/its/store`)"))?;
+    let project = Store::open(store_path, None)?;
+    let latest = xin_graph::locations::latest_results(&project)?;
+    let wanted: Vec<&String> = if jobs.is_empty() {
+        graph.nodes.keys().filter(|j| latest.contains_key(*j)).collect()
+    } else {
+        for j in jobs {
+            if !latest.contains_key(j) {
+                return Err(format!("{j}: no result to push (build it first)").into());
+            }
+        }
+        jobs.iter().collect()
+    };
+    let mut todo = Vec::new();
+    for j in wanted {
+        let (ih, outputs) = &latest[j];
+        if outputs.values().all(|oh| project.available(oh)) {
+            todo.push(xin_remote::PushJob {
+                job: j.clone(),
+                ih: *ih,
+                outputs: outputs.clone(),
+            });
+        } else {
+            eprintln!("xin: {j}: skipped, its outputs are not here (only on a remote?)");
+        }
+    }
+    if todo.is_empty() {
+        println!("nothing to push");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let ssh = std::env::var("XIN_SSH").unwrap_or_else(|_| "ssh".into());
+    let mut ssh = ssh.split_whitespace();
+    let program = ssh.next().ok_or("XIN_SSH is empty")?;
+    let quoted = format!("'{}'", path.replace('\'', r"'\''"));
+    let mut child = Command::new(program)
+        .args(ssh)
+        .arg(host)
+        .arg(format!("xin --store {quoted} store receive"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("running {program}: {e}"))?;
+    let (r, w) = (child.stdout.take().expect("piped"), child.stdin.take().expect("piped"));
+    let pushed = xin_remote::push::send(&project, &todo, remote, std::io::BufReader::new(r), std::io::BufWriter::new(w));
+    let status = child.wait()?;
+    let pushed = pushed.map_err(|e| format!("pushing to {remote} ({host}:{path}): {e}"))?;
+    if !status.success() {
+        return Err(format!("{program} to {host} exited with {status}").into());
+    }
+    let mut conflicts = 0;
+    for (job, outcome) in &pushed.claims {
+        if outcome == "conflict" {
+            eprintln!("xin: {job}: CONFLICT: {remote} has a different result for the same inputs (D-4)");
+            conflicts += 1;
+        }
+    }
+    println!(
+        "pushed {} job(s) to {remote}: {} object(s), {} Nix path(s), {}",
+        pushed.claims.len(),
+        pushed.objects,
+        pushed.nix,
+        human(pushed.bytes)
+    );
+    Ok(if conflicts == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
 fn project_graph(store_path: &std::path::Path) -> Res<(PathBuf, xin_graph::Graph)> {
     let root = project_of(store_path)
         .ok_or_else(|| format!("{}: not a project store (<project>/.xin/store)", store_path.display()))?;
