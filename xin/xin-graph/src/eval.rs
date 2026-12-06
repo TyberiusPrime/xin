@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use xin_sandbox::{BuildJob, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
-use xin_store::{ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Store, StoreError};
+use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Store, StoreError};
 
 use crate::format::{BuildNode, FormatError, Graph, InputExpr, Node, RefExpr, topo_order};
 
@@ -26,7 +26,8 @@ pub enum EvalError {
 pub enum Status {
     Ingested { oh: Id, how: Ingested },
     Resolved { path: NixPath, how: How },
-    Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String },
+    /// `from`: the attached store it was glued in from (D-42).
+    Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String, from: Option<String> },
     /// A realisation existed and all its outputs are present; `from` names the attached
     /// store it was found in (its outputs are glued into the project store, D-42).
     Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
@@ -161,7 +162,7 @@ fn eval_node(
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
-            let (oh, how) = cx.store.ingest(&p)?;
+            let (oh, how) = cx.store.ingest_from(&p, cx.attached)?;
             Ok((Status::Ingested { oh, how }, out(Ref::Object(oh))))
         }
         Node::Nix { flake, select } => {
@@ -183,13 +184,14 @@ fn eval_node(
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch(spec) => match xin_sandbox::fetch(cx.store, lock, spec, Some(id)) {
+        Node::Fetch(spec) => match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
             Ok(f) => Ok((
                 Status::Fetched {
                     oh: f.oh,
                     ih: f.ih,
                     how: f.how,
                     pin: f.pin,
+                    from: f.from,
                 },
                 out(Ref::Object(f.oh)),
             )),
@@ -245,17 +247,14 @@ fn eval_build(
         }
     }
     // Then in the attached stores: glue a hit into the project store (D-42).
-    for (name, other) in cx.attached {
-        let Some(r) = other.lookup(&ih)? else { continue };
-        if r.conflicted {
-            return Ok((Status::Blocked { ih }, None));
-        }
-        let outs: Vec<Id> = r.outputs.values().copied().collect();
-        if r.outputs.keys().eq(job.outputs.iter()) && cx.store.glue_closure(other, &outs)? {
+    match cx.store.lookup_attached(cx.attached, &ih, |o| o.keys().eq(job.outputs.iter()))? {
+        AttachedHit::Glued { from, outputs } => {
             cx.store.put_recipe(&job.recipe())?;
-            let value = r.outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
-            return Ok((Status::Cached { ih, outputs: r.outputs, from: Some(name.clone()) }, Some(value)));
+            let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+            return Ok((Status::Cached { ih, outputs, from: Some(from) }, Some(value)));
         }
+        AttachedHit::Blocked => return Ok((Status::Blocked { ih }, None)),
+        AttachedHit::Miss => {}
     }
 
     let limits = match &b.resources.cpus {

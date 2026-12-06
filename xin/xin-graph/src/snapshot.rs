@@ -67,7 +67,7 @@ pub fn job_entry(st: &Status) -> Value {
     match st {
         Status::Ingested { oh, how } => {
             m.push(("outputs", Value::object([("out", Value::id(*oh))])));
-            m.push(("changed", Value::Bool(*how == Ingested::Copied)));
+            m.push(("changed", Value::Bool(*how != Ingested::Cached)));
         }
         Status::Fetched { oh, ih, .. } => {
             m.push(("ih", Value::id(*ih)));

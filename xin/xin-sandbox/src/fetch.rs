@@ -19,7 +19,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use fs_err as fs;
 use sha2::{Digest as _, Sha256};
-use xin_store::{HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value};
+use xin_store::{AttachedHit, HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
@@ -86,6 +86,8 @@ pub struct Fetched {
     pub how: How,
     /// The sha256 (URL) or commit (git) that identifies the content.
     pub pin: String,
+    /// The attached store it was glued in from, if it was (D-42).
+    pub from: Option<String>,
 }
 
 impl FetchSpec {
@@ -170,6 +172,19 @@ pub fn normalize_sha256(h: &str) -> Result<String> {
 /// Fetch `spec` into `store`: answer from the store if the content is known (from the
 /// graph or the lock), otherwise download, verify or pin, commit and realise.
 pub fn fetch(store: &Store, lock: &mut LockFile, spec: &FetchSpec, job_id: Option<&str>) -> Result<Fetched> {
+    fetch_from(store, &[], lock, spec, job_id)
+}
+
+/// [`fetch`], but known content (pinned in the graph or the lock) that an attached store
+/// has fetched before is glued in from there instead of downloaded (D-42). Unpinned
+/// content has no identity before the download, so it is always downloaded.
+pub fn fetch_from(
+    store: &Store,
+    attached: &[(String, Store)],
+    lock: &mut LockFile,
+    spec: &FetchSpec,
+    job_id: Option<&str>,
+) -> Result<Fetched> {
     let key = spec.lock_key();
     let locked = match lock.get(&key) {
         Some(e) => Some(parse_pin(spec, &e.pin)?),
@@ -193,7 +208,26 @@ pub fn fetch(store: &Store, lock: &mut LockFile, spec: &FetchSpec, job_id: Optio
                 ih,
                 how: How::Cached,
                 pin: pin.clone(),
+                from: None,
             });
+        }
+        let only_out = |o: &std::collections::BTreeMap<String, Id>| o.len() == 1 && o.contains_key("out");
+        match store.lookup_attached(attached, &ih, only_out)? {
+            AttachedHit::Glued { from, outputs } => {
+                store.put_recipe(&spec.identity(pin))?;
+                if explicit.is_none() {
+                    lock.pin(&key, pin_value(spec, pin), job_id);
+                }
+                return Ok(Fetched {
+                    oh: outputs["out"],
+                    ih,
+                    how: How::Cached,
+                    pin: pin.clone(),
+                    from: Some(from),
+                });
+            }
+            // A conflict elsewhere doesn't stop us: the download is checked against the pin.
+            AttachedHit::Blocked | AttachedHit::Miss => {}
         }
     }
 
@@ -228,6 +262,7 @@ pub fn fetch(store: &Store, lock: &mut LockFile, spec: &FetchSpec, job_id: Optio
         ih,
         how: if known.is_some() { How::Downloaded } else { How::Pinned },
         pin,
+        from: None,
     })
 }
 

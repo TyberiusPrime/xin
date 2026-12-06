@@ -9,7 +9,8 @@ with sorted keys, so that diffs of the graph stay readable.
 root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`.
 Other stores (e.g. a lab's shared store) are attached per machine with `xin store attach`
-(`.xin/stores.json`); builds look there for results the project store doesn't have (D-42).
+(`.xin/stores.json`); builds, pinned fetches and ingests look there for results and data the
+project store doesn't have, and glue them in instead of building, downloading or copying (D-42).
 
 ## Example
 

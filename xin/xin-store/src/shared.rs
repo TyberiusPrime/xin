@@ -2,7 +2,7 @@
 //! registers in them, temp roots of running processes, and glueing objects of an
 //! attached store into the project store.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -157,6 +157,16 @@ impl Attachments {
             })
             .collect()
     }
+}
+
+/// What [`Store::lookup_attached`] found.
+#[derive(Debug)]
+pub enum AttachedHit {
+    /// Glued in from the attached store `from`.
+    Glued { from: String, outputs: BTreeMap<String, Id> },
+    /// The first store with a realisation has conflicting claims for it.
+    Blocked,
+    Miss,
 }
 
 /// A project's root in a shared store: `roots/<project id>.json` (D-42).
@@ -386,6 +396,40 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// Look `ih` up in the attached stores, in order (D-12, D-42), after a miss in this
+    /// one. The first realisation there decides: a conflicted claim blocks (D-22); one whose
+    /// outputs `fit` and are all present is glued in (its runtime closure, [`Self::glue_closure`]).
+    /// The caller copies the recipe. The realisation itself is not copied: the project asks again
+    /// next time, which costs one lookup.
+    pub fn lookup_attached(
+        &self,
+        attached: &[(String, Store)],
+        ih: &Id,
+        fit: impl Fn(&BTreeMap<String, Id>) -> bool,
+    ) -> Result<AttachedHit> {
+        for (name, other) in attached {
+            let Some(r) = other.lookup(ih)? else { continue };
+            if r.conflicted {
+                return Ok(AttachedHit::Blocked);
+            }
+            let outs: Vec<Id> = r.outputs.values().copied().collect();
+            if fit(&r.outputs) && self.glue_closure(other, &outs)? {
+                return Ok(AttachedHit::Glued { from: name.clone(), outputs: r.outputs });
+            }
+        }
+        Ok(AttachedHit::Miss)
+    }
+
+    /// Glue `oh` in from the first attached store that has it (D-42). Returns that store's name.
+    pub fn glue_from_attached(&self, attached: &[(String, Store)], oh: &Id) -> Result<Option<String>> {
+        for (name, other) in attached {
+            if other.has_object(oh) && self.glue_closure(other, &[*oh])? {
+                return Ok(Some(name.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// Every glue stub in this store (symlinks in `o/`), whether its target exists or not.

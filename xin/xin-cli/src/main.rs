@@ -528,13 +528,22 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
     let lock_before = read_lock();
     let eval = xin_graph::evaluate(&cx, &graph, targets, &mut |id, st| {
         let line = match st {
-            Status::Ingested { oh, how } => format!("ingested  {id}  {}{}", short(oh), if *how == xin_store::Ingested::Cached { " (unchanged)" } else { "" }),
+            Status::Ingested { oh, how } => format!(
+                "ingested  {id}  {}{}",
+                short(oh),
+                match how {
+                    xin_store::Ingested::Cached => " (unchanged)".to_owned(),
+                    xin_store::Ingested::Copied => String::new(),
+                    xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
+                }
+            ),
             Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
-            Status::Fetched { oh, how, pin, .. } => {
-                let how = match how {
-                    xin_sandbox::fetch::How::Cached => "in store",
-                    xin_sandbox::fetch::How::Downloaded => "downloaded",
-                    xin_sandbox::fetch::How::Pinned => "downloaded, pinned in xin.lock",
+            Status::Fetched { oh, how, pin, from, .. } => {
+                let how = match (how, from) {
+                    (_, Some(s)) => format!("from store {s}"),
+                    (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
+                    (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
+                    (xin_sandbox::fetch::How::Pinned, None) => "downloaded, pinned in xin.lock".to_owned(),
                 };
                 format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
             }

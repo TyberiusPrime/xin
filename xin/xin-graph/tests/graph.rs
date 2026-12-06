@@ -105,6 +105,7 @@ fn kind(s: &Status) -> &'static str {
     match s {
         Status::Ingested { how: Ingested::Copied, .. } => "ingested",
         Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
+        Status::Ingested { how: Ingested::Glued { .. }, .. } => "ingest-glued",
         Status::Resolved { .. } => "resolved",
         Status::Fetched { .. } => "fetched",
         Status::Cached { .. } => "cached",
@@ -360,32 +361,50 @@ fn every_build_is_a_snapshot() {
 }
 
 #[test]
-fn builds_fall_through_to_attached_stores() {
-    if !scoped("builds_fall_through_to_attached_stores") {
+fn nodes_fall_through_to_attached_stores() {
+    if !scoped("nodes_fall_through_to_attached_stores") {
         return;
     }
-    // The lab builds into a shared store.
+    // The lab builds into a shared store, with a fetched file.
     let mut lab = project();
     lab.store = Store::init(&lab.root.join("lab-store"), InitOptions { shared: true, ..Default::default() }).unwrap();
     fs::write(lab.root.join("data/samples.txt"), "a\nb\n").unwrap();
-    let e = lab.eval(PIPELINE, &[]);
+    let upstream = lab.root.join("upstream.txt");
+    fs::write(&upstream, "from upstream\n").unwrap();
+    let graph = PIPELINE.replace(
+        r#""raw": {"kind": "ingest", "path": "data/samples.txt"},"#,
+        &format!(
+            r#""raw": {{"kind": "ingest", "path": "data/samples.txt"}},
+               "dl": {{"kind": "fetch", "url": "file://{}"}},"#,
+            upstream.display()
+        ),
+    );
+    let e = lab.eval(&graph, &[]);
     assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
 
-    // A project with the same data attaches the lab's store: nothing is built.
+    // A project with the same data and lock attaches the lab's store: nothing is built,
+    // copied or downloaded.
     let mut p = project();
     fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    fs::copy(lab.root.join("xin.lock"), p.root.join("xin.lock")).unwrap();
     p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
-    let e = p.eval(PIPELINE, &[]);
+    let e = p.eval(&graph, &[]);
     for id in ["count", "report"] {
         assert!(matches!(status(&e, id), Status::Cached { from: Some(s), .. } if s == "lab"), "{id}: {:?}", status(&e, id));
     }
+    assert!(matches!(status(&e, "raw"), Status::Ingested { how: Ingested::Glued { from }, .. } if from == "lab"));
+    assert!(matches!(status(&e, "dl"), Status::Fetched { from: Some(s), .. } if s == "lab"));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
+    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl/out")).unwrap(), "from upstream\n");
     let Status::Cached { outputs, .. } = status(&e, "count") else { unreachable!() };
     let count_out = outputs["out"];
     assert!(p.store.is_glue(&count_out));
-    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root).unwrap(), 2);
-    // A second run asks the lab again (the claim lives there); the stubs are reused.
-    let e = p.eval(PIPELINE, &[]);
+    // Glued: count, report, the data, the fetched file and the base environment.
+    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root).unwrap(), 5);
+    // A second run asks the lab again (the claim lives there); the stubs are reused, and
+    // the ingest's stat cache answers.
+    let e = p.eval(&graph, &[]);
+    assert_eq!(kind(status(&e, "raw")), "ingest-cached");
     assert!(matches!(status(&e, "count"), Status::Cached { from: Some(_), outputs, .. } if outputs["out"] == count_out));
 
     // The lab forgets its history; its GC keeps what the project uses.
@@ -404,7 +423,10 @@ fn builds_fall_through_to_attached_stores() {
     let r = lab.store.gc(&xin_store::GcOptions::default()).unwrap();
     assert!(r.deleted.iter().any(|(o, _)| *o == count_out));
     p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
-    let e = p.eval(PIPELINE, &[]);
+    let e = p.eval(&graph, &[]);
     assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    // The lab's GC keeps its ingested data (D-41): the stub to it still works.
+    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "dl"))), ("ingest-cached", "fetched"));
+    assert!(matches!(status(&e, "dl"), Status::Fetched { from: None, .. }));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
 }

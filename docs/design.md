@@ -1149,6 +1149,14 @@ and the GC that goes with it.
   into the project store (D-10: stubs for every object, import records for its Nix closure), the
   recipe is copied to `d/`, and the node counts as cached. A conflicted claim there blocks, as
   at home (D-22). Shared stores never hold glue stubs themselves (they are closure-complete).
+  The project keeps no realisation of its own for such a hit; it asks again next time (one lookup).
+- **Fetch nodes** fall through the same way, but only with a known pin (graph or lock): without
+  one the identity isn't known before the download. A conflicted claim elsewhere doesn't block a
+  fetch, because the download is checked against the pin anyway.
+- **Ingest nodes** glue data that an attached store already has instead of copying it. That
+  needs the hash before the copy, so on a stat-cache miss with attached stores, changed data is
+  read twice when no attached store has it. (Multi-TB data should be an external source, D-18.)
+  The stat cache then answers for the stub as for a copy.
 - **The project id** is the `store_id` of the project store. It survives moving the project; a
   re-created project store is a new project, and its old roots go stale.
 - **Project roots:** `roots/<project id>.json` in each attached store,
@@ -1187,8 +1195,7 @@ and the GC that goes with it.
   collection, no lock (trash is already out of the store). Other users' objects can only be made
   writable by root (D-26), so it is meant for root's cron; what it can't remove is reported and
   the exit status is non-zero. Failed attempts of users who never come back stay (later).
-- **Not yet:** placement (building *into* a shared store, D-11), fetch and ingest
-  nodes falling through to attached stores.
+- **Not yet:** placement (building *into* a shared store, D-11).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

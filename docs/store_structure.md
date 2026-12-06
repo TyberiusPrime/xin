@@ -189,7 +189,8 @@ A store created with `xin store init --shared` is meant for several users and pr
 project uses it by **attaching** it: `xin store attach <name> <path>` records
 `{name, store_id, path}` in `<project>/.xin/stores.json` (machine-local, next to the project
 store). When a build node's IH has no usable realisation in the project store, the attached
-stores are asked in order. A hit is **glued** in: a stub `o/<sh>/<oh>` → the object in the
+stores are asked in order (also for fetch nodes with a known pin, and for ingested data by its
+hash). A hit is **glued** in: a stub `o/<sh>/<oh>` → the object in the
 shared store for every object of the outputs' runtime closure, plus copies of the `n/` records
 of its Nix closure. A shared store never holds stubs itself.
 
