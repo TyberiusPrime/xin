@@ -1183,9 +1183,12 @@ and the GC that goes with it.
   know at its current path (in each store we can write), points each broken stub at the attached
   store that has its object (content addressing makes any such store a correct target) and
   refreshes the project roots. Nothing is searched for: the user names the new path.
+- **`xin gc --sweep`** deletes all trash of a store, whoever owns it, and nothing else: no
+  collection, no lock (trash is already out of the store). Other users' objects can only be made
+  writable by root (D-26), so it is meant for root's cron; what it can't remove is reported and
+  the exit status is non-zero. Failed attempts of users who never come back stay (later).
 - **Not yet:** placement (building *into* a shared store, D-11), fetch and ingest
-  nodes falling through to attached stores, and a root-run
-  `xin gc --sweep` for trash of users who never come back.
+  nodes falling through to attached stores.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

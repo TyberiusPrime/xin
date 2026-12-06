@@ -242,7 +242,8 @@ today, the last earlier day with changes, and the earliest and median build of e
 30 days with changes before that. It removes unused `roots/nix` links and all of `failed/`, and
 lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
-then the owner sweeps it (also on every open). Realisations and all records stay. GC of a project
+then the owner sweeps it (also on every open); `xin gc --sweep` (as root, e.g. from cron) sweeps
+all trash, for users who never come back. Realisations and all records stay. GC of a project
 store needs the store to itself: it refuses while other processes have it open, and builds that
 start meanwhile wait for it.
 

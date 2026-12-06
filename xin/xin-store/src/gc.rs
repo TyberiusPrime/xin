@@ -500,6 +500,54 @@ pub(crate) fn wait_for_gc(root: &Path) {
     }
 }
 
+/// What [`Store::sweep_all_trash`] did.
+#[derive(Debug, Default)]
+pub struct SweepReport {
+    /// Trash entries removed, with their bytes.
+    pub removed: usize,
+    pub bytes: u64,
+    /// Entries that could not be removed (another user's object without root rights).
+    pub left: Vec<(PathBuf, String)>,
+}
+
+impl Store {
+    /// The logically deleted objects (`o/<sh>/.trash-*`, §6.2 phase 1).
+    pub(crate) fn trash_entries(&self) -> Vec<(PathBuf, std::fs::Metadata)> {
+        let mut out = Vec::new();
+        let Ok(shards) = fs::read_dir(self.root().join("o")) else { return out };
+        for shard in shards.flatten() {
+            let Ok(it) = fs::read_dir(shard.path()) else { continue };
+            for e in it.flatten() {
+                if e.file_name().as_encoded_bytes().starts_with(b".trash-")
+                    && let Ok(m) = e.metadata()
+                {
+                    out.push((e.path(), m));
+                }
+            }
+        }
+        out
+    }
+
+    /// Physical reclaim of *all* trash, whoever owns it (§6.2 phase 2, `xin gc --sweep`,
+    /// D-42): for the trash of users who never open the store again. Only an object's
+    /// owner can make it writable (D-26), so for other users' trash this needs root,
+    /// e.g. from cron. Trash is already gone from the store, so no lock is needed.
+    pub fn sweep_all_trash(&self) -> SweepReport {
+        let mut r = SweepReport::default();
+        for (path, _) in self.trash_entries() {
+            let bytes = tree_size(&path);
+            match crate::store::force_remove(&path) {
+                Ok(()) => {
+                    r.removed += 1;
+                    r.bytes += bytes;
+                }
+                Err(e) => r.left.push((path, e.to_string())),
+            }
+        }
+        r
+    }
+}
+
 /// Bytes in a tree (files and symlinks, not following them).
 fn tree_size(p: &Path) -> u64 {
     let Ok(m) = fs::symlink_metadata(p) else { return 0 };

@@ -1028,15 +1028,9 @@ impl Store {
     /// Physical reclaim (§6.2 phase 2): delete the `.trash-*` entries we own.
     pub(crate) fn sweep_trash(&self) {
         let uid = unsafe { libc::getuid() };
-        if let Ok(shards) = fs::read_dir(self.root.join("o")) {
-            for shard in shards.flatten() {
-                let Ok(it) = fs::read_dir(shard.path()) else { continue };
-                for e in it.flatten() {
-                    let is_trash = e.file_name().as_encoded_bytes().starts_with(b".trash-");
-                    if is_trash && e.metadata().is_ok_and(|m| m.uid() == uid) {
-                        let _ = force_remove(&e.path());
-                    }
-                }
+        for (path, m) in self.trash_entries() {
+            if m.uid() == uid {
+                let _ = force_remove(&path);
             }
         }
     }

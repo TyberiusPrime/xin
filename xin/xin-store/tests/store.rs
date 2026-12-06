@@ -292,7 +292,15 @@ fn trash_and_owner_sweep() {
     // Opening sweeps trash we own.
     let s = Store::open(&tmp.path().join("store"), None).unwrap();
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
-    drop(s);
+
+    // `xin gc --sweep` removes all trash (whoever owns it, given the rights) and says how much.
+    let c = s.commit(&stage_dir(&s, "doomed too"), &ScanSpec::default()).unwrap();
+    assert!(s.trash(&c.oh).unwrap());
+    let r = s.sweep_all_trash();
+    assert_eq!((r.removed, r.left.len()), (1, 0));
+    assert!(r.bytes > 0);
+    assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
+    assert_eq!(s.sweep_all_trash().removed, 0);
 }
 
 #[test]

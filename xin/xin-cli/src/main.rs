@@ -105,6 +105,10 @@ enum Cmd {
         /// Report project roots (of a shared store) not refreshed for this many days.
         #[arg(long, default_value_t = 90)]
         stale_days: i64,
+        /// Don't collect: only delete the trash of earlier collections, whoever owns it.
+        /// Other users' trash needs root (e.g. a cron job for a shared store).
+        #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
+        sweep: bool,
     },
     /// Repair the project after it or one of its attached stores moved: re-register
     /// Nix GC roots, point glue stubs at the attached stores, refresh the project's roots.
@@ -282,7 +286,19 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
             }
         }
-        Cmd::Gc { dry_run, remove_ingested, days, verbose, stale_days } => {
+        Cmd::Gc { sweep: true, .. } => {
+            let s = Store::open(&store_path, None)?;
+            let r = s.sweep_all_trash();
+            println!("swept {} trash entr{} ({})", r.removed, if r.removed == 1 { "y" } else { "ies" }, human(r.bytes));
+            for (p, e) in &r.left {
+                eprintln!("xin: could not remove {}: {e}", p.display());
+            }
+            if !r.left.is_empty() {
+                eprintln!("xin: {} entr(ies) left: other users' trash needs root", r.left.len());
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Gc { dry_run, remove_ingested, days, verbose, stale_days, sweep: false } => {
             let s = Store::open(&store_path, None)?;
             gc(&s, &store_path, &GcArgs { dry_run, remove_ingested, days, verbose, stale_days })?;
         }

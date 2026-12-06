@@ -15,7 +15,7 @@ pub mod store;
 pub mod tree;
 
 pub use canon::{CanonError, Value};
-pub use gc::{GcOptions, GcReport, Keep, RootStatus};
+pub use gc::{GcOptions, GcReport, Keep, RootStatus, SweepReport};
 pub use hash::{Digest, HashKind, Id, IdError};
 pub use history::HistoryEntry;
 pub use ingest::Ingested;
