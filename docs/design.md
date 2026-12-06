@@ -1663,6 +1663,10 @@ question is which inputs a job uses at all. The paths it opened are recorded as 
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,
 remote execution.
 
+- **A web viewer for results (todo, mostly UI work).** A browser view of `xin-results/` that
+  refreshes a job's outputs as `xin watch` settles them (D-54). A variant is a notebook-like
+  scroll view: the outputs of the latest version in graph order, newest results in place.
+
 ## 10. Prior art to borrow from
 - **Nix CA derivations (RFC 62):** realisations, resolved derivations, self-reference rewriting
   (which D-9 avoids), and signatures on realisations.
