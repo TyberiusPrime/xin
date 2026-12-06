@@ -432,6 +432,45 @@ impl Store {
         Ok(None)
     }
 
+    /// Copy `ohs` and their runtime closure from `from` into this store, references first
+    /// (D-10, D-43): what a placed build's outputs reference must be here before they can be
+    /// committed. Each copy is sealed here again and must hash the same. The Nix paths they
+    /// reference must already be imported here. Returns how many objects were copied.
+    pub fn copy_closure_from(&self, from: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<usize> {
+        fn copy(to: &Store, from: &Store, oh: Id, done: &mut BTreeSet<Id>) -> Result<usize> {
+            if !done.insert(oh) {
+                return Ok(0);
+            }
+            to.protect([oh])?;
+            if to.has_object(&oh) {
+                return Ok(0);
+            }
+            let refs = from.refs(&oh)?;
+            let mut n = 0;
+            for r in &refs {
+                n += copy(to, from, *r, done)?;
+            }
+            let st = to.stage()?;
+            crate::ingest::copy_tree(&from.mount_source(&oh)?, &st.payload())?;
+            let scan = crate::seal::ScanSpec {
+                candidates: refs.iter().map(|r| r.digest).collect(),
+                nix: from.nix_refs(&oh)?.into_iter().map(|p| (p.hash_part(), p)).collect(),
+                forbidden: Vec::new(),
+            };
+            let got = to.commit(&st, &scan)?.oh;
+            if got != oh {
+                return Err(StoreError::Invalid(format!("{oh} copied into {} hashes as {got}", to.root().display())));
+            }
+            Ok(n + 1)
+        }
+        let mut done = BTreeSet::new();
+        let mut n = 0;
+        for oh in ohs {
+            n += copy(self, from, oh, &mut done)?;
+        }
+        Ok(n)
+    }
+
     /// Every glue stub in this store (symlinks in `o/`), whether its target exists or not.
     fn glue_stubs(&self) -> Result<Vec<Id>> {
         let mut out = Vec::new();

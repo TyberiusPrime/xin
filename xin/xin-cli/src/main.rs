@@ -549,12 +549,13 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String]) -> 
             }
             Status::Cached { from: None, .. } => format!("cached    {id}"),
             Status::Cached { from: Some(s), .. } => format!("cached    {id}  (from store {s})"),
-            Status::Built { wall, claim, ih, .. } => {
+            Status::Built { wall, claim, ih, into, .. } => {
                 let conflict = match claim {
                     xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
                     _ => String::new(),
                 };
-                format!("built     {id}  {:.1}s{conflict}", wall.as_secs_f64())
+                let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
+                format!("built     {id}  {:.1}s{into}{conflict}", wall.as_secs_f64())
             }
             Status::Failed { why, kept, .. } => match kept {
                 Some(k) => {

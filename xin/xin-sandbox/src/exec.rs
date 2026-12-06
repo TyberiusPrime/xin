@@ -485,14 +485,24 @@ fn prepare(
 
 /// Run one build job in the sandbox and commit its outputs to `store`.
 pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints) -> Result<Outcome> {
+    run_build_into(store, store, sup, job, hints)
+}
+
+/// Run one build job with the inputs of `store` and commit its outputs to `target`, an
+/// attached store (placement, D-43). The outputs are staged in `target`, so committing
+/// them is a rename on its filesystem; what they reference is copied there first (D-10).
+/// The realisation is claimed in `target`, and `store` gets glue stubs for the outputs.
+/// The execution record, logs and a failed attempt stay in `store`.
+pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints) -> Result<Outcome> {
     job.validate()?;
+    let placed = target.header().store_id != store.header().store_id;
     let ih = store.put_recipe(&job.recipe())?;
     let nonce = random_hex(8);
 
     let out_stages: Vec<(String, Stage)> = job
         .outputs
         .iter()
-        .map(|n| Ok((n.clone(), dir_stage(store)?)))
+        .map(|n| Ok((n.clone(), dir_stage(target)?)))
         .collect::<Result<_>>()?;
     let argv = job.argv.iter().map(|a| OsString::from_vec(a.clone())).collect();
     let outputs = out_stages.iter().map(|(n, st)| (n.clone(), st.payload())).collect();
@@ -553,14 +563,21 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
             Forbidden::new("sandbox root", format!("/xin-{nonce}").into_bytes()),
             Forbidden::new("store root", store.root().as_os_str().as_bytes().to_vec()),
         ];
+        if placed {
+            forbidden.push(Forbidden::new("store root", target.root().as_os_str().as_bytes().to_vec()));
+        }
         forbidden.extend(hints.forbidden.iter().cloned());
         let scan = ScanSpec {
             candidates: prep.closure.iter().map(|oh| oh.digest).collect(),
             nix: prep.nix_closure.iter().map(|p| (p.hash_part(), p.clone())).collect(),
             forbidden,
         };
-        for (name, st) in &out_stages {
-            match store.commit(st, &scan) {
+        // The Nix paths the outputs may reference must be imported in the target.
+        if placed && let Err(e) = import_nix_into(store, target, job, &prep.closure) {
+            failure = Some(Failure::Commit(format!("placing into store {}: {e}", target.root().display())));
+        }
+        for (name, st) in out_stages.iter().filter(|_| failure.is_none()) {
+            match target.commit_from(st, &scan, store) {
                 Ok(c) => {
                     outputs.insert(name.clone(), c.oh);
                 }
@@ -604,6 +621,15 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
 
     let status = match failure {
         Some(f) => Status::Failed(f),
+        None if placed => {
+            target.put_recipe(&job.recipe())?;
+            let claim = target.claim(&ih, &outputs, None)?;
+            let outs: Vec<Id> = outputs.values().copied().collect();
+            if !store.glue_closure(target, &outs)? {
+                return Err(ExecError::Invalid(format!("outputs placed into {} vanished", target.root().display())));
+            }
+            Status::Built { outputs, claim }
+        }
         None => {
             let claim = store.claim(&ih, &outputs, Some(&record_path))?;
             Status::Built { outputs, claim }
@@ -621,6 +647,28 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
         captures,
         captures_total,
     })
+}
+
+/// Import into `target` the Nix paths a placed job's outputs may reference: the job's own
+/// Nix inputs and the Nix references of its object closure (D-43). Rooted, like a
+/// resolve (D-14); paths already imported there are skipped.
+fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTreeSet<Id>) -> Result<(), crate::NixError> {
+    let mut paths: BTreeSet<NixPath> = job
+        .all_refs()
+        .into_iter()
+        .filter_map(|r| match r {
+            Ref::Nix(p) => Some(p),
+            Ref::Object(_) => None,
+        })
+        .collect();
+    for oh in closure {
+        paths.extend(store.nix_refs(oh)?);
+    }
+    let missing: Vec<NixPath> = paths.into_iter().filter(|p| !target.nix_available(p)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    crate::nix::import_rooted(target, &missing)
 }
 
 /// Re-create the sandbox of a failed attempt (`failed/<ih>/<attempt>`), with its

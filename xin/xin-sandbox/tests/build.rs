@@ -611,6 +611,34 @@ fn nix_paths_must_be_imported() {
     assert!(err.to_string().contains("not imported"), "{err}");
 }
 
+/// A placed job (D-43): its outputs, what they reference (objects and Nix paths) and the
+/// claim end up in the target store; the project store gets stubs.
+#[test]
+fn placed_build_brings_its_runtime_closure() {
+    if !nix_ok("placed_build_brings_its_runtime_closure") || !scoped("placed_build_brings_its_runtime_closure") {
+        return;
+    }
+    let e = env();
+    let target = Store::init(&e._tmp.path().join("lab"), InitOptions { shared: true, ..Default::default() }).unwrap();
+    let flake = test_flake(&e._tmp.path().join("flake"), "placed");
+    let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
+    let greet = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, None), None).unwrap().paths[0].clone();
+    let up = run_build(&e.store, &e.sup, &sh(&e, "echo up > f", &[], &["out"]), &Hints::default()).unwrap();
+    let up = built(&up).0["out"];
+    let mut job = nix_job(&e, "greet > said; echo $in_greet > where; echo $in_up > up", &[("greet", &greet)]);
+    job.inputs.insert("up".into(), Input::one(up));
+    let o = run_build_into(&e.store, &target, &e.sup, &job, &Hints::default()).unwrap();
+    let out = built(&o).0["out"];
+
+    assert!(target.has_object(&out) && target.has_object(&up), "the output and what it references");
+    assert!(!target.has_object(&e.base), "the build closure stays home");
+    assert!(target.nix_available(&greet));
+    assert!(target.root().join("roots/nix").join(greet.basename()).exists());
+    assert_eq!(target.lookup(&o.ih).unwrap().unwrap().outputs["out"], out);
+    assert!(e.store.is_glue(&out) && e.store.lookup(&o.ih).unwrap().is_none());
+    assert_eq!(read_out(&e, &out, "said"), "placed\n");
+}
+
 /// Nix records where a root link *is*: after the store moves, `xin attach` registers it again.
 #[test]
 fn nix_roots_are_reregistered_after_a_move() {

@@ -203,6 +203,9 @@ of its Nix closure. A shared store never holds stubs itself.
   for a running GC, then it checks the object is there.
 - `xin store list` (the project's attachments), `xin store roots` and `xin store unroot <id>` (a
   store's project roots).
+- **Placement** (D-43): a build node with `"store": "<name>"` stages its outputs in that store,
+  copies in what they reference (objects and Nix imports), commits and claims there; the
+  project store gets stubs. Logs, the execution record and failed attempts stay in the project.
 - **Moving:** stubs and Nix GC roots (`roots/nix/*`) hold absolute paths. After a shared store
   moved, `xin store attach <name> <new path>` (same name, same `store_id`); after the project
   moved, `xin attach`. Both re-register the Nix roots and repoint broken stubs.

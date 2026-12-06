@@ -31,7 +31,8 @@ pub enum Status {
     /// A realisation existed and all its outputs are present; `from` names the attached
     /// store it was found in (its outputs are glued into the project store, D-42).
     Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
-    Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration },
+    /// `into`: the attached store the outputs were placed into (D-43).
+    Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration, into: Option<String> },
     Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked { ih: Id },
@@ -257,6 +258,20 @@ fn eval_build(
         AttachedHit::Miss => {}
     }
 
+    // Placement (D-43): the outputs go to an attached store.
+    let target = match &b.store {
+        None => cx.store,
+        Some(name) => match cx.attached.iter().find(|(n, _)| n == name) {
+            Some((_, s)) if s.writable() => s,
+            Some(_) => return failed_ih(Some(ih), format!("store {name} is read-only for us; can't place outputs there")),
+            None => {
+                return failed_ih(
+                    Some(ih),
+                    format!("store {name} is not attached to this project (`xin store attach {name} <path>`)"),
+                );
+            }
+        },
+    };
     let limits = match &b.resources.cpus {
         None => Limits {
             cpus: vec![],
@@ -281,7 +296,7 @@ fn eval_build(
         walltime: b.resources.walltime,
         forbidden: forbidden.to_vec(),
     };
-    let o = match xin_sandbox::run_build(cx.store, cx.sup, &job, &hints) {
+    let o = match xin_sandbox::run_build_into(cx.store, target, cx.sup, &job, &hints) {
         Ok(o) => o,
         Err(xin_sandbox::exec::ExecError::Store(e)) => return Err(e.into()),
         Err(e) => return failed_ih(Some(ih), e.to_string()),
@@ -295,6 +310,7 @@ fn eval_build(
                     outputs,
                     claim,
                     wall: o.wall,
+                    into: b.store.clone(),
                 },
                 Some(value),
             )

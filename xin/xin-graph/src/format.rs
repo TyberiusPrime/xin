@@ -45,7 +45,7 @@ pub enum Node {
     Nix { flake: String, select: Select },
     /// A download or git checkout (D-39). Output: `out`.
     Fetch(FetchSpec),
-    Build(BuildNode),
+    Build(Box<BuildNode>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +58,15 @@ pub struct BuildNode {
     pub outputs: Vec<String>,
     pub salt: String,
     pub resources: Resources,
+    /// The attached store the outputs go to (D-43); `None`: the project store. Not hashed.
+    pub store: Option<String>,
+}
+
+/// The graph's `defaults` for build nodes.
+#[derive(Default)]
+struct Defaults {
+    base: Option<RefExpr>,
+    store: Option<String>,
 }
 
 /// Unhashed resource requests (D-2, D-32).
@@ -227,13 +236,14 @@ pub fn parse(text: &str) -> Result<Graph> {
         Some(J::Number(n)) if n.as_u64() == Some(FORMAT_VERSION) => {}
         _ => return invalid("graph.xin", format!("expected format version {FORMAT_VERSION}")),
     }
-    let default_base = match top.get("defaults") {
-        None => None,
+    let defaults = match top.get("defaults") {
+        None => Defaults::default(),
         Some(d) => {
             let mut f = Fields::new("defaults".into(), d)?;
             let base = f.str("base")?.map(|b| parse_ref("defaults.base", b)).transpose()?;
+            let store = parse_store_name(&mut f)?;
             f.finish()?;
-            base
+            Defaults { base, store }
         }
     };
     let Some(J::Object(nodes_json)) = top.get("nodes") else {
@@ -246,7 +256,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         if !valid_job_id(id) {
             return invalid(id, "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])");
         }
-        nodes.insert(id.clone(), parse_node(id, v, default_base.as_ref())?);
+        nodes.insert(id.clone(), parse_node(id, v, &defaults)?);
     }
     let g = Graph { nodes };
     check_refs(&g)?;
@@ -254,7 +264,7 @@ pub fn parse(text: &str) -> Result<Graph> {
     Ok(g)
 }
 
-fn parse_node(id: &str, v: &J, default_base: Option<&RefExpr>) -> Result<Node> {
+fn parse_node(id: &str, v: &J, defaults: &Defaults) -> Result<Node> {
     let mut f = Fields::new(id.to_owned(), v)?;
     let kind = f.str("kind")?.unwrap_or("");
     let node = match kind {
@@ -277,7 +287,7 @@ fn parse_node(id: &str, v: &J, default_base: Option<&RefExpr>) -> Result<Node> {
             }
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
-        "build" => Node::Build(parse_build(&mut f, default_base)?),
+        "build" => Node::Build(Box::new(parse_build(&mut f, defaults)?)),
         other => return invalid(f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
     };
     f.finish()?;
@@ -328,10 +338,20 @@ fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
     }
 }
 
-fn parse_build(f: &mut Fields, default_base: Option<&RefExpr>) -> Result<BuildNode> {
+/// `store`: the name of an attached store (D-43). Whether it is attached is checked when
+/// the node is built, because attachments are machine-local.
+fn parse_store_name(f: &mut Fields) -> Result<Option<String>> {
+    let Some(s) = f.str("store")? else { return Ok(None) };
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return invalid(f.at("store"), "a store name ([A-Za-z0-9._-]+, as in `xin store attach`)");
+    }
+    Ok(Some(s.to_owned()))
+}
+
+fn parse_build(f: &mut Fields, defaults: &Defaults) -> Result<BuildNode> {
     let base = match f.str("base")? {
         Some(b) => parse_ref(&f.at("base"), b)?,
-        None => match default_base {
+        None => match &defaults.base {
             Some(b) => b.clone(),
             None => return invalid(f.at("base"), "required (or set defaults.base)"),
         },
@@ -411,6 +431,7 @@ fn parse_build(f: &mut Fields, default_base: Option<&RefExpr>) -> Result<BuildNo
         None => Resources::default(),
         Some(r) => parse_resources(f.at("resources"), r)?,
     };
+    let store = parse_store_name(f)?.or_else(|| defaults.store.clone());
     Ok(BuildNode {
         base,
         argv,
@@ -420,6 +441,7 @@ fn parse_build(f: &mut Fields, default_base: Option<&RefExpr>) -> Result<BuildNo
         outputs,
         salt,
         resources,
+        store,
     })
 }
 
@@ -624,6 +646,23 @@ mod tests {
         assert!(err(&wrap(r#""../x":{"kind":"ingest","path":"x"}"#)).contains("invalid job id"));
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
+        assert!(err(&wrap(r#""a":{"kind":"build","script":"x","store":"../lab"}"#)).contains("a.store: a store name"));
+    }
+
+    #[test]
+    fn placement_is_per_node_or_a_default() {
+        let g = parse(
+            r#"{"xin":1,"defaults":{"base":"b","store":"lab"},"nodes":{"b":{"kind":"ingest","path":"x"},
+                "a":{"kind":"build","script":"x"},"c":{"kind":"build","script":"x","store":"archive"}}}"#,
+        )
+        .unwrap();
+        let store = |id: &str| match &g.nodes[id] {
+            Node::Build(b) => b.store.clone(),
+            _ => panic!(),
+        };
+        assert_eq!((store("a"), store("c")), (Some("lab".into()), Some("archive".into())));
+        let g = parse(EXAMPLE).unwrap();
+        assert!(matches!(&g.nodes["report"], Node::Build(b) if b.store.is_none()));
     }
 
     #[test]

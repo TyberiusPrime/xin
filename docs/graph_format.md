@@ -52,6 +52,7 @@ project store doesn't have, and glue them in instead of building, downloading or
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
 | `defaults.base` | optional | the base environment for build nodes that don't name one |
+| `defaults.store` | optional | the attached store for build nodes that don't name one (D-43) |
 
 **Job ids** (§3.7) are `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`.
 They are the node's identity across edits and its place in the result view. They are not part
@@ -129,11 +130,12 @@ A stat cache avoids re-reading unchanged data. Output: `out`.
 | `env` | optional | extra environment variables (strings). It can't override the fixed profile or `PATH` |
 | `salt` | optional | a string mixed into the hash, to force a rebuild |
 | `resources` | optional | `cpus` (count), `memory` (bytes or `"8G"`), `pids`, `walltime` (seconds or `"2h"`) |
+| `store` | optional | the attached store the outputs go to (default: `defaults.store`, else the project store; D-43) |
 
 Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 
-Everything except `resources` (and the job id) is part of the node's identity (IH).
-`resources` are hints: changing them doesn't trigger a rebuild.
+Everything except `resources`, `store` (and the job id) is part of the node's identity (IH).
+`resources` and `store` are hints: changing them doesn't trigger a rebuild.
 
 **Inside the sandbox** (§7.2):
 - `$in_<name>`: the input's path (relative for xin objects, absolute for Nix paths). A list

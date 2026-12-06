@@ -351,6 +351,17 @@ impl Store {
     /// moved into the store; on failure it is still in the stage (sealed, read-only),
     /// so the caller can keep it with [`Store::keep_failed`].
     pub fn commit(&self, stage: &Stage, scan: &ScanSpec) -> Result<Committed> {
+        self.commit_inner(stage, scan, None)
+    }
+
+    /// [`Store::commit`] a stage of this store whose references may live in `from` (the
+    /// project store of a build placed here, D-43): missing ones are copied in with their
+    /// closure ([`Store::copy_closure_from`]) before the closure check.
+    pub fn commit_from(&self, stage: &Stage, scan: &ScanSpec, from: &Store) -> Result<Committed> {
+        self.commit_inner(stage, scan, Some(from))
+    }
+
+    fn commit_inner(&self, stage: &Stage, scan: &ScanSpec, from: Option<&Store>) -> Result<Committed> {
         let payload = stage.payload();
         let policy = self.header.read;
 
@@ -367,6 +378,12 @@ impl Store {
         // 3. Closure check.
         for r in &refs {
             let rid = Id::new(HashKind::Oh, *r);
+            if !self.available(&rid)
+                && let Some(from) = from
+                && from.available(&rid)
+            {
+                self.copy_closure_from(from, [rid])?;
+            }
             if !self.available(&rid) {
                 return Err(StoreError::MissingRef(rid));
             }
@@ -498,7 +515,15 @@ impl Store {
         if fs::symlink_metadata(&payload).is_ok() {
             make_writable(&payload)?;
             let dst = dir.join(name);
-            fs::rename(&payload, &dst)?;
+            match fs::rename(&payload, &dst) {
+                Ok(()) => {}
+                // A stage of another store on another filesystem (a placed build, D-43).
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    crate::ingest::copy_tree(&payload, &dst)?;
+                    force_remove(&payload)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(rel)
     }

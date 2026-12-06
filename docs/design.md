@@ -715,7 +715,7 @@ at `/xin-<nonce>/o/<sh>/<oh>`, the same shape as a store. Each output dir is mou
 depth (`/xin-<nonce>/o/_out/<name>`), so relative references written during the build resolve
 exactly as they will later.
 
-**Consequence for placement (D-11):** a job placed in shared store S needs its *runtime*
+**Consequence for placement (D-11, D-43):** a job placed in shared store S needs its *runtime*
 closure copied into S (reflink or hardlink where possible). Its *build* closure does not have to
 be in S. For data products, runtime closures are almost always empty or tiny.
 
@@ -1195,7 +1195,29 @@ and the GC that goes with it.
   collection, no lock (trash is already out of the store). Other users' objects can only be made
   writable by root (D-26), so it is meant for root's cron; what it can't remove is reported and
   the exit status is non-zero. Failed attempts of users who never come back stay (later).
-- **Not yet:** placement (building *into* a shared store, D-11).
+- Placement (building *into* an attached store): D-43.
+
+**D-43. Placement** (implemented: `xin-sandbox/src/exec.rs` `run_build_into`,
+`xin-store/src/shared.rs`). Which store a build's outputs go to (§6.1, D-12). It is not part
+of IH (D-2).
+- **In the graph:** a build node's `"store": "<name>"`, or `defaults.store`, names an
+  *attached* store (D-42). Names, not paths: attachments are machine-local. Not attached or
+  not writable for us: the node fails and says so. Without it, outputs go to the project store.
+- **Only a build places.** A result that already exists (in the project store or an attached
+  one) is used where it is; placement doesn't move it.
+- **The job runs as usual** against the project store: inputs, mounts, logs, execution
+  record and a failed attempt all live there (`xin log`, `xin failed enter` work unchanged;
+  a failed attempt is copied home if the target is on another filesystem).
+- **The outputs are staged in the target's `tmp/`**, so the commit is a rename on its
+  filesystem. Before the closure check, the Nix paths the outputs may reference (the job's
+  Nix inputs and the Nix references of its object closure) are imported there (rooted, D-14),
+  and each missing object reference is copied there with its closure (re-sealed, must hash the
+  same). That is D-10's "runtime closure, not build closure": the base environment and inputs
+  the outputs don't reference stay home.
+- **The claim and the recipe go to the target**, with no execution record (that stays in the
+  project store; the claim's `by` says who built it). The project store gets glue stubs for the
+  runtime closure and no claim of its own: later builds find the result in the attached store
+  (D-42), and the project root there keeps it alive.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

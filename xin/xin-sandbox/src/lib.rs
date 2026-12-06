@@ -10,6 +10,6 @@ pub mod fetch;
 pub mod nix;
 
 pub use cgroup::{CoresMethod, Limits, Supervisor, Usage};
-pub use exec::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status, enter_failed, ingest_busybox, run_build};
+pub use exec::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status, enter_failed, ingest_busybox, run_build, run_build_into};
 pub use fetch::{FetchError, FetchSpec, Fetched, Unpack, fetch, fetch_from};
 pub use nix::{How, NixError, NixSpec, Resolved, Select, resolve};

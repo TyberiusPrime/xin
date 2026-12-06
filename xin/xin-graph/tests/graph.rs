@@ -430,3 +430,54 @@ fn nodes_fall_through_to_attached_stores() {
     assert!(matches!(status(&e, "dl"), Status::Fetched { from: None, .. }));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
 }
+
+#[test]
+fn builds_are_placed_into_attached_stores() {
+    if !scoped("builds_are_placed_into_attached_stores") {
+        return;
+    }
+    let mut p = project();
+    fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
+    let lab_dir = p._tmp.path().join("lab-store");
+    Store::init(&lab_dir, InitOptions { shared: true, ..Default::default() }).unwrap();
+    // `count` goes to the lab; its output names its input (a reference), which is only
+    // in the project store until then.
+    let graph = PIPELINE.replace(
+        r#""count": {"kind": "build", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"},"#,
+        r#""count": {"kind": "build", "inputs": {"data": "raw"}, "store": "lab",
+                     "script": "wc -l < $in_data > n; echo $in_data > data"},"#,
+    );
+
+    // Not attached: the node fails and says what to do.
+    let e = p.eval(&graph, &[]);
+    assert!(matches!(status(&e, "count"), Status::Failed { why, .. } if why.contains("not attached")), "{:?}", status(&e, "count"));
+
+    p.attached = vec![("lab".into(), Store::open(&lab_dir, None).unwrap())];
+    let e = p.eval(&graph, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    let Status::Built { ih, outputs, into, .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
+    assert_eq!(into.as_deref(), Some("lab"));
+    let (ih, count_out) = (*ih, outputs["out"]);
+    let lab = &p.attached[0].1;
+    // In the lab: the object, what it references, the claim and the recipe.
+    assert!(lab.has_object(&count_out));
+    let [data] = lab.refs(&count_out).unwrap()[..] else { panic!() };
+    assert!(lab.has_object(&data));
+    assert_eq!(lab.lookup(&ih).unwrap().unwrap().outputs, outputs.clone());
+    assert!(lab.root().join("d").join(format!("{}.json", ih.digest.sharded_path())).exists());
+    // In the project: stubs, the execution record and logs; no claim of its own.
+    assert!(p.store.is_glue(&count_out) && p.store.available(&count_out));
+    assert!(p.store.lookup(&ih).unwrap().is_none());
+    assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
+    assert_eq!(kind(status(&e, "report")), "built", "not placed: built into the project store");
+
+    // Next time it's found in the lab.
+    let e = p.eval(&graph, &[]);
+    assert!(matches!(status(&e, "count"), Status::Cached { from: Some(s), .. } if s == "lab"));
+
+    // A failed placed build is kept in the project store, for `xin failed enter`.
+    let failing = graph.replace("echo $in_data > data", "echo $in_data > data; exit 3");
+    let e = p.eval(&failing, &[]);
+    let Status::Failed { kept: Some(k), .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
+    assert!(p.store.root().join(k).join("out/n").exists());
+}

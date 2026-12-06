@@ -78,7 +78,7 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
         }
-        Status::Built { ih, outputs: o, claim, wall } => {
+        Status::Built { ih, outputs: o, claim, wall, .. } => {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
             m.push(("wall_ms", Value::Int(wall.as_millis() as i64)));

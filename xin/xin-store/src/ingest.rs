@@ -125,7 +125,7 @@ fn fingerprint(root: &Path) -> Result<Digest> {
 }
 
 /// Copy a file or tree (reflink/copy, never hardlink). Keeps the exec bit and symlinks.
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     let m = fs::symlink_metadata(src)?;
     let ft = m.file_type();
     if ft.is_symlink() {
