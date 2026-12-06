@@ -1035,7 +1035,7 @@ adds nothing once a generator exists.
 - **The result view** is `xin-results/<job id>/<output>`, relative symlinks into the store, for build
   nodes and for ingest nodes (`out`). Links of
   failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
-  worse than none.
+  worse than none. A job's links are updated as soon as it settles (D-54).
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling: done (D-46, D-47);
@@ -1542,12 +1542,25 @@ job is built; after `meta.store` changes, results stay where they are until move
   running job is **cancelled at once** (its cgroup killed; execution record `status: cancelled`),
   and everything else is evaluated anew (cheap for what is done: lookups and the ingest stat
   cache). Downloads in flight finish (they are store-level); fetch, ingest and Nix tasks that are
-  no longer wanted finish and are dropped. The result view follows each finished version, not
-  a superseded one. `stores` and `remotes` are those of the first version (a change needs a
+  no longer wanted finish and are dropped. Each job's result links are set as it settles
+  (D-54), also in a version that is superseded later; removing stale links waits for a version
+  that finishes. `stores` and `remotes` are those of the first version (a change needs a
   restart). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval.rs`,
   `xin-cli/src/watch.rs`.
 - **Not yet:** rename detection across versions (`renamed_from`), size-scaled estimates,
   an ETA in the progress display.
+
+**D-54. The result view is updated per job, as each settles.** A user wants to look at a
+job's output while the rest of the graph is still running (a long `xin build`, or `xin watch`
+where the last job may be minutes away). So when a job succeeds (built, cached, placed,
+ingested, fetched), `xin-results/<job id>/<output>` is linked at once; when it fails, is
+skipped or is blocked, its links are removed at once (no earlier result next to a failed
+rebuild, as before). When a version finishes, the full update runs as before and also removes
+the links of nodes no longer in the graph and of outputs no longer declared. Until a job
+settles, its link is the previous build's. `xin log <job id>` follows the link, so it shows a
+finished job's run right away. The progress lines of built and cached jobs show their output
+hashes (`name=hash` when a job has more outputs than `out`). Implemented:
+`results::job_settled`, called from the CLI's progress callback.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

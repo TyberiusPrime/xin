@@ -2,11 +2,14 @@
 //! of a build node, or the object of an ingest or fetch node (`out`),
 //! as a relative symlink where possible, so a moved project keeps working.
 //!
+//! A job's links are updated as soon as it settles ([`job_settled`]); when a version is done,
+//! [`update`] sets them all and removes what is stale.
+//!
 //! Only symlinks are ever created or removed here. Links of nodes that failed, were
 //! skipped or are no longer in the graph are removed: a stale result next to a failed
 //! rebuild is worse than none.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -26,34 +29,86 @@ pub struct ResultsUpdate {
     pub absent: usize,
 }
 
+/// The outputs a status links (`None`: it links nothing, e.g. a Nix node or a superseded one).
+fn linked_outputs(status: &Status) -> Option<BTreeMap<String, Id>> {
+    match status {
+        Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => Some(outputs.clone()),
+        Status::Ingested { oh, .. } | Status::Fetched { oh, .. } => Some([("out".to_owned(), *oh)].into_iter().collect()),
+        _ => None,
+    }
+}
+
+/// Link `outputs` of job `id` (those in the store), adding the links to `keep`.
+fn link_outputs(dir: &Path, store: &Store, id: &str, outputs: &BTreeMap<String, Id>, upd: &mut ResultsUpdate, keep: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+    for (name, oh) in outputs {
+        if !store.available(oh) {
+            upd.absent += 1;
+            continue;
+        }
+        let link = dir.join(id).join(name);
+        fs::create_dir_all(link.parent().expect("has parent"))?;
+        let target = relative_to(&fs::canonicalize(store.object_path(oh))?, &fs::canonicalize(link.parent().expect("parent"))?);
+        if fs::read_link(&link).ok().as_deref() != Some(&target) {
+            remove_link(&link)?;
+            fs_err::os::unix::fs::symlink(&target, &link)?;
+        }
+        upd.linked += 1;
+        keep.insert(link);
+    }
+    Ok(())
+}
+
+/// One job just settled: update its links at once, so its outputs can be looked at while
+/// the rest of the graph is still running. Success links its outputs; failure (or a skip)
+/// removes its links, so no earlier result stands next to a failed rebuild. What else is
+/// stale (nodes no longer in the graph, outputs no longer declared) waits for [`update`].
+pub fn job_settled(root: &Path, store: &Store, id: &str, status: &Status) -> io::Result<ResultsUpdate> {
+    let dir = root.join(RESULTS_DIR);
+    let mut upd = ResultsUpdate::default();
+    match status {
+        Status::Failed { .. } | Status::Skipped { .. } | Status::Blocked { .. } => {
+            let job_dir = dir.join(id);
+            let it = match fs::read_dir(&job_dir) {
+                Ok(it) => it,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(upd),
+                Err(e) => return Err(e),
+            };
+            for e in it {
+                let e = e?;
+                if e.file_type()?.is_symlink() {
+                    fs::remove_file(e.path())?;
+                    upd.removed += 1;
+                }
+            }
+            // The job's directory, and its parents up to the view, if now empty (a job
+            // `a/b` lives below `a`, which may still hold `a`'s links).
+            let mut d = job_dir.as_path();
+            while d.starts_with(&dir) {
+                match fs::remove_dir(d) {
+                    Ok(()) => {}
+                    Err(e) if matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound) => break,
+                    Err(e) => return Err(e),
+                }
+                d = d.parent().expect("below the view");
+            }
+        }
+        _ => {
+            if let Some(outputs) = linked_outputs(status) {
+                link_outputs(&dir, store, id, &outputs, &mut upd, &mut BTreeSet::new())?;
+            }
+        }
+    }
+    Ok(upd)
+}
+
+/// A version is done: link every evaluated job's outputs and remove what is stale.
 pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> io::Result<ResultsUpdate> {
     let dir = root.join(RESULTS_DIR);
     let mut upd = ResultsUpdate::default();
     let mut keep = BTreeSet::new();
     for (id, status) in &eval.nodes {
-        let ingested;
-        let outputs = match status {
-            Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => outputs,
-            Status::Ingested { oh, .. } | Status::Fetched { oh, .. } => {
-                ingested = [("out".to_owned(), *oh)].into_iter().collect();
-                &ingested
-            }
-            _ => continue,
-        };
-        for (name, oh) in outputs {
-            if !store.available(oh) {
-                upd.absent += 1;
-                continue;
-            }
-            let link = dir.join(id).join(name);
-            fs::create_dir_all(link.parent().expect("has parent"))?;
-            let target = relative_to(&fs::canonicalize(store.object_path(oh))?, &fs::canonicalize(link.parent().expect("parent"))?);
-            if fs::read_link(&link).ok().as_deref() != Some(&target) {
-                remove_link(&link)?;
-                fs_err::os::unix::fs::symlink(&target, &link)?;
-            }
-            upd.linked += 1;
-            keep.insert(link);
+        if let Some(outputs) = linked_outputs(status) {
+            link_outputs(&dir, store, id, &outputs, &mut upd, &mut keep)?;
         }
     }
     // Links of build nodes that were evaluated but didn't succeed, and of nodes and

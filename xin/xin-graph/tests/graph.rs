@@ -67,6 +67,12 @@ fn project() -> Project {
 
 impl Project {
     fn eval(&self, graph: &str, targets: &[&str]) -> Evaluation {
+        self.eval_watching(graph, targets, &mut |_, _| {})
+    }
+
+    /// [`Project::eval`], linking each job's results as it settles (as the CLI does), then
+    /// calling `watch` with the job's id and status.
+    fn eval_watching(&self, graph: &str, targets: &[&str], watch: &mut dyn FnMut(&str, &Status)) -> Evaluation {
         let g = parse(graph).unwrap();
         let cx = Context {
             store: &self.store,
@@ -78,7 +84,11 @@ impl Project {
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let lock_before = fs::read(self.root.join("xin.lock")).ok();
-        let e = evaluate(&cx, &g, &targets, &mut |_, _| {}).unwrap();
+        let e = evaluate(&cx, &g, &targets, &mut |id, st| {
+            results::job_settled(&self.root, &self.store, id, st).unwrap();
+            watch(id, st);
+        })
+        .unwrap();
         results::update(&self.root, &self.store, &g, &e).unwrap();
         let lock_after = fs::read(self.root.join("xin.lock")).ok();
         snapshot::record(
@@ -224,6 +234,43 @@ fn failures_stop_dependents_only() {
         assert!(!p.root.join(RESULTS_DIR).join(id).exists(), "{id}");
     }
     assert_eq!(p.result("other", "f"), "fine\n");
+}
+
+#[test]
+fn results_are_linked_as_jobs_settle() {
+    if !scoped("results_are_linked_as_jobs_settle") {
+        return;
+    }
+    let p = project();
+    let graph = |second: &str| {
+        format!(
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "first": {{"kind": "build", "drv": {{"script": "echo one > f"}}}},
+              "second": {{"kind": "build", "drv": {{"inputs": {{"x": "first"}}, "script": "{second}"}}}},
+              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}}
+            }}}}"#
+        )
+    };
+    let view = p.root.join(RESULTS_DIR);
+    let mut seen = Vec::new();
+    p.eval_watching(&graph("cat $in_x/f > f"), &[], &mut |id, _| {
+        // Every job settled so far is linked, before the graph is done.
+        seen.push(id.to_owned());
+        for s in &seen {
+            assert!(view.join(s).join("out").exists(), "{s} not linked when {id} settled");
+        }
+    });
+    assert_eq!(p.result("third", "f"), "one\n");
+
+    // A failing rebuild drops the earlier result at once, and so do the jobs it skips.
+    p.eval_watching(&graph("exit 1"), &[], &mut |id, st| match id {
+        "second" | "third" => {
+            assert!(!st.ok());
+            assert!(!view.join(id).exists(), "{id}'s earlier result is still linked");
+        }
+        _ => assert!(view.join(id).join("out").exists(), "{id}"),
+    });
 }
 
 #[test]

@@ -217,7 +217,9 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store, for
    build, ingest and fetch nodes. Outputs that are only on a remote get no link.
    Links of nodes that failed, were skipped or were removed from the graph are deleted. The other
-   links stay when building a subset.
+   links stay when building a subset. A job's links are set (or deleted) as soon as it finishes,
+   so its outputs can be looked at while the rest of the graph runs (D-54); until then a link
+   is the previous build's.
 
 ## Not yet
 

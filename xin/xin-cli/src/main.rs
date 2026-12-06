@@ -609,6 +609,11 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
     };
     let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
+    // A job's outputs: the hash for a single `out`, else `name=hash` each.
+    let outs = |o: &std::collections::BTreeMap<String, Id>| match o.iter().collect::<Vec<_>>()[..] {
+        [(name, oh)] if name == "out" => short(oh),
+        ref all => all.iter().map(|(n, oh)| format!("{n}={}", short(oh))).collect::<Vec<_>>().join(" "),
+    };
     let lock_path = root.join("xin.lock");
     let read_lock = || fs::read(&lock_path).ok();
     let lock_before = read_lock();
@@ -663,19 +668,19 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                 format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
             }
             Status::Placed { into, .. } => format!("placed    {id}  (into store {})", store_label(into)),
-            Status::Cached { from: None, .. } => format!("cached    {id}"),
+            Status::Cached { from: None, outputs, .. } => format!("cached    {id}  {}", outs(outputs)),
             Status::Cached { from: Some(s), outputs, .. } if is_remote(s) => {
                 let here = outputs.values().all(|oh| store.available(oh));
-                format!("cached    {id}  (on remote {s}{})", if here { ", downloaded" } else { "" })
+                format!("cached    {id}  {}  (on remote {s}{})", outs(outputs), if here { ", downloaded" } else { "" })
             }
-            Status::Cached { from: Some(s), .. } => format!("cached    {id}  (from store {s})"),
-            Status::Built { wall, claim, ih, into, .. } => {
+            Status::Cached { from: Some(s), outputs, .. } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
+            Status::Built { wall, claim, ih, into, outputs, .. } => {
                 let conflict = match claim {
                     xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
                     _ => String::new(),
                 };
                 let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
-                format!("built     {id}  {:.1}s{into}{conflict}", wall.as_secs_f64())
+                format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
             }
             Status::Failed { why, kept, .. } => match kept {
                 Some(k) => {
@@ -689,6 +694,10 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             Status::Superseded { .. } => return,
         };
         println!("{line}");
+        // Its results can be looked at now, not only when the whole graph is done.
+        if let Err(e) = xin_graph::results::job_settled(&root, &store, id, st) {
+            eprintln!("xin: {id}: can't update {}/: {e}", xin_graph::results::RESULTS_DIR);
+        }
         },
         &mut |version, eval| {
             let snap = version.snapshot.expect("the CLI writes snapshots");
