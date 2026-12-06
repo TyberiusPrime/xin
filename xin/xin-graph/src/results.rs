@@ -27,7 +27,12 @@ pub struct ResultsUpdate {
     pub removed: usize,
     /// Outputs that are only on a remote (D-50): not linked.
     pub absent: usize,
+    /// Those outputs, as `<job id>/<output>`.
+    pub missing: Vec<String>,
 }
+
+/// Views of other snapshots (D-55) are `<root>/xin-results@<name>/`.
+pub const VIEW_PREFIX: &str = "xin-results@";
 
 /// The outputs a status links (`None`: it links nothing, e.g. a Nix node or a superseded one).
 fn linked_outputs(status: &Status) -> Option<BTreeMap<String, Id>> {
@@ -43,6 +48,7 @@ fn link_outputs(dir: &Path, store: &Store, id: &str, outputs: &BTreeMap<String, 
     for (name, oh) in outputs {
         if !store.available(oh) {
             upd.absent += 1;
+            upd.missing.push(format!("{id}/{name}"));
             continue;
         }
         let link = dir.join(id).join(name);
@@ -149,10 +155,61 @@ fn remove_link(link: &Path) -> io::Result<()> {
     }
 }
 
-/// The objects the result view of the project at `root` links to (GC roots, D-41).
+/// Make `dir` a view of these jobs' outputs (D-55): link what is in the store, remove every
+/// other link below `dir`. Only symlinks and empty directories are touched.
+pub fn view(dir: &Path, store: &Store, jobs: &BTreeMap<String, BTreeMap<String, Id>>) -> io::Result<ResultsUpdate> {
+    let mut upd = ResultsUpdate::default();
+    let mut keep = BTreeSet::new();
+    fs::create_dir_all(dir)?;
+    for (id, outputs) in jobs {
+        link_outputs(dir, store, id, outputs, &mut upd, &mut keep)?;
+    }
+    let mut links = Vec::new();
+    collect_links(dir, &mut links)?;
+    for l in links.into_iter().filter(|l| !keep.contains(l)) {
+        remove_link(&l)?;
+        upd.removed += 1;
+    }
+    remove_empty_dirs(dir)?;
+    Ok(upd)
+}
+
+/// Remove a view: its links and the directories they leave empty. Other files stay (and keep
+/// their directories). Returns how many links were removed.
+pub fn remove_view(dir: &Path) -> io::Result<usize> {
+    let mut links = Vec::new();
+    collect_links(dir, &mut links)?;
+    for l in &links {
+        remove_link(l)?;
+    }
+    remove_empty_dirs(dir)?;
+    Ok(links.len())
+}
+
+/// The project's views: `xin-results/` and every `xin-results@<name>/` in `root`.
+pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut dirs = vec![root.join(RESULTS_DIR)];
+    let it = match fs::read_dir(root) {
+        Ok(it) => it,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(dirs),
+        Err(e) => return Err(e),
+    };
+    for e in it {
+        let e = e?;
+        if e.file_name().to_str().is_some_and(|n| n.starts_with(VIEW_PREFIX)) && e.file_type()?.is_dir() {
+            dirs.push(e.path());
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+/// The objects the project's views link to (GC roots, D-41, D-55).
 pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
     let mut links = Vec::new();
-    collect_links(&root.join(RESULTS_DIR), &mut links)?;
+    for d in view_dirs(root)? {
+        collect_links(&d, &mut links)?;
+    }
     let mut out = Vec::new();
     for l in links {
         let target = fs::read_link(&l)?;

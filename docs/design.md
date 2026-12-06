@@ -31,6 +31,8 @@ slot that exists now so a later feature doesn't need a format change.
   the cautionary example.
 - Windows. macOS is "nice to have", Linux (incl. HPC clusters without root) is the target.
 - A daemon. xin must work on HPC clusters where users have no root and can't run services.
+- Stores and projects on network file shares (NFS, SMB): D-56. A store lives on local disk
+  (SSDs); other machines reach it through `xin serve` and remotes.
 
 ---
 
@@ -286,10 +288,10 @@ identity.
 ## 4. Store format v1 (today's focus)
 
 ### 4.1 Principles
-- **P1. Plain files are the source of truth.** There is no database as an authority. Shared stores
-  live on NFS/GPFS/Lustre, where SQLite locking is unreliable. Plain files, write-once
-  records and atomic `rename(2)` work there, rsync cleanly, and can be served over dumb HTTP as a
-  read-only remote (§6.3). Any index (SQLite, etc.) is a **rebuildable cache** that lives on local
+- **P1. Plain files are the source of truth.** There is no database as an authority. Plain
+  files, write-once records and atomic `rename(2)` need no server process, rsync cleanly, and can
+  be served over dumb HTTP as a read-only remote (§6.3). (This was first argued from shared
+  stores on NFS; network file shares are out of scope now, D-56.) Any index (SQLite, etc.) is a **rebuildable cache** that lives on local
   disk.
 - **P2. Nothing in the store metadata contains an absolute path.** That is what makes a store
   relocatable. The single exception is *glue* (stub symlinks, §5.3). Glue is machine-local, marked
@@ -501,7 +503,9 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
   "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d]`. A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
-- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view) and
+- `xin view <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
+- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin view`
+  into `xin-results/`) and
   collapsing TOFU-only steps in the history display. Which snapshots keep their outputs alive:
   D-41.
 - The project store's history is one file per entry, `refs/history/<ts>-<snap>`. It is not an
@@ -1035,7 +1039,8 @@ adds nothing once a generator exists.
 - **The result view** is `xin-results/<job id>/<output>`, relative symlinks into the store, for build
   nodes and for ingest nodes (`out`). Links of
   failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
-  worse than none. A job's links are updated as soon as it settles (D-54).
+  worse than none. A job's links are updated as soon as it settles (D-54). Other snapshots can
+  be viewed the same way, in `xin-results@<name>/` (D-55).
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling: done (D-46, D-47);
@@ -1530,8 +1535,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   directories, all of a source tree's; new ones are added as they appear). An event only
   prompts a look: whether something changed is decided by the graph text and the sources'
   fingerprints, so writes of xin's own (`xin.lock`, `xin-results/`) make no version. No
-  polling fallback: project trees on NFS, where inotify misses other hosts' writes, are not
-  supported for watching. A graph
+  polling fallback: network file shares are out of scope (D-56). A graph
   that doesn't parse is reported and the running version continues (a generator may be
   half-way through writing it). Each change makes a new version, with a snapshot.
 - **Taking a new version while running.** A node is **kept** if the new graph has a node of
@@ -1561,6 +1565,34 @@ settles, its link is the previous build's. `xin log <job id>` follows the link, 
 finished job's run right away. The progress lines of built and cached jobs show their output
 hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
+
+**D-55. Browsable snapshots are views made on demand, not trees kept in the store.** A
+snapshot's result already maps each job to its outputs; a stored symlink tree per snapshot
+would duplicate that, pile up (`xin watch` makes a snapshot per change) and dangle once GC has
+collected the outputs of snapshots outside the kept window (D-41). Instead `xin view <snapshot>
+[dir]` makes the tree when asked: `<dir>/<job id>/<output>`, relative symlinks, laid out like
+`xin-results/`. Outputs no longer in the store are listed (collected, or only on a remote or
+another store), and so are jobs without outputs in that snapshot (failed, skipped). Running it
+again updates the view: it removes links that are no longer part of it, and only ever symlinks
+and empty directories. The default directory is `<root>/xin-results@<bookmark>` (or
+`@snap_<12 hex>`). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
+it links alive, D-41); a view elsewhere is not, and `xin view` says so. **A bookmark is such a
+view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
+rewrites it, and deleting the bookmark removes it (its links; other files stay). A view of a
+snapshot without a result (interrupted, or still running) is refused. Not yet: outputs in an
+attached store are linked through the project store's stubs, so a view doesn't yet register
+them in that store's project root (D-42). Implemented: `results::{view, remove_view,
+view_dirs}`, `xin-cli/src/history.rs`.
+
+**D-56. Network file shares are out of scope.** A store on NFS, SMB or another file share is
+slow (many small files, metadata round trips) and fragile (locking, `O_APPEND`, `link` retries,
+inotify blind to other hosts' writes) compared with local SSDs. xin does not support stores
+or project trees on them. A store is on local disk. Several users of one machine can share
+it (§6.2); other machines use `xin serve`, remotes and `xin push` (D-48, D-50, D-52). New
+work doesn't consider network file shares (example: `xin watch` uses inotify with no
+polling fallback, D-53). What was built for them (`link` on `EEXIST` rechecked, no append-only
+log files, `O_EXCL` lock files) stays while it costs nothing, and can be simplified when that
+code is touched anyway.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

@@ -274,6 +274,46 @@ fn results_are_linked_as_jobs_settle() {
 }
 
 #[test]
+fn views_of_other_snapshots_are_gc_roots() {
+    if !scoped("views_of_other_snapshots_are_gc_roots") {
+        return;
+    }
+    let p = project();
+    let graph = |word: &str| {
+        format!(
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "w": {{"kind": "build", "drv": {{"script": "echo {word} > f"}}}}
+            }}}}"#
+        )
+    };
+    let outs = |e: &Evaluation| {
+        let Status::Built { outputs, .. } = status(e, "w") else { panic!() };
+        outputs.clone()
+    };
+    let old = outs(&p.eval(&graph("old"), &[]));
+    let new = outs(&p.eval(&graph("new"), &[]));
+    let roots = |p: &Project| results::linked_objects(&p.root).unwrap();
+    assert!(!roots(&p).contains(&old["out"]));
+
+    let dir = p.root.join(format!("{}old", results::VIEW_PREFIX));
+    let jobs = [("w".to_owned(), old.clone()), ("gone".to_owned(), new.clone())].into_iter().collect();
+    let upd = results::view(&dir, &p.store, &jobs).unwrap();
+    assert_eq!((upd.linked, upd.removed), (2, 0));
+    assert_eq!(fs::read_to_string(dir.join("w/out/f")).unwrap(), "old\n");
+    assert!(roots(&p).contains(&old["out"]), "a view in the project root keeps its outputs alive");
+
+    // Updating drops links not in the view any more; the user's own files stay.
+    fs::write(dir.join("w/notes.txt"), "mine").unwrap();
+    let jobs = [("w".to_owned(), old.clone())].into_iter().collect();
+    assert_eq!(results::view(&dir, &p.store, &jobs).unwrap().removed, 1);
+    assert!(!dir.join("gone").exists());
+    assert_eq!(results::remove_view(&dir).unwrap(), 1);
+    assert_eq!(fs::read_to_string(dir.join("w/notes.txt")).unwrap(), "mine");
+    assert!(!roots(&p).contains(&old["out"]));
+}
+
+#[test]
 fn targets_and_removed_nodes() {
     if !scoped("targets_and_removed_nodes") {
         return;

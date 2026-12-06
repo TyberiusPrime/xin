@@ -13,6 +13,9 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
 
 ## Ground rules for the crates
 
+- **Network file shares (NFS, SMB) are out of scope (D-56).** Stores and projects live on
+  local disk; don't add fallbacks or workarounds for network filesystems.
+
 - **Command lines are parsed with `clap` (derive API).** No hand-written argument
   parsing.
 - **Filesystem access goes through `fs-err`**: `use fs_err as fs;` in src *and* tests,

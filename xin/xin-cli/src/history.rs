@@ -1,7 +1,9 @@
-//! `xin history`, `xin show`, `xin diff`, `xin bookmark` (§4.7, D-38).
+//! `xin history`, `xin show`, `xin view`, `xin diff`, `xin bookmark` (§4.7, D-38, D-55).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use fs_err as fs;
 use xin_store::{HashKind, HistoryEntry, Id, Store, Value};
 
 use crate::Res;
@@ -72,6 +74,62 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
         .map(|j| j.iter().filter_map(|(k, v)| Some((k.clone(), obj(v)?.clone()))).collect())
         .unwrap_or_default();
     Ok((m, jobs))
+}
+
+/// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked.
+pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>) -> Res<()> {
+    let (m, jobs) = jobs(store, snap)?;
+    if m.get("finished") != Some(&Value::Bool(true)) {
+        return Err(format!("snapshot {} has no result (interrupted, or still running)", short(&snap.to_string())).into());
+    }
+    let mut outputs = BTreeMap::new();
+    let mut without = Vec::new();
+    for (id, job) in &jobs {
+        match job.get("outputs").and_then(obj) {
+            Some(o) => {
+                let o: BTreeMap<String, Id> = o
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+                        _ => None,
+                    })
+                    .collect();
+                outputs.insert(id.clone(), o);
+            }
+            None if s(job, "state") != "resolved" => without.push(format!("{id} ({})", s(job, "state"))),
+            None => {}
+        }
+    }
+    let upd = xin_graph::results::view(dir, store, &outputs)?;
+    println!(
+        "{}/: {} link(s) to snapshot {}{}",
+        dir.display(),
+        upd.linked,
+        short(&snap.to_string()),
+        if upd.removed > 0 { format!(", {} old link(s) removed", upd.removed) } else { String::new() }
+    );
+    if !upd.missing.is_empty() {
+        println!(
+            "not in the store any more (collected, or only on a remote or another store): {}",
+            upd.missing.join(" ")
+        );
+    }
+    if !without.is_empty() {
+        println!("no outputs in that snapshot: {}", without.join(" "));
+    }
+    // Only views in the project root are known to `xin gc`.
+    let protected = project.is_some_and(|root| {
+        let canon = |p: &Path| fs::canonicalize(p).ok();
+        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::VIEW_PREFIX))
+            && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
+    });
+    if !protected {
+        println!(
+            "note: xin gc doesn't know this directory; its targets can be collected (views it keeps: <project>/{}<name>/)",
+            xin_graph::results::VIEW_PREFIX
+        );
+    }
+    Ok(())
 }
 
 fn outputs_str(job: &BTreeMap<String, Value>) -> String {

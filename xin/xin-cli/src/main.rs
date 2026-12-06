@@ -93,13 +93,24 @@ enum Cmd {
         #[arg(default_value = "HEAD")]
         snapshot: String,
     },
+    /// Make a directory of symlinks to a snapshot's outputs, laid out like `xin-results/`
+    /// (D-55). Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the
+    /// project root; those keep their outputs alive in `xin gc`. Outputs no longer in the store
+    /// are listed. Run again to update; only symlinks are ever removed.
+    View {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        snapshot: String,
+        dir: Option<PathBuf>,
+    },
     /// Compare two snapshots by job id.
     Diff {
         from: String,
         #[arg(default_value = "HEAD")]
         to: String,
     },
-    /// Name a snapshot (default: HEAD); without arguments, list bookmarks.
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. In a project, the
+    /// bookmark's outputs are linked in `xin-results@<name>/` (D-55); deleting the bookmark
+    /// removes that view.
     Bookmark {
         name: Option<String>,
         snapshot: Option<String>,
@@ -344,6 +355,23 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             history::show(&s, &history::resolve_snap(&s, &snapshot)?)?;
         }
+        Cmd::View { snapshot, dir } => {
+            let s = Store::open(&store_path, None)?;
+            let snap = history::resolve_snap(&s, &snapshot)?;
+            let project = project_of(&store_path);
+            let dir = match (dir, &project) {
+                (Some(d), _) => d,
+                (None, Some(root)) => {
+                    let name = match s.bookmark(&snapshot) {
+                        Ok(Some(_)) => snapshot.clone(),
+                        _ => format!("snap_{}", &snap.digest.to_hex()[..12]),
+                    };
+                    root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
+                }
+                (None, None) => return Err("not a project store (<project>/.xin/store): name the directory".into()),
+            };
+            history::view(&s, &snap, &dir, project.as_deref())?;
+        }
         Cmd::Diff { from, to } => {
             let s = Store::open(&store_path, None)?;
             history::diff(&s, &history::resolve_snap(&s, &from)?, &history::resolve_snap(&s, &to)?)?;
@@ -365,11 +393,22 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         return Err(format!("no bookmark {n:?}").into());
                     }
                     println!("deleted bookmark {n}");
+                    if let Some(root) = project_of(&store_path) {
+                        let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
+                        if dir.exists() {
+                            xin_graph::results::remove_view(&dir)?;
+                            println!("removed its view {}", dir.display());
+                        }
+                    }
                 }
                 (Some(n), false) => {
                     let id = history::resolve_snap(&s, snapshot.as_deref().unwrap_or("HEAD"))?;
                     s.set_bookmark(&n, &id)?;
                     println!("{n} → {id}");
+                    if let Some(root) = project_of(&store_path) {
+                        let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
+                        history::view(&s, &id, &dir, Some(&root))?;
+                    }
                 }
             }
         }

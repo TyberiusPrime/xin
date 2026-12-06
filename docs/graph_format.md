@@ -220,6 +220,10 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
    links stay when building a subset. A job's links are set (or deleted) as soon as it finishes,
    so its outputs can be looked at while the rest of the graph runs (D-54); until then a link
    is the previous build's.
+   `xin view <snapshot> [dir]` makes the same tree for any snapshot (default:
+   `xin-results@<bookmark>` or `xin-results@snap_<hash>`), and every bookmark has one,
+   `xin-results@<name>/`. Views in the project root keep their outputs alive in `xin gc`
+   (D-55).
 
 ## Not yet
 
