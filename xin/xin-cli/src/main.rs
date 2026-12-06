@@ -130,6 +130,38 @@ enum Cmd {
     /// Nix nodes (D-35).
     #[command(subcommand)]
     Nix(NixCmd),
+    /// Serve a store to other machines (D-48): signed lookups. Plain HTTP; put TLS and
+    /// access control in front of it.
+    Serve {
+        /// The store to serve.
+        store: PathBuf,
+        /// `host:port` to listen on.
+        #[arg(long, default_value = "127.0.0.1:8173")]
+        listen: String,
+        /// The secret key to sign claims with (`xin key generate`).
+        #[arg(long)]
+        key: PathBuf,
+        /// Worker threads.
+        #[arg(long, default_value_t = 8)]
+        threads: usize,
+    },
+    /// Signing keys (D-48).
+    #[command(subcommand)]
+    Key(KeyCmd),
+}
+
+#[derive(Subcommand)]
+enum KeyCmd {
+    /// Make a new secret key and print its public key (what projects list as trusted).
+    Generate {
+        /// The key's name, e.g. `lab-server-1`.
+        name: String,
+        /// Where to write the secret key (never overwritten; readable by you only).
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Print the public key of a secret key file.
+    Public { key: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -378,6 +410,25 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Attach => reattach(&store_path)?,
+        Cmd::Serve { store, listen, key, threads } => {
+            let key = xin_remote::SecretKey::load(&key)?;
+            let public = key.public();
+            let s = Store::open(&store, None)?;
+            let server = xin_remote::Server::bind(&listen, s, key, threads)?;
+            eprintln!(
+                "xin: serving {} on http://{} (key {public})",
+                store.display(),
+                server.addr().map_or(listen, |a| a.to_string())
+            );
+            server.run();
+        }
+        Cmd::Key(KeyCmd::Generate { name, out }) => {
+            let k = xin_remote::SecretKey::generate(&name)?;
+            k.save(&out)?;
+            eprintln!("xin: secret key written to {} (keep it there); its public key:", out.display());
+            println!("{}", k.public());
+        }
+        Cmd::Key(KeyCmd::Public { key }) => println!("{}", xin_remote::SecretKey::load(&key)?.public()),
         Cmd::Store(StoreCmd::List) => {
             let (root, graph) = project_graph(&store_path)?;
             println!("{:<16} {}", "(project)", store_path.display());

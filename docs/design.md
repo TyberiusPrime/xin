@@ -320,7 +320,7 @@ identity.
   glue/                     machine-local stub symlinks (§5.3); never copied, never served
   n/<sh>/<nix-basename>.json  Nix imports, sharded by the Nix hash (§6.4)
   ext/<sh>/<oh>.json        pinned external sources (§4.8); project stores only
-  b/<sh>/<blobhash>         blob store (remote/packed representation, §6.3), optional
+  b/<sh>/<blobhash>         (dropped by D-49: remotes transfer manifest + content stream)
   tmp/                      staging; same filesystem as o/, so rename is atomic
   cache/                    optional rebuildable indices; never authoritative
 ```
@@ -757,9 +757,10 @@ say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then r
   Both use `O_EXCL` files, which works on NFS. GC is rare and builds are frequent, so this is cheap.
 
 ### 6.3 Remote stores: blobs instead of trees
-A directory can't be `GET`. **D-13.** Remote stores hold **blobs** (`b/<blake3 of file
-content>`) and **manifests**. The manifest reconstructs the tree. Transfers are therefore
-file-level dedup'd and resumable, and verification uses the per-file hashes. Metadata (`r/`, `d/`,
+A directory can't be `GET`. **D-13** (transfer form revised by D-49: no per-file blobs).
+Remotes transfer an object as its **manifest** plus its **content stream** (the file
+contents in tree order). The manifest reconstructs the tree; verification uses the per-file
+hashes; transfers resume at a byte offset. Metadata (`r/`, `d/`,
 `x/`, `s/`, `l/`) uses the same layout as on disk. A read-only remote is just a static file server
 of that layout. Pushing means uploading blobs and manifest first, then the realisation
 (commit order again).
@@ -1348,6 +1349,66 @@ job is built; after `meta.store` changes, results stay where they are until move
   downloads go to the next source. Running transfers that fail resume from another source if there is
   one, else the job that needs them fails (not "skipped", so a rerun after 5 minutes picks
   it up). `xin store status` shows marks; a lookup that succeeds clears one.
+
+**D-48. The xin server, first slice** (implemented: `xin-remote`; `xin serve`, `xin key`).
+- **One process serves one store** (`xin serve <store> --listen host:port --key <file>`):
+  synchronous, a few worker threads, like the rest of xin (`tiny_http`); the client uses
+  `ureq` (rustls with aws-lc). **Plain HTTP:** TLS and access control come from a reverse
+  proxy in front of it for now.
+- **The server signs** the claims it hands out, with its own ed25519 key (`xin key generate
+  <name> --out <file>`, printed as `<name>:<base64>` like Nix's keys). It signs on the fly at
+  lookup, so nothing changes in the store format. The signed message is the canonical
+  `{"xin-claim": 1, "ih", "outputs"}`: it names no store, so a signature stays valid when the
+  claim is copied (a pusher's or builder's own signature can be added later: `sigs` is a list).
+  A signature means "this server vouches for it"; what a server vouches for is a matter of
+  who may push to it (next slice).
+- **Protocol v1** (`xin-remote/src/proto.rs`): `GET /v1/info`; `POST /v1/lookup {ihs}` with
+  at most 10,000 IHs per request → hits (outputs, conflicted, sigs) whose outputs are all on
+  the server, plus `objects`: the runtime closure of all hits' outputs, each once, with size,
+  file count, `refs` and `nix_refs` (from the manifests). JSON through `Value::pretty()`
+  (D-40).
+- **The client** keeps a hit only if one of the project's trusted keys signed it; others are
+  misses, listed as `untrusted`. Closure metadata of untrusted hits is dropped.
+- **Down marks** as in D-47: any failure (connect, a 3 s connect timeout, a 10 s lookup
+  timeout, TLS, an error status, an unreadable answer) writes `$XDG_CACHE_HOME/xin/down/<hash
+  of the URL>` with `until` = now + 5 minutes; while it holds, lookups don't touch the network
+  and return soft misses with the reason; a successful lookup removes it. A server that
+  accepts connections but never answers (seen in the test: a kept-alive connection to a
+  stopped server) costs one lookup timeout per 5 minutes per user, not one per job.
+- **Next slices:** Nix paths from the server (copied imports, D-14; one transport, so no
+  Nix binary cache of its own); push (authenticated, closure and Nix paths
+  included, D-47); remotes in the graph's `stores` (`{"name", "url", "keys"}`) and as a tier in
+  the evaluator's waves, with remote-only results ("build without the bytes").
+
+**D-49. Objects travel whole: manifest plus content stream** (implemented:
+`xin-store/src/archive.rs`; `GET /v1/m/<oh>`, `GET /v1/o/<oh>?offset=N`;
+`Remote::fetch_closure`). Replaces per-file blobs (D-13) for transfers.
+- **Why not file by file:** outputs with many small files (environments, per-sample
+  results) would cost a request each (100,000 files at 20 ms is over half an hour); one
+  stream runs at line speed and reads the disk sequentially. Jobs bind whole objects, so
+  partial fetches don't help them; cross-object file dedup would need a local index by
+  content hash that no store keeps. The cost: a rerun that changes one file of many
+  transfers the whole object (a delta request against an object the client has can be added
+  later without changing the format).
+- **The content stream** is the contents of the object's files concatenated in tree order
+  (depth first, entries in bytewise name order, as hashed, D-7), nothing else: names,
+  types, sizes, exec bits and symlink targets come from the manifest. The stream is
+  therefore a pure function of the OH.
+- **Receiving:** fetch the manifest; rebuild the tree from it and **compute its OH, which
+  must be the one asked for**, before any content is read. Create the skeleton (directories,
+  symlinks), then fill the files from the stream, each hashed as it is written and checked
+  against its blob hash when complete (a damaged file is named). Commit as usual (sealing,
+  D-28): it must hash the same. References come first (the manifest lists them); the Nix
+  paths it references must be on the machine already (else the download fails, naming
+  them).
+- **Resume:** the receiver's offset is the bytes it has written and hashed; after a broken
+  connection it asks for `?offset=N` (up to 5 resumes per object, as long as each attempt
+  made progress). A connection that fails without progress marks the remote down (D-47).
+  Resume is within one process for now; a partial stage does not survive the process.
+- **Compression** would be a transfer encoding of the stream (offsets count uncompressed
+  bytes, so resume is unaffected); not yet.
+- **Static remotes** (later) store the same: `m/` manifests and `o/<oh>` as the (compressed)
+  content stream, resumed with HTTP `Range`.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), the graph-definition language,

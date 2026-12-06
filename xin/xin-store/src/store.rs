@@ -803,6 +803,11 @@ impl Store {
         Ok((path, m))
     }
 
+    /// A committed object's manifest (§4.4), also through a glue stub.
+    pub fn manifest(&self, oh: &Id) -> Result<BTreeMap<String, Value>> {
+        Ok(self.read_manifest(oh)?.1)
+    }
+
     /// The direct xin references of a committed object (its manifest's `refs`).
     pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
         let (path, m) = self.read_manifest(oh)?;

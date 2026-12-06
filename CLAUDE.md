@@ -6,7 +6,8 @@ D-n, open questions Q-n. Record new decisions there and refer to them by number 
 
 Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
 `xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs, `nix` and `fetch` nodes),
-`xin-graph` (the JSON graph format and its evaluation, D-36), `xin-cli` (the `xin` binary).
+`xin-graph` (the JSON graph format and its evaluation, D-36), `xin-remote` (the xin server
+and its client, D-48), `xin-cli` (the `xin` binary).
 Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
 `examples/` has small projects for manual testing (each with a README).
 

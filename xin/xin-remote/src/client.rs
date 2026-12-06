@@ -1,0 +1,387 @@
+//! The client of a xin server (D-47, D-48): batched lookups, trusted signatures only, and
+//! **down marks**. Any failure (connection, timeout, TLS, an error status, an answer it
+//! can't read) marks the remote down for [`DOWN_FOR`], in a file every xin process of the
+//! user sees. While marked, lookups don't touch the network and answer a **soft miss**:
+//! the caller goes on without the remote but must not remember that answer anywhere. A
+//! successful lookup clears the mark.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fs_err as fs;
+use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
+use xin_store::{HashKind, Id, NixPath, ScanSpec, Store, StoreError, Value};
+
+use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
+use crate::sign::PublicKey;
+
+/// Resumes of one object's stream after broken connections, before giving up.
+const MAX_RESUMES: usize = 5;
+
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error("{oh} references Nix paths this machine doesn't have: {}", paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" "))]
+    MissingNix { oh: Id, paths: Vec<NixPath> },
+    #[error("remote {name}: {why}")]
+    Remote { name: String, why: String },
+    #[error("{oh}: the server's manifest describes {got}")]
+    WrongManifest { oh: Id, got: Id },
+}
+
+/// What [`Remote::fetch_closure`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    pub objects: usize,
+    pub bytes: u64,
+    /// Times a broken stream was resumed.
+    pub resumed: usize,
+}
+
+pub const DOWN_FOR: Duration = Duration::from_secs(5 * 60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A lookup answers from metadata: a server that takes longer is treated as down.
+pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+/// A remote xin store, as a project declares it.
+pub struct Remote {
+    pub name: String,
+    pub url: String,
+    /// Claims count only when signed by one of these.
+    pub trusted: Vec<PublicKey>,
+    marks: PathBuf,
+    agent: ureq::Agent,
+    /// For content streams: no overall timeout.
+    transfer: ureq::Agent,
+}
+
+/// A hit: a claim signed by a trusted key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub outputs: BTreeMap<String, Id>,
+    pub conflicted: bool,
+    /// The trusted key that signed it.
+    pub key: String,
+}
+
+/// The answer to [`Remote::lookup_many`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lookup {
+    pub hits: BTreeMap<Id, Hit>,
+    /// The runtime closure of the hits' outputs.
+    pub objects: BTreeMap<Id, ObjectInfo>,
+    /// Claims without a trusted signature (misses, but worth reporting).
+    pub untrusted: Vec<Id>,
+    /// The remote is down (why): everything not in `hits` is a soft miss.
+    pub down: Option<String>,
+}
+
+/// The default directory for down marks: `$XDG_CACHE_HOME/xin/down`, else
+/// `~/.cache/xin/down`.
+pub fn default_marks_dir() -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    cache.join("xin/down")
+}
+
+fn now_s() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+impl Remote {
+    /// `marks`: where down marks live ([`default_marks_dir`] normally).
+    pub fn new(name: &str, url: &str, trusted: Vec<PublicKey>, marks: &Path) -> Remote {
+        let agent = agent(LOOKUP_TIMEOUT);
+        let transfer = ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Remote {
+            transfer,
+            name: name.to_owned(),
+            url: url.trim_end_matches('/').to_owned(),
+            trusted,
+            marks: marks.to_owned(),
+            agent,
+        }
+    }
+
+    /// Use another lookup timeout than [`LOOKUP_TIMEOUT`].
+    pub fn with_lookup_timeout(mut self, timeout: Duration) -> Remote {
+        self.agent = agent(timeout);
+        self
+    }
+
+    /// The down mark of this remote: keyed by its URL.
+    pub fn mark_path(&self) -> PathBuf {
+        self.marks.join(&blake3::hash(self.url.as_bytes()).to_hex()[..32])
+    }
+
+    /// Why the remote is marked down, if it is and the mark hasn't expired.
+    pub fn down(&self) -> Option<String> {
+        let data = fs::read(self.mark_path()).ok()?;
+        let Ok(Value::Object(m)) = Value::decode_lenient(&data) else { return None };
+        let Some(Value::Int(until)) = m.get("until") else { return None };
+        if *until <= now_s() {
+            return None;
+        }
+        let why = match m.get("why") {
+            Some(Value::Str(w)) => w.clone(),
+            _ => "unknown".into(),
+        };
+        Some(format!("{why} (marked down for {}s more)", until - now_s()))
+    }
+
+    /// Mark it down for [`DOWN_FOR`]. Best effort: a mark that can't be written only costs
+    /// the next process one more failed attempt.
+    fn mark_down(&self, why: &str) {
+        let until = now_s() + DOWN_FOR.as_secs() as i64;
+        let v = Value::object([
+            ("v", Value::Int(1)),
+            ("url", Value::str(&self.url)),
+            ("until", Value::Int(until)),
+            ("why", Value::str(why)),
+        ]);
+        let tmp = self.marks.join(format!(".{}.{}", std::process::id(), until));
+        let _ = fs::create_dir_all(&self.marks)
+            .and_then(|()| fs::write(&tmp, v.pretty()))
+            .and_then(|()| fs::rename(&tmp, self.mark_path()));
+    }
+
+    fn clear_mark(&self) {
+        let _ = fs::remove_file(self.mark_path());
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{path}", self.url);
+        let mut resp = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .send(body.pretty())
+            .map_err(|e| format!("{url}: {e}"))?;
+        let status = resp.status().as_u16();
+        let data = resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
+        let v = Value::decode_lenient(&data).map_err(|e| format!("{url}: status {status}, unreadable answer: {e}"))?;
+        if status != 200 {
+            let why = match &v {
+                Value::Object(m) => match m.get("error") {
+                    Some(Value::Str(e)) => e.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            return Err(format!("{url}: status {status} {why}"));
+        }
+        Ok(v)
+    }
+
+    /// Look up `ihs` (D-47: one request per [`proto::MAX_LOOKUP`] of them). Never an
+    /// error: a failure marks the remote down and is reported in [`Lookup::down`].
+    pub fn lookup_many(&self, ihs: &[Id]) -> Lookup {
+        let mut out = Lookup::default();
+        if ihs.is_empty() {
+            return out;
+        }
+        if let Some(why) = self.down() {
+            out.down = Some(why);
+            return out;
+        }
+        for chunk in ihs.chunks(proto::MAX_LOOKUP) {
+            let answer = self
+                .post("/v1/lookup", &proto::lookup_request(chunk))
+                .and_then(|v| LookupAnswer::from_value(&v).map_err(|e| format!("{}: bad answer: {e}", self.url)));
+            let answer = match answer {
+                Ok(a) => a,
+                Err(why) => {
+                    self.mark_down(&why);
+                    out.down = Some(why);
+                    return out;
+                }
+            };
+            for (ih, Claim { outputs, conflicted, sigs }) in answer.hits {
+                let signer = self
+                    .trusted
+                    .iter()
+                    .find(|k| sigs.iter().any(|s| k.verify_claim(&ih, &outputs, s)));
+                match signer {
+                    Some(k) => {
+                        out.hits.insert(
+                            ih,
+                            Hit {
+                                outputs,
+                                conflicted,
+                                key: k.name.clone(),
+                            },
+                        );
+                    }
+                    None => out.untrusted.push(ih),
+                }
+            }
+            // Keep only the closure of trusted hits.
+            out.objects.extend(answer.objects);
+        }
+        let mut wanted: Vec<Id> = out.hits.values().flat_map(|h| h.outputs.values().copied()).collect();
+        let mut keep = std::collections::BTreeSet::new();
+        while let Some(oh) = wanted.pop() {
+            if keep.insert(oh)
+                && let Some(o) = out.objects.get(&oh)
+            {
+                wanted.extend(o.refs.iter().copied());
+            }
+        }
+        out.objects.retain(|oh, _| keep.contains(oh));
+        self.clear_mark();
+        out
+    }
+
+    fn get_json(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{path}", self.url);
+        let mut resp = self.agent.get(&url).call().map_err(|e| format!("{url}: {e}"))?;
+        let status = resp.status().as_u16();
+        let data = resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
+        if status != 200 {
+            return Err(format!("{url}: status {status}"));
+        }
+        Value::decode_lenient(&data).map_err(|e| format!("{url}: unreadable answer: {e}"))
+    }
+
+    fn failed(&self, why: String) -> FetchError {
+        self.mark_down(&why);
+        FetchError::Remote {
+            name: self.name.clone(),
+            why,
+        }
+    }
+
+    /// Download `ohs` and their closure into `store` (D-49): references first, each object
+    /// from its manifest (which must rebuild exactly the OH asked for) and content stream,
+    /// resumed where a broken connection left it, then committed like any object (it must
+    /// hash the same). Objects `store` has are skipped. The Nix paths they reference must be
+    /// on this machine already.
+    pub fn fetch_closure(&self, store: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<Fetched, FetchError> {
+        if let Some(why) = self.down() {
+            return Err(FetchError::Remote {
+                name: self.name.clone(),
+                why,
+            });
+        }
+        let mut done = std::collections::BTreeSet::new();
+        let mut stats = Fetched::default();
+        for oh in ohs {
+            self.fetch_one(store, oh, &mut done, &mut stats)?;
+        }
+        Ok(stats)
+    }
+
+    fn fetch_one(
+        &self,
+        store: &Store,
+        oh: Id,
+        done: &mut std::collections::BTreeSet<Id>,
+        stats: &mut Fetched,
+    ) -> Result<(), FetchError> {
+        if !done.insert(oh) {
+            return Ok(());
+        }
+        store.protect([oh])?;
+        if store.has_object(&oh) {
+            return Ok(());
+        }
+        let manifest = self.get_json(&format!("/v1/m/{oh}")).map_err(|why| self.failed(why))?;
+        let node = tree_from_manifest(&manifest)?;
+        if node.oh() != oh {
+            return Err(FetchError::WrongManifest { oh, got: node.oh() });
+        }
+        let strings = |k: &str| -> Vec<String> {
+            match &manifest {
+                Value::Object(m) => match m.get(k) {
+                    Some(Value::Array(a)) => a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect(),
+                    _ => vec![],
+                },
+                _ => vec![],
+            }
+        };
+        let refs: Vec<Id> = strings("refs").iter().filter_map(|s| Id::parse_as(HashKind::Oh, s).ok()).collect();
+        let nix: Vec<NixPath> = strings("nix_refs").iter().filter_map(|s| NixPath::new(s).ok()).collect();
+        let missing: Vec<NixPath> = nix.iter().filter(|p| !store.nix_available(p)).cloned().collect();
+        if !missing.is_empty() {
+            return Err(FetchError::MissingNix { oh, paths: missing });
+        }
+        for r in &refs {
+            self.fetch_one(store, *r, done, stats)?;
+        }
+        let stage = store.stage()?;
+        let mut u = Unpacker::new(&stage.payload(), &node)?;
+        let mut resumes = 0;
+        while !u.done() {
+            let before = u.offset();
+            match self.stream_into(&oh, &mut u) {
+                Ok(()) => {}
+                Err(StreamError::Archive(e)) => return Err(e.into()),
+                Err(StreamError::Transport(why)) => {
+                    // Resume a stream that made progress; a dead one marks the remote down.
+                    if u.offset() == before || resumes == MAX_RESUMES {
+                        return Err(self.failed(why));
+                    }
+                    resumes += 1;
+                }
+            }
+        }
+        let scan = ScanSpec {
+            candidates: refs.iter().map(|r| r.digest).collect(),
+            nix: nix.into_iter().map(|p| (p.hash_part(), p)).collect(),
+            forbidden: Vec::new(),
+        };
+        let got = store.commit(&stage, &scan)?.oh;
+        if got != oh {
+            return Err(StoreError::Invalid(format!("{oh} downloaded from {} hashes as {got}", self.url)).into());
+        }
+        stats.objects += 1;
+        stats.bytes += node.total_size();
+        stats.resumed += resumes;
+        Ok(())
+    }
+
+    /// Feed `u` from the content stream at its offset until the stream ends.
+    fn stream_into(&self, oh: &Id, u: &mut Unpacker) -> Result<(), StreamError> {
+        use std::io::Read;
+        let url = format!("{}/v1/o/{oh}?offset={}", self.url, u.offset());
+        let resp = self.transfer.get(&url).call().map_err(|e| StreamError::Transport(format!("{url}: {e}")))?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(StreamError::Transport(format!("{url}: status {status}")));
+        }
+        let mut r = resp.into_body().into_reader();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) if u.done() => return Ok(()),
+                Ok(0) => return Err(StreamError::Transport(format!("{url}: ended at {}", u.offset()))),
+                Ok(n) => u.write(&buf[..n]).map_err(StreamError::Archive)?,
+                Err(e) => return Err(StreamError::Transport(format!("{url}: {e}"))),
+            }
+        }
+    }
+}
+
+enum StreamError {
+    Transport(String),
+    Archive(ArchiveError),
+}

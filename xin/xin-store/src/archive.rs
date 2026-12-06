@@ -1,0 +1,335 @@
+//! The transfer form of an object (D-49): its manifest, then the **content stream**, which
+//! is the contents of its files concatenated in tree order (depth first, entries in
+//! bytewise name order, the hashing order of D-7). Nothing else: names, types, sizes, exec
+//! bits and symlink targets are all in the manifest, which the receiver checks against the
+//! OH before it reads a byte of content. So the stream of an object is a pure function of
+//! its OH, and a transfer resumes at any byte offset.
+
+use std::ffi::OsStr;
+use std::fs::Permissions;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use fs_err as fs;
+
+use crate::canon::Value;
+use crate::hash::{Digest, HashKind, Id};
+use crate::tree::Node;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("manifest: {0}")]
+    Manifest(String),
+    #[error("{path}: content does not match the manifest ({why})")]
+    Mismatch { path: String, why: String },
+}
+
+type Result<T, E = ArchiveError> = std::result::Result<T, E>;
+
+/// The tree a manifest describes (the inverse of `manifest_value`). Its OH is computed,
+/// not read: compare it with the one you asked for.
+pub fn tree_from_manifest(m: &Value) -> Result<Node> {
+    fn bad(why: impl Into<String>) -> ArchiveError {
+        ArchiveError::Manifest(why.into())
+    }
+    fn node(v: &Value) -> Result<Node> {
+        let Value::Object(m) = v else { return Err(bad("node: expected an object")) };
+        match m.get("t") {
+            Some(Value::Str(t)) if t == "f" => {
+                let exec = matches!(m.get("x"), Some(Value::Bool(true)));
+                let Some(Value::Int(size)) = m.get("size") else { return Err(bad("file without size")) };
+                let Some(Value::Str(h)) = m.get("h") else { return Err(bad("file without h")) };
+                let blob = Id::parse_as(HashKind::Blob, h).map_err(|e| bad(e.to_string()))?;
+                Ok(Node::file_from_parts(exec, u64::try_from(*size).map_err(|_| bad("negative size"))?, blob.digest))
+            }
+            Some(Value::Str(t)) if t == "l" => {
+                let to = m.get("to").ok_or_else(|| bad("symlink without to"))?;
+                Ok(Node::symlink(&to.as_bytes().map_err(|e| bad(e.to_string()))?))
+            }
+            Some(Value::Str(t)) if t == "d" => {
+                let Some(Value::Array(es)) = m.get("e") else { return Err(bad("dir without e")) };
+                let entries = es
+                    .iter()
+                    .map(|e| match e {
+                        Value::Array(pair) if pair.len() == 2 => {
+                            Ok((pair[0].as_bytes().map_err(|e| bad(e.to_string()))?, node(&pair[1])?))
+                        }
+                        _ => Err(bad("dir entry: expected [name, node]")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Node::dir(entries).map_err(|e| bad(e.to_string()))
+            }
+            _ => Err(bad("node: unknown type")),
+        }
+    }
+    let Value::Object(m) = m else { return Err(bad("expected an object")) };
+    node(m.get("tree").ok_or_else(|| bad("no tree"))?)
+}
+
+/// A file of the stream: its path relative to the object root (empty for a single-file
+/// object), size and content hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamFile {
+    pub rel: PathBuf,
+    pub size: u64,
+    pub blob: Digest,
+    pub exec: bool,
+}
+
+/// `root/rel`; `root` itself for the empty `rel` of a single-file object (a join would
+/// add a trailing slash).
+fn under(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() { root.to_owned() } else { root.join(rel) }
+}
+
+/// The files of `node` in stream order.
+pub fn stream_files(node: &Node) -> Vec<StreamFile> {
+    fn walk(n: &Node, rel: &Path, out: &mut Vec<StreamFile>) {
+        match n {
+            Node::File { exec, size, blob, .. } => out.push(StreamFile {
+                rel: rel.to_owned(),
+                size: *size,
+                blob: *blob,
+                exec: *exec,
+            }),
+            Node::Symlink { .. } => {}
+            Node::Dir { entries, .. } => {
+                for (name, child) in entries {
+                    walk(child, &rel.join(OsStr::from_bytes(name)), out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, Path::new(""), &mut out);
+    out
+}
+
+/// Reads the content stream of the object at `root` (a file or directory laid out as
+/// `node` says), from `offset` on. A file shorter than the manifest says is an error;
+/// the receiver catches every other difference by hash.
+pub struct ContentReader {
+    root: PathBuf,
+    files: Vec<StreamFile>,
+    /// Index of the current file, and the open file positioned in it.
+    at: usize,
+    open: Option<(fs::File, u64)>,
+    skip: u64,
+}
+
+impl ContentReader {
+    pub fn new(root: &Path, node: &Node, offset: u64) -> ContentReader {
+        ContentReader {
+            root: root.to_owned(),
+            files: stream_files(node),
+            at: 0,
+            open: None,
+            skip: offset,
+        }
+    }
+
+    /// Bytes from `offset` to the end.
+    pub fn len_from(node: &Node, offset: u64) -> u64 {
+        node.total_size().saturating_sub(offset)
+    }
+}
+
+impl Read for ContentReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let Some(f) = self.files.get(self.at) else { return Ok(0) };
+            if self.open.is_none() {
+                if self.skip >= f.size {
+                    self.skip -= f.size;
+                    self.at += 1;
+                    continue;
+                }
+                let mut file = fs::File::open(under(&self.root, &f.rel))?;
+                file.seek(SeekFrom::Start(self.skip))?;
+                self.open = Some((file, f.size - self.skip));
+                self.skip = 0;
+            }
+            let (file, left) = self.open.as_mut().expect("opened above");
+            if *left == 0 {
+                self.open = None;
+                self.at += 1;
+                continue;
+            }
+            let want = buf.len().min(usize::try_from(*left).unwrap_or(usize::MAX));
+            let n = file.read(&mut buf[..want])?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{}: shorter than its manifest says", under(&self.root, &f.rel).display()),
+                ));
+            }
+            *left -= n as u64;
+            return Ok(n);
+        }
+    }
+}
+
+/// Unpacks a content stream into `dest` (a stage's payload path), checking each file
+/// against its hash as it completes. Feed it with [`Unpacker::write`] from
+/// [`Unpacker::offset`] on: after a broken connection, ask for the rest from there.
+pub struct Unpacker {
+    dest: PathBuf,
+    files: Vec<StreamFile>,
+    at: usize,
+    /// The current file, its hasher and the bytes it still needs.
+    open: Option<(fs::File, blake3::Hasher, u64)>,
+    offset: u64,
+}
+
+impl Unpacker {
+    /// Create the skeleton (directories, symlinks) of `node` at `dest`.
+    pub fn new(dest: &Path, node: &Node) -> Result<Unpacker> {
+        fn skeleton(n: &Node, p: &Path) -> io::Result<()> {
+            match n {
+                Node::File { .. } => Ok(()),
+                Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p),
+                Node::Dir { entries, .. } => {
+                    fs::create_dir(p)?;
+                    entries.iter().try_for_each(|(name, c)| skeleton(c, &p.join(OsStr::from_bytes(name))))
+                }
+            }
+        }
+        skeleton(node, dest)?;
+        let mut u = Unpacker {
+            dest: dest.to_owned(),
+            files: stream_files(node),
+            at: 0,
+            open: None,
+            offset: 0,
+        };
+        u.advance()?;
+        Ok(u)
+    }
+
+    /// Bytes of the stream received so far: where to resume.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn done(&self) -> bool {
+        self.at == self.files.len()
+    }
+
+    /// Open the next file to fill, finishing empty files on the way.
+    fn advance(&mut self) -> Result<()> {
+        while self.open.is_none() && self.at < self.files.len() {
+            let f = &self.files[self.at];
+            let file = fs::File::create(under(&self.dest, &f.rel))?;
+            self.open = Some((file, blake3::Hasher::new(), f.size));
+            if f.size == 0 {
+                self.finish_file()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_file(&mut self) -> Result<()> {
+        let (mut file, hasher, _) = self.open.take().expect("a file is open");
+        file.flush()?;
+        drop(file);
+        let f = &self.files[self.at];
+        let path = under(&self.dest, &f.rel);
+        if Digest(*hasher.finalize().as_bytes()) != f.blob {
+            return Err(ArchiveError::Mismatch {
+                path: f.rel.display().to_string(),
+                why: "hash".into(),
+            });
+        }
+        fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
+        self.at += 1;
+        Ok(())
+    }
+
+    /// Take the next bytes of the stream.
+    pub fn write(&mut self, mut data: &[u8]) -> Result<()> {
+        while !data.is_empty() {
+            let Some((file, hasher, left)) = self.open.as_mut() else {
+                return Err(ArchiveError::Mismatch {
+                    path: self.dest.display().to_string(),
+                    why: "more content than the manifest says".into(),
+                });
+            };
+            let n = data.len().min(usize::try_from(*left).unwrap_or(usize::MAX));
+            file.write_all(&data[..n])?;
+            hasher.update(&data[..n]);
+            *left -= n as u64;
+            self.offset += n as u64;
+            data = &data[n..];
+            if *left == 0 {
+                self.finish_file()?;
+                self.advance()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(dir: &Path) -> PathBuf {
+        let root = dir.join("obj");
+        fs::create_dir_all(root.join("b/c")).unwrap();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::write(root.join("a"), "first").unwrap();
+        fs::write(root.join("b/c/d"), vec![7u8; 100_000]).unwrap();
+        fs::write(root.join("b/zero"), "").unwrap();
+        fs::write(root.join("run"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(root.join("run"), Permissions::from_mode(0o755)).unwrap();
+        fs_err::os::unix::fs::symlink("a", root.join("link")).unwrap();
+        root
+    }
+
+    #[test]
+    fn stream_round_trip_with_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = sample(tmp.path());
+        let node = crate::tree::hash_path(&src).unwrap();
+        let m = crate::store::manifest_value(&node, &Default::default(), &Default::default());
+        let back = tree_from_manifest(&Value::decode_lenient(&m.pretty()).unwrap()).unwrap();
+        assert_eq!(back.oh(), node.oh(), "the manifest rebuilds the tree");
+        assert_eq!(ContentReader::len_from(&node, 3), 5 + 100_000 + 10 - 3);
+
+        // Received in two pieces, the second asked for from the offset the first reached.
+        let dest = tmp.path().join("copy");
+        let mut u = Unpacker::new(&dest, &back).unwrap();
+        let mut first = vec![0u8; 50_003];
+        ContentReader::new(&src, &node, 0).read_exact(&mut first).unwrap();
+        u.write(&first).unwrap();
+        assert_eq!(u.offset(), 50_003);
+        let mut rest = Vec::new();
+        ContentReader::new(&src, &node, u.offset()).read_to_end(&mut rest).unwrap();
+        u.write(&rest).unwrap();
+        assert!(u.done());
+        assert_eq!(crate::tree::hash_path(&dest).unwrap().oh(), node.oh());
+        assert!(u.write(b"x").is_err(), "nothing after the end");
+
+        // A corrupted byte fails at its file.
+        let mut all = Vec::new();
+        ContentReader::new(&src, &node, 0).read_to_end(&mut all).unwrap();
+        all[10] ^= 1;
+        let mut u = Unpacker::new(&tmp.path().join("bad"), &back).unwrap();
+        let e = u.write(&all).unwrap_err().to_string();
+        assert!(e.contains("b/c/d: content does not match"), "{e}");
+
+        // A single-file object.
+        let one = tmp.path().join("one");
+        fs::write(&one, "solo").unwrap();
+        let n = crate::tree::hash_path(&one).unwrap();
+        let mut u = Unpacker::new(&tmp.path().join("one-copy"), &n).unwrap();
+        let mut s = Vec::new();
+        ContentReader::new(&one, &n, 0).read_to_end(&mut s).unwrap();
+        u.write(&s).unwrap();
+        assert_eq!(fs::read_to_string(tmp.path().join("one-copy")).unwrap(), "solo");
+    }
+}

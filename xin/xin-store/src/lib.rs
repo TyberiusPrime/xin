@@ -2,6 +2,7 @@
 //! hashing, sealing and the on-disk store. The normative description is
 //! `docs/design.md`; the golden vectors in `tests/vectors/` freeze the hashing rules.
 
+pub mod archive;
 pub mod canon;
 pub mod gc;
 pub mod hash;
