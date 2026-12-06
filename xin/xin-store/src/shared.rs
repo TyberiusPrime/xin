@@ -103,8 +103,9 @@ impl Attachments {
         Ok(())
     }
 
-    /// Attach `store` as `name` (appended to the lookup order; an existing entry of the
-    /// same name is replaced in place).
+    /// Attach `store` as `name` (appended to the lookup order). Attaching the same store
+    /// under its name again updates its path in place (it moved); another store under a
+    /// name in use is an error.
     pub fn attach(&mut self, name: &str, store: &Store) -> Result<()> {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
             return Err(StoreError::Invalid(format!("bad store name {name:?} (use [A-Za-z0-9._-])")));
@@ -116,6 +117,12 @@ impl Attachments {
         };
         if let Some(other) = self.stores.iter().find(|a| a.store_id == entry.store_id && a.name != name) {
             return Err(StoreError::Invalid(format!("this store is already attached as {:?}", other.name)));
+        }
+        if let Some(old) = self.stores.iter().find(|a| a.name == name && a.store_id != entry.store_id) {
+            return Err(StoreError::Invalid(format!(
+                "{name:?} is another store ({}); detach it first",
+                old.store_id
+            )));
         }
         match self.stores.iter_mut().find(|a| a.name == name) {
             Some(a) => *a = entry,
@@ -137,9 +144,11 @@ impl Attachments {
             .map(|a| {
                 let s = Store::open(&a.path, Some(&a.store_id)).map_err(|e| match e {
                     StoreError::NotAStore(p) => StoreError::Invalid(format!(
-                        "attached store {:?}: {} is not a xin store (moved or not mounted?); `xin store detach {}` forgets it",
+                        "attached store {:?}: {} is not a xin store (moved or not mounted?); \
+                         `xin store attach {} <new path>` after a move, `xin store detach {}` forgets it",
                         a.name,
                         p.display(),
+                        a.name,
                         a.name
                     )),
                     e => e,
@@ -379,10 +388,9 @@ impl Store {
         Ok(true)
     }
 
-    /// The glue stubs in this store that point into `other`.
-    pub fn stubs_into(&self, other: &Store) -> Result<BTreeSet<Id>> {
-        let target = fs::canonicalize(other.root())?;
-        let mut out = BTreeSet::new();
+    /// Every glue stub in this store (symlinks in `o/`), whether its target exists or not.
+    fn glue_stubs(&self) -> Result<Vec<Id>> {
+        let mut out = Vec::new();
         let shards = match fs::read_dir(self.root().join("o")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
@@ -395,12 +403,62 @@ impl Store {
                     continue;
                 }
                 let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else { continue };
-                let oh = Id::new(HashKind::Oh, d);
-                if self.glue_store_root(&oh).is_some_and(|r| r == target) {
-                    out.insert(oh);
-                }
+                out.push(Id::new(HashKind::Oh, d));
             }
         }
+        Ok(out)
+    }
+
+    /// The glue stubs in this store that point into `other`.
+    pub fn stubs_into(&self, other: &Store) -> Result<BTreeSet<Id>> {
+        let target = fs::canonicalize(other.root())?;
+        Ok(self
+            .glue_stubs()?
+            .into_iter()
+            .filter(|oh| self.glue_store_root(oh).is_some_and(|r| r == target))
+            .collect())
+    }
+
+    /// Point the broken glue stubs of this store at `other`, where it has their object:
+    /// after `other` moved (`xin attach`, D-42). Objects are content-addressed, so any
+    /// store that has the object is a correct target. Each stub is replaced atomically.
+    /// Returns how many stubs were repointed.
+    pub fn repoint_glue(&self, other: &Store) -> Result<usize> {
+        let mut n = 0;
+        for oh in self.glue_stubs()? {
+            if self.glue_store_root(&oh).is_some() || !other.has_object(&oh) {
+                continue;
+            }
+            // Protect it first: a GC of `other` must not take it between check and use.
+            other.protect([oh])?;
+            if !other.has_object(&oh) {
+                continue;
+            }
+            let link = self.object_path(&oh);
+            let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
+            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh))?, &tmp)?;
+            fs::rename(&tmp, &link)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// The indirect Nix GC roots of this store (`roots/nix/<basename>`, D-14): link and path.
+    pub fn nix_root_links(&self) -> Result<Vec<(PathBuf, NixPath)>> {
+        let mut out = Vec::new();
+        let it = match fs::read_dir(self.root().join("roots/nix")) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
+        };
+        for e in it {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Ok(p) = NixPath::new(&format!("/nix/store/{name}")) {
+                out.push((e.path(), p));
+            }
+        }
+        out.sort();
         Ok(out)
     }
 

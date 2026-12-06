@@ -106,6 +106,10 @@ enum Cmd {
         #[arg(long, default_value_t = 90)]
         stale_days: i64,
     },
+    /// Repair the project after it or one of its attached stores moved: re-register
+    /// Nix GC roots, point glue stubs at the attached stores, refresh the project's roots.
+    /// (A moved attached store: `xin store attach <name> <new path>` first.)
+    Attach,
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
@@ -331,15 +335,21 @@ fn run(cli: Cli) -> Res<ExitCode> {
             if fs::canonicalize(&path).ok() == fs::canonicalize(&store_path).ok() {
                 return Err("that is the project store itself".into());
             }
+            let moved = a.stores.iter().any(|s| s.name == name && s.store_id == other.header().store_id);
             a.attach(&name, &other)?;
             a.save()?;
             println!(
-                "attached {}store {name} ({}) at {}",
+                "{} {}store {name} ({}) at {}",
+                if moved { "moved" } else { "attached" },
                 if other.header().shared { "shared " } else { "" },
                 other.header().store_id,
                 fs::canonicalize(&path)?.display()
             );
+            if moved {
+                reattach(&store_path)?;
+            }
         }
+        Cmd::Attach => reattach(&store_path)?,
         Cmd::Store(StoreCmd::Detach { name }) => {
             let file = attachments_file(&store_path)?;
             let mut a = xin_store::Attachments::load(&file)?;
@@ -658,6 +668,33 @@ fn attachments_file(store_path: &std::path::Path) -> Res<PathBuf> {
 
 /// Rewrite this project's root in each attached store (D-42). Failures are reported,
 /// not fatal: the next build or gc tries again.
+/// `xin attach` (D-42): after the project or an attached store moved, re-register the Nix
+/// GC roots of every store we can write, point broken glue stubs at the attached stores
+/// that have their objects, and refresh the project's roots.
+fn reattach(store_path: &std::path::Path) -> Res<()> {
+    let project = Store::open(store_path, None)?;
+    let root = project_of(store_path).ok_or("not a project store (<project>/.xin/store)")?;
+    let attached = xin_store::Attachments::load(&attachments_file(store_path)?)?.open_all()?;
+    let stores = std::iter::once(("(project)", &project)).chain(attached.iter().map(|(n, s)| (n.as_str(), s)));
+    for (name, s) in stores {
+        if !s.writable() {
+            continue;
+        }
+        let done = xin_sandbox::nix::reregister_roots(s)?;
+        if !done.is_empty() {
+            println!("{name}: re-registered {} Nix GC root(s)", done.len());
+        }
+    }
+    for (name, s) in &attached {
+        let n = project.repoint_glue(s)?;
+        if n > 0 {
+            println!("{name}: repointed {n} glue stub(s)");
+        }
+    }
+    refresh_roots(&project, &attached, &root);
+    Ok(())
+}
+
 fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path::Path) {
     for (name, s) in attached {
         if s.writable()

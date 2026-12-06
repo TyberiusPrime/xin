@@ -588,6 +588,8 @@ fn attachments_roundtrip() {
     a.attach("genomes", &shared).unwrap();
     assert!(a.attach("../x", &shared).is_err());
     assert!(a.attach("again", &shared).is_err(), "one name per store");
+    let other = Store::init(&tmp.path().join("other"), InitOptions { shared: true, ..Default::default() }).unwrap();
+    assert!(a.attach("genomes", &other).is_err(), "another store under a name in use");
     a.save().unwrap();
     let text = fs::read(&file).unwrap();
     assert_eq!(Value::decode_lenient(&text).unwrap().pretty(), text, "pretty JSON (D-40)");
@@ -748,4 +750,44 @@ fn a_commit_replaces_a_glue_stub() {
     for oh in [dir, file] {
         assert!(!project.is_glue(&oh) && project.has_object(&oh));
     }
+}
+
+#[test]
+fn a_moved_store_gets_its_glue_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let file = tmp.path().join("proj/.xin").join(STORES_FILE);
+    let dep = commit_with_refs(&shared, "dep", &[]);
+    let used = commit_with_refs(&shared, "used", &[dep]);
+    assert!(project.glue_closure(&shared, &[used]).unwrap());
+    let mut a = Attachments::load(&file).unwrap();
+    a.attach("lab", &shared).unwrap();
+    a.save().unwrap();
+    let id = shared.header().store_id.clone();
+    drop(shared);
+
+    // The store moves: the stubs dangle, and opening it at the old path is an error.
+    fs::rename(tmp.path().join("shared"), tmp.path().join("moved")).unwrap();
+    assert!(!project.available(&used) && project.is_glue(&used));
+    assert!(Attachments::load(&file).unwrap().open_all().is_err());
+
+    // Attaching it again under its name updates the path; then the stubs are repointed.
+    let moved = Store::open(&tmp.path().join("moved"), Some(&id)).unwrap();
+    let mut a = Attachments::load(&file).unwrap();
+    a.attach("lab", &moved).unwrap();
+    assert_eq!(a.stores.len(), 1);
+    assert_eq!(a.stores[0].path, fs::canonicalize(tmp.path().join("moved")).unwrap());
+    assert_eq!(project.repoint_glue(&moved).unwrap(), 2);
+    assert!(project.available(&used) && project.available(&dep));
+    assert_eq!(project.stubs_into(&moved).unwrap(), [used, dep].into());
+    assert_eq!(project.repoint_glue(&moved).unwrap(), 0, "nothing left to do");
+
+    // A stub whose object is in neither store stays broken.
+    let elsewhere = Store::init(&tmp.path().join("elsewhere"), InitOptions::default()).unwrap();
+    let lost = commit_with_refs(&elsewhere, "lost", &[]);
+    project.add_glue(&lost, &elsewhere).unwrap();
+    elsewhere.destroy(false).unwrap();
+    assert_eq!(project.repoint_glue(&moved).unwrap(), 0);
+    assert!(project.is_glue(&lost) && !project.available(&lost));
 }

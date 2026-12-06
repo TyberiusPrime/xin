@@ -611,6 +611,27 @@ fn nix_paths_must_be_imported() {
     assert!(err.to_string().contains("not imported"), "{err}");
 }
 
+/// Nix records where a root link *is*: after the store moves, `xin attach` registers it again.
+#[test]
+fn nix_roots_are_reregistered_after_a_move() {
+    if !nix_ok("nix_roots_are_reregistered_after_a_move") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
+    let bb = PathBuf::from(std::env::var("XIN_BOOTSTRAP").unwrap());
+    let p = NixPath::new(bb.parent().unwrap().parent().unwrap().to_str().unwrap()).unwrap();
+    nix::import_rooted(&store, std::slice::from_ref(&p)).unwrap();
+    assert_eq!(nix::reregister_roots(&store).unwrap(), Vec::<NixPath>::new(), "registered where it is");
+    drop(store);
+
+    fs::rename(tmp.path().join("store"), tmp.path().join("moved")).unwrap();
+    let store = Store::open(&tmp.path().join("moved"), None).unwrap();
+    assert_eq!(nix::reregister_roots(&store).unwrap(), vec![p.clone()]);
+    assert_eq!(nix::reregister_roots(&store).unwrap(), Vec::<NixPath>::new());
+    assert_eq!(fs::read_link(store.root().join("roots/nix").join(p.basename())).unwrap(), p.as_path());
+}
+
 /// The real thing: tools and a base environment from pinned nixpkgs.
 #[test]
 #[ignore = "needs network or a warm Nix cache, evaluates nixpkgs (~1 min)"]

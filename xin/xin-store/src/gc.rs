@@ -383,14 +383,10 @@ impl Store {
 
         // Nix roots no live path depends on.
         let mut release = Vec::new();
-        if let Ok(it) = fs::read_dir(self.root().join("roots/nix")) {
-            for e in it.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let Ok(p) = NixPath::new(&format!("/nix/store/{name}")) else { continue };
-                let closure = self.nix_closure_lenient(&[p].into());
-                if closure.is_disjoint(&nix) {
-                    release.push((e.path(), name));
-                }
+        for (link, p) in self.nix_root_links()? {
+            let name = p.basename().to_owned();
+            if self.nix_closure_lenient(&[p].into()).is_disjoint(&nix) {
+                release.push((link, name));
             }
         }
         release.sort();

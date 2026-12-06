@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use fs_err as fs;
+
 use xin_store::{ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value};
 
 use crate::exec::PLATFORM;
@@ -214,6 +216,44 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where Nix keeps its indirect GC roots: one link per registered root link.
+const AUTO_ROOTS: &str = "/nix/var/nix/gcroots/auto";
+
+/// Re-register the indirect Nix GC roots of `store` (`roots/nix/*`) that Nix doesn't
+/// know at their current location, e.g. after the store moved (D-14, `xin attach`).
+/// Nix records the *path* of each root link, so a moved link is no root at all.
+/// Returns the paths re-registered.
+pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
+    let links = store.nix_root_links()?;
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The registered link paths, with their directory resolved (the links themselves
+    // resolve into /nix/store). Unreadable: re-register everything.
+    let mut known = std::collections::BTreeSet::new();
+    if let Ok(it) = fs::read_dir(AUTO_ROOTS) {
+        for e in it.flatten() {
+            let Ok(t) = fs::read_link(e.path()) else { continue };
+            if let (Some(dir), Some(name)) = (t.parent(), t.file_name())
+                && let Ok(dir) = fs::canonicalize(dir)
+            {
+                known.insert(dir.join(name));
+            }
+        }
+    }
+    let dir = fs::canonicalize(store.root().join("roots/nix")).map_err(StoreError::from)?;
+    let mut done = Vec::new();
+    for (link, p) in links {
+        if known.contains(&dir.join(link.file_name().expect("a root link has a name"))) {
+            continue;
+        }
+        store.protect_nix([&p])?;
+        nix(Command::new("nix-store").arg("--realise").arg(p.as_str()).arg("--add-root").arg(&link))?;
+        done.push(p);
+    }
+    Ok(done)
 }
 
 fn nix_cmd() -> Command {

@@ -1175,8 +1175,16 @@ and the GC that goes with it.
 - **Stale roots** (not refreshed for `--stale-days`, default 90) are reported, never ignored.
   `xin store roots` lists the roots of a store; `xin store unroot <project id>` removes one
   explicitly; `xin store detach` removes the project's own.
+- **Moving** (`xin attach`): stubs and Nix GC roots hold absolute paths. Nix records where a
+  root *link* is, so a moved store's `roots/nix/*` are no roots at all until registered again.
+  A moved attached store is attached again under its name (`xin store attach <name> <new path>`:
+  same `store_id`, so only the path changes; another store under a name in use is refused). That,
+  or `xin attach` after the project itself moved, re-registers every Nix root that Nix doesn't
+  know at its current path (in each store we can write), points each broken stub at the attached
+  store that has its object (content addressing makes any such store a correct target) and
+  refreshes the project roots. Nothing is searched for: the user names the new path.
 - **Not yet:** placement (building *into* a shared store, D-11), fetch and ingest
-  nodes falling through to attached stores, `xin attach` for moved stores, and a root-run
+  nodes falling through to attached stores, and a root-run
   `xin gc --sweep` for trash of users who never come back.
 
 ## 9. Parked topics
