@@ -59,7 +59,7 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
         if isinstance(p, str):
             p = os.path.abspath(p)
             rel = p[len(PROJECT) :]
-            if p.startswith(PROJECT + "/") and not rel.startswith(("/.xin/", "/xin-results/", "/.xin-ifd")) and "/__pycache__/" not in rel:
+            if p.startswith(PROJECT + "/") and not rel.startswith(("/.xin/", "/xin-results", "/.xin-ifd")) and "/__pycache__/" not in rel:
                 made_from.add(p)
     elif event.startswith(BLOCKED_EVENTS):
         raise RuntimeError(f"xin: {event} isn't allowed in the generator")

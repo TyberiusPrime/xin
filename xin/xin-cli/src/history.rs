@@ -76,60 +76,117 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
     Ok((m, jobs))
 }
 
-/// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked.
-pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>) -> Res<()> {
+/// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked: laid out like
+/// that build's view (its graph's target tree, D-60), or with `per_job` every job at
+/// `<job id>/<output>`.
+pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
         return Err(format!("snapshot {} has no result (interrupted, or still running)", short(&snap.to_string())).into());
     }
-    let mut outputs = BTreeMap::new();
-    let mut without = Vec::new();
-    for (id, job) in &jobs {
-        match job.get("outputs").and_then(obj) {
-            Some(o) => {
-                let o: BTreeMap<String, Id> = o
-                    .iter()
-                    .filter_map(|(k, v)| match v {
-                        Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
-                        _ => None,
-                    })
-                    .collect();
-                outputs.insert(id.clone(), o);
+    let tree = match per_job {
+        true => None,
+        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`--jobs` lays it out per job)", short(&snap.to_string())))?),
+    };
+    match tree {
+        Some(t) => {
+            let values = jobs
+                .iter()
+                .map(|(id, job)| {
+                    let outs = job.get("outputs").and_then(obj).map(|o| {
+                        o.iter()
+                            .filter_map(|(k, v)| match v {
+                                Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                    let v = match (outs, xin_store::NixPath::new(s(job, "nix_path"))) {
+                        (Some(o), _) => Ok(xin_graph::results::JobValue::Outputs(o)),
+                        (None, Ok(p)) => Ok(xin_graph::results::JobValue::Nix(p)),
+                        (None, Err(_)) => Err(s(job, "state").to_owned()),
+                    };
+                    (id.clone(), v)
+                })
+                .collect();
+            let out = xin_graph::results::assemble(dir, store, &t.leaves, &values)?;
+            println!("{}/: {} entr{} of snapshot {}", dir.display(), out.linked, if out.linked == 1 { "y" } else { "ies" }, short(&snap.to_string()));
+            if !out.missing.is_empty() {
+                println!("left out:");
+                for (at, why) in &out.missing {
+                    println!("  {at}: {why}");
+                }
             }
-            None if s(job, "state") != "resolved" => without.push(format!("{id} ({})", s(job, "state"))),
-            None => {}
         }
-    }
-    let upd = xin_graph::results::view(dir, store, &outputs)?;
-    println!(
-        "{}/: {} link(s) to snapshot {}{}",
-        dir.display(),
-        upd.linked,
-        short(&snap.to_string()),
-        if upd.removed > 0 { format!(", {} old link(s) removed", upd.removed) } else { String::new() }
-    );
-    if !upd.missing.is_empty() {
-        println!(
-            "not in the store any more (collected, or only on a remote or another store): {}",
-            upd.missing.join(" ")
-        );
-    }
-    if !without.is_empty() {
-        println!("no outputs in that snapshot: {}", without.join(" "));
+        None => {
+            let mut outputs = BTreeMap::new();
+            let mut without = Vec::new();
+            for (id, job) in &jobs {
+                match job.get("outputs").and_then(obj) {
+                    Some(o) => {
+                        let o: BTreeMap<String, Id> = o
+                            .iter()
+                            .filter_map(|(k, v)| match v {
+                                Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+                                _ => None,
+                            })
+                            .collect();
+                        outputs.insert(id.clone(), o);
+                    }
+                    None if s(job, "state") != "resolved" => without.push(format!("{id} ({})", s(job, "state"))),
+                    None => {}
+                }
+            }
+            let upd = xin_graph::results::view(dir, store, &outputs)?;
+            println!(
+                "{}/: {} link(s) to snapshot {}{}",
+                dir.display(),
+                upd.linked,
+                short(&snap.to_string()),
+                if upd.removed > 0 { format!(", {} old link(s) removed", upd.removed) } else { String::new() }
+            );
+            if !upd.missing.is_empty() {
+                println!(
+                    "not in the store any more (collected, or only on a remote or another store): {}",
+                    upd.missing.join(" ")
+                );
+            }
+            if !without.is_empty() {
+                println!("no outputs in that snapshot: {}", without.join(" "));
+            }
+        }
     }
     // Only views in the project root are known to `xin gc`.
     let protected = project.is_some_and(|root| {
         let canon = |p: &Path| fs::canonicalize(p).ok();
-        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::VIEW_PREFIX))
+        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
             && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
     });
     if !protected {
         println!(
-            "note: xin gc doesn't know this directory; its targets can be collected (views it keeps: <project>/{}<name>/)",
-            xin_graph::results::VIEW_PREFIX
+            "note: xin gc doesn't know this directory; its targets can be collected (views it keeps: <project>/{}*/)",
+            xin_graph::results::RESULTS_DIR
         );
     }
     Ok(())
+}
+
+/// The tree a snapshot's build targeted: its graph and targets, parsed again.
+fn snapshot_target(store: &Store, m: &BTreeMap<String, Value>) -> Res<xin_graph::Target> {
+    let graph = Id::parse_as(HashKind::Oh, s(m, "graph"))?;
+    let text = fs::read_to_string(store.object_path(&graph)).map_err(|e| format!("its graph: {e}"))?;
+    let g = xin_graph::parse(&text).map_err(|e| format!("its graph doesn't parse any more: {e}"))?;
+    let targets: Vec<String> = match m.get("targets") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| match v {
+                Value::Str(x) => Some(x.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    };
+    Ok(g.target(&targets)?)
 }
 
 fn outputs_str(job: &BTreeMap<String, Value>) -> String {
@@ -283,6 +340,20 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
         if after.is_empty() { "(none)".to_owned() } else { short(after) },
         if before != after { "  (changed by this run: pinned on first use)" } else { "" }
     );
+    // The result view the build assembled (D-60).
+    if let Some(v) = m.get("view").and_then(obj) {
+        let linked = match v.get("linked") {
+            Some(Value::Int(n)) => *n,
+            _ => 0,
+        };
+        println!("  view    {}/  {linked} entr{}", s(v, "dir"), if linked == 1 { "y" } else { "ies" });
+        for (at, why) in v.get("missing").and_then(obj).into_iter().flatten() {
+            println!("          left out: {at}  ({})", match why {
+                Value::Str(w) => w.as_str(),
+                _ => "?",
+            });
+        }
+    }
     for (id, j) in &jobs {
         println!("  {id:<24} {}", job_line(j));
     }

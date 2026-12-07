@@ -24,7 +24,11 @@ xin.tree["qc/*/count"].set(cpus=2)
 # The library set memory for its subtree; changing it again needs override (rule 2).
 xin.tree["qc/b/summary"].set(memory="2G", override=True)
 
-xin.build(
+report = xin.build(
     "report",
     script=t"cat {xin.node('qc/a/summary')}/summary.txt {xin.node('qc/b/summary')}/summary.txt > report.txt",
 )
+
+# What `xin build` builds and shows (D-60): the report, and each sample's summary, renamed.
+samples = xin.results("/results/samples").add_jobs(xin.tree["qc/*/summary"]).rename("qc", "per-sample")
+xin.default(xin.results("/results/all", {"report.txt": report / "report.txt", "qc": samples}))

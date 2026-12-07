@@ -134,22 +134,30 @@ Because plain values (`{n}`) change the script text, the generator sets `meta.gr
 the job id's parent *as declared* (without the `under` prefix) plus a hash of the template's shape. Jobs
 from one template are then one group, also under different prefixes.
 
-**What gets built: every declared node.** `xin.json` holds every node the program declared,
-and `xin build` without targets builds all of them. So a library offers nodes through
-*functions* (nothing exists until called), and declaring is idempotent (`examples/catalog`):
-- The same job id declared again with the same arguments returns the same node. Arguments are
-  compared as declared, not as changed by `set` since, so the result doesn't depend on order.
-  Different arguments are an error that shows the differing fields and every declaration site
-  (`examples/errors/redeclared-differently`).
-- A node keeps all its declaration stacks, so later errors name every place it came from.
+**What gets built: what the result tree reaches (D-60).** A program declares result trees
+with `xin.results(id, {path: target})` and names one with `xin.default(tree)`; `xin build`
+builds that tree and what it needs, into `xin-results/` (`examples/catalog`, `examples/under`):
+- Targets are nodes, outputs, paths inside outputs (`node.out("pdf") / "fig.pdf"`) or other
+  trees (subdirectories). `Results.add_jobs(xin.tree["qc/*"])` adds jobs at
+  `<job id>/<output>`; `rename("qc", "per-sample")` moves an entry or a prefix. The operations
+  apply in order when the graph is written, so globs see later nodes; a path given twice
+  differently, or inside another entry, is an error with both stacks
+  (`examples/errors/results-collision`). A second `default` is one too.
+- A path inside an output, or a tree, in a script is an error: jobs get whole outputs
+  (`examples/errors/results-path-as-input`).
+- Without a default tree, xin builds every job and shows the sinks at `<job id>/<output>`.
+- So a catalog can declare every tool: `examples/catalog` declares 11 nodes, and `xin build`
+  evaluates the 7 its tree reaches.
+- Declaring is still idempotent: the same job id with the same arguments returns the same
+  node; other arguments are an error showing the differing fields and every declaration site
+  (`examples/errors/redeclared-differently`). The same goes for `xin.results` with one id.
 - An id starting with `/` is absolute: a tool stays one node inside any `under`. The same leaf
   recipe (`nix`, `fetch`, `ingest`) under several ids gets a warning, which catches a catalog
   function with a relative id used inside `under` (`examples/errors/tool-under-prefix`).
-- Mutations of a shared node are shared; conflicting ones are errors as before.
 - A catalog has to select one output (`attr="gawk^out"`): many packages also have `man`, and a
   nix node must select exactly one store path.
-- Roots came later, in D-60: `xin build` builds what the declared result tree reaches,
-  so a catalog no longer has to hide behind functions (that still keeps `xin.json` small).
+- IFD rounds add a tree of the outputs they read (`xin-ifd`) and build that, into
+  `xin-results-xin-ifd/`, so the user's views stay as they are.
 
 **Input names** come from the interpolated expression (`{samples}` gives `samples`). A template
 built in a loop repeats an expression with other values; those inputs are named after the job

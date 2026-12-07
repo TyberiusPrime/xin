@@ -228,9 +228,10 @@ end in `-live` or `-partial`.
 
 1. **Every build targets one tree**, and evaluates the jobs it reaches and what they need, in
    dependency order:
-   - `xin build`: the tree named by `default`; without one, an implicit tree with every build,
-     ingest and fetch node's outputs at `<job id>/<output>` (two of them at one path, e.g. job
-     `a`'s output `b` and job `a/b`, are an error that asks for a tree);
+   - `xin build`: the tree named by `default`; without one, an implicit tree with the outputs of
+     the sinks (build, ingest and fetch nodes no other node uses) at `<job id>/<output>` (two of
+     them at one path, e.g. job `a`'s output `b` and job `a/b`, are an error that asks for a
+     tree);
    - `xin build <tree id>`: that tree;
    - `xin build <id> <id>…` with job ids or several trees: an implicit tree with each tree at its
      id and each job's outputs at `<job id>/<output>`.

@@ -18,7 +18,7 @@ import xin
 from xin import _core
 
 HEADER = '''\
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from string.templatelib import Template
 from typing import Any, Literal
@@ -113,7 +113,7 @@ def _class(cls: type, name: str) -> str:
         if a in docs:
             out.append(_quote(docs[a], "    "))
     for attr, val in cls.__dict__.items():
-        if attr.startswith("_") and attr != "__getitem__":
+        if attr.startswith("_") and attr not in ("__getitem__", "__truediv__"):
             continue
         if callable(val):
             out.append(_function(val, attr, "    ", method=True))

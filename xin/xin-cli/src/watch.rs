@@ -101,11 +101,10 @@ impl<'a> FileWatch<'a> {
     fn poll(&mut self) -> Option<Version> {
         let text = fs::read_to_string(&self.file).unwrap_or_default();
         let parsed = xin_graph::parse(&text).map_err(|e| e.to_string()).and_then(|g| {
-            let t = (!self.targets.is_empty()).then_some(&self.targets[..]);
-            xin_graph::topo_order(&g, t).map_err(|e| e.to_string())?;
-            Ok(g)
+            let t = g.target(&self.targets).map_err(|e| e.to_string())?;
+            Ok((g, t))
         });
-        let graph = match parsed {
+        let (graph, target) = match parsed {
             Ok(g) => g,
             Err(e) => {
                 if text != self.seen {
@@ -157,6 +156,7 @@ impl<'a> FileWatch<'a> {
             graph: Arc::new(graph),
             snapshot: Some(snapshot),
             changed,
+            targets: Some(target.jobs),
         })
     }
 }

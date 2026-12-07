@@ -305,17 +305,24 @@ pub struct Version {
     /// Ingest nodes (and Nix nodes of project-local flakes) whose sources changed since the
     /// previous version: they are evaluated anew.
     pub changed: BTreeSet<String>,
+    /// The job ids to evaluate, with what they need (the jobs of the target tree, D-60);
+    /// `None`: every node.
+    pub targets: Option<Vec<String>>,
 }
 
 impl Version {
-    pub fn new(graph: Graph) -> Self {
+    pub fn new(graph: Graph, targets: Option<Vec<String>>) -> Self {
         Version {
             graph: Arc::new(graph),
             snapshot: None,
             changed: BTreeSet::new(),
+            targets,
         }
     }
 }
+
+/// A status a version took over from the previous one, by job id (D-53).
+pub type Carried = (String, Status);
 
 /// Where new versions come from (`xin watch`, D-53).
 pub trait Watch: Send {
@@ -337,9 +344,10 @@ struct Run {
 }
 
 impl Run {
-    fn new(cx: &Context, version: Version, targets: &[String], estimates: &mut Estimates) -> Result<Run, EvalError> {
+    fn new(cx: &Context, version: Version, estimates: &mut Estimates) -> Result<Run, EvalError> {
         let graph = version.graph.clone();
-        let order = topo_order(&graph, (!targets.is_empty()).then_some(targets))?;
+        let targets = version.targets.as_deref();
+        let order = topo_order(&graph, targets)?;
         *estimates = learn(cx.store, &graph, &order);
         let priority = critical_paths(&graph, &order, estimates);
         let wanted = wanted(&graph, &order, targets);
@@ -455,14 +463,15 @@ pub fn evaluate_with(
     progress: &mut dyn FnMut(&str, &Status),
 ) -> Result<Evaluation, EvalError> {
     let mut out = None;
-    evaluate_versions(cx, Version::new(graph.clone()), targets, budget, None, progress, &mut |_, e| {
+    let targets = (!targets.is_empty()).then(|| targets.to_vec());
+    evaluate_versions(cx, Version::new(graph.clone(), targets), budget, None, progress, &mut |_, _| {}, &mut |_, e| {
         out = Some(e);
         Ok(())
     })?;
     Ok(out.expect("one version, evaluated"))
 }
 
-/// Evaluate `targets` (all nodes if empty) and what they need, in parallel (D-46, D-47):
+/// Evaluate each version's `targets` (all nodes if `None`) and what they need, in parallel (D-46, D-47):
 /// - a node becomes ready when its dependencies are done; a build node then has an IH;
 /// - ready builds are looked up in *waves*: each store tier is asked once for all of
 ///   them (`lookup_many`), the attached stores only for the project store's misses;
@@ -476,21 +485,22 @@ pub fn evaluate_with(
 ///
 /// A failure stops the node's dependents, not its siblings. A store error stops starting
 /// new work; running jobs finish, then it is returned. `progress` is called as each node
-/// finishes; `done` for each version when it is done or superseded, after the lock file is
-/// saved (also when nodes failed).
+/// finishes; `started` when a version starts, with the successful statuses it carried over
+/// from the previous one (they are not reported to `progress` again); `done` for each version
+/// when it is done or superseded, after the lock file is saved (also when nodes failed).
 pub fn evaluate_versions(
     cx: &Context,
     first: Version,
-    targets: &[String],
     budget: Budget,
     watch: Option<&mut dyn Watch>,
     progress: &mut dyn FnMut(&str, &Status),
+    started: &mut dyn FnMut(&Version, &[Carried]),
     done: &mut dyn FnMut(&Version, Evaluation) -> Result<(), EvalError>,
 ) -> Result<(), EvalError> {
     let mut lock = LockFile::load(cx.lock)?;
     let forbidden = forbidden(cx.root);
     let mut estimates = Estimates::default();
-    let mut run = Run::new(cx, first, targets, &mut estimates)?;
+    let mut run = Run::new(cx, first, &mut estimates)?;
     let mut queue: Vec<Queued> = Vec::new();
     let mut admission = Admission::new(budget);
     let mut fetches: VecDeque<String> = VecDeque::new();
@@ -516,6 +526,7 @@ pub fn evaluate_versions(
                 let _ = tx.send(Done::NoMore);
             });
         }
+        started(&run.version, &[]);
         run.start(progress);
         loop {
             if fatal.is_none() {
@@ -684,7 +695,7 @@ pub fn evaluate_versions(
                         if fatal.is_some() {
                             continue;
                         }
-                        let mut new = match Run::new(cx, *v, targets, &mut estimates) {
+                        let mut new = match Run::new(cx, *v, &mut estimates) {
                             Ok(r) => r,
                             Err(e) => {
                                 fatal = Some(e);
@@ -706,6 +717,9 @@ pub fn evaluate_versions(
                                 continue;
                             }
                         }
+                        let mut carried: Vec<Carried> = run.sched.statuses.iter().map(|(id, s)| (id.clone(), s.clone())).collect();
+                        carried.sort_by(|a, b| a.0.cmp(&b.0));
+                        started(&run.version, &carried);
                         run.start(progress);
                         continue;
                     }
@@ -830,8 +844,8 @@ fn proceed(sched: &mut Sched, queue: &mut Vec<Queued>, id: String, after: After,
 /// The nodes whose results the user wants on disk (D-50): the targets, or without targets
 /// the nodes nothing else in the graph depends on. Remote hits of other nodes stay remote
 /// until a local build needs them.
-fn wanted(graph: &Graph, order: &[String], targets: &[String]) -> BTreeSet<String> {
-    if !targets.is_empty() {
+fn wanted(graph: &Graph, order: &[String], targets: Option<&[String]>) -> BTreeSet<String> {
+    if let Some(targets) = targets {
         return targets.iter().cloned().collect();
     }
     let used: BTreeSet<&str> = order.iter().flat_map(|id| graph.nodes[id].deps()).collect();

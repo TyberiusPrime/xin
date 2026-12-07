@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Store, StoreError, Value};
 
 use crate::eval::{Evaluation, Status};
+use crate::results::ViewOutcome;
 
 /// What a snapshot is made of.
 pub struct SnapshotInput<'a> {
@@ -53,14 +54,24 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
 
 /// The version of `snap` is done (or superseded): record what happened to its jobs.
 pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(), StoreError> {
+    finish_with_view(store, snap, lock_after, eval, None)
+}
+
+/// [`finish`], also recording the result view (D-60): where it went and what it left out.
+pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation, view: Option<&ViewOutcome>) -> Result<(), StoreError> {
     let jobs: BTreeMap<String, Value> = eval.nodes.iter().map(|(id, st)| (id.clone(), job_entry(st))).collect();
-    let result = Value::object([
+    let mut result = vec![
         ("v", Value::Int(1)),
         ("end_ms", Value::Int(now_ms())),
         ("config_after", bytes_object(store, lock_after)?),
         ("jobs", Value::object(jobs)),
-    ]);
-    store.put_snapshot_result(snap, &result)
+    ];
+    if let Some(v) = view {
+        let dir = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let missing = v.missing.iter().map(|(at, why)| (at.clone(), Value::str(why)));
+        result.push(("view", Value::object([("dir", Value::str(dir)), ("linked", Value::Int(v.linked as i64)), ("missing", Value::object(missing))])));
+    }
+    store.put_snapshot_result(snap, &Value::object(result))
 }
 
 /// [`begin`] and [`finish`] at once, for what is recorded after the fact (moves, D-45).

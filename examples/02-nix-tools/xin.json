@@ -1,4 +1,5 @@
 {
+  "default": "results",
   "defaults": {
     "drv": {
       "base": "tools/base"
@@ -23,6 +24,13 @@
         "path": "data/values.tsv"
       },
       "kind": "ingest"
+    },
+    "results": {
+      "entries": {
+        "mean": "mean",
+        "summary.json": "summary:out/summary.json"
+      },
+      "kind": "tree"
     },
     "src/summarize": {
       "drv": {

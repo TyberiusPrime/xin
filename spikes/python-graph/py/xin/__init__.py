@@ -2,19 +2,22 @@
 
 A graph program (`main.py`) declares nodes, may change them with `set`, and when it ends the
 graph is written to `xin.json`. A node is a job: `ingest` (local data), `fetch` (a download),
-`nix` (tools) or `build` (a script run in the sandbox). Nodes are referred to by their job id,
-which is also where their outputs appear: `xin-results/<job id>/<output>`.
+`nix` (tools) or `build` (a script run in the sandbox). Nodes are referred to by their job id.
+What you look at is a result tree: paths in `xin-results/` linked to outputs, or to files in them.
 
     import xin
 
     reads = xin.ingest("raw/reads", "data/reads.fq")
-    xin.build("count", script=t"wc -l < {reads} > n.txt")
+    count = xin.build("count", script=t"wc -l < {reads} > n.txt")
+    xin.default(xin.results("/results", {"n.txt": count / "n.txt"}))
 
-Every declared node is built, so a library offers nodes through functions: nothing exists
-until it is called. Declaring a job id again with the same arguments returns the same node
-(the declaration with other arguments is an error showing the difference), so such functions
-can be called from anywhere. A node meant to be shared, such as a tool, gets an absolute id,
-starting with `/`, so that it stays one node inside `under`:
+`xin build` builds the default tree and what it needs, nothing else. Without a default tree
+it builds every job, and `xin-results/` shows those nothing else uses, at
+`<job id>/<output>`. Declaring a job id again with the same arguments returns the same node
+(the declaration with other arguments is an error showing the difference), so a library
+offers nodes through functions that can be called from anywhere. A node meant to be shared,
+such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
+`under`:
 
     def samtools() -> xin.Node:
         return xin.nix("/tools/samtools", flake=NIXPKGS, attr="samtools")
@@ -40,16 +43,21 @@ from . import _core
 from ._core import (
     STATE,
     Code,
+    Entry,
     InputValue,
     Node,
     Output,
+    OutputPath,
     Ref,
+    Results,
     Selection,
     Tree,
     XinError,
-    under,
+    default,
     node,
+    results,
     tree,
+    under,
     user_stack,
     where,
 )
@@ -57,14 +65,18 @@ from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 
 __all__ = [
     "Code",
+    "Entry",
     "InputValue",
     "Node",
     "Output",
+    "OutputPath",
     "Ref",
+    "Results",
     "Selection",
     "Tree",
     "XinError",
     "build",
+    "default",
     "defaults",
     "fetch",
     "ingest",
@@ -78,6 +90,7 @@ __all__ = [
     "read_text",
     "read_toml",
     "read_tsv",
+    "results",
     "tree",
     "under",
     "use",

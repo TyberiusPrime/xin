@@ -1768,8 +1768,10 @@ still work, so this decision can be reversed without touching the format.
 - **Open:** the exact restricted stdlib (deny list or allow list); the packaging format; which
   type checker.
 
-**D-60. Result views are trees: declared nodes, assembled live** (design; replaces D-54's forest, changes D-55 and
-§3.7).
+**D-60. Result views are trees: declared nodes, assembled live** (implemented: `xin-graph`
+`format.rs` (tree nodes, `Graph::target`) and `results.rs` (`Live`, `assemble`), the CLI's
+`build`, `watch`, `view` and `show`, the Python spike's `xin.results`; replaces D-54's forest,
+changes D-55 and §3.7).
 D-54 linked every job at `xin-results/<job id>/<output>`, which uses the job namespace as a file
 layout:
 - every path carries the output level (`out`);
@@ -1790,9 +1792,10 @@ So the graph declares what a view shows, and where, and every build targets one 
   That keeps "failable dependencies" inside this one kind.
 - **The top-level `default`** names the tree `xin build` builds without targets.
 - **Every build has one target tree:**
-  - no targets: the `default` tree; without one, an implicit tree of every build, ingest and
-    fetch node at `<job id>/<output>`, as before (a collision there is an error that says to
-    declare a tree);
+  - no targets: the `default` tree; without one, an implicit tree of the sinks (build, ingest
+    and fetch nodes no other node uses) at `<job id>/<output>`. Not every node: an intermediate
+    in the view would have to be on disk, so remote hits (D-50) would be downloaded or make the
+    view partial. A collision there is an error that says to declare a tree;
   - one target that is a tree: that tree;
   - anything else (job ids, several trees, a mix): an implicit tree with a tree target at its
     id and a job's outputs at `<job id>/<output>`.

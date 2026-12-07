@@ -123,10 +123,8 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                 rounds += 1;
                 let t = Instant::now();
                 let reqs = msg["reqs"].as_array().cloned().unwrap_or_default();
-                let mut jobs: Vec<&str> = reqs.iter().filter_map(|r| r["job"].as_str()).collect();
-                jobs.sort();
-                jobs.dedup();
-                let ok = xin_build(dir, &msg["graph"], &jobs, rounds);
+                let wanted: Vec<(&str, &str)> = reqs.iter().filter_map(|r| Some((r["job"].as_str()?, r["output"].as_str()?))).collect();
+                let ok = xin_build(dir, &msg["graph"], &wanted, rounds);
                 let answers: Vec<J> = reqs
                     .iter()
                     .map(|r| {
@@ -134,7 +132,7 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                         if !ok {
                             return json!({"err": format!("building {job} for xin.read failed")});
                         }
-                        let base = dir.join("xin-results").join(job).join(out);
+                        let base = dir.join(IFD_VIEW).join(job).join(out);
                         let p = if path.is_empty() { base } else { base.join(path) };
                         match std::fs::read_to_string(&p) {
                             Ok(s) => json!({"ok": s}),
@@ -151,8 +149,8 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                 rounds += 1;
                 let t = Instant::now();
                 let (job, out) = (msg["job"].as_str().unwrap(), msg["output"].as_str().unwrap());
-                let reply = if xin_build(dir, &msg["graph"], &[job], rounds) {
-                    let p = dir.join("xin-results").join(job).join(out);
+                let reply = if xin_build(dir, &msg["graph"], &[(job, out)], rounds) {
+                    let p = dir.join(IFD_VIEW).join(job).join(out);
                     json!({"path": p.to_str().unwrap()})
                 } else {
                     json!({"err": format!("building {job} for xin.use failed")})
@@ -198,13 +196,24 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
     outcome
 }
 
-/// One IFD round: write the graph so far, build the jobs.
-fn xin_build(dir: &Path, graph: &J, jobs: &[&str], round: usize) -> bool {
+/// The result tree an IFD round builds (D-60), and its view: the outputs that were asked for, at
+/// `<job id>/<output>`. A view of its own, so the user's views stay as they are.
+const IFD_TREE: &str = "xin-ifd";
+const IFD_VIEW: &str = "xin-results-xin-ifd";
+
+/// One IFD round: write the graph so far with a tree of the wanted outputs, build that tree.
+fn xin_build(dir: &Path, graph: &J, wanted: &[(&str, &str)], round: usize) -> bool {
+    let mut jobs: Vec<&str> = wanted.iter().map(|(j, _)| *j).collect();
+    jobs.sort();
+    jobs.dedup();
     eprintln!("── IFD round {round}: building {}", jobs.join(", "));
-    let text = serde_json::to_string_pretty(graph).unwrap() + "\n";
+    let mut graph = graph.clone();
+    let entries: serde_json::Map<String, J> = wanted.iter().map(|(j, o)| (format!("{j}/{o}"), json!(format!("{j}:{o}")))).collect();
+    graph["nodes"][IFD_TREE] = json!({"kind": "tree", "entries": entries});
+    let text = serde_json::to_string_pretty(&graph).unwrap() + "\n";
     std::fs::write(dir.join(".xin-ifd.json"), text).expect("write .xin-ifd.json");
     let xin = std::env::var("XIN").unwrap_or_else(|_| "xin".into());
-    let out = Command::new(xin).current_dir(dir).args(["build", "-f", ".xin-ifd.json"]).args(jobs).output();
+    let out = Command::new(xin).current_dir(dir).args(["build", "-f", ".xin-ifd.json", IFD_TREE]).output();
     match out {
         Ok(o) if o.status.success() => true,
         Ok(o) => {

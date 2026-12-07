@@ -14,8 +14,8 @@ pub(crate) enum Target {
     Job(Id),
 }
 
-/// `job[:output]` (via the result view in `results`), or a hex prefix of an OH or IH
-/// (optionally `oh_`/`ih_`-prefixed).
+/// `job[:output]` (its latest appearance in the history), a path in the result view
+/// `results`, or a hex prefix of an OH or IH (optionally `oh_`/`ih_`-prefixed).
 pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
     // A job id: its latest appearance in the history (failed runs included).
@@ -43,16 +43,11 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
         let why = get("why").map(|w| format!(": {w}")).unwrap_or_default();
         return Err(format!("{job} was {state} in its latest snapshot{why}").into());
     }
-    let link = results.join(job).join(output);
-    if let Ok(target) = fs::canonicalize(&link) {
-        let hex = target.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        return Ok(Target::Object(Id::new(HashKind::Oh, Digest::from_hex(hex)?)));
-    }
-    if results.join(job).is_dir() {
-        let outs: Vec<String> = fs::read_dir(results.join(job))?
-            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-            .collect();
-        return Err(format!("{job} has no output {output:?}; pick one with {job}:<output> ({})", outs.join(", ")).into());
+    // A path in the result view (D-60): the object its link points into.
+    if let Ok(target) = fs::canonicalize(results.join(what))
+        && let Some(oh) = xin_graph::results::object_of(&target)
+    {
+        return Ok(Target::Object(oh));
     }
 
     let (kinds, prefix): (&[HashKind], &str) = match what.split_once('_') {
@@ -62,7 +57,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
     };
     if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!(
-            "{what:?}: not a job in {} and not a hash prefix (≥ 4 hex characters). \
+            "{what:?}: not a job, not a path in {} and not a hash prefix (≥ 4 hex characters). \
              Failed jobs have no result; use the ih from `xin build` or `xin failed list`",
             results.display()
         )

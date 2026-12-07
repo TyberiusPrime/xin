@@ -6,7 +6,7 @@ from inside one:
 ```sh
 cd examples/01-pipeline
 xin build                # creates .xin/store, xin.lock and xin-results/ here
-ls -l xin-results/       # one link per job output
+ls -l xin-results/       # the default tree's view, or the final jobs' outputs (D-60)
 xin history              # every build is a dated snapshot
 ```
 
@@ -23,4 +23,4 @@ can take a minute; after that the result is pinned in `xin.lock`.
 | `04-failure` | a failing job: what still runs, `xin log <job>`, `xin failed enter` |
 
 To start an example over: `xin store rm .xin/store` (or `chmod -R u+w .xin && rm -rf .xin`),
-`rm -rf xin-results xin.lock`.
+`rm -rf xin-results* xin.lock`.

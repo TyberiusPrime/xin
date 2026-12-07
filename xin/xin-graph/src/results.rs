@@ -1,25 +1,23 @@
-//! The result view (§3.7): `<root>/xin-results/<job id>/<output>` → the output object
-//! of a build node, or the object of an ingest or fetch node (`out`),
-//! as a relative symlink where possible, so a moved project keeps working.
+//! Result views (D-60): a build's target tree, assembled live in `<view>-live/` as jobs
+//! settle ([`Live`]), then moved to `<view>/` if complete, else to `<view>-partial/`. Links
+//! into the store are relative, so a moved project keeps working; Nix paths are absolute.
+//! Snapshot views (D-55) are made the same way ([`assemble`]), or per job ([`view`]).
 //!
-//! A job's links are updated as soon as it settles ([`job_settled`]); when a version is done,
-//! [`update`] sets them all and removes what is stale.
-//!
-//! Only symlinks are ever created or removed here. Links of nodes that failed, were
-//! skipped or are no longer in the graph are removed: a stale result next to a failed
-//! rebuild is worse than none.
+//! Only symlinks and empty directories are ever created or removed here. An entry whose
+//! job didn't succeed is left out: a stale result next to a failed rebuild is worse than none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use fs_err as fs;
-use xin_store::{Digest, HashKind, Id, Store};
+use xin_store::{Digest, HashKind, Id, NixPath, Store};
 
 use crate::eval::{Evaluation, Status};
-use crate::format::{Graph, Node};
-
-pub const RESULTS_DIR: &str = "xin-results";
+pub use crate::format::{ADHOC_VIEW, RESULTS_DIR};
+use crate::format::{Leaf, RefExpr, Target};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ResultsUpdate {
@@ -34,13 +32,213 @@ pub struct ResultsUpdate {
 /// Views of other snapshots (D-55) are `<root>/xin-results@<name>/`.
 pub const VIEW_PREFIX: &str = "xin-results@";
 
-/// The outputs a status links (`None`: it links nothing, e.g. a Nix node or a superseded one).
-fn linked_outputs(status: &Status) -> Option<BTreeMap<String, Id>> {
+/// What a job produced, as far as views are concerned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobValue {
+    Outputs(BTreeMap<String, Id>),
+    Nix(NixPath),
+}
+
+/// A successful status's value (`None`: it didn't succeed).
+pub fn job_value(status: &Status) -> Option<JobValue> {
     match status {
-        Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => Some(outputs.clone()),
-        Status::Ingested { oh, .. } | Status::Fetched { oh, .. } => Some([("out".to_owned(), *oh)].into_iter().collect()),
+        Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => Some(JobValue::Outputs(outputs.clone())),
+        Status::Ingested { oh, .. } | Status::Fetched { oh, .. } => Some(JobValue::Outputs([("out".to_owned(), *oh)].into_iter().collect())),
+        Status::Resolved { path, .. } => Some(JobValue::Nix(path.clone())),
         _ => None,
     }
+}
+
+/// Where a leaf's link points: an absolute path (in the store, canonical, or in `/nix/store`),
+/// or why it can't be linked.
+fn resolve(store: &Store, leaf: &Leaf, value: impl Fn(&str) -> Result<JobValue, String>) -> Result<(PathBuf, bool), String> {
+    let object = |oh: &Id, what: &str| -> Result<(PathBuf, bool), String> {
+        if !store.available(oh) {
+            return Err(format!("{what} is not in the store (only on a remote?)"));
+        }
+        let p = fs::canonicalize(store.object_path(oh)).map_err(|e| e.to_string())?;
+        Ok((p, true))
+    };
+    let (base, in_store) = match &leaf.target {
+        RefExpr::Object(oh) => object(oh, &oh.to_string())?,
+        RefExpr::Nix(p) => (p.as_path().to_owned(), false),
+        RefExpr::Node { id, output } => match value(id)? {
+            JobValue::Outputs(o) => match o.get(output) {
+                Some(oh) => object(oh, &format!("{id}:{output}"))?,
+                None => return Err(format!("{id} has no output {output:?}")),
+            },
+            JobValue::Nix(p) => (p.as_path().to_owned(), false),
+        },
+    };
+    let full = match &leaf.path {
+        Some(p) => base.join(p),
+        None => base,
+    };
+    if fs::symlink_metadata(&full).is_err() {
+        return Err(format!("{} doesn't exist", leaf.path.as_deref().unwrap_or("the output")));
+    }
+    Ok((full, in_store))
+}
+
+/// Make the link of `leaf` in `dir` point at `to` (a relative link if it is in the store).
+fn link_leaf(dir: &Path, leaf: &Leaf, to: &Path, in_store: bool) -> io::Result<()> {
+    let link = dir.join(&leaf.at);
+    let parent = link.parent().expect("below dir");
+    fs::create_dir_all(parent)?;
+    let target = if in_store { relative_to(to, &fs::canonicalize(parent)?) } else { to.to_owned() };
+    if fs::read_link(&link).ok().as_deref() != Some(&target) {
+        remove_link(&link)?;
+        fs_err::os::unix::fs::symlink(&target, &link)?;
+    }
+    Ok(())
+}
+
+/// The outcome of assembling a view.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ViewOutcome {
+    /// Where the view is now.
+    pub dir: PathBuf,
+    pub linked: usize,
+    /// Entries left out: their path in the view, and why.
+    pub missing: Vec<(String, String)>,
+}
+
+impl ViewOutcome {
+    pub fn complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
+/// Make `dir` hold exactly these leaves (those that can be linked), with the jobs' values
+/// from `values`; remove every other link below it. Only symlinks and empty directories are
+/// touched. `dir` itself stays, also when empty.
+pub fn assemble(dir: &Path, store: &Store, leaves: &[Leaf], values: &BTreeMap<String, Result<JobValue, String>>) -> io::Result<ViewOutcome> {
+    fs::create_dir_all(dir)?;
+    let mut out = ViewOutcome { dir: dir.to_owned(), ..Default::default() };
+    let mut keep = BTreeSet::new();
+    for leaf in leaves {
+        let value = |id: &str| values.get(id).cloned().unwrap_or_else(|| Err("not evaluated".into()));
+        match resolve(store, leaf, value) {
+            Ok((to, in_store)) => {
+                link_leaf(dir, leaf, &to, in_store)?;
+                keep.insert(dir.join(&leaf.at));
+                out.linked += 1;
+            }
+            Err(why) => {
+                remove_link(&dir.join(&leaf.at))?;
+                out.missing.push((leaf.at.clone(), why));
+            }
+        }
+    }
+    let mut links = Vec::new();
+    collect_links(dir, &mut links)?;
+    for l in links.into_iter().filter(|l| !keep.contains(l)) {
+        remove_link(&l)?;
+    }
+    remove_empty_below(dir)?;
+    Ok(out)
+}
+
+/// A view being assembled while its build runs (D-60).
+pub struct Live {
+    dir: PathBuf,
+    view: PathBuf,
+    leaves: Vec<Leaf>,
+    by_job: BTreeMap<String, Vec<usize>>,
+}
+
+impl Live {
+    /// Start `<view>-live/` empty, and link what is known: literal entries and the jobs in
+    /// `carried` (statuses a new version took over, D-53).
+    pub fn start(root: &Path, store: &Store, target: &Target, carried: &[(String, Status)]) -> io::Result<Live> {
+        let view = root.join(&target.view);
+        let dir = root.join(format!("{}-live", target.view));
+        remove_view(&dir)?;
+        fs::create_dir_all(&dir)?;
+        let mut by_job: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, l) in target.leaves.iter().enumerate() {
+            match &l.target {
+                RefExpr::Node { id, .. } => by_job.entry(id.clone()).or_default().push(i),
+                _ => {
+                    if let Ok((to, in_store)) = resolve(store, l, |_| Err(String::new())) {
+                        link_leaf(&dir, l, &to, in_store)?;
+                    }
+                }
+            }
+        }
+        let live = Live { dir, view, leaves: target.leaves.clone(), by_job };
+        for (id, st) in carried {
+            live.settled(store, id, st)?;
+        }
+        Ok(live)
+    }
+
+    /// The live directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// A job settled: link its entries if it succeeded, else remove them.
+    pub fn settled(&self, store: &Store, id: &str, status: &Status) -> io::Result<()> {
+        let Some(ix) = self.by_job.get(id) else { return Ok(()) };
+        let value = job_value(status);
+        for &i in ix {
+            let leaf = &self.leaves[i];
+            let v = |_: &str| value.clone().ok_or_else(|| status.state().to_owned());
+            match resolve(store, leaf, v) {
+                Ok((to, in_store)) => link_leaf(&self.dir, leaf, &to, in_store)?,
+                Err(_) => remove_link(&self.dir.join(&leaf.at))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The build is done: make the view exact for `eval`, then move it to `<view>/` if every
+    /// entry is there (and remove `<view>-partial/`), else to `<view>-partial/`.
+    pub fn finish(self, store: &Store, eval: &Evaluation) -> io::Result<ViewOutcome> {
+        let values: BTreeMap<String, Result<JobValue, String>> = eval
+            .nodes
+            .iter()
+            .map(|(id, st)| (id.clone(), job_value(st).ok_or_else(|| st.state().to_owned())))
+            .collect();
+        let mut out = assemble(&self.dir, store, &self.leaves, &values)?;
+        let partial = PathBuf::from(format!("{}-partial", self.view.display()));
+        if out.complete() {
+            install(&self.dir, &self.view)?;
+            remove_view(&partial)?;
+            out.dir = self.view;
+        } else {
+            install(&self.dir, &partial)?;
+            out.dir = partial;
+        }
+        Ok(out)
+    }
+}
+
+/// Move directory `from` to `to`, replacing what is there atomically (`RENAME_EXCHANGE`);
+/// the old view's links are then removed.
+fn install(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => {
+            exchange(from, to)?;
+            remove_view(from)?;
+            Ok(())
+        }
+    }
+}
+
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e));
+    let (ca, cb) = (c(a)?, c(b)?);
+    // SAFETY: both are valid NUL-terminated paths; AT_FDCWD resolves them like rename(2).
+    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    if r != 0 {
+        let e = io::Error::last_os_error();
+        return Err(io::Error::new(e.kind(), format!("exchanging {} and {}: {e}", a.display(), b.display())));
+    }
+    Ok(())
 }
 
 /// Link `outputs` of job `id` (those in the store), adding the links to `keep`.
@@ -62,85 +260,6 @@ fn link_outputs(dir: &Path, store: &Store, id: &str, outputs: &BTreeMap<String, 
         keep.insert(link);
     }
     Ok(())
-}
-
-/// One job just settled: update its links at once, so its outputs can be looked at while
-/// the rest of the graph is still running. Success links its outputs; failure (or a skip)
-/// removes its links, so no earlier result stands next to a failed rebuild. What else is
-/// stale (nodes no longer in the graph, outputs no longer declared) waits for [`update`].
-pub fn job_settled(root: &Path, store: &Store, id: &str, status: &Status) -> io::Result<ResultsUpdate> {
-    let dir = root.join(RESULTS_DIR);
-    let mut upd = ResultsUpdate::default();
-    match status {
-        Status::Failed { .. } | Status::Skipped { .. } | Status::Blocked { .. } => {
-            let job_dir = dir.join(id);
-            let it = match fs::read_dir(&job_dir) {
-                Ok(it) => it,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(upd),
-                Err(e) => return Err(e),
-            };
-            for e in it {
-                let e = e?;
-                if e.file_type()?.is_symlink() {
-                    fs::remove_file(e.path())?;
-                    upd.removed += 1;
-                }
-            }
-            // The job's directory, and its parents up to the view, if now empty (a job
-            // `a/b` lives below `a`, which may still hold `a`'s links).
-            let mut d = job_dir.as_path();
-            while d.starts_with(&dir) {
-                match fs::remove_dir(d) {
-                    Ok(()) => {}
-                    Err(e) if matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound) => break,
-                    Err(e) => return Err(e),
-                }
-                d = d.parent().expect("below the view");
-            }
-        }
-        _ => {
-            if let Some(outputs) = linked_outputs(status) {
-                link_outputs(&dir, store, id, &outputs, &mut upd, &mut BTreeSet::new())?;
-            }
-        }
-    }
-    Ok(upd)
-}
-
-/// A version is done: link every evaluated job's outputs and remove what is stale.
-pub fn update(root: &Path, store: &Store, graph: &Graph, eval: &Evaluation) -> io::Result<ResultsUpdate> {
-    let dir = root.join(RESULTS_DIR);
-    let mut upd = ResultsUpdate::default();
-    let mut keep = BTreeSet::new();
-    for (id, status) in &eval.nodes {
-        if let Some(outputs) = linked_outputs(status) {
-            link_outputs(&dir, store, id, &outputs, &mut upd, &mut keep)?;
-        }
-    }
-    // Links of build nodes that were evaluated but didn't succeed, and of nodes and
-    // outputs that are no longer in the graph.
-    let evaluated: BTreeSet<&str> = eval.nodes.iter().map(|(id, _)| id.as_str()).collect();
-    let mut stale = Vec::new();
-    collect_links(&dir, &mut stale)?;
-    for link in stale {
-        if keep.contains(&link) {
-            continue;
-        }
-        let rel = link.strip_prefix(&dir).expect("below dir");
-        let (Some(id), Some(name)) = (rel.parent().and_then(Path::to_str), rel.file_name().and_then(|n| n.to_str())) else {
-            continue;
-        };
-        let current = match graph.nodes.get(id) {
-            Some(n @ (Node::Build(_) | Node::Ingest { .. } | Node::Fetch(_))) => n.outputs().iter().any(|o| o == name),
-            _ => false,
-        };
-        if !current || evaluated.contains(id) {
-            remove_link(&link)?;
-            upd.removed += 1;
-        }
-    }
-    remove_empty_dirs(&dir)?;
-    Ok(upd)
 }
 
 fn remove_link(link: &Path) -> io::Result<()> {
@@ -186,9 +305,10 @@ pub fn remove_view(dir: &Path) -> io::Result<usize> {
     Ok(links.len())
 }
 
-/// The project's views: `xin-results/` and every `xin-results@<name>/` in `root`.
+/// The project's views: every `xin-results*/` directory in `root` (the default view, other
+/// trees' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`).
 pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut dirs = vec![root.join(RESULTS_DIR)];
+    let mut dirs = vec![];
     let it = match fs::read_dir(root) {
         Ok(it) => it,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(dirs),
@@ -196,7 +316,7 @@ pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     };
     for e in it {
         let e = e?;
-        if e.file_name().to_str().is_some_and(|n| n.starts_with(VIEW_PREFIX)) && e.file_type()?.is_dir() {
+        if e.file_name().to_str().is_some_and(|n| n.starts_with(RESULTS_DIR)) && e.file_type()?.is_dir() {
             dirs.push(e.path());
         }
     }
@@ -212,21 +332,24 @@ pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
     }
     let mut out = Vec::new();
     for l in links {
-        let target = fs::read_link(&l)?;
-        let parts: Vec<String> = target.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        // …/o/<sh>/<hex>[/…]: the last `o` followed by a shard and a hash.
-        let found = (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
-            (parts[i] == "o" && parts[i + 2].starts_with(&parts[i + 1]))
-                .then(|| Digest::from_hex(&parts[i + 2]).ok())
-                .flatten()
-        });
-        if let Some(d) = found {
-            out.push(Id::new(HashKind::Oh, d));
+        if let Some(oh) = object_of(&fs::read_link(&l)?) {
+            out.push(oh);
         }
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// The object a path into a store points into: `…/o/<sh>/<hex>[/…]`, the last `o` followed
+/// by a shard and a hash.
+pub fn object_of(path: &Path) -> Option<Id> {
+    let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
+        (parts[i] == "o" && parts[i + 2].starts_with(&parts[i + 1]))
+            .then(|| Digest::from_hex(&parts[i + 2]).ok().map(|d| Id::new(HashKind::Oh, d)))
+            .flatten()
+    })
 }
 
 fn collect_links(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -242,6 +365,22 @@ fn collect_links(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
             out.push(e.path());
         } else if ft.is_dir() {
             collect_links(&e.path(), out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove empty directories below `dir`, but not `dir` itself. Never files.
+fn remove_empty_below(dir: &Path) -> io::Result<()> {
+    let it = match fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for e in it {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            remove_empty_dirs(&e.path())?;
         }
     }
     Ok(())

@@ -82,6 +82,10 @@ impl Store {
             let empty = if k == "jobs" { Value::object::<&str>([]) } else { Value::Null };
             m.insert(k.into(), r.remove(k).unwrap_or(empty));
         }
+        // The result view the build assembled (D-60), when it had one.
+        if let Some(v) = r.remove("view") {
+            m.insert("view".into(), v);
+        }
         Ok(Value::Object(m))
     }
 

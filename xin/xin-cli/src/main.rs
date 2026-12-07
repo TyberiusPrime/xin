@@ -31,12 +31,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Build a graph (D-36): ingest and resolve its leaves, build what isn't in the
-    /// store yet, and link the outputs into `xin-results/<job id>/<output>`.
+    /// store yet, and assemble the target tree's view (D-60): live in `<view>-live/`, then
+    /// `<view>/` if every entry is there, else `<view>-partial/`.
     Build {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
-        /// Job ids to build (with what they need); default: all.
+        /// Tree or job ids to build (with what they need). Default: the graph's `default`
+        /// tree, in `xin-results/`. One tree: `xin-results-<tree>/`; else `xin-results-adhoc/`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -54,7 +56,7 @@ enum Cmd {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
-        /// Job ids to build (with what they need); default: all.
+        /// Tree or job ids to build (with what they need), as for `build`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -67,7 +69,7 @@ enum Cmd {
     /// Show the runs behind an object or job, and their logs (D-37). Run list and
     /// headers go to stderr, the log itself to stdout.
     Log {
-        /// `<job id>[:<output>]` (from xin-results/), or a hash prefix of an object or
+        /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
         /// job (`oh_…`, `ih_…`, or bare hex).
         what: String,
         /// Show stdout instead of stderr.
@@ -104,14 +106,17 @@ enum Cmd {
         #[arg(default_value = "HEAD")]
         snapshot: String,
     },
-    /// Make a directory of symlinks to a snapshot's outputs, laid out like `xin-results/`
-    /// (D-55). Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the
-    /// project root; those keep their outputs alive in `xin gc`. Outputs no longer in the store
-    /// are listed. Run again to update; only symlinks are ever removed.
+    /// Make a directory of symlinks to a snapshot's outputs, laid out like that build's view
+    /// (D-55, D-60). Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the
+    /// project root; those keep their outputs alive in `xin gc`. Entries no longer in the
+    /// store are listed. Run again to update; only symlinks are ever removed.
     View {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         snapshot: String,
         dir: Option<PathBuf>,
+        /// Every job's outputs at `<job id>/<output>` instead.
+        #[arg(long)]
+        jobs: bool,
     },
     /// Compare two snapshots by job id.
     Diff {
@@ -366,7 +371,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             history::show(&s, &history::resolve_snap(&s, &snapshot)?)?;
         }
-        Cmd::View { snapshot, dir } => {
+        Cmd::View { snapshot, dir, jobs } => {
             let s = Store::open(&store_path, None)?;
             let snap = history::resolve_snap(&s, &snapshot)?;
             let project = project_of(&store_path);
@@ -381,7 +386,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
                 (None, None) => return Err("not a project store (<project>/.xin/store): name the directory".into()),
             };
-            history::view(&s, &snap, &dir, project.as_deref())?;
+            history::view(&s, &snap, &dir, project.as_deref(), jobs)?;
         }
         Cmd::Diff { from, to } => {
             let s = Store::open(&store_path, None)?;
@@ -418,7 +423,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     println!("{n} → {id}");
                     if let Some(root) = project_of(&store_path) {
                         let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
-                        history::view(&s, &id, &dir, Some(&root))?;
+                        history::view(&s, &id, &dir, Some(&root), false)?;
                     }
                 }
             }
@@ -632,6 +637,8 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
     use xin_graph::Status;
     let text = fs::read_to_string(file)?;
     let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    // What this build targets (D-60): checked before anything runs.
+    let target = graph.target(targets).map_err(|e| format!("{}: {e}", file.display()))?;
     let root = fs::canonicalize(file)?.parent().expect("file has a parent").to_owned();
     let sup = supervisor()?;
     let store = match store {
@@ -693,12 +700,14 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
         graph: std::sync::Arc::new(graph.clone()),
         snapshot: Some(snap),
         changed: Default::default(),
+        targets: Some(target.jobs.clone()),
     };
     let mut failed_nodes = 0;
+    // The view of the version being evaluated, assembled as its jobs settle (D-60).
+    let live: std::cell::RefCell<Option<xin_graph::results::Live>> = std::cell::RefCell::new(None);
     let result = xin_graph::eval::evaluate_versions(
         &cx,
         first,
-        targets,
         budget,
         watcher.as_mut().map(|w| w as &mut dyn xin_graph::eval::Watch),
         &mut |id, st| {
@@ -750,9 +759,26 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
         };
         println!("{line}");
         // Its results can be looked at now, not only when the whole graph is done.
-        if let Err(e) = xin_graph::results::job_settled(&root, &store, id, st) {
-            eprintln!("xin: {id}: can't update {}/: {e}", xin_graph::results::RESULTS_DIR);
+        if let Some(l) = live.borrow().as_ref()
+            && let Err(e) = l.settled(&store, id, st)
+        {
+            eprintln!("xin: {id}: can't update {}/: {e}", l.dir().display());
         }
+        },
+        &mut |version, carried| {
+            let mut live = live.borrow_mut();
+            *live = None;
+            let t = match version.graph.target(targets) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("xin: no result view: {e}");
+                    return;
+                }
+            };
+            match xin_graph::results::Live::start(&root, &store, &t, carried) {
+                Ok(l) => *live = Some(l),
+                Err(e) => eprintln!("xin: can't start {}-live/: {e}", t.view),
+            }
         },
         &mut |version, eval| {
             let snap = version.snapshot.expect("the CLI writes snapshots");
@@ -768,8 +794,11 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                 return Ok(());
             }
             refresh_roots(&store, &attached, &root, &version.graph);
-            let upd = xin_graph::results::update(&root, &store, &version.graph, &eval).map_err(|e| xin_graph::EvalError::Store(e.into()))?;
-            xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval)?;
+            let view = match live.borrow_mut().take() {
+                Some(l) => Some(l.finish(&store, &eval).map_err(|e| xin_graph::EvalError::Store(e.into()))?),
+                None => None,
+            };
+            xin_graph::snapshot::finish_with_view(&store, &snap, lock_after.as_deref(), &eval, view.as_ref())?;
             for (name, t) in &eval.transfers {
                 let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
                 println!("downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}", t.objects, human(t.bytes), human(t.received));
@@ -780,18 +809,23 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                     eprintln!("xin: decided without it (it may have had them): {}", m.jobs.join(" "));
                 }
             }
-            if upd.absent > 0 {
-                println!("{} output(s) are on remotes only (not linked; name them as targets to download them)", upd.absent);
-            }
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
-            println!(
-                "{} node(s), {} failed; {} result link(s) in {}/; snapshot {}",
-                eval.nodes.len(),
-                failed_nodes,
-                upd.linked,
-                xin_graph::results::RESULTS_DIR,
-                watch::short(&snap)
-            );
+            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, watch::short(&snap));
+            if let Some(v) = &view {
+                let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if v.complete() {
+                    println!("{name}/: {} entr{}", v.linked, if v.linked == 1 { "y" } else { "ies" });
+                } else {
+                    println!("{name}/: {} of {} entries; left out:", v.linked, v.linked + v.missing.len());
+                    const SHOWN: usize = 20;
+                    for (at, why) in v.missing.iter().take(SHOWN) {
+                        println!("  {at}: {why}");
+                    }
+                    if v.missing.len() > SHOWN {
+                        println!("  … and {} more (xin show)", v.missing.len() - SHOWN);
+                    }
+                }
+            }
             if watching {
                 println!("--- watching for changes");
             }

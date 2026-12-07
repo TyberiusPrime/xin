@@ -10,7 +10,7 @@ import linecache
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from string.templatelib import Interpolation, Template
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, Unpack
 
@@ -81,7 +81,7 @@ class Node:
 
     __slots__ = ("id",)
     id: str
-    """The job id, e.g. `"align/s01"`: the node's name and its place in `xin-results/`."""
+    """The job id, e.g. `"align/s01"`: the node's name (where results appear is up to `results`)."""
 
     def __init__(self, id: str) -> None:
         self.id = id
@@ -89,6 +89,10 @@ class Node:
     def out(self, name: str) -> Output:
         """The output `name` of this node, as declared in `build(outputs=[...])`."""
         return Output(self.id, name)
+
+    def __truediv__(self, path: str) -> OutputPath:
+        """A path inside the output `out`, for `results`: `node / "counts.tsv"`."""
+        return OutputPath(self.id, "out", _check_path(path, "a path inside an output"))
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build`.
@@ -122,8 +126,58 @@ class Output:
     def __init__(self, id: str, name: str) -> None:
         self.id, self.name = id, name
 
+    def __truediv__(self, path: str) -> OutputPath:
+        """A path inside this output, for `results`: `node.out("pdf") / "fig2.pdf"`."""
+        return OutputPath(self.id, self.name, _check_path(path, "a path inside an output"))
+
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
+
+
+class OutputPath:
+    """A file or directory inside a node's output: `node.out("pdf") / "fig2.pdf"`. Only for
+    `results`: a job's input is always a whole output."""
+
+    __slots__ = ("id", "name", "path")
+    id: str
+    """The node's job id."""
+    name: str
+    """The output's name."""
+    path: str
+    """The path inside the output."""
+
+    def __init__(self, id: str, name: str, path: str) -> None:
+        self.id, self.name, self.path = id, name, path
+
+    def __truediv__(self, path: str) -> OutputPath:
+        """A path further down."""
+        return OutputPath(self.id, self.name, f"{self.path}/{_check_path(path, 'a path inside an output')}")
+
+    def __repr__(self) -> str:
+        return f"OutputPath({self.id!r}, {self.name!r}, {self.path!r})"
+
+    def __str__(self) -> str:
+        raise XinError(f"{self!r} is only for `results`; in a script, write `{{node}}/{self.path}`")
+
+    def __format__(self, spec: str) -> str:
+        raise XinError(f"{self!r} is only for `results`; in a script, write `{{node}}/{self.path}`")
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, OutputPath) and (self.id, self.name, self.path) == (other.id, other.name, other.path)
+
+    def __hash__(self) -> int:
+        return hash((self.id, self.name, self.path))
+
+
+_PATH = re.compile(r"[A-Za-z0-9._+-]+")
+
+
+def _check_path(path: str, what: str) -> str:
+    """`/`-separated segments of `[A-Za-z0-9._+-]`, no `.`/`..` (as xin checks)."""
+    segs = path.split("/")
+    if not path or any(s in ("", ".", "..") or not _PATH.fullmatch(s) for s in segs):
+        raise XinError(f"{path!r} is not {what}: `/`-separated names of [A-Za-z0-9._+-], no `.` or `..`")
+    return path
 
     def __str__(self) -> str:
         raise XinError(f"{self!r} can't be turned into text: interpolate it into a t-string")
@@ -172,6 +226,10 @@ def _ref(v: object) -> str:
             return v._graph_ref()  # pyright: ignore[reportPrivateUsage]
         case str() if v.startswith(("oh_", "/nix/store/")):
             return v
+        case OutputPath():
+            raise XinError(f"{v!r}: a path inside an output is only for `results`; a job's input is a whole output")
+        case Results():
+            raise XinError(f"{v!r}: a result tree can't be an input (what it holds depends on which jobs failed)")
         case _:
             raise XinError(f"not a reference: {v!r} (a node, an output, oh_… or /nix/store/…)")
 
@@ -303,6 +361,8 @@ class State:
         self.flush_scheduled = False
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
+        self.trees: dict[str, TreeDef] = {}  # result trees (D-60)
+        self.default: tuple[str, Stack] | None = None
 
     # declaring
 
@@ -434,7 +494,16 @@ class State:
 
     def resolve(self) -> dict[str, Any]:
         self.closure(sorted(self.nodes))  # every reference must name a declared node
+        for id, t in self.trees.items():
+            if id in self.nodes:
+                raise XinError(f"{id} is both a node and a result tree\n{self.nodes[id].declared()}\n{where(t.stack, 'tree')}")
+        trees = {id: t.entries(self) for id, t in sorted(self.trees.items())}
+        self._tree_cycles(trees)
         g = self.graph()
+        for id, entries in trees.items():
+            g["nodes"][id] = {"kind": "tree", "entries": entries}
+        if self.default:
+            g["default"] = self.default[0]
         for op in self.sets:
             if not op.used:
                 raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'set')}")
@@ -443,6 +512,24 @@ class State:
                 ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
                 raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
         return g
+
+
+    def _tree_cycles(self, trees: dict[str, dict[str, str]]) -> None:
+        done: set[str] = set()
+
+        def visit(id: str, path: list[str]) -> None:
+            if id in path:
+                cycle = " -> ".join([*path[path.index(id) :], id])
+                raise XinError(f"result trees nest in a cycle: {cycle}\n{where(self.trees[id].stack, id)}")
+            if id in done:
+                return
+            done.add(id)
+            for t in trees[id].values():
+                if t in trees:
+                    visit(t, [*path, id])
+
+        for id in trees:
+            visit(id, [])
 
 
 KIND_FIELDS: dict[str, tuple[str, ...]] = {
@@ -538,6 +625,189 @@ class Tree:
 tree = Tree()
 
 
+# ---------------------------------------------------------------- result trees (D-60)
+
+
+type Entry = Node | Output | OutputPath | Results | str
+
+
+class TreeOp:
+    __slots__ = ("args", "op", "stack")
+
+    def __init__(self, op: str, args: tuple[Any, ...], stack: Stack) -> None:
+        self.op, self.args, self.stack = op, args, stack
+
+
+class TreeDef:
+    __slots__ = ("also", "id", "ops", "stack")
+
+    def __init__(self, id: str, stack: Stack) -> None:
+        self.id, self.stack = id, stack
+        self.ops: list[TreeOp] = []
+        self.also: list[Stack] = []
+
+    def entries(self, state: State) -> dict[str, str]:
+        """Apply the operations in order: path → target, checked as xin checks them."""
+        out: dict[str, tuple[str, Stack]] = {}
+        here = f"result tree {self.id}"
+
+        def put(path: str, target: str, stack: Stack) -> None:
+            old = out.get(path)
+            if old and old[0] != target:
+                raise XinError(f"{here}: {path!r} is given twice, differently ({old[0]} vs {target})\n{where(old[1], 'first')}\n{where(stack, 'again')}")
+            out[path] = (target, stack)
+
+        for op in self.ops:
+            match op.op:
+                case "add":
+                    path, target = op.args
+                    put(path, _entry(state, target, op.stack, here), op.stack)
+                case "jobs":
+                    (sel,) = op.args
+                    ids = _select(state, sel, op.stack)
+                    for id in ids:
+                        n = state.nodes[id]
+                        outs = state.effective(n).get("outputs", ["out"]) if n.kind == "build" else ["out"]
+                        for o in outs:
+                            put(f"{id}/{o}", id if o == "out" else f"{id}:{o}", op.stack)
+                case _:
+                    old, new = op.args
+                    moved = {p: v for p, v in out.items() if p == old or p.startswith(old + "/")}
+                    if not moved:
+                        raise XinError(f"{here}: rename {old!r}: no entry is there (or below)\n{where(op.stack, 'renamed')}")
+                    for p in moved:
+                        del out[p]
+                    for p, (t, st) in moved.items():
+                        put(new + p[len(old) :], t, st)
+        paths = set(out)
+        for p, (_, st) in sorted(out.items()):
+            parent = p
+            while "/" in parent:
+                parent = parent.rsplit("/", 1)[0]
+                if parent in paths:
+                    raise XinError(
+                        f"{here}: {p!r} lies inside {parent!r}, which is an entry of its own (a link can't hold entries)\n"
+                        f"{where(out[parent][1], parent)}\n{where(st, p)}"
+                    )
+        return {p: t for p, (t, _) in sorted(out.items())}
+
+
+def _entry(state: State, v: object, stack: Stack, here: str) -> str:
+    """A tree entry's target, as the graph writes it; nodes must be declared, outputs exist."""
+    match v:
+        case Results():
+            if v.id not in state.trees:
+                raise XinError(f"{here}: no result tree {v.id!r}\n{where(stack, 'added')}")
+            return v.id
+        case str() if v.startswith(("oh_", "/nix/store/")):
+            return v
+        case Node() | Output() | OutputPath():
+            n = state.nodes.get(v.id)
+            if n is None:
+                raise XinError(f"{here}: {v.id!r} is never declared\n{where(stack, 'added')}")
+            name = "out" if isinstance(v, Node) else v.name
+            outs = state.effective(n).get("outputs", ["out"]) if n.kind == "build" else ["out"]
+            if name not in outs:
+                raise XinError(f"{here}: {v.id} has no output {name!r} (it has: {', '.join(outs)})\n{where(stack, 'added')}")
+            ref = v.id if name == "out" and not isinstance(v, OutputPath) else f"{v.id}:{name}"
+            return f"{ref}/{v.path}" if isinstance(v, OutputPath) else ref
+        case _:
+            raise XinError(f"{here}: not something a result tree can hold: {v!r}\n{where(stack, 'added')}")
+
+
+def _select(state: State, sel: object, stack: Stack) -> list[str]:
+    match sel:
+        case Selection():
+            rx = _glob(sel.pattern)
+            ids = [id for id in sorted(state.nodes) if rx.fullmatch(id)]
+            if not ids:
+                raise XinError(f"{sel.pattern!r} matches no node\n{where(stack, 'add_jobs')}")
+            return ids
+        case Node():
+            return [sel.id]
+        case _ if isinstance(sel, Iterable):
+            out: list[str] = []
+            for n in sel:  # pyright: ignore[reportUnknownVariableType]
+                if not isinstance(n, Node):
+                    raise XinError(f"add_jobs takes nodes, not {n!r}\n{where(stack, 'add_jobs')}")
+                out.append(n.id)
+            return out
+        case _:
+            raise XinError(f"add_jobs takes `xin.tree[...]`, a node or nodes, not {sel!r}\n{where(stack, 'add_jobs')}")
+
+
+class Results:
+    """A result tree (D-60): what a view of the results shows, and where.
+
+    Its entries map paths in the view to nodes, outputs, paths inside outputs
+    (`node.out("pdf") / "fig2.pdf"`) or other result trees (a subdirectory). `xin build` builds
+    the default tree (`xin.default`) and only what it reaches, into `xin-results/`;
+    `xin build <tree id>` builds another one, into `xin-results-<tree id>/`.
+    """
+
+    __slots__ = ("id",)
+    id: str
+    """The tree's id (the namespace of job ids)."""
+
+    def __init__(self, id: str) -> None:
+        self.id = id
+
+    def add(self, path: str, target: Entry) -> Results:
+        """Link `target` at `path`: a node (its output `out`), an output, a path inside an
+        output, another `Results` (as a subdirectory), or an `oh_…`/`/nix/store/…` literal.
+        The same path twice is an error unless the target is the same; so is a path inside
+        another entry's."""
+        STATE.trees[self.id].ops.append(TreeOp("add", (_check_path(path, "a path in a view"), target), user_stack()))
+        return self
+
+    def add_jobs(self, nodes: Selection | Node | Iterable[Node]) -> Results:
+        """Add jobs the way `xin build <job id>` shows them: each output at `<job id>/<output>`.
+        `xin.tree["qc/*"]` is matched when the graph is written; matching nothing is an error."""
+        STATE.trees[self.id].ops.append(TreeOp("jobs", (nodes,), user_stack()))
+        return self
+
+    def rename(self, old: str, new: str) -> Results:
+        """Move the entry at `old`, and every entry below it, to `new`: `rename("qc", "fastqc")`.
+        Applies to what was added before; naming no entry is an error."""
+        op = TreeOp("rename", (_check_path(old, "a path in a view"), _check_path(new, "a path in a view")), user_stack())
+        STATE.trees[self.id].ops.append(op)
+        return self
+
+    def __repr__(self) -> str:
+        return f"Results({self.id!r})"
+
+
+def results(id: str, entries: Mapping[str, Entry] | None = None) -> Results:
+    """Declare a result tree, with `entries` (path → target, as for `Results.add`).
+
+    Declaring the same id again returns the same tree, so functions can add to it.
+
+        paper = xin.results("/results/paper", {"fig2.pdf": plot.out("pdf") / "fig2.pdf"})
+        paper.add_jobs(xin.tree["qc/*"]).rename("qc", "quality")
+        xin.default(paper)
+    """
+    stack = user_stack()
+    id = absolute_id(id)
+    if id in STATE.trees:
+        STATE.trees[id].also.append(stack)
+    else:
+        STATE.trees[id] = TreeDef(id, stack)
+    r = Results(id)
+    for path, target in (entries or {}).items():
+        STATE.trees[id].ops.append(TreeOp("add", (_check_path(path, "a path in a view"), target), stack))
+    return r
+
+
+def default(tree: Results) -> None:
+    """Make `tree` what `xin build` builds without targets, in `xin-results/`. At most once;
+    without it, the default view holds the sinks (jobs nothing else uses) at
+    `<job id>/<output>`."""
+    stack = user_stack()
+    if STATE.default:
+        raise XinError(f"the default tree is set twice\n{where(STATE.default[1], 'first')}\n{where(stack, 'again')}")
+    STATE.default = (tree.id, stack)
+
+
 def node(path: str) -> Node:
     """A reference to the node with this job id, which may be declared later.
 
@@ -587,6 +857,8 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
             continue
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
+        if isinstance(v, (OutputPath, Results)):
+            raise XinError(f"{{{item.expression}}}: {v!r} can't be a job's input; a script gets whole outputs (`{{node}}/path`)")
         if _is_ref(v) or spec == "labels":
             if item.conversion:
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")

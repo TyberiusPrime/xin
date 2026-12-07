@@ -9,7 +9,7 @@ use fs_err as fs;
 use xin_graph::results::{self, RESULTS_DIR};
 use xin_graph::snapshot;
 use xin_graph::eval::{Version, Watch, evaluate_versions};
-use xin_graph::{Budget, Context, Evaluation, Status, evaluate, evaluate_with, parse};
+use xin_graph::{Budget, Context, Evaluation, Status, evaluate_with, parse};
 use xin_sandbox::{How, Supervisor};
 use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
 
@@ -70,8 +70,8 @@ impl Project {
         self.eval_watching(graph, targets, &mut |_, _| {})
     }
 
-    /// [`Project::eval`], linking each job's results as it settles (as the CLI does), then
-    /// calling `watch` with the job's id and status.
+    /// [`Project::eval`], assembling the target tree's view as jobs settle (as the CLI does,
+    /// D-60), then calling `watch` with the job's id and status.
     fn eval_watching(&self, graph: &str, targets: &[&str], watch: &mut dyn FnMut(&str, &Status)) -> Evaluation {
         let g = parse(graph).unwrap();
         let cx = Context {
@@ -83,13 +83,28 @@ impl Project {
             remotes: &self.remotes,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
+        let t = g.target(&targets).unwrap();
         let lock_before = fs::read(self.root.join("xin.lock")).ok();
-        let e = evaluate(&cx, &g, &targets, &mut |id, st| {
-            results::job_settled(&self.root, &self.store, id, st).unwrap();
-            watch(id, st);
-        })
+        let live = results::Live::start(&self.root, &self.store, &t, &[]).unwrap();
+        let mut out = None;
+        evaluate_versions(
+            &cx,
+            Version::new(g.clone(), Some(t.jobs.clone())),
+            Budget::detect(),
+            None,
+            &mut |id, st| {
+                live.settled(&self.store, id, st).unwrap();
+                watch(id, st);
+            },
+            &mut |_, _| {},
+            &mut |_, e| {
+                out = Some(e);
+                Ok(())
+            },
+        )
         .unwrap();
-        results::update(&self.root, &self.store, &g, &e).unwrap();
+        let e = out.unwrap();
+        live.finish(&self.store, &e).unwrap();
         let lock_after = fs::read(self.root.join("xin.lock")).ok();
         snapshot::record(
             &self.store,
@@ -108,6 +123,10 @@ impl Project {
 
     fn result(&self, id: &str, file: &str) -> String {
         fs::read_to_string(self.root.join(RESULTS_DIR).join(id).join("out").join(file)).unwrap()
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.root.join(path)).is_ok()
     }
 }
 
@@ -167,11 +186,12 @@ fn pipeline_caches_and_cuts_off_early() {
         v(&[("raw", "ingested"), ("tools/base", "ingested"), ("count", "built"), ("report", "built")])
     );
     assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
-    // Ingested data is in the result view too, and knows where it came from.
-    let raw = fs::canonicalize(p.root.join(RESULTS_DIR).join("raw/out")).unwrap();
-    assert_eq!(fs::read_to_string(&raw).unwrap(), "a\nb\nc\n");
-    let oh = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::from_hex(raw.file_name().unwrap().to_str().unwrap()).unwrap());
-    assert!(matches!(&p.store.producers(&oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes()));
+    // Without a `default` tree, the view holds the sinks (D-60), not the intermediates.
+    assert!(!p.exists("xin-results/raw") && !p.exists("xin-results/count"));
+    // Ingested data knows where it came from.
+    let Status::Ingested { oh, .. } = status(&e, "raw") else { panic!() };
+    assert_eq!(fs::read_to_string(p.store.object_path(oh)).unwrap(), "a\nb\nc\n");
+    assert!(matches!(&p.store.producers(oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes()));
     // The result link is relative, into the project store.
     let link = fs::read_link(p.root.join(RESULTS_DIR).join("report/out")).unwrap();
     assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
@@ -229,11 +249,17 @@ fn failures_stop_dependents_only() {
     assert!(kept.as_deref().is_some_and(|k| k.starts_with("failed/")));
     assert!(matches!(status(&e, "after"), Status::Skipped { because } if because == "flaky did not succeed"));
     assert_eq!(kind(status(&e, "other")), "cached");
-    // No stale results next to a failure.
+    // No stale results next to a failure: the view is partial (D-60), without them, and
+    // `xin-results/` keeps the last complete one.
     for id in ["flaky", "after"] {
-        assert!(!p.root.join(RESULTS_DIR).join(id).exists(), "{id}");
+        assert!(!p.exists(&format!("xin-results-partial/{id}")), "{id}");
     }
+    assert!(p.exists("xin-results-partial/other/out/f") && !p.exists("xin-results-live"));
     assert_eq!(p.result("other", "f"), "fine\n");
+    assert_eq!(p.result("after", "f"), "ok\n");
+    // Complete again: the partial view goes.
+    let e = p.eval(&graph("echo ok > f"), &[]);
+    assert!(e.ok() && !p.exists("xin-results-partial"));
 
     // A failure inside a pipe fails the job (pipefail, D-58).
     let e = p.eval(&graph("false | cat > f"), &[]);
@@ -248,33 +274,97 @@ fn results_are_linked_as_jobs_settle() {
     let p = project();
     let graph = |second: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "default": "all", "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
               "first": {{"kind": "build", "drv": {{"script": "echo one > f"}}}},
               "second": {{"kind": "build", "drv": {{"inputs": {{"x": "first"}}, "script": "{second}"}}}},
-              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}}
+              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}},
+              "all": {{"kind": "tree", "entries": {{"first": "first", "second": "second", "third/f": "third:out/f"}}}}
             }}}}"#
         )
     };
-    let view = p.root.join(RESULTS_DIR);
+    let live = p.root.join("xin-results-live");
     let mut seen = Vec::new();
     p.eval_watching(&graph("cat $in_x/f > f"), &[], &mut |id, _| {
-        // Every job settled so far is linked, before the graph is done.
+        // Every entry of a job settled so far is linked, before the graph is done.
         seen.push(id.to_owned());
-        for s in &seen {
-            assert!(view.join(s).join("out").exists(), "{s} not linked when {id} settled");
+        for s in seen.iter().filter(|s| *s != "base") {
+            let at = if s == "third" { "third/f" } else { s };
+            assert!(live.join(at).exists(), "{s} not linked when {id} settled");
         }
     });
-    assert_eq!(p.result("third", "f"), "one\n");
+    assert_eq!(fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(), "one\n");
+    assert!(!live.exists(), "moved into place");
 
-    // A failing rebuild drops the earlier result at once, and so do the jobs it skips.
-    p.eval_watching(&graph("exit 1"), &[], &mut |id, st| match id {
-        "second" | "third" => {
-            assert!(!st.ok());
-            assert!(!view.join(id).exists(), "{id}'s earlier result is still linked");
+    // A live view starts empty: a failing rebuild never shows the earlier result, nor do
+    // the jobs it skips. `xin-results/` keeps the last complete view meanwhile.
+    p.eval_watching(&graph("exit 1"), &[], &mut |id, st| {
+        assert_eq!(fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(), "one\n");
+        match id {
+            "second" | "third" => {
+                assert!(!st.ok());
+                assert!(!live.join(id).exists(), "{id} is linked");
+            }
+            "first" => assert!(live.join(id).join("f").exists(), "{id}"),
+            _ => {}
         }
-        _ => assert!(view.join(id).join("out").exists(), "{id}"),
     });
+    assert!(p.exists("xin-results-partial/first/f") && !p.exists("xin-results-partial/second"));
+}
+
+#[test]
+fn trees_nest_and_name_their_views() {
+    if !scoped("trees_nest_and_name_their_views") {
+        return;
+    }
+    let p = project();
+    let graph = |plot: &str| {
+        format!(
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "default": "paper", "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "plot": {{"kind": "build", "drv": {{"outputs": ["out", "pdf"], "script": "{plot}"}}}},
+              "qc/a": {{"kind": "build", "drv": {{"script": "echo a > report.txt"}}}},
+              "qc/b": {{"kind": "build", "drv": {{"script": "echo b > report.txt"}}}},
+              "unused": {{"kind": "build", "drv": {{"script": "exit 1"}}}},
+              "results/qc": {{"kind": "tree", "entries": {{"a.txt": "qc/a:out/report.txt", "b": "qc/b"}}}},
+              "paper": {{"kind": "tree", "entries": {{"fig2.pdf": "plot:pdf/fig.pdf", "quality": "results/qc"}}}}
+            }}}}"#
+        )
+    };
+    let ok = "echo fig > $out_pdf/fig.pdf; echo log > log";
+    let e = p.eval(&graph(ok), &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    // Only what the default tree reaches is built: not `unused`.
+    let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(ids, ["base", "plot", "qc/a", "qc/b"]);
+    let read = |p: &Project, path: &str| fs::read_to_string(p.root.join(path)).unwrap();
+    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig\n");
+    assert_eq!(read(&p, "xin-results/quality/a.txt"), "a\n");
+    assert_eq!(read(&p, "xin-results/quality/b/report.txt"), "b\n");
+    let link = fs::read_link(p.root.join("xin-results/quality/a.txt")).unwrap();
+    assert!(link.is_relative() && link.ends_with("report.txt"), "{}", link.display());
+    // Results keep their outputs alive (GC roots).
+    let Status::Built { outputs, .. } = status(&e, "plot") else { panic!() };
+    assert!(results::linked_objects(&p.root).unwrap().contains(&outputs["pdf"]));
+
+    // Another tree: its own view, named after it.
+    p.eval(&graph(ok), &["results/qc"]);
+    assert_eq!(read(&p, "xin-results-results-qc/a.txt"), "a\n");
+
+    // A path missing in the output: left out, the view is partial; `xin-results/` stays.
+    let e = p.eval(&graph("echo fig > $out_pdf/other.pdf"), &[]);
+    assert!(e.ok());
+    assert!(p.exists("xin-results-partial/quality/a.txt") && !p.exists("xin-results-partial/fig2.pdf"));
+    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig\n");
+    // Complete again: replaces `xin-results/` and removes the partial view.
+    p.eval(&graph("echo fig2 > $out_pdf/fig.pdf"), &[]);
+    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig2\n");
+    assert!(!p.exists("xin-results-partial") && !p.exists("xin-results-live"));
+
+    // Job ids and trees mixed: an implicit tree.
+    p.eval(&graph(ok), &["results/qc", "plot"]);
+    assert_eq!(read(&p, "xin-results-adhoc/results/qc/a.txt"), "a\n");
+    assert!(p.exists("xin-results-adhoc/plot/pdf/fig.pdf"));
 }
 
 #[test]
@@ -332,7 +422,9 @@ fn targets_and_removed_nodes() {
     let e = p.eval(g, &["b"]);
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(ids, ["base", "a", "b"]);
-    assert!(!p.root.join(RESULTS_DIR).join("c").exists());
+    // Job ids as targets: an implicit tree of them, in its own view (D-60).
+    assert!(p.exists("xin-results-adhoc/b/out/f") && !p.exists("xin-results-adhoc/a"));
+    assert!(!p.exists(RESULTS_DIR));
 
     p.eval(g, &[]);
     assert_eq!(p.result("c", "f"), "c\n");
@@ -818,7 +910,7 @@ fn remote_hits_build_without_the_bytes() {
     client(&mut c);
     let e = c.eval(PIPELINE, &["count"]);
     assert!(e.ok() && c.store.available(&out(&e, "count")));
-    assert_eq!(c.result("count", "n").trim(), "3");
+    assert_eq!(fs::read_to_string(c.root.join("xin-results-adhoc/count/out/n")).unwrap().trim(), "3");
 
     // With the server gone, D builds everything itself, and says the remote was down.
     server.stop();
@@ -887,10 +979,10 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
     let t = std::time::Instant::now();
     std::thread::scope(|s| {
         let evaluator = s.spawn(|| {
-            let mut v1 = Version::new(v1);
+            let mut v1 = Version::new(v1, None);
             v1.snapshot = Some(xin_store::Id::new(xin_store::HashKind::Snap, xin_store::Digest::of(b"v1")));
             let ev = events.clone();
-            evaluate_versions(&cx, v1, &[], budget.clone(), Some(&mut watch), &mut |id, _| ev.send(id.to_owned()).unwrap(), &mut |v, e| {
+            evaluate_versions(&cx, v1, budget.clone(), Some(&mut watch), &mut |id, _| ev.send(id.to_owned()).unwrap(), &mut |_, _| {}, &mut |v, e| {
                 done.push((v.snapshot, e));
                 events.send("#done".into()).unwrap();
                 Ok(())
@@ -900,7 +992,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         // `quick` is done; `keep` and `slow` run.
         while seen.recv().unwrap() != "quick" {}
         std::thread::sleep(std::time::Duration::from_millis(300));
-        feed.send(Version::new(v2.clone())).unwrap();
+        feed.send(Version::new(v2.clone(), None)).unwrap();
         // v1 superseded, then v2 done.
         let mut after_v2 = vec![];
         for _ in 0..2 {
@@ -914,10 +1006,10 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         }
         assert!(after_v2.contains(&"after".to_owned()), "{after_v2:?}");
         // The same again: everything carries over, nothing is evaluated.
-        feed.send(Version::new(v2.clone())).unwrap();
+        feed.send(Version::new(v2.clone(), None)).unwrap();
         assert_eq!(seen.recv().unwrap(), "#done");
         // The same, but `base`'s source changed (as the watcher says): evaluated anew.
-        let mut v4 = Version::new(v2.clone());
+        let mut v4 = Version::new(v2.clone(), None);
         v4.changed = ["base".to_owned()].into();
         feed.send(v4).unwrap();
         let mut again: Vec<String> = seen.iter().take_while(|e| e != "#done").collect();

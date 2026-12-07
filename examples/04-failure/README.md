@@ -4,7 +4,8 @@
 
 ```sh
 xin build                       # prepare and independent are built, analyse fails,
-                                # plot is skipped
+                                # plot is skipped; the view is xin-results-partial/
+                                # (no plot), xin-results/ keeps the last complete one
 xin log analyse                 # its stderr: "expected a sum of 100"
 xin history analyse
 xin failed enter <ih>           # a shell in the failed job's sandbox, outputs kept
