@@ -1,8 +1,17 @@
-"""xin's graph library (D-59 spike).
+"""Describe a xin project's graph in Python.
 
-Declare nodes into the job-id tree, mutate them, and the tree is resolved into `xin.json`
-when the program ends. Scripts are t-strings: `{node}` declares an input and inserts
-`$in_<name>`, `{value}` inserts text, `{value:env}` passes it through the environment.
+A graph program (`main.py`) declares nodes, may change them with `set`, and when it ends the
+graph is written to `xin.json`. A node is a job: `ingest` (local data), `fetch` (a download),
+`nix` (tools) or `build` (a script run in the sandbox). Nodes are referred to by their job id,
+which is also where their outputs appear: `xin-results/<job id>/<output>`.
+
+    import xin
+
+    reads = xin.ingest("raw/reads", "data/reads.fq")
+    xin.build("count", script=t"wc -l < {reads} > n.txt")
+
+If `main.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
+built output and the graph can depend on what it contains.
 """
 
 from __future__ import annotations
@@ -22,11 +31,12 @@ from . import _core
 from ._core import (
     STATE,
     Code,
-    Fields,
     InputValue,
     Node,
     Output,
     Ref,
+    Selection,
+    Tree,
     XinError,
     mount,
     node,
@@ -38,11 +48,12 @@ from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 
 __all__ = [
     "Code",
-    "Fields",
     "InputValue",
     "Node",
     "Output",
     "Ref",
+    "Selection",
+    "Tree",
     "XinError",
     "build",
     "defaults",
@@ -65,12 +76,19 @@ __all__ = [
 
 
 def nix(id: str, *, flake: str, attr: str | None = None, expr: str | None = None) -> Node:
-    """Tools from Nix (D-35)."""
+    """Tools from Nix: one store path, pinned in `xin.lock` on first use.
+
+    `flake` is any flake reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a
+    package (`"samtools"`), `expr` applies a function to the package set instead
+    (`"pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])"`); without either, the flake's default
+    package. Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
+    """
     return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr}, user_stack())
 
 
 def ingest(id: str, path: str) -> Node:
-    """Local data, relative to the project root (D-18)."""
+    """A file or directory of the project (relative to its root, or absolute), copied into the
+    store. Its identity is its content: editing the data rebuilds what uses it."""
     return STATE.declare(id, "ingest", {"path": path}, user_stack())
 
 
@@ -85,7 +103,12 @@ def fetch(
     rev: str | None = None,
     submodules: bool | None = None,
 ) -> Node:
-    """A download (D-39)."""
+    """A download, done by xin outside the sandbox (jobs have no network).
+
+    Either `url` (with `unpack="tar"` and `strip=1` for a release tarball) or `git` (with `rev`:
+    a branch, tag or commit). Without `sha256` or a commit, the first download is pinned in
+    `xin.lock`, and later downloads must match it.
+    """
     f = {"url": url, "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules}
     return STATE.declare(id, "fetch", f, user_stack())
 
@@ -109,13 +132,39 @@ def build(
     group: str | None = None,
     trace: bool | None = None,
 ) -> Node:
-    """A computation in the sandbox. `script` is a t-string; see the module docstring."""
+    """A job: a script run in the sandbox, with its inputs read-only and no network.
+
+    `script` is a t-string (`t"…"`, or `rt'''…'''` so backslashes stay), run with
+    `/bin/sh -e -o pipefail`. Indentation is stripped. In it,
+    - `{node}`, `{node.out("x")}`, or a list or dict of them, is an input: inserted as
+      `$in_<name>`, its path (a list: the paths separated by spaces; `{d:labels}`: a dict's keys);
+    - `{value:env}` is passed through the environment: inserted as `"$p_<name>"`;
+    - `{value}` is inserted as text.
+    The job runs in its first output's directory; awk's braces are written `{{ }}`.
+
+    What the job computes (changing it rebuilds):
+    - `script` or `argv`: the command, one of the two;
+    - `inputs`: more inputs, name to node (or a list or dict of nodes), as `$in_<name>`;
+    - `outputs`: the output names, default `["out"]`; each is a directory, `$out_<name>`;
+    - `path`: tools whose `bin/` goes on `PATH`, in this order;
+    - `env`: more environment variables;
+    - `base`: the base environment (`/bin/sh` and the end of `PATH`), default `defaults(base=)`;
+    - `salt`: any text, to force a rebuild.
+
+    Hints (changing them never rebuilds):
+    - `cpus`: a number (default 1), `"all"` or `"exclusive"`;
+    - `memory`: a limit, in bytes or as `"8G"`; `pids`; `walltime`: seconds or `"2h"`;
+    - `store`: which of the project's stores the outputs go to;
+    - `group`: which jobs are alike, for time and memory estimates (default: the same template);
+    - `trace`: record which inputs the job actually uses (`xin accessed`).
+    """
     fields = {k: v for k, v in locals().items() if k != "id" and v is not None}
     return _core.build_node(id, fields, user_stack())
 
 
 def defaults(*, base: Ref) -> None:
-    """The base environment of build nodes that don't name one (D-16)."""
+    """The base environment of every `build` that doesn't give `base`: usually a `nix` node
+    with a shell and coreutils. Must be set before the first `read`."""
     if STATE.frozen:
         raise XinError("defaults can't change after a node was read (rule 3)")
     STATE.base = _core._ref(base)  # pyright: ignore[reportPrivateUsage]
@@ -134,8 +183,12 @@ def _target(target: Node | Output) -> tuple[str, str]:
 
 
 async def read(target: Node | Output, path: str) -> str:
-    """The text of a file in a node's output. Builds it if needed; only this task waits.
-    Reading freezes the node and everything it depends on (rule 3)."""
+    """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
+
+    Builds the node if needed. Only the awaiting task waits; reads that happen together (e.g.
+    in `asyncio.gather`) are built together. After a read, the node and what it depends on can't
+    have their recipe changed: the graph would no longer match what was read.
+    """
     stack = user_stack()
     job, out = _target(target)
     STATE.freeze(job, stack)
@@ -179,8 +232,15 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
 
 
 def use(source: str | Node | Output, *, name: str | None = None) -> Code:
-    """Make Python code importable: a project file or package directory, or a node's output.
-    Follow it with an ordinary `import <name>`. A node is built first (this stops the world)."""
+    """Make Python code importable, then `import` it as usual:
+
+        xin.use("lib/qc.py")
+        import qc
+
+    `source` is a `.py` file or a package directory of the project, or a node (or output) whose
+    output is one; a node is built first. The module's name is the file's (or the job's last
+    segment), unless `name` is given. Editors find these modules through `.xin/py/`.
+    """
     stack = user_stack()
     if isinstance(source, str):
         loc = os.path.normpath(os.path.join(_core.PROJECT, source))

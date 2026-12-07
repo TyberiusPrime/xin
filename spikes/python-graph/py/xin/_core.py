@@ -34,7 +34,7 @@ type Stack = tuple[Frame, ...]
 
 
 class XinError(Exception):
-    """A mistake in the graph program. The message names the place(s) it comes from."""
+    """A mistake in the graph program. The message names the line(s) it comes from."""
 
 
 # ---------------------------------------------------------------- stacks
@@ -71,19 +71,32 @@ def where(stack: Stack, title: str) -> str:
 
 
 class Node:
-    """A node of the tree, referred to by its job id (resolved late). Used as an input it means
-    its output `out`. It can't be turned into text: interpolate it into a t-string."""
+    """A node of the graph, referred to by its job id.
+
+    The reference is resolved when the graph is written, so it sees every later `set`.
+    As an input (or in a script, `{node}`) it means the node's output `out`; `node.out("x")`
+    picks another one. A node can't be turned into text: `f"{node}"` and `str(node)` are errors,
+    use a t-string.
+    """
 
     __slots__ = ("id",)
+    id: str
+    """The job id, e.g. `"align/s01"`: the node's name and its place in `xin-results/`."""
 
     def __init__(self, id: str) -> None:
         self.id = id
 
     def out(self, name: str) -> Output:
+        """The output `name` of this node, as declared in `build(outputs=[...])`."""
         return Output(self.id, name)
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
-        """Mutate this node (rule 2: a field set twice is an error unless `override`)."""
+        """Change fields of this node; takes the keyword arguments of `build`.
+
+        A field that was already given (in `build` or another `set`) can only be changed with
+        `override=True`; otherwise it is an error naming both lines. A node whose output was
+        `read` can't have its recipe changed any more (resources and placement still can).
+        """
         STATE.add_set(self.id, dict(fields), override, user_stack(), exact=True)
         return self
 
@@ -98,7 +111,13 @@ class Node:
 
 
 class Output:
+    """One named output of a node: `node.out("stats")`. Usable wherever a node is."""
+
     __slots__ = ("id", "name")
+    id: str
+    """The node's job id."""
+    name: str
+    """The output's name."""
 
     def __init__(self, id: str, name: str) -> None:
         self.id, self.name = id, name
@@ -114,15 +133,20 @@ class Output:
 
 
 class Code:
-    """Python code loaded with `xin.use`. Also usable as a job input: then it is the same
-    content-addressed object the generator loaded."""
+    """Python code made importable by `use`.
+
+    It can also be a job's input (`{code}` in a script, or `inputs=`): the job then gets
+    exactly the files the graph program loaded.
+    """
 
     __slots__ = ("name", "source")
+    name: str
+    """The module name to `import`."""
 
     def __init__(self, name: str, source: str | Output) -> None:
         self.name, self.source = name, source
 
-    def ref(self) -> str:
+    def _graph_ref(self) -> str:
         if isinstance(self.source, Output):
             return _ref(self.source)
         id = f"code/{self.name}"
@@ -145,7 +169,7 @@ def _ref(v: object) -> str:
         case Output():
             return f"{v.id}:{v.name}"
         case Code():
-            return v.ref()
+            return v._graph_ref()  # pyright: ignore[reportPrivateUsage]
         case str() if v.startswith(("oh_", "/nix/store/")):
             return v
         case _:
@@ -181,7 +205,7 @@ def _job_of(ref: str) -> str | None:
 
 
 class Fields(TypedDict, total=False):
-    """What `build` takes and `set` can change. `drv` fields change the result, the rest don't."""
+    """The keyword arguments of `build`, which `set` can change."""
 
     script: Template
     argv: Sequence[str]
@@ -413,7 +437,17 @@ def absolute_id(id: str) -> str:
 
 @contextlib.contextmanager
 def mount(prefix: str) -> Iterator[None]:
-    """Declare everything inside under `prefix/` (rule 5). Patterns of `tree[…]` are relative too."""
+    """Put everything declared inside under `prefix/`.
+
+    This is how a library's jobs are used more than once:
+
+        with xin.mount("qc/a"):
+            qc.qc(reads_a)      # declares qc/a/count, qc/a/summary
+        xin.tree["qc/*/count"].set(cpus=2)
+
+    Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix.
+    Mounts nest.
+    """
     tok = _prefix.set(absolute_id(prefix))
     try:
         yield
@@ -422,19 +456,32 @@ def mount(prefix: str) -> Iterator[None]:
 
 
 class Selection:
+    """The nodes a `tree[...]` pattern matches."""
+
     __slots__ = ("pattern",)
+    pattern: str
+    """The pattern, with the current mount's prefix."""
 
     def __init__(self, pattern: str) -> None:
         self.pattern = pattern
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
-        """Mutate every node the pattern matches when the tree is resolved (rule 4)."""
+        """Change fields of every matching node; takes the keyword arguments of `build`.
+
+        The pattern is matched when the graph is written, so nodes declared later are included.
+        A pattern that matches nothing is an error. As for `Node.set`, changing a field that is
+        already given needs `override=True`.
+        """
         exact = not any(c in self.pattern for c in "*?")
         STATE.add_set(self.pattern, dict(fields), override, user_stack(), exact=exact)
 
 
 class Tree:
+    """All nodes, by job id: `tree["align/*"]`. Use the instance `xin.tree`."""
+
     def __getitem__(self, pattern: str) -> Selection:
+        """Select by job id: `*` matches within one segment, `**` across segments, `?` one
+        character. Relative to the current `mount`."""
         return Selection(absolute_id(pattern))
 
 
@@ -442,7 +489,11 @@ tree = Tree()
 
 
 def node(path: str) -> Node:
-    """A reference to a node by its path, declared now or later."""
+    """A reference to the node with this job id, which may be declared later.
+
+    Relative to the current `mount`. Referring to a node that is never declared is an error
+    when the graph is written.
+    """
     return Node(absolute_id(path))
 
 

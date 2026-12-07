@@ -1,6 +1,8 @@
 //! Spike (D-59): a Python program generates `xin.json`. See README.md.
 //!
 //! `xin-py-spike [--watch] <project dir>`: runs `<project>/main.py` and writes `<project>/xin.json`.
+//! `xin-py-spike --stubs <dir>`: writes `<dir>/xin/__init__.pyi`, the library's public API with
+//! types and docstrings (also done for every project, into `.xin/py/`).
 //!
 //! The parent (this process) starts a child in bwrap: the project and the Nix store read-only,
 //! no network, a cleared environment. The child embeds Python through pyo3, with an isolated
@@ -28,6 +30,13 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--child") {
         child(&args[2], &args[3]);
+    }
+    if args.get(1).map(String::as_str) == Some("--stubs") {
+        let Some(dir) = args.get(2) else {
+            eprintln!("usage: xin-py-spike --stubs <dir>");
+            std::process::exit(2);
+        };
+        stubs(dir);
     }
     let (watch, dir) = match args.get(1).map(String::as_str) {
         Some("--watch") => (true, args.get(2)),
@@ -209,22 +218,61 @@ fn xin_build(dir: &Path, graph: &J, jobs: &[&str], round: usize) -> bool {
     }
 }
 
-/// `.xin/py/`: what language servers need to resolve `import` after `xin.use` (D-59):
-/// the `xin` package and every module the evaluation used, as symlinks.
+/// `.xin/py/`: what language servers need to resolve `import` after `xin.use` (D-59): stubs
+/// of the `xin` package (its public API, not its source) and every module the evaluation used,
+/// as symlinks.
 fn py_tree(dir: &Path, modules: &[J]) {
     let tree = dir.join(".xin/py");
-    let _ = std::fs::remove_dir_all(&tree);
     std::fs::create_dir_all(&tree).expect("create .xin/py");
+    for e in std::fs::read_dir(&tree).expect("read .xin/py").flatten() {
+        let p = e.path();
+        if e.file_name() != "xin" || p.is_symlink() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    if stubs_stale(&tree.join("xin/__init__.pyi")) {
+        let t = Instant::now();
+        let exe = std::env::current_exe().expect("own path");
+        match Command::new(exe).arg("--stubs").arg(&tree).status() {
+            Ok(s) if s.success() => eprintln!("stubs: .xin/py/xin/__init__.pyi ({:.0} ms)", t.elapsed().as_secs_f64() * 1e3),
+            _ => eprintln!("stubs: writing .xin/py/xin failed"),
+        }
+    }
     let link = |target: &Path, name: &str| {
         let _ = std::os::unix::fs::symlink(target, tree.join(name));
     };
-    link(&Path::new(PY_DIR).join("xin"), "xin");
     for m in modules {
         let (name, path) = (m["name"].as_str().unwrap(), Path::new(m["path"].as_str().unwrap()));
         if path.is_dir() {
             link(path, name);
         } else {
             link(path, &format!("{name}.py"));
+        }
+    }
+}
+
+/// Stubs are rewritten when the binary or the library's source is newer than they are.
+fn stubs_stale(stub: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(have) = mtime(stub) else { return true };
+    let exe = std::env::current_exe().ok();
+    let lib = std::fs::read_dir(Path::new(PY_DIR).join("xin")).into_iter().flatten().flatten().map(|e| e.path());
+    exe.into_iter().chain(lib).any(|p| mtime(&p).is_some_and(|t| t > have))
+}
+
+/// `--stubs <dir>`: the embedded interpreter writes the stubs (no sandbox: it writes files).
+fn stubs(dir: &str) -> ! {
+    pyo3::append_to_inittab!(_xin);
+    init_python();
+    let r = Python::attach(|py| -> PyResult<String> {
+        py.import("sys")?.getattr("path")?.call_method1("insert", (0, PY_DIR))?;
+        py.import("xin._stubs")?.call_method1("write", (dir,))?.extract()
+    });
+    match r {
+        Ok(_) => std::process::exit(0),
+        Err(e) => {
+            Python::attach(|py| e.print(py));
+            std::process::exit(1)
         }
     }
 }

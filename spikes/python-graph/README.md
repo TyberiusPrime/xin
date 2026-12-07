@@ -160,10 +160,17 @@ open.
 - `made_from` must leave out `__pycache__`.
 
 **Editors and checkers:**
-- `.xin/py/` (symlinks: `xin` and every `xin.use` module) plus `extra-paths` in
-  `pyproject.toml` works with **ty**. It resolves `xin` and the used modules, and caught 4 of 5
-  planted errors. It misses unknown keywords in `**kwargs: Unpack[TypedDict]` (`node.set(scirpt=…)`),
-  which the runtime catches with both stacks.
+- `.xin/py/` plus `extra-paths` in `pyproject.toml` works with **ty**. `.xin/py/xin/` holds
+  **stubs** (`__init__.pyi`) that the binary generates from the loaded library: the public API
+  with types and docstrings, without the internals. They are rewritten when the binary or the
+  library is newer (32 ms); `xin-py-spike --stubs <dir>` writes them anywhere. The `xin.use`
+  modules are symlinks.
+  - In the stubs, `set(**fields: Unpack[Fields])` is written out as keyword parameters. That
+    reads better in a hover, and ty then catches a misspelled field (`node.set(scirpt=…)`),
+    which it missed against the source. All 6 planted errors are caught.
+  - The docstrings are written for users of the API: a module overview, `build`'s
+    interpolation rules and fields, `mount` and `use` with examples. Attribute docstrings
+    (`id: str` followed by `"""…"""`) are read from the source, because Python drops them.
 - **pyrefly 0.48 can't parse t-strings yet.**
 - pyright wasn't tested (not installed).
 - **ruff:** select `ISC001`/`ISC002`; `ISC003` *recommends* implicit concatenation, which is
