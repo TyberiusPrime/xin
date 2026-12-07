@@ -191,7 +191,7 @@ Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `
   `cache/` is always safe.
 
 The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
-the result views (D-60): `xin-results/` for the default tree, `xin-results-<tree>/` and
+the result views (D-60, D-61): `xin-results/` for the default export, `xin-results-<export>/` and
 `xin-results-adhoc/` for other targets, their `-live` and `-partial` states, all relative
 symlinks into `o/`, and views of other snapshots in `xin-results@<name>/` (D-55). None of
 them is in the store. See `docs/graph_format.md`.

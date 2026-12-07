@@ -6,7 +6,7 @@ from inside one:
 ```sh
 cd examples/01-pipeline
 xin build                # creates .xin/store, xin.lock and xin-results/ here
-ls -l xin-results/       # the default tree's view, or the final jobs' outputs (D-60)
+ls -l xin-results/       # the default export, or the final jobs (D-61)
 xin history              # every build is a dated snapshot
 ```
 

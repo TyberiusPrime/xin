@@ -256,8 +256,8 @@ because every edit changes it.
 - **Who assigns it:** the graph definition. The first proposal was **the job's location in the
   project's result view**: the job's outputs appear at `<result-view>/<job id>/<output name>`.
   Scientists think in "where is my output", so one string serves as both the node name and the
-  navigation path. D-60 drops that: the result view is a declared tree, and a job id only
-  names a node. (→ Q-10)
+  navigation path. D-60 dropped that for declared trees; D-61's exports bring it back for
+  the exported jobs only: an export lays its jobs out by job id. (→ Q-10)
 - **What uses it:** history and diff ("what changed for `align/sample_07` between
   run 3 and run 4"), the interactive mode (matching a running job to a node of the new graph),
   resource learning (the last max RSS of the same job id), GC weighting, and the execution records.
@@ -1042,7 +1042,7 @@ adds nothing once a generator exists.
   nodes and for ingest nodes (`out`). Links of
   failed, skipped and removed nodes are deleted: a stale result next to a failed rebuild is
   worse than none. A job's links are updated as soon as it settles (D-54). Other snapshots can
-  be viewed the same way, in `xin-results@<name>/` (D-55). Since D-60, views are declared trees.
+  be viewed the same way, in `xin-results@<name>/` (D-55). Since D-60/D-61, views show a declared export.
 - **Later:**
   - the lock's pruning on write (entries the current graph no longer uses);
   - parallel scheduling: done (D-46, D-47);
@@ -1768,10 +1768,10 @@ still work, so this decision can be reversed without touching the format.
 - **Open:** the exact restricted stdlib (deny list or allow list); the packaging format; which
   type checker.
 
-**D-60. Result views are trees: declared nodes, assembled live** (implemented: `xin-graph`
-`format.rs` (tree nodes, `Graph::target`) and `results.rs` (`Live`, `assemble`), the CLI's
-`build`, `watch`, `view` and `show`, the Python spike's `xin.results`; replaces D-54's forest,
-changes D-55 and §3.7).
+**D-60. Result views are trees: declared nodes, assembled live** (the tree nodes, `default`
+and `xin.results` are replaced by D-61's exports; the live assembly, the view names, roots, GC
+and `xin view` stand, implemented in `xin-graph` `results.rs` (`Live`, `assemble`) and the
+CLI's `build`, `watch`, `view` and `show`; replaces D-54's forest, changes D-55 and §3.7).
 D-54 linked every job at `xin-results/<job id>/<output>`, which uses the job namespace as a file
 layout:
 - every path carries the output level (`out`);
@@ -1838,6 +1838,46 @@ So the graph declares what a view shows, and where, and every build targets one 
 - **Job ids** are no longer result paths (§3.7): they name nodes, trees name files. Q-10 is
   about job ids only.
 
+**D-61. Exports: named lists of jobs, laid out by job id** (design; replaces D-60's tree
+nodes, `default` and `xin.results`). Trying D-60 on the spike's examples, declaring a tree was
+cumbersome: every result needed a path, renames and nested trees were machinery for a layout
+the job ids already give, and paths inside outputs were rarely wanted. What remains useful is
+choosing *which* jobs a build is for (scientific work usually has several final results) and
+the live view. So, like a flake's `outputs`, a graph names **exports**: lists of jobs and the
+outputs of each.
+- **Format:** a top-level `"exports": {"default": {"align/s1": ["out"], "plot": ["pdf",
+  "png"]}, "qc": {…}}`: export name → job id → the outputs it exports (non-empty, declared by
+  the node). Any node kind can be exported; nix, fetch and ingest nodes have only `out`.
+- **Layout by job id:** a job that exports only `out` is linked at `<job id>`; otherwise each
+  exported output at `<job id>/<output>`. (Exporting `dev` as well moves `out` from `a` to
+  `a/out`.)
+- **No job id in one export may be a `prefix/` of another** (`a` and `a/b`: a link can't hold
+  entries). That's the only collision rule; different exports don't interact.
+- **Names** share the job id namespace (`xin build qc` names an export, so a node `qc` and an
+  export `qc` are an error), are valid job ids, and can't be `adhoc` or end in `-live` or
+  `-partial`; two names whose views collide (`a/b`, `a-b`) are an error.
+- **Every build targets one export** (D-60's roots, live assembly and renaming stand):
+  - no targets: `default`, in `xin-results/`. Without a `default` export, an implicit one of
+    every node nothing depends on (all of its outputs, nix nodes included): a graph without
+    exports builds everything. A prefix collision there is an error that asks for a `default`
+    export;
+  - one export: that export, in `xin-results-<name with / as ->/` (`default` in `xin-results/`);
+  - anything else (job ids, several exports, a mix): the union in `xin-results-adhoc/`. A named
+    job exports all its outputs; a job in several exports gets the union of their outputs; the
+    prefix rule applies to the union.
+- **Python (D-59):**
+  - `xin.build(…, export=True)` exports the job's `out` to `default`; `export="qc"` to `qc`;
+    `export={"out": True, "dev": True}` chooses outputs (to `default`).
+  - `xin.export(name, *what)` adds to an export: a node (its `out`; a node without one is an
+    error asking for outputs), a job id, a glob (`xin.tree["qc/*"]`, each match's `out`), or
+    an output (`job.output["dev"]`). Globs and ids are resolved when the graph is written.
+  - The same job exported twice into one list gets the union of the outputs. A prefix
+    collision is an error with the stack of both exports.
+  ```python
+  plot = xin.build("plot", outputs=["pdf", "png"], …, export={"pdf": True, "png": True})
+  xin.export("qc", xin.tree["qc/*"])
+  ```
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -1878,7 +1918,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **Q-7** At what size should a manifest's tree move to a separate blob?
 - **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
 - **Q-10** How are job ids assigned by default? With D-59 the answer is the path in the declared
-  tree: a subtree declared under a prefix gets that prefix. They are no longer result paths (D-60).
+  tree: a subtree declared under a prefix gets that prefix. They are result paths again for
+  exported jobs (D-61).
 - **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
 - **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
