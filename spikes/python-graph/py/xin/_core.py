@@ -1,0 +1,587 @@
+"""Declare, mutate, resolve (D-59): the job-id tree and its rules."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import hashlib
+import json
+import linecache
+import os
+import re
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from string.templatelib import Interpolation, Template
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, Unpack
+
+if TYPE_CHECKING:
+    import asyncio
+
+import _xin  # the host module (Rust)
+
+PROJECT = ""  # set by _run.main
+
+class Frame(NamedTuple):
+    filename: str
+    lineno: int
+
+    @property
+    def line(self) -> str:
+        return linecache.getline(self.filename, self.lineno)
+
+
+type Stack = tuple[Frame, ...]
+
+
+class XinError(Exception):
+    """A mistake in the graph program. The message names the place(s) it comes from."""
+
+
+# ---------------------------------------------------------------- stacks
+
+
+def is_user(filename: str) -> bool:
+    if not PROJECT or not filename.startswith(PROJECT + "/"):
+        return False
+    return not filename[len(PROJECT) :].startswith("/.xin/")
+
+
+def user_stack() -> Stack:
+    """The user's frames, outermost first. (Not `traceback`: it costs 10 ms to import.)"""
+    out: list[Frame] = []
+    f = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+    while f is not None:
+        if is_user(f.f_code.co_filename):
+            out.append(Frame(f.f_code.co_filename, f.f_lineno or 0))
+        f = f.f_back
+    return tuple(reversed(out))
+
+
+def where(stack: Stack, title: str) -> str:
+    if not stack:
+        return f"  {title}: (no user code)"
+    lines = [f"  {title}:"]
+    for f in stack:
+        rel = os.path.relpath(f.filename, PROJECT)
+        lines.append(f"    {rel}:{f.lineno}" + (f"   {f.line.strip()}" if f.line else ""))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- references
+
+
+class Node:
+    """A node of the tree, referred to by its job id (resolved late). Used as an input it means
+    its output `out`. It can't be turned into text: interpolate it into a t-string."""
+
+    __slots__ = ("id",)
+
+    def __init__(self, id: str) -> None:
+        self.id = id
+
+    def out(self, name: str) -> Output:
+        return Output(self.id, name)
+
+    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
+        """Mutate this node (rule 2: a field set twice is an error unless `override`)."""
+        STATE.add_set(self.id, dict(fields), override, user_stack(), exact=True)
+        return self
+
+    def __repr__(self) -> str:
+        return f"Node({self.id!r})"
+
+    def __str__(self) -> str:
+        raise XinError(f"{self!r} can't be turned into text: interpolate it into a t-string")
+
+    def __format__(self, spec: str) -> str:
+        raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
+
+
+class Output:
+    __slots__ = ("id", "name")
+
+    def __init__(self, id: str, name: str) -> None:
+        self.id, self.name = id, name
+
+    def __repr__(self) -> str:
+        return f"Output({self.id!r}, {self.name!r})"
+
+    def __str__(self) -> str:
+        raise XinError(f"{self!r} can't be turned into text: interpolate it into a t-string")
+
+    def __format__(self, spec: str) -> str:
+        raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
+
+
+class Code:
+    """Python code loaded with `xin.use`. Also usable as a job input: then it is the same
+    content-addressed object the generator loaded."""
+
+    __slots__ = ("name", "source")
+
+    def __init__(self, name: str, source: str | Output) -> None:
+        self.name, self.source = name, source
+
+    def ref(self) -> str:
+        if isinstance(self.source, Output):
+            return _ref(self.source)
+        id = f"code/{self.name}"
+        if id not in STATE.nodes:
+            STATE.declare(id, "ingest", {"path": self.source}, user_stack(), absolute=True)
+        return id
+
+    def __repr__(self) -> str:
+        return f"Code({self.name!r})"
+
+
+type Ref = Node | Output | Code | str
+type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
+
+
+def _ref(v: object) -> str:
+    match v:
+        case Node():
+            return v.id
+        case Output():
+            return f"{v.id}:{v.name}"
+        case Code():
+            return v.ref()
+        case str() if v.startswith(("oh_", "/nix/store/")):
+            return v
+        case _:
+            raise XinError(f"not a reference: {v!r} (a node, an output, oh_… or /nix/store/…)")
+
+
+def _input(v: object) -> Any:
+    if isinstance(v, (list, tuple)):
+        return [_ref(x) for x in v]  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(v, Mapping):
+        return {str(k): _ref(x) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+    return _ref(v)
+
+
+def _refs_in(v: Any) -> Iterator[str]:
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, list):
+        for x in v:  # pyright: ignore[reportUnknownVariableType]
+            yield from _refs_in(x)
+    elif isinstance(v, dict):
+        for x in v.values():  # pyright: ignore[reportUnknownVariableType]
+            yield from _refs_in(x)
+
+
+def _job_of(ref: str) -> str | None:
+    if ref.startswith(("oh_", "/nix/store/")):
+        return None
+    return ref.split(":", 1)[0]
+
+
+# ---------------------------------------------------------------- fields
+
+
+class Fields(TypedDict, total=False):
+    """What `build` takes and `set` can change. `drv` fields change the result, the rest don't."""
+
+    script: Template
+    argv: Sequence[str]
+    inputs: Mapping[str, InputValue]
+    outputs: Sequence[str]
+    path: Sequence[str | Node | Output]
+    env: Mapping[str, str]
+    base: Ref
+    salt: str
+    cpus: int | Literal["all", "exclusive"]
+    memory: int | str
+    pids: int
+    walltime: int | str
+    store: str
+    group: str
+    trace: bool
+
+
+DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt")
+RESOURCES = ("cpus", "memory", "pids", "walltime")
+META = ("store", "group", "trace")
+
+
+class NodeDef:
+    __slots__ = ("fields", "group", "id", "kind", "stack")
+
+    def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack) -> None:
+        self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
+        self.group: str | None = None  # the generator's automatic group (from a template's shape)
+
+
+class SetOp:
+    __slots__ = ("fields", "override", "pattern", "rx", "stack", "used")
+
+    def __init__(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack) -> None:
+        self.pattern, self.fields, self.override, self.stack = pattern, fields, override, stack
+        self.rx = _glob(pattern)
+        self.used = False
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    out = ""
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out)
+
+
+# ---------------------------------------------------------------- the tree
+
+
+class State:
+    def __init__(self) -> None:
+        self.nodes: dict[str, NodeDef] = {}
+        self.sets: list[SetOp] = []
+        self.base: str | None = None
+        self.base_stack: Stack = ()
+        self.frozen: dict[str, tuple[Any, Stack]] = {}
+        self.pending: list[tuple[str, str, str, asyncio.Future[str]]] = []
+        self.flush_scheduled = False
+        self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
+        self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
+
+    # declaring
+
+    def declare(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, absolute: bool = False) -> Node:
+        id = id if absolute else absolute_id(id)
+        if old := self.nodes.get(id):
+            raise XinError(f"job id {id!r} is declared twice\n{where(old.stack, 'first')}\n{where(stack, 'again')}")
+        n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack)
+        self.check(n, n.fields, [])
+        self.nodes[id] = n
+        self.cache.clear()
+        return Node(id)
+
+    def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
+        conv = convert_fields(fields)
+        op = SetOp(pattern, conv, override, stack)
+        recipe = [k for k in conv if k in DRV or (pattern in self.nodes and self.nodes[pattern].kind != "build")]
+        if exact and pattern in self.frozen and recipe:
+            raise XinError(
+                f"{pattern} can't be changed: it was read before (rule 3: reading freezes)\n"
+                f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'changed')}"
+            )
+        self.sets.append(op)
+        self.cache.clear()
+
+    # resolving
+
+    def effective(self, n: NodeDef) -> dict[str, Any]:
+        if (hit := self.cache.get(n.id)) is not None:
+            return hit
+        vals = dict(n.fields)
+        prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}
+        ops = [op for op in self.sets if op.rx.fullmatch(n.id)]
+        for op in ops:
+            op.used = True
+            for k, v in op.fields.items():
+                if k not in prov:
+                    vals[k], prov[k] = v, (op.override, op.stack)
+                    continue
+                pover, pstack = prov[k]
+                if vals[k] == v:
+                    if op.override:
+                        prov[k] = (True, op.stack)
+                elif op.override and not pover:
+                    vals[k], prov[k] = v, (True, op.stack)
+                elif pover and not op.override:
+                    pass
+                else:
+                    raise XinError(
+                        f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
+                        f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
+                    )
+        if ops:
+            self.check(n, vals, ops)
+        self.cache[n.id] = vals
+        return vals
+
+    def check(self, n: NodeDef, vals: dict[str, Any], ops: list[SetOp]) -> None:
+        if n.kind == "build":
+            bad = [k for k in vals if k not in DRV + RESOURCES + META]
+        else:
+            bad = [k for k in vals if k not in KIND_FIELDS[n.kind]]
+        try:
+            if bad:
+                raise ValueError(f"unknown field {bad[0]!r} for a node of kind {n.kind}")
+            _xin.check_node(n.id, json.dumps(emit(n, vals)))
+        except ValueError as e:
+            places = [where(n.stack, "declared")] + [where(op.stack, "changed") for op in ops]
+            raise XinError(f"{n.id}: {e}\n" + "\n".join(places)) from None
+
+    def closure(self, roots: list[str]) -> list[str]:
+        seen: set[str] = set()
+        todo = list(roots)
+        while todo:
+            id = todo.pop()
+            if id in seen:
+                continue
+            n = self.nodes.get(id)
+            if n is None:
+                raise XinError(f"{id!r} is used but never declared")
+            seen.add(id)
+            vals = self.effective(n)
+            refs = list(_refs_in(vals.get("inputs", {})))
+            if n.kind == "build":
+                refs.append(vals.get("base", self.base or ""))
+            for r in refs:
+                if r and (j := _job_of(r)):
+                    if j not in self.nodes:
+                        raise XinError(f"{id}: refers to {j!r}, which is never declared\n{where(n.stack, 'declared')}")
+                    todo.append(j)
+        return sorted(seen)
+
+    def graph(self, roots: list[str] | None = None) -> dict[str, Any]:
+        ids = self.closure(roots) if roots is not None else sorted(self.nodes)
+        nodes = {id: emit(self.nodes[id], self.effective(self.nodes[id])) for id in ids}
+        g: dict[str, Any] = {"xin": 1, "nodes": nodes}
+        if self.base:
+            g["defaults"] = {"drv": {"base": self.base}}
+        return g
+
+    def freeze(self, job: str, stack: Stack) -> list[str]:
+        ids = self.closure([job])
+        for id in ids:
+            if id not in self.frozen:
+                self.frozen[id] = (emit(self.nodes[id], self.effective(self.nodes[id])), stack)
+        return ids
+
+    def resolve(self) -> dict[str, Any]:
+        self.closure(sorted(self.nodes))  # every reference must name a declared node
+        g = self.graph()
+        for op in self.sets:
+            if not op.used:
+                raise XinError(f"{op.pattern!r} matches no node\n{where(op.stack, 'set')}")
+        for id, (snap, stack) in self.frozen.items():
+            if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
+                ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
+                raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
+        return g
+
+
+KIND_FIELDS: dict[str, tuple[str, ...]] = {
+    "ingest": ("path",),
+    "nix": ("flake", "attr", "expr"),
+    "fetch": ("url", "git", "sha256", "unpack", "strip", "rev", "submodules"),
+}
+
+
+def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
+    if n.kind != "build":
+        return {"kind": n.kind, "drv": dict(sorted(vals.items()))}
+    drv = {k: vals[k] for k in DRV if k in vals}
+    meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
+    res = {k: vals[k] for k in RESOURCES if k in vals}
+    if res:
+        meta["resources"] = res
+    if "group" not in meta and n.group:
+        meta["group"] = n.group
+    out: dict[str, Any] = {"kind": "build", "drv": drv}
+    if meta:
+        out["meta"] = meta
+    return out
+
+
+STATE = State()
+
+
+# ---------------------------------------------------------------- mounting (rule 5)
+
+_prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", default="")
+
+
+def absolute_id(id: str) -> str:
+    p = _prefix.get()
+    return f"{p}/{id}" if p else id
+
+
+@contextlib.contextmanager
+def mount(prefix: str) -> Iterator[None]:
+    """Declare everything inside under `prefix/` (rule 5). Patterns of `tree[…]` are relative too."""
+    tok = _prefix.set(absolute_id(prefix))
+    try:
+        yield
+    finally:
+        _prefix.reset(tok)
+
+
+class Selection:
+    __slots__ = ("pattern",)
+
+    def __init__(self, pattern: str) -> None:
+        self.pattern = pattern
+
+    def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
+        """Mutate every node the pattern matches when the tree is resolved (rule 4)."""
+        exact = not any(c in self.pattern for c in "*?")
+        STATE.add_set(self.pattern, dict(fields), override, user_stack(), exact=exact)
+
+
+class Tree:
+    def __getitem__(self, pattern: str) -> Selection:
+        return Selection(absolute_id(pattern))
+
+
+tree = Tree()
+
+
+def node(path: str) -> Node:
+    """A reference to a node by its path, declared now or later."""
+    return Node(absolute_id(path))
+
+
+# ---------------------------------------------------------------- templates
+
+
+def _name(expr: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", expr):
+        return expr
+    return re.sub(r"[^A-Za-z0-9_]+", "_", expr).strip("_") or "x"
+
+
+def dedent(s: str) -> str:
+    if s.startswith("\n"):
+        s = s[1:]
+    lines = s.split("\n")
+    ind = min((len(ln) - len(ln.lstrip(" \t")) for ln in lines if ln.strip()), default=0)
+    return "\n".join(ln[ind:].rstrip() for ln in lines).strip("\n") + "\n"
+
+
+def _is_ref(v: object) -> bool:
+    if isinstance(v, (Node, Output, Code)):
+        return True
+    if isinstance(v, (list, tuple)) and v:
+        return all(isinstance(x, (Node, Output, Code)) for x in v)  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(v, Mapping) and v:
+        return all(isinstance(x, (Node, Output, Code)) for x in v.values())  # pyright: ignore[reportUnknownVariableType]
+    return False
+
+
+def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
+    """A script template → (script text, shape). Nodes and outputs become inputs (`$in_<name>`),
+    `{v:env}` goes through the environment (`"$p_<name>"`), other values are inserted as text."""
+    parts: list[str] = []
+    subst: list[str] = []
+    shape: list[str] = []
+    for item in t:
+        if isinstance(item, str):
+            parts.append(item)
+            shape.append(item)
+            continue
+        assert isinstance(item, Interpolation)
+        v, spec = item.value, item.format_spec
+        if _is_ref(v) or spec == "labels":
+            if item.conversion:
+                raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
+            want = _input(v)
+            name = _name(item.expression)
+            if name in inputs and inputs[name] != want and isinstance(want, str):
+                # The same expression with another value (a template built in a loop): name the
+                # input after the job it refers to.
+                name = _name(want.split(":")[0].rsplit("/", 1)[-1])
+            base, i = name, 2
+            while name in inputs and inputs[name] != want:
+                name, i = f"{base}_{i}", i + 1
+            inputs[name] = want
+            if spec == "labels":
+                text = f"$in_{name}_labels"
+            elif spec == "":
+                text = f"$in_{name}"
+            else:
+                raise XinError(f"{{{item.expression}:{spec}}}: a node takes no format spec but `labels`")
+            shape.append(f"<in:{name}:{spec}>")
+        elif spec == "env":
+            name = "p_" + _name(item.expression)
+            val = v if isinstance(v, str) else repr(v) if item.conversion == "r" else str(v)
+            if name in env and env[name] != val:
+                raise XinError(f"{{{item.expression}:env}} has two values in one script")
+            env[name] = val
+            text = f'"${name}"'
+            shape.append(f"<env:{name}>")
+        else:
+            conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
+            text = format(conv(v), spec)
+            shape.append("<text>")
+        parts.append(f"\x00{len(subst)}\x00")
+        subst.append(text)
+    script = dedent("".join(parts))
+    script = re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], script)
+    return script, "\x00".join(shape)
+
+
+def convert_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    """User values → graph values (references to strings). Templates are rendered by `build`."""
+    out: dict[str, Any] = {}
+    for k, v in fields.items():
+        if v is None:
+            continue
+        if k == "script":
+            if not isinstance(v, Template):
+                raise XinError(
+                    "script must be a t-string (t\"…\", rt\"\"\"…\"\"\"), not "
+                    + type(v).__name__  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                )
+            out[k] = v
+        elif k == "inputs":
+            out[k] = {str(name): _input(x) for name, x in v.items()}
+        elif k == "base":
+            out[k] = _ref(v)
+        elif k in ("argv", "outputs"):
+            out[k] = [str(x) for x in v]
+        elif k == "env":
+            out[k] = {str(a): str(b) for a, b in v.items()}
+        else:
+            out[k] = v
+    return out
+
+
+def build_node(id: str, fields: dict[str, Any], stack: Stack) -> Node:
+    conv = convert_fields(fields)
+    inputs: dict[str, Any] = dict(conv.get("inputs", {}))
+    env: dict[str, str] = dict(conv.get("env", {}))
+    group = None
+    if isinstance(t := conv.get("script"), Template):
+        script, shape = render(t, inputs, env)
+        conv["script"] = script
+        # The script text changes with plain values, so D-53's own automatic group would split
+        # a parameterized job; the template's shape doesn't.
+        # The id as declared, before mounting: a library's jobs are alike wherever mounted.
+        parent = id.rsplit("/", 1)[0] if "/" in id else "t"
+        h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
+        group = f"{parent}/t-{h}"
+    if "path" in conv:
+        names: list[str] = []
+        for p in conv["path"]:
+            if isinstance(p, str):
+                names.append(p)
+                continue
+            r = _ref(p)
+            hit = [k for k, v in inputs.items() if v == r]
+            if not hit:
+                hit = [_name(r.split("/")[-1].split(":")[0])]
+                inputs[hit[0]] = r
+            names.append(hit[0])
+        conv["path"] = names
+    if inputs:
+        conv["inputs"] = inputs
+    if env:
+        conv["env"] = env
+    n = STATE.declare(id, "build", conv, stack)
+    STATE.nodes[n.id].group = group
+    return n

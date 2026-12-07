@@ -1,0 +1,9 @@
+target/
+.xin/
+xin-results
+xin-results@*
+xin.lock
+xin.json
+.xin-ifd.json
+__pycache__/
+target_claude/
