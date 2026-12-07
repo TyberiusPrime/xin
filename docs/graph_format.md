@@ -1,7 +1,7 @@
 # The xin graph format (`xin.json`)
 
 A project is described by one JSON document: named **nodes** and the references between
-them. It is the interface between whatever generates the graph (Nickel via `nickel export`,
+them. It is the interface between whatever generates the graph (the Python generator, D-59,
 a script, a human) and xin, which evaluates it (D-36). Generators should pretty-print it
 with sorted keys, so that diffs of the graph stay readable.
 
