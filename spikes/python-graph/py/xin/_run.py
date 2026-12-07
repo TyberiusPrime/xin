@@ -244,6 +244,8 @@ def main(project: str, main_py: str, init_ms: float, import_ms: float) -> int:
         elif callable(fn):
             fn()
         graph = _core.STATE.resolve()
+        for w in _core.STATE.same_leaves():
+            print(w, file=sys.stderr)
     except BaseException as e:  # noqa: BLE001
         _report(e)
         return 1

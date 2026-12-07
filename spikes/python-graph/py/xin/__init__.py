@@ -10,6 +10,15 @@ which is also where their outputs appear: `xin-results/<job id>/<output>`.
     reads = xin.ingest("raw/reads", "data/reads.fq")
     xin.build("count", script=t"wc -l < {reads} > n.txt")
 
+Every declared node is built, so a library offers nodes through functions: nothing exists
+until it is called. Declaring a job id again with the same arguments returns the same node
+(the declaration with other arguments is an error showing the difference), so such functions
+can be called from anywhere. A node meant to be shared, such as a tool, gets an absolute id,
+starting with `/`, so that it stays one node inside a `mount`:
+
+    def samtools() -> xin.Node:
+        return xin.nix("/tools/samtools", flake=NIXPKGS, attr="samtools")
+
 If `main.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
 """

@@ -230,11 +230,35 @@ META = ("store", "group", "trace")
 
 
 class NodeDef:
-    __slots__ = ("fields", "group", "id", "kind", "stack")
+    __slots__ = ("also", "fields", "group", "id", "kind", "stack")
 
-    def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack) -> None:
+    def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
-        self.group: str | None = None  # the generator's automatic group (from a template's shape)
+        self.group = group  # the generator's automatic group (from a template's shape)
+        self.also: list[Stack] = []  # further, identical declarations
+
+    def declared(self) -> str:
+        """Where the node was declared: every place, so a merged declaration stays traceable."""
+        return "\n".join([where(self.stack, "declared")] + [where(s, "also declared") for s in self.also])
+
+
+def _diff(a: NodeDef, b: NodeDef) -> str:
+    lines: list[str] = []
+    if a.kind != b.kind:
+        lines.append(f"    kind: {a.kind} vs {b.kind}")
+    fa, fb = dict(a.fields), dict(b.fields)
+    if a.group != b.group:
+        fa["(template)"], fb["(template)"] = a.group, b.group
+    for k in sorted(set(fa) | set(fb)):
+        va, vb = fa.get(k, "(not given)"), fb.get(k, "(not given)")
+        if va != vb:
+            lines.append(f"    {k}: {_short(va)}\n    {' ' * len(k)}  vs {_short(vb)}")
+    return "\n".join(lines)
+
+
+def _short(v: object) -> str:
+    r = repr(v)
+    return r if len(r) <= 90 else r[:87] + "..."
 
 
 class SetOp:
@@ -282,15 +306,37 @@ class State:
 
     # declaring
 
-    def declare(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, absolute: bool = False) -> Node:
+    def declare(
+        self, id: str, kind: str, fields: dict[str, Any], stack: Stack, *, absolute: bool = False, group: str | None = None
+    ) -> Node:
+        """Declare a node. Declaring the same job id again with the same fields (as declared, not
+        as changed by `set` since) returns the same node; with other fields it is an error."""
         id = id if absolute else absolute_id(id)
+        n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack, group)
         if old := self.nodes.get(id):
-            raise XinError(f"job id {id!r} is declared twice\n{where(old.stack, 'first')}\n{where(stack, 'again')}")
-        n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack)
+            if d := _diff(old, n):
+                raise XinError(f"{id} is declared twice, differently:\n{d}\n{old.declared()}\n{where(stack, 'again')}")
+            old.also.append(stack)
+            return Node(id)
         self.check(n, n.fields, [])
         self.nodes[id] = n
         self.cache.clear()
         return Node(id)
+
+    def same_leaves(self) -> list[str]:
+        """Leaves with one recipe under several ids: usually a catalog function called inside a
+        `mount` with a relative id (use `/tools/…`)."""
+        seen: dict[str, list[str]] = {}
+        for n in self.nodes.values():
+            if n.kind != "build":
+                key = json.dumps([n.kind, n.fields], sort_keys=True)
+                seen.setdefault(key, []).append(n.id)
+        return [
+            f"warning: one {self.nodes[ids[0]].kind} recipe under {len(ids)} job ids: {', '.join(ids)}"
+            + " (inside a mount? an absolute id starts with `/`)"
+            for ids in seen.values()
+            if len(ids) > 1
+        ]
 
     def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
         conv = convert_fields(fields)
@@ -310,7 +356,7 @@ class State:
         if (hit := self.cache.get(n.id)) is not None:
             return hit
         vals = dict(n.fields)
-        prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}
+        prov: dict[str, tuple[bool, Stack]] = {k: (False, n.stack) for k in vals}  # first declaration
         ops = [op for op in self.sets if op.rx.fullmatch(n.id)]
         for op in ops:
             op.used = True
@@ -346,7 +392,7 @@ class State:
                 raise ValueError(f"unknown field {bad[0]!r} for a node of kind {n.kind}")
             _xin.check_node(n.id, json.dumps(emit(n, vals)))
         except ValueError as e:
-            places = [where(n.stack, "declared")] + [where(op.stack, "changed") for op in ops]
+            places = [n.declared()] + [where(op.stack, "changed") for op in ops]
             raise XinError(f"{n.id}: {e}\n" + "\n".join(places)) from None
 
     def closure(self, roots: list[str]) -> list[str]:
@@ -367,7 +413,7 @@ class State:
             for r in refs:
                 if r and (j := _job_of(r)):
                     if j not in self.nodes:
-                        raise XinError(f"{id}: refers to {j!r}, which is never declared\n{where(n.stack, 'declared')}")
+                        raise XinError(f"{id}: refers to {j!r}, which is never declared\n{n.declared()}")
                     todo.append(j)
         return sorted(seen)
 
@@ -431,6 +477,10 @@ _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", defa
 
 
 def absolute_id(id: str) -> str:
+    """`id` under the current mount; an id starting with `/` is absolute (for shared nodes such
+    as tools, which must be one node wherever they are used)."""
+    if id.startswith("/"):
+        return id[1:]
     p = _prefix.get()
     return f"{p}/{id}" if p else id
 
@@ -445,8 +495,8 @@ def mount(prefix: str) -> Iterator[None]:
             qc.qc(reads_a)      # declares qc/a/count, qc/a/summary
         xin.tree["qc/*/count"].set(cpus=2)
 
-    Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix.
-    Mounts nest.
+    Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
+    they start with `/`. Mounts nest.
     """
     tok = _prefix.set(absolute_id(prefix))
     try:
@@ -613,7 +663,8 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack) -> Node:
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
         # The id as declared, before mounting: a library's jobs are alike wherever mounted.
-        parent = id.rsplit("/", 1)[0] if "/" in id else "t"
+        rel = id.lstrip("/")
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]
         group = f"{parent}/t-{h}"
     if "path" in conv:
@@ -633,6 +684,4 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack) -> Node:
         conv["inputs"] = inputs
     if env:
         conv["env"] = env
-    n = STATE.declare(id, "build", conv, stack)
-    STATE.nodes[n.id].group = group
-    return n
+    return STATE.declare(id, "build", conv, stack, group=group)

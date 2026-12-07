@@ -134,6 +134,22 @@ Because plain values (`{n}`) change the script text, the generator sets `meta.gr
 the job id's parent *as declared* (before mounting) plus a hash of the template's shape. Jobs
 from one template are then one group, also across mounts.
 
+**What gets built: every declared node.** `xin.json` holds every node the program declared,
+and `xin build` without targets builds all of them. So a library offers nodes through
+*functions* (nothing exists until called), and declaring is idempotent (`examples/catalog`):
+- The same job id declared again with the same arguments returns the same node. Arguments are
+  compared as declared, not as changed by `set` since, so the result doesn't depend on order.
+  Different arguments are an error that shows the differing fields and every declaration site
+  (`examples/errors/redeclared-differently`).
+- A node keeps all its declaration stacks, so later errors name every place it came from.
+- An id starting with `/` is absolute: a tool stays one node inside any `mount`. The same leaf
+  recipe (`nix`, `fetch`, `ingest`) under several ids gets a warning, which catches a catalog
+  function with a relative id used inside mounts (`examples/errors/tool-in-mount`).
+- Mutations of a shared node are shared; conflicting ones are errors as before.
+- A catalog has to select one output (`attr="gawk^out"`): many packages also have `man`, and a
+  nix node must select exactly one store path.
+- Not done: roots in the graph format (`targets` in `xin.json`), for catalogs too big to wrap.
+
 **Input names** come from the interpolated expression (`{samples}` gives `samples`). A template
 built in a loop repeats an expression with other values; those inputs are named after the job
 they refer to (`means`), but the first one keeps the expression's name (`job`). That's a wart
