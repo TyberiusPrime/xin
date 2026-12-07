@@ -7,7 +7,8 @@ with sorted keys, so that diffs of the graph stay readable.
 
 `xin build [-f xin.json] [job id…]` evaluates it. The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
-`.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`.
+`.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`, laid out by
+the graph's default tree (see `tree` below).
 `xin watch` does the same and then keeps going: when the graph file or the source of an ingest
 node (or a project-local flake) changes, it takes the new version at once (D-53). Jobs whose
 recipe and inputs are unchanged keep running or keep their result; running jobs that are no
@@ -68,6 +69,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 |---|---|---|
 | `xin` | required | format version, `1` |
 | `nodes` | required | object: job id → node |
+| `default` | optional | the id of the tree node `xin build` builds without targets (D-60) |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
 | `defaults.drv.base` | optional | the base environment for build nodes that don't name one |
@@ -88,8 +90,8 @@ get onto a server with `xin push <remote> [job…]`, which copies them into its 
 `ssh` (optional) says where: `[user@]host:/absolute/path/of/the/store`.
 
 **Job ids** (§3.7) are `/`-separated segments of `[A-Za-z0-9._+-]`, for example `align/sample_07`.
-They are the node's identity across edits and its place in the result view. They are not part
-of any hash: renaming a node costs no computation.
+They are the node's identity across edits. They are not part of any hash: renaming a node
+costs no computation. Where results appear is up to tree nodes, not job ids.
 
 Unknown fields are errors everywhere, so typos fail early. Errors name the node and the field.
 
@@ -198,10 +200,40 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 - `$out_<name>`: the output directories (`../<name>`). The working directory is the first output.
 - `$XIN_INPUTS` points to a JSON description of all inputs.
 
+### `tree`: a result view (D-60)
+```json
+"results/paper": {
+  "kind": "tree",
+  "entries": {
+    "figures/fig2.pdf": "plot:pdf/fig2.pdf",
+    "counts.tsv": "count",
+    "qc": "results/qc"
+  }
+}
+```
+A tree maps paths in a view to targets. It has no `drv` or `meta`: nothing runs and nothing is
+hashed. A target is
+- `<job id>[:<output>[/<path inside the output>]]` (a job's whole output is a directory, or a
+  file for some fetch and ingest nodes);
+- `oh_<64 hex>[/<path>]` or `/nix/store/…`;
+- the id of another tree: a subdirectory, so trees nest. Cycles are errors.
+
+Paths are `/`-separated segments of `[A-Za-z0-9._+-]`, without `.` and `..`. One entry's path
+can't lie inside another's (`qc` and `qc/a`). No node can use a tree as an input: what a tree
+holds depends on which jobs failed. Tree ids share the namespace of job ids; besides, a tree's
+view name (below) must not collide with another's, the id `adhoc` is reserved, and an id can't
+end in `-live` or `-partial`.
+
 ## Evaluation
 
-1. Nodes are evaluated in dependency order. With job ids given on the command line, only those
-   and what they need are evaluated.
+1. **Every build targets one tree**, and evaluates the jobs it reaches and what they need, in
+   dependency order:
+   - `xin build`: the tree named by `default`; without one, an implicit tree with every build,
+     ingest and fetch node's outputs at `<job id>/<output>` (two of them at one path, e.g. job
+     `a`'s output `b` and job `a/b`, are an error that asks for a tree);
+   - `xin build <tree id>`: that tree;
+   - `xin build <id> <id>…` with job ids or several trees: an implicit tree with each tree at its
+     id and each job's outputs at `<job id>/<output>`.
 2. `ingest`, `fetch` and `nix` nodes produce their value (an object or a store path).
 3. A `build` node's recipe is assembled from its inputs' values, and its hash (IH) is looked up:
    - a realisation exists and all its outputs are present → **cached**;
@@ -216,16 +248,18 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
    `xin failed enter`.
 5. **Early cutoff:** dependents see the *outputs'* content hashes. A rebuild that produces
    identical outputs leaves everything downstream cached.
-6. **The result view:** `xin-results/<job id>/<output>` is a relative symlink into the store, for
-   build, ingest and fetch nodes. Outputs that are only on a remote get no link.
-   Links of nodes that failed, were skipped or were removed from the graph are deleted. The other
-   links stay when building a subset. A job's links are set (or deleted) as soon as it finishes,
-   so its outputs can be looked at while the rest of the graph runs (D-54); until then a link
-   is the previous build's.
-   `xin view <snapshot> [dir]` makes the same tree for any snapshot (default:
-   `xin-results@<bookmark>` or `xin-results@snap_<hash>`), and every bookmark has one,
-   `xin-results@<name>/`. Views in the project root keep their outputs alive in `xin gc`
-   (D-55).
+6. **The view** of the target tree is assembled live, in `<view>-live/`: an entry is linked as
+   soon as its job succeeds (relative links into the store; Nix paths absolute). Entries whose
+   job failed, was skipped or blocked, whose output is only on a remote, or whose path doesn't
+   exist in the output are left out. At the end the directory becomes `<view>/` when every
+   entry is there (replacing the previous one atomically, and removing `<view>-partial/`), and
+   `<view>-partial/` otherwise (`<view>/` keeps the last complete tree). `<view>` is
+   `xin-results` for the default (or implicit default) tree, `xin-results-<tree id with / as ->`
+   for another tree, and `xin-results-adhoc` for an implicit tree of targets.
+   `xin view <snapshot> [dir]` lays out any snapshot the way its build did (`--jobs`: every job at
+   `<job id>/<output>`; default directory `xin-results@<bookmark>` or `xin-results@snap_<hash>`),
+   and every bookmark has one, `xin-results@<name>/`. Every `xin-results*` directory in the
+   project root keeps its outputs alive in `xin gc` (D-55).
 
 ## Not yet
 
