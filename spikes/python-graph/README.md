@@ -148,7 +148,8 @@ and `xin build` without targets builds all of them. So a library offers nodes th
 - Mutations of a shared node are shared; conflicting ones are errors as before.
 - A catalog has to select one output (`attr="gawk^out"`): many packages also have `man`, and a
   nix node must select exactly one store path.
-- Not done: roots in the graph format (`targets` in `xin.json`), for catalogs too big to wrap.
+- Roots came later, in D-60: `xin build` builds what the declared result tree reaches,
+  so a catalog no longer has to hide behind functions (that still keeps `xin.json` small).
 
 **Input names** come from the interpolated expression (`{samples}` gives `samples`). A template
 built in a loop repeats an expression with other values; those inputs are named after the job
