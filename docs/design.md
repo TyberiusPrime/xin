@@ -1124,7 +1124,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - **Live:**
   - the outputs, Nix paths and recipe inputs/base (`d/`) of every job in a kept snapshot;
   - the graph and lock objects of *every* snapshot, which are tiny and needed to rebuild it;
-  - the result view's targets (`xin-results/`; with D-60, the tree object it links to);
+  - the result view's targets (`xin-results/`; with D-60 also `xin-results-live/` and `-partial/`);
   - all closed over manifest `refs` and `nix_refs`. Copied Nix imports count as objects.
 - **Deleted:** every other object in `o/` (two-phase: manifest, rename to `.trash-*`, sweep).
   Realisations, recipes, run records, logs, snapshots, `p/` and `n/` records stay. A collected
@@ -1569,7 +1569,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   an ETA in the progress display.
 
 **D-54. The result view is updated per job, as each settles** (replaced by D-60: the result
-view is one tree object; these per-job links become the scratch live view `.xin/live/`). A user wants to look at a
+view is a declared tree, assembled live in `xin-results-live/`). A user wants to look at a
 job's output while the rest of the graph is still running (a long `xin build`, or `xin watch`
 where the last job may be minutes away). So when a job succeeds (built, cached, placed,
 ingested, fetched), `xin-results/<job id>/<output>` is linked at once; when it fails, is
@@ -1582,7 +1582,7 @@ hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
 
 **D-55. Browsable snapshots are views made on demand, not trees kept in the store** (with
-D-60, a snapshot that has a result tree is viewed by linking to it). A
+D-60, laid out by the snapshot's declared `results`; the per-job layout is `xin view --jobs`). A
 snapshot's result already maps each job to its outputs; a stored symlink tree per snapshot
 would duplicate that, pile up (`xin watch` makes a snapshot per change) and dangle once GC has
 collected the outputs of snapshots outside the kept window (D-41). Instead `xin view <snapshot>
@@ -1768,44 +1768,48 @@ still work, so this decision can be reversed without touching the format.
 - **Open:** the exact restricted stdlib (deny list or allow list); the packaging format; which
   type checker.
 
-**D-60. The result tree: one object that xin assembles from a declared map** (design; replaces
-D-54's forest, changes D-55 and §3.7). D-54 linked every job at `xin-results/<job id>/<output>`,
-which uses the job namespace as a file layout:
+**D-60. The result view is a declared tree, assembled live** (design; replaces D-54's forest,
+changes D-55 and §3.7). D-54 linked every job at `xin-results/<job id>/<output>`, which uses
+the job namespace as a file layout:
 - every path carries the output level (`out`);
 - a job `A` with an output `B` and a job `A/B` claim the same path, and nothing checks it;
 - a big graph puts tens of thousands of links into the project, rewritten as jobs settle;
-- the view is a GC root of its own, though the snapshot already keeps those outputs alive (D-41).
+- what the user wants to look at, a handful of results, is mixed with every intermediate.
 
-A user wants to look at a handful of results, at paths of their choosing. So:
-- **The graph declares one result tree:** the top-level `results` field maps a path in the
-  view to `<job id>[:<output>][/<path inside the output>]` or a `/nix/store` path. xin
-  assembles a directory of symlinks and commits it as an ordinary object (D-7):
-  - links to objects are D-9.2's relative `../../<sh>/<oh>/…`, so they are its manifest's `refs`;
-  - links into `/nix/store` are D-9.3's, so they are its `nix_refs`;
-  - objects of attached stores are reached through glue stubs (D-10), so the tree lives in the
-    project store and is never placed elsewhere (its runtime closure is everything it shows).
-- **A kind of its own, not a script and not a node** (D-30). Like a node, it has dependencies
-  (its entries) and keeps them alive through `refs`. Nothing runs: xin builds it in-process,
-  and its identity is its content, as for `ingest`. Unlike a node, it doesn't fail, so the graph
-  gets no "failable dependencies".
-- **Failures:** the tree is assembled at the end of every evaluation from what succeeded. An
-  entry whose job failed, was skipped or is blocked is left out, and the snapshot lists it
-  (`xin status` shows it). Open: keeping the previous tree's entry instead, marked stale.
-- **`xin-results` is one symlink** to the tree object, swapped atomically (new link, rename)
-  when the evaluation ends. It is the GC root; the tree's `refs` keep exactly what it shows alive.
-- **Roots:** without job ids on the command line, `xin build` evaluates the tree's entries and
-  their closure, not every node. A declared node that no entry reaches isn't built, so a tool
-  catalog costs nothing (this replaces a `targets` field). With job ids, those are evaluated and
-  the tree is left as it is. A graph without `results` (hand-written) evaluates every node, as
-  before, and has no tree.
-- **Paths:** `/`-separated segments, no `.`/`..`, no leading `/`. Two equal paths, or one path
-  inside another (`qc` and `qc/a`: a link can't hold entries), are parse errors.
-- **Snapshots** record the tree's OH. `xin-results@<name>/` (D-55) becomes one link to that
-  snapshot's tree. `xin view` stays, for snapshots without a tree and for browsing all jobs by id.
-- **The live view:** D-54's per-job links move to `.xin/live/<job id>/<output>`, updated as each
-  job settles, for watching a long build. It is scratch: not a GC root, not in snapshots,
-  rewritten freely. If the tree itself is later assembled live (entries appear as their jobs
-  settle, sealed at the end), `.xin/live/` may go.
+So the graph declares what the view shows, and where:
+- **The `results` field** (top level) maps a path in the view to `<job id>[:<output>][/<path
+  inside the output>]` or a `/nix/store` path. Paths are `/`-separated segments, no `.`/`..`, no
+  leading `/`. Two equal paths, or one path inside another (`qc` and `qc/a`: a link can't hold
+  entries), are parse errors.
+- **Not a script and not a node.** It is assembled by xin itself. Like a node, it has
+  dependencies: its entries are the build's roots (below). Unlike a node, it doesn't fail, so the
+  graph gets no "failable dependencies": an entry whose job failed, was skipped or is blocked is
+  left out.
+- **Live:** an evaluation starts an empty `xin-results-live/` and links each entry as soon as
+  its job settles: cached jobs at once, built ones as they finish. Links are relative, into the
+  project store (`.xin/store/o/<sh>/<oh>/…`; outputs in attached stores through its glue stubs,
+  D-10), as views are today.
+- **At the end** it is renamed:
+  - to `xin-results/` when every entry is there, replacing the previous one atomically
+    (`renameat2(RENAME_EXCHANGE)`, then the old tree is deleted), and an old
+    `xin-results-partial/` is removed;
+  - to `xin-results-partial/` when entries were left out, replacing an older partial one;
+    `xin-results/` keeps the last complete tree. The snapshot lists the missing entries, and
+    `xin status` shows them.
+  - An interrupted evaluation leaves `xin-results-live/`; the next one replaces it.
+- **GC:** all three directories are roots, like `xin-results@*/` (D-55). Nothing new in the
+  store: the tree is a view, derivable from a snapshot (its graph has `results`, its result the
+  outputs), so it is not an object.
+- **Roots:** `xin build` without job ids evaluates the entries and their closure, not every
+  node. A declared node that no entry reaches isn't built (a tool catalog costs nothing; this
+  replaces a `targets` field). A graph without `results` (hand-written) evaluates every node, as
+  before, and writes no view.
+- **`xin build <job id>…`** evaluates those jobs and their closure and touches none of the views.
+  Job ids name nodes of the *generated* graph, so the graph program still runs in full first.
+- **Snapshots:** `xin-results@<name>/` (D-55) is made the same way from that snapshot's graph and
+  outputs. `xin view --jobs` keeps D-55's per-job layout, for browsing every job by id.
+- **No more per-job links** (D-54): watching a long build is what `xin-results-live/` is for.
+  For an intermediate that isn't an entry: `xin path <job id>[:<output>]`, `xin log`.
 - **Python (D-59):** a program exports exactly one tree; none or two is an error showing the
   stacks. Helpers assemble it, with renaming, and the collision check is centralised there, with
   the stack of each entry (the parser checks again, for hand-written graphs). A sketch:
