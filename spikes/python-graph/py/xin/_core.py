@@ -325,7 +325,7 @@ class State:
 
     def same_leaves(self) -> list[str]:
         """Leaves with one recipe under several ids: usually a catalog function called inside a
-        `mount` with a relative id (use `/tools/…`)."""
+        `under` with a relative id (use `/tools/…`)."""
         seen: dict[str, list[str]] = {}
         for n in self.nodes.values():
             if n.kind != "build":
@@ -333,7 +333,7 @@ class State:
                 seen.setdefault(key, []).append(n.id)
         return [
             f"warning: one {self.nodes[ids[0]].kind} recipe under {len(ids)} job ids: {', '.join(ids)}"
-            + " (inside a mount? an absolute id starts with `/`)"
+            + " (called inside `under`? an absolute id starts with `/`)"
             for ids in seen.values()
             if len(ids) > 1
         ]
@@ -471,13 +471,13 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
 STATE = State()
 
 
-# ---------------------------------------------------------------- mounting (rule 5)
+# ---------------------------------------------------------------- prefixes (rule 5)
 
 _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", default="")
 
 
 def absolute_id(id: str) -> str:
-    """`id` under the current mount; an id starting with `/` is absolute (for shared nodes such
+    """`id` under the current prefix (`under`); an id starting with `/` is absolute (for shared nodes such
     as tools, which must be one node wherever they are used)."""
     if id.startswith("/"):
         return id[1:]
@@ -486,17 +486,17 @@ def absolute_id(id: str) -> str:
 
 
 @contextlib.contextmanager
-def mount(prefix: str) -> Iterator[None]:
+def under(prefix: str) -> Iterator[None]:
     """Put everything declared inside under `prefix/`.
 
     This is how a library's jobs are used more than once:
 
-        with xin.mount("qc/a"):
+        with xin.under("qc/a"):
             qc.qc(reads_a)      # declares qc/a/count, qc/a/summary
         xin.tree["qc/*/count"].set(cpus=2)
 
     Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
-    they start with `/`. Mounts nest.
+    they start with `/`. `under` nests.
     """
     tok = _prefix.set(absolute_id(prefix))
     try:
@@ -510,7 +510,7 @@ class Selection:
 
     __slots__ = ("pattern",)
     pattern: str
-    """The pattern, with the current mount's prefix."""
+    """The pattern, with the current prefix (`under`)."""
 
     def __init__(self, pattern: str) -> None:
         self.pattern = pattern
@@ -531,7 +531,7 @@ class Tree:
 
     def __getitem__(self, pattern: str) -> Selection:
         """Select by job id: `*` matches within one segment, `**` across segments, `?` one
-        character. Relative to the current `mount`."""
+        character. Relative to the current `under`."""
         return Selection(absolute_id(pattern))
 
 
@@ -541,7 +541,7 @@ tree = Tree()
 def node(path: str) -> Node:
     """A reference to the node with this job id, which may be declared later.
 
-    Relative to the current `mount`. Referring to a node that is never declared is an error
+    Relative to the current `under`. Referring to a node that is never declared is an error
     when the graph is written.
     """
     return Node(absolute_id(path))
@@ -662,7 +662,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack) -> Node:
         conv["script"] = script
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
-        # The id as declared, before mounting: a library's jobs are alike wherever mounted.
+        # The id as declared, without the prefix: a library's jobs are alike under any prefix.
         rel = id.lstrip("/")
         parent = rel.rsplit("/", 1)[0] if "/" in rel else "t"
         h = hashlib.sha256((shape + "\x01" + ",".join(sorted(inputs))).encode()).hexdigest()[:12]

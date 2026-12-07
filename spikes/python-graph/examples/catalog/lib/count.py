@@ -1,4 +1,4 @@
-"""A pipeline library: it uses tools from the catalog and is mounted once per sample."""
+"""A pipeline library: it uses tools from the catalog and is used once per sample, under its own prefix."""
 
 import xin
 

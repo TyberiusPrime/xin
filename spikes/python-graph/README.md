@@ -22,7 +22,7 @@ xin-py-spike --watch <project dir> # re-evaluates on change and prints the time 
    a second module via `xin.use`).
 2. `examples/chunks`: port of `spikes/rune-graph/examples/chunks` (data IFD in two rounds:
    groups and names, then counts per group). It contains the awk scripts that broke Rune.
-3. `examples/mount`: a small library subtree (`lib/qc.py`) mounted twice under different
+3. `examples/under`: a small library subtree (`lib/qc.py`) used twice under different
    prefixes and mutated (rule 5), with a glob mutation of resources (rule 4).
 
 The same data and graph shape as in the Rune examples, so the resulting `xin.json` files can be
@@ -41,7 +41,7 @@ diffed against the Rune spike's output (they should differ only where the design
    simpler:
    - `xin.nix`, `xin.ingest`, `xin.fetch`, `xin.build`, with keyword arguments and typed
      stubs (`.pyi`); fields are validated at the call, and errors carry the user's stack;
-   - the tree: `xin.tree[path]`, mutation of `drv`/`meta` fields, glob mutation, `mount(prefix,
+   - the tree: `xin.tree[path]`, mutation of `drv`/`meta` fields, glob mutation, `under(prefix,
      subtree)`, explicit override;
    - `resolve()`, run implicitly at the end of the program.
 4. **t-strings.**
@@ -90,7 +90,7 @@ diffed against the Rune spike's output (they should differ only where the design
 ```
 ./build.sh                                   # Python 3.14 from the pinned nixpkgs; precompiles py/xin
 XIN=<path to xin> target_claude/release/xin-py-spike examples/chunks   # IFD needs a xin binary
-target_claude/release/xin-py-spike --watch examples/mount
+target_claude/release/xin-py-spike --watch examples/under
 ./check_errors.sh                            # every examples/errors/* case and its message
 ```
 
@@ -131,8 +131,8 @@ before it is built, so a literal path would need xin to substitute placeholders 
 resolves the recipe. That is a graph-format change. The spike inserts `$in_<name>`, which ties
 scripts to xin's environment interface in any language (`os.environ["in_x"]` in Python).
 Because plain values (`{n}`) change the script text, the generator sets `meta.group` itself:
-the job id's parent *as declared* (before mounting) plus a hash of the template's shape. Jobs
-from one template are then one group, also across mounts.
+the job id's parent *as declared* (without the `under` prefix) plus a hash of the template's shape. Jobs
+from one template are then one group, also under different prefixes.
 
 **What gets built: every declared node.** `xin.json` holds every node the program declared,
 and `xin build` without targets builds all of them. So a library offers nodes through
@@ -142,9 +142,9 @@ and `xin build` without targets builds all of them. So a library offers nodes th
   Different arguments are an error that shows the differing fields and every declaration site
   (`examples/errors/redeclared-differently`).
 - A node keeps all its declaration stacks, so later errors name every place it came from.
-- An id starting with `/` is absolute: a tool stays one node inside any `mount`. The same leaf
+- An id starting with `/` is absolute: a tool stays one node inside any `under`. The same leaf
   recipe (`nix`, `fetch`, `ingest`) under several ids gets a warning, which catches a catalog
-  function with a relative id used inside mounts (`examples/errors/tool-in-mount`).
+  function with a relative id used inside `under` (`examples/errors/tool-under-prefix`).
 - Mutations of a shared node are shared; conflicting ones are errors as before.
 - A catalog has to select one output (`attr="gawk^out"`): many packages also have `man`, and a
   nix node must select exactly one store path.
@@ -185,7 +185,7 @@ open.
     reads better in a hover, and ty then catches a misspelled field (`node.set(scirpt=…)`),
     which it missed against the source. All 6 planted errors are caught.
   - The docstrings are written for users of the API: a module overview, `build`'s
-    interpolation rules and fields, `mount` and `use` with examples. Attribute docstrings
+    interpolation rules and fields, `under` and `use` with examples. Attribute docstrings
     (`id: str` followed by `"""…"""`) are read from the source, because Python drops them.
 - **pyrefly 0.48 can't parse t-strings yet.**
 - pyright wasn't tested (not installed).

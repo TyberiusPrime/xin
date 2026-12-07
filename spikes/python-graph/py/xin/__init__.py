@@ -14,7 +14,7 @@ Every declared node is built, so a library offers nodes through functions: nothi
 until it is called. Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so such functions
 can be called from anywhere. A node meant to be shared, such as a tool, gets an absolute id,
-starting with `/`, so that it stays one node inside a `mount`:
+starting with `/`, so that it stays one node inside `under`:
 
     def samtools() -> xin.Node:
         return xin.nix("/tools/samtools", flake=NIXPKGS, attr="samtools")
@@ -47,7 +47,7 @@ from ._core import (
     Selection,
     Tree,
     XinError,
-    mount,
+    under,
     node,
     tree,
     user_stack,
@@ -70,7 +70,6 @@ __all__ = [
     "ingest",
     "lines",
     "ls",
-    "mount",
     "nix",
     "node",
     "read",
@@ -80,6 +79,7 @@ __all__ = [
     "read_toml",
     "read_tsv",
     "tree",
+    "under",
     "use",
 ]
 

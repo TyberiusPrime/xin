@@ -1,5 +1,5 @@
 """A tool catalog: one function per tool. Nothing is declared until a function is called, and
-calling one again (from anywhere, inside any mount) returns the same node."""
+calling one again (from anywhere, inside any `under`) returns the same node."""
 
 import xin
 

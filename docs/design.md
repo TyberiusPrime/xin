@@ -1747,7 +1747,7 @@ still work, so this decision can be reversed without touching the format.
      mutated (an error that shows both stacks), because the data came from that recipe.
   4. A glob mutation (`tree["align/*"].meta.cpus = 8`) applies to what matches at resolve
      time, not when the call is made.
-  5. A subtree can be mounted under a prefix and then mutated. That is the first answer to
+  5. A subtree can be declared under a prefix (`with xin.under("qc/a")`) and then mutated. That is the first answer to
      composition (Q-11), and the tree path is the job id (Q-10).
 - **Strictness:**
   - Code is formatted and linted with ruff, including implicit string concatenation
@@ -1805,9 +1805,9 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **Q-7** At what size should a manifest's tree move to a separate blob?
 - **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
 - **Q-10** How are job ids assigned by default? The proposal is "the location in the result view" (§3.7).
-  With D-59 the answer is the path in the declared tree: a subtree mounted under a prefix gets
+  With D-59 the answer is the path in the declared tree: a subtree declared under a prefix gets
   that prefix. To be confirmed by the spike.
-- **Q-11** How do input configurations compose? The first answer is D-59's subtree mounted under a
+- **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
 - **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
   can acknowledge a known-nondeterministic tool once?

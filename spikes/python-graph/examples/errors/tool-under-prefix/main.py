@@ -1,4 +1,4 @@
-"""Not an error, a warning: a tool function with a relative id, called inside mounts."""
+"""Not an error, a warning: a tool function with a relative id, called inside `under`."""
 
 import xin
 
@@ -10,5 +10,5 @@ def gawk() -> xin.Node:
 
 
 for name in ["a", "b"]:
-    with xin.mount(f"qc/{name}"):
+    with xin.under(f"qc/{name}"):
         xin.build("count", script=t"awk 'END {{print NR}}' /dev/null > n.txt", path=[gawk()])

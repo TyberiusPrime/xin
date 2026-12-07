@@ -1,4 +1,4 @@
-"""Rule 5: one library subtree mounted twice and mutated; rule 4: glob mutations."""
+"""Rule 5: one library subtree used under two prefixes and mutated; rule 4: glob mutations."""
 
 import xin
 
@@ -16,10 +16,10 @@ xin.defaults(base=base)
 
 for name in ["a", "b"]:
     reads = xin.ingest(f"raw/{name}", f"data/{name}.txt")
-    with xin.mount(f"qc/{name}"):
+    with xin.under(f"qc/{name}"):
         qc.qc(reads)
 
-# Applies to what matches when the tree is resolved, so a later mount would be included too.
+# Applies to what matches when the tree is resolved, so a later `under` would be included too.
 xin.tree["qc/*/count"].set(cpus=2)
 # The library set memory for its subtree; changing it again needs override (rule 2).
 xin.tree["qc/b/summary"].set(memory="2G", override=True)
