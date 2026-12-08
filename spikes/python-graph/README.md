@@ -133,6 +133,9 @@ scripts to xin's environment interface in any language (`os.environ["in_x"]` in 
 Because plain values (`{n}`) change the script text, the generator sets `meta.group` itself:
 the job id's parent *as declared* (without the `under` prefix) plus a hash of the template's shape. Jobs
 from one template are then one group, also under different prefixes.
+`node.path("bin/perl")` (also on outputs) names a file inside an output: `{perl}` becomes
+`$in_perl/bin/perl`. The input is still the whole output; the path is script text only, so it
+can't be an input (`examples/errors/path-as-input`, `path-escapes`).
 
 **What gets built: the exports (D-61).** An export is a named list of jobs, like a flake's
 `outputs`: `xin.build(..., export=True)` adds a job's `out` to `default`, `export="qc"` to `qc`,

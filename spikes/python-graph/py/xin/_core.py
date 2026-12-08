@@ -90,6 +90,11 @@ class Node:
         """The output `name` of this node, as declared in `build(outputs=[...])`."""
         return Output(self.id, name)
 
+    def path(self, sub: str) -> SubPath:
+        """A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")`, then
+        `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output."""
+        return SubPath(self, sub)
+
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build`.
 
@@ -122,8 +127,41 @@ class Output:
     def __init__(self, id: str, name: str) -> None:
         self.id, self.name = id, name
 
+    def path(self, sub: str) -> SubPath:
+        """A path inside this output, for scripts; see `Node.path`."""
+        return SubPath(self, sub)
+
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
+
+
+class SubPath:
+    """A path inside an output: `node.path("bin/perl")`. In a script it becomes
+    `$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
+    which paths the script names (the script text does). Only usable in scripts."""
+
+    __slots__ = ("of", "sub")
+    of: Node | Output
+    """The node or output the path is in."""
+    sub: str
+    """The relative path, e.g. `"bin/perl"`."""
+
+    def __init__(self, of: Node | Output, sub: str) -> None:
+        parts = sub.removesuffix("/").split("/")  # a trailing "/" is kept: `{d}foo` stays d/foo
+        if any(p in ("", ".", "..") for p in parts):
+            raise XinError(f"{of!r}.path({sub!r}): want a relative path without '.', '..' or '//'")
+        if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", sub):
+            raise XinError(f"{of!r}.path({sub!r}): only letters, digits and ._+@%=,:-/ (it goes into a script unquoted)")
+        self.of, self.sub = of, sub
+
+    def __repr__(self) -> str:
+        return f"{self.of!r}.path({self.sub!r})"
+
+    def __str__(self) -> str:
+        raise XinError(f"{self!r} can't be turned into text: interpolate it into a t-string")
+
+    def __format__(self, spec: str) -> str:
+        raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
 
 
 class Code:
@@ -164,6 +202,8 @@ def _ref(v: object) -> str:
             return f"{v.id}:{v.name}"
         case Code():
             return v._graph_ref()  # pyright: ignore[reportPrivateUsage]
+        case SubPath():
+            raise XinError(f"{v!r} is only usable in a script; as an input, pass {v.of!r}")
         case str() if v.startswith(("oh_", "/nix/store/")):
             return v
         case _:
@@ -668,6 +708,11 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
             continue
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
+        sub = None
+        if isinstance(v, SubPath):
+            if spec:
+                raise XinError(f"{{{item.expression}:{spec}}}: a path takes no format spec")
+            v, sub = v.of, v.sub
         if _is_ref(v) or spec == "labels":
             if item.conversion:
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
@@ -684,10 +729,10 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
             if spec == "labels":
                 text = f"$in_{name}_labels"
             elif spec == "":
-                text = f"$in_{name}"
+                text = f"$in_{name}" if sub is None else f"$in_{name}/{sub}"
             else:
                 raise XinError(f"{{{item.expression}:{spec}}}: a node takes no format spec but `labels`")
-            shape.append(f"<in:{name}:{spec}>")
+            shape.append(f"<in:{name}:{spec}>" if sub is None else f"<in:{name}:/{sub}>")
         elif spec == "env":
             name = "p_" + _name(item.expression)
             val = v if isinstance(v, str) else repr(v) if item.conversion == "r" else str(v)

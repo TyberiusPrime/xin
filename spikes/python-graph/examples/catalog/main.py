@@ -26,5 +26,17 @@ total = xin.build(
 for attr in ["gnused", "ripgrep"]:
     tools.tool(attr)
 
-counts = xin.results("/results/counts").add_jobs(xin.tree["count/*/count"])
-xin.default(xin.results("/results/all", {"total.txt": total / "total.txt", "counts": counts}))
+#counts = xin.results("/results/counts").add_jobs(xin.tree["count/*/count"])
+#
+xin.build("count/shu/count",
+          script = t'''cat $XIN_INPUTS'''
+          )
+
+perl = tools.tool("perl").path("bin/perl")
+xin.build('env', script = t'''
+env | {perl} -pe 's~/~:~g'
+''')
+#
+xin.export("default", total, xin.tree["count/*/count"])
+xin.export("tools", tools.tool("ripgrep"))
+# xin.default(xin.results("/results/all", {"total.txt": total / "total.txt", "counts": counts}))

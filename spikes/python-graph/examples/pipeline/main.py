@@ -1,4 +1,4 @@
-"""examples/01-pipeline as a Python program (port of the Rune spike's pipeline)."""
+"""examples/01-pipeline as a Python program."""
 
 import xin
 
@@ -28,3 +28,6 @@ groups = xin.build(
 
 means = stats.means("means", samples, digits=2)
 stats.report("report", [("group sizes", groups), ("means", means)])
+
+
+xin.build("test", script=t"echo 'hello' >hello.txt")
