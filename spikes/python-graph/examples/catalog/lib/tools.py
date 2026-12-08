@@ -6,10 +6,10 @@ import xin
 NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
 
 
-def tool(attr: str) -> xin.Node:
+def tool(attr: str, output: str = "out") -> xin.Node:
     """Any package of the pinned nixpkgs, as `/tools/<attr>`: its main output (`^out`), since a
     nix node must select one store path and many packages also have `man`, `doc`, …"""
-    return xin.nix(f"/tools/{attr}", flake=NIXPKGS, attr=f"{attr}^out")
+    return xin.nix(f"/tools/{attr}", flake=NIXPKGS, attr=f"{attr}^{output}")
 
 
 def base() -> xin.Node:

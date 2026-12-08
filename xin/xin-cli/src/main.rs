@@ -30,8 +30,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Build a graph (D-36): ingest and resolve its leaves, build what isn't in the
-    /// store yet, and assemble the target export's view (D-60, D-61): live in
+    // D-36, D-60, D-61
+    /// Build a graph: ingest and resolve its leaves, build what isn't in the
+    /// store yet, and assemble the target export's view: live in
     /// `<view>-live/`, then `<view>/` if every entry is there, else `<view>-partial/`.
     Build {
         /// The graph file; its directory is the project root.
@@ -49,7 +50,8 @@ enum Cmd {
         #[arg(long, value_parser = parse_memory)]
         memory: Option<u64>,
     },
-    /// Build, then keep watching (D-53): when the graph file or an ingest node's source
+    // D-53
+    /// Build, then keep watching: when the graph file or an ingest node's source
     /// changes, take the new version at once. Jobs whose recipe and inputs are unchanged keep
     /// running; running jobs that are no longer wanted are cancelled. Every version is a
     /// snapshot.
@@ -67,23 +69,33 @@ enum Cmd {
         #[arg(long, value_parser = parse_memory)]
         memory: Option<u64>,
     },
-    /// Show the runs behind an object or job, and their logs (D-37). Run list and
+    // D-37
+    /// Show the runs behind an object or job, and their logs. Run list and
     /// headers go to stderr, the log itself to stdout.
     Log {
         /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
         /// job (`oh_…`, `ih_…`, or bare hex).
         what: String,
-        /// Show stdout instead of stderr.
-        #[arg(long)]
+        /// Show only stdout, without a header (default: stdout, then stderr, each under a
+        /// header).
+        #[arg(long, conflicts_with = "stderr")]
         stdout: bool,
-        /// Only list the runs.
+        /// Show only stderr, without a header.
+        #[arg(long)]
+        stderr: bool,
+        /// Only list the runs (omit stdout / stderr).
         #[arg(long, short)]
         list: bool,
+        /// Look the job id up in this snapshot instead of the latest one that has it:
+        /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin history <job>`).
+        #[arg(long)]
+        snap: Option<String>,
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
         all: bool,
     },
-    /// What the latest traced run of a job used, per input (D-57): paths opened or
+    // D-57
+    /// What the latest traced run of a job used, per input: paths opened or
     /// executed, and paths only looked up (stat, or missing). Unused inputs may be unneeded. Tracing is enabled with `"trace": true` in a
     /// job's `meta`.
     Accessed {
@@ -107,10 +119,12 @@ enum Cmd {
         #[arg(default_value = "HEAD")]
         snapshot: String,
     },
-    /// Make a directory of symlinks to a snapshot's outputs, laid out like that build's view
-    /// (D-55, D-60). Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the
+    // D-55, D-60
+    /// Make a directory of symlinks to a snapshot's outputs, laid out like that build's
+    /// view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the
     /// project root; those keep their outputs alive in `xin gc`. Entries no longer in the
-    /// store are listed. Run again to update; only symlinks are ever removed.
+    /// store are listed. Run again to update it: stale links are replaced, while files and
+    /// directories you added there are left alone.
     View {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         snapshot: String,
@@ -125,8 +139,10 @@ enum Cmd {
         #[arg(default_value = "HEAD")]
         to: String,
     },
-    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. In a project, the
-    /// bookmark's outputs are linked in `xin-results@<name>/` (D-55); deleting the bookmark
+    // D-55
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. An existing name
+    /// is only moved with `--force`. In a project, the
+    /// bookmark's outputs are linked in `xin-results@<name>/`; deleting the bookmark
     /// removes that view.
     Bookmark {
         name: Option<String>,
@@ -134,12 +150,17 @@ enum Cmd {
         /// Delete the bookmark instead.
         #[arg(short, long)]
         delete: bool,
+        /// Move an existing bookmark to this snapshot (otherwise that is an error).
+        #[arg(short, long, conflicts_with = "delete")]
+        force: bool,
     },
-    /// Inspect and update the lock file (TOFU pins, D-23).
+    // D-23
+    /// Inspect and update the lock file (TOFU pins).
     #[command(subcommand)]
     Lock(LockCmd),
+    // D-41
     /// Collect garbage: delete objects no kept snapshot needs, release unused Nix roots,
-    /// and remove all failed attempts (D-41). Snapshots kept: HEAD, bookmarks, today, the
+    /// and remove all failed attempts. Snapshots kept: HEAD, bookmarks, today, the
     /// last earlier day with changes, and the earliest and median build of each earlier
     /// day with changes (see --days).
     Gc {
@@ -171,13 +192,16 @@ enum Cmd {
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
-    /// Inspect kept failed builds (D-34).
+    // D-34
+    /// Inspect kept failed builds.
     #[command(subcommand)]
     Failed(FailedCmd),
-    /// Nix nodes (D-35).
+    // D-35
+    /// Nix nodes.
     #[command(subcommand)]
     Nix(NixCmd),
-    /// Serve a store to other machines (D-48): signed lookups. Plain HTTP; put TLS and
+    // D-48
+    /// Serve a store to other machines: signed lookups. Plain HTTP; put TLS and
     /// access control in front of it.
     Serve {
         /// The store to serve.
@@ -192,10 +216,12 @@ enum Cmd {
         #[arg(long, default_value_t = 8)]
         threads: usize,
     },
-    /// Signing keys (D-48).
+    // D-48
+    /// Signing keys.
     #[command(subcommand)]
     Key(KeyCmd),
-    /// Copy jobs' latest results into a remote's store over ssh (D-52): their runtime
+    // D-52
+    /// Copy jobs' latest results into a remote's store over ssh: their runtime
     /// closure, the Nix paths it references (as copies), recipes and claims. The remote
     /// needs `ssh` in the graph and `xin` on its PATH; `XIN_SSH` replaces the ssh command.
     Push {
@@ -258,7 +284,8 @@ enum LockCmd {
 
 #[derive(Subcommand)]
 enum StoreCmd {
-    /// Receive a push on stdin, answering on stdout (`xin push` runs this over ssh, D-52).
+    // D-52
+    /// Receive a push on stdin, answering on stdout (`xin push` runs this over ssh).
     Receive,
     /// Create a store (at PATH, or at --store).
     Init {
@@ -393,17 +420,28 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             history::diff(&s, &history::resolve_snap(&s, &from)?, &history::resolve_snap(&s, &to)?)?;
         }
-        Cmd::Bookmark { name, snapshot, delete } => {
+        Cmd::Bookmark { name, snapshot, delete, force } => {
             let s = Store::open(&store_path, None)?;
             match (name, delete) {
                 (None, _) => {
                     let b = s.bookmarks()?;
                     if b.is_empty() {
                         println!("no bookmarks");
+                        return Ok(ExitCode::SUCCESS);
                     }
+                    let built: std::collections::HashMap<_, _> = s.history()?.into_iter().map(|e| (e.snap, e.time_ms)).collect();
+                    let when = |ms: Option<i64>| ms.map_or_else(|| "?".to_owned(), log::utc);
+                    let mut rows = Vec::new();
                     for (n, id) in b {
-                        println!("{n:<20} {id}");
+                        let snap = id.to_string();
+                        rows.push(vec![
+                            n.clone(),
+                            when(s.bookmark_time_ms(&n)?),
+                            snap[..snap.len().min(17)].to_owned(),
+                            when(built.get(&id).copied()),
+                        ]);
                     }
+                    history::table(&["NAME", "SET (UTC)", "SNAPSHOT", "BUILT (UTC)"], &rows);
                 }
                 (Some(n), true) => {
                     if !s.delete_bookmark(&n)? {
@@ -420,7 +458,18 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
                 (Some(n), false) => {
                     let id = history::resolve_snap(&s, snapshot.as_deref().unwrap_or("HEAD"))?;
-                    s.set_bookmark(&n, &id)?;
+                    // Setting it to where it already points is a no-op, not a clash.
+                    let old = s.bookmark(&n)?;
+                    if let Some(old) = old
+                        && old != id
+                        && !force
+                    {
+                        return Err(format!("bookmark {n} already exists (→ {old}); use -f/--force to move it").into());
+                    }
+                    // Left alone when unchanged, so its time stays when it was set.
+                    if old != Some(id) {
+                        s.set_bookmark(&n, &id)?;
+                    }
                     println!("{n} → {id}");
                     if let Some(root) = project_of(&store_path) {
                         let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
@@ -471,9 +520,15 @@ fn run(cli: Cli) -> Res<ExitCode> {
             l.save()?;
             println!("removed {n} pin(s); the next build pins again");
         }
-        Cmd::Log { what, stdout, list, all } => {
+        Cmd::Log { what, stdout, stderr, list, snap, all } => {
             let s = Store::open(&store_path, None)?;
-            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, stdout, list, all)?;
+            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            let streams: &[&str] = match (stdout, stderr) {
+                (true, _) => &["stdout"],
+                (_, true) => &["stderr"],
+                _ => &["stdout", "stderr"],
+            };
+            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Cmd::Accessed { what, paths } => {

@@ -501,9 +501,10 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   `xin log <job id>` finds them by name, which the result view can't (it has no failed links).
 - The graph and the lock (before and after) are stored as single-file objects. A snapshot
   is the full state of a run; the history is when.
-- Commands: `xin history [job]` (dated, newest first; for a job, `*` marks a change of its
+- Commands: `xin history [job]` (a table, newest first; for a job, `*` marks a change of its
   outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
-  "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d]`. A snapshot is
+  "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d | -f]` (an existing name is
+  moved only with `-f`). A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
 - `xin view <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
 - Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin view`
@@ -1101,8 +1102,10 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - **`xin log <job id[:output] | oh/ih prefix>`** (job ids via the latest snapshot that has them,
   failed runs included (D-38), then the result view): object → `p/` → IHs → `x/<sh>/<ih>/` →
   the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, status, job
-  id) on stderr and prints the latest run's stderr, or `--stdout`, to stdout. `--all` prints every run's log,
-  `--list` only lists. For an IH it shows all runs, failed ones included.
+  id) on stderr and prints the latest run's stdout and then its stderr to stdout, each under a header on
+  stderr (an empty one is only named); `--stdout` or `--stderr` prints just one, without a header. `--all` prints every run's log,
+  `--list` only lists. For an IH it shows all runs, failed ones included. `--snap <ref>` looks the
+  job id up in that snapshot (`HEAD~n`, a bookmark, a hash prefix) instead of the latest one that has it.
 
 ## 8. Garbage collection (format implications only)
 - Classes: **precious** (recipes, realisations, execution records, logs, snapshots, sources,
@@ -1594,7 +1597,7 @@ and empty directories. The default directory is `<root>/xin-results@<bookmark>` 
 `@snap_<12 hex>`). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
 it links alive, D-41); a view elsewhere is not, and `xin view` says so. **A bookmark is such a
 view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
-rewrites it, and deleting the bookmark removes it (its links; other files stay). A view of a
+rewrites it (`--force`), and deleting the bookmark removes it (its links; other files stay). A view of a
 snapshot without a result (interrupted, or still running) is refused. Outputs in an attached
 store are linked through the project store's stubs. A view keeps those stubs alive, and through
 them the project root keeps the objects in the attached store (D-42). Not yet: when an old
@@ -1928,3 +1931,9 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **Q-16** (parked) A "download within the sandbox" kind: credentials, proxies, user-written fetchers.
 - **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
   SLURM integration.
+- **Q-18** (wanted) An interactive job finder: fuzzy search (fzf/skim) over job ids, with a
+  preview of the selected job's state and log (`xin log`), snapshot-aware. It searches the jobs
+  of HEAD by default, can switch to another snapshot (`xin history`), and shows how a job's state
+  and outputs changed between snapshots. Open: embed skim as a library or shell out to `fzf`
+  with `xin log`/`xin show` as the preview command; what is selected (job, run, snapshot) and
+  what Enter does (print the id, open the log in a pager, `xin failed enter`).

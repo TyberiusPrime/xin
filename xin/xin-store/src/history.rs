@@ -137,6 +137,20 @@ impl Store {
         self.get_ref(&Path::new("bookmarks").join(name))
     }
 
+    /// When the bookmark was set or last moved (Unix milliseconds): its ref file's mtime.
+    pub fn bookmark_time_ms(&self, name: &str) -> Result<Option<i64>> {
+        check_bookmark(name)?;
+        match fs::metadata(self.root().join("refs/bookmarks").join(name)) {
+            Ok(m) => Ok(m
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_millis() as i64)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn delete_bookmark(&self, name: &str) -> Result<bool> {
         check_bookmark(name)?;
         match fs::remove_file(self.root().join("refs/bookmarks").join(name)) {

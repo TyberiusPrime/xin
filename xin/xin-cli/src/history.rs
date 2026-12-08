@@ -251,7 +251,44 @@ fn vcs_str(m: &BTreeMap<String, Value>) -> String {
     }
 }
 
-/// `xin history [job]`: newest first.
+/// `HEAD` and the bookmarks on `snap`, for a table column.
+fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
+    let mut m = Vec::new();
+    if head == Some(*snap) {
+        m.push("HEAD".to_owned());
+    }
+    for (name, id) in store.bookmarks()? {
+        if id == *snap {
+            m.push(name);
+        }
+    }
+    Ok(m.join(", "))
+}
+
+/// Print rows under a header, columns padded to their widest cell (the last one isn't).
+pub fn table(header: &[&str], rows: &[Vec<String>]) {
+    let mut width: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for r in rows {
+        for (w, c) in width.iter_mut().zip(r) {
+            *w = (*w).max(c.chars().count());
+        }
+    }
+    let line = |cells: &mut dyn Iterator<Item = &str>| {
+        let mut out = String::new();
+        for (i, c) in cells.enumerate() {
+            out.push_str(c);
+            let pad = width[i].saturating_sub(c.chars().count()) + 2;
+            out.extend(std::iter::repeat_n(' ', pad));
+        }
+        println!("{}", out.trim_end());
+    };
+    line(&mut header.iter().copied());
+    for r in rows {
+        line(&mut r.iter().map(String::as_str));
+    }
+}
+
+/// `xin history [job]`: a table, newest first.
 pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let entries: Vec<HistoryEntry> = store.history()?.into_iter().rev().take(limit).collect();
     if entries.is_empty() {
@@ -261,6 +298,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let head = store.head()?;
     match job {
         None => {
+            let mut rows = Vec::new();
             for e in &entries {
                 let (m, jobs) = jobs(store, &e.snap)?;
                 let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -269,24 +307,30 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 }
                 let summary = counts.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
                 let targets = match m.get("targets") {
-                    Some(Value::Array(t)) if !t.is_empty() => format!("  targets: {}", t.iter().filter_map(|x| match x {
-                        Value::Str(s) => Some(s.as_str()),
-                        _ => None,
-                    }).collect::<Vec<_>>().join(" ")),
-                    _ => String::new(),
+                    Some(Value::Array(t)) if !t.is_empty() => t
+                        .iter()
+                        .filter_map(|x| match x {
+                            Value::Str(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => "default".to_owned(),
                 };
-                println!(
-                    "{} UTC  {}  {summary}{targets}  {}{}",
+                rows.push(vec![
                     utc(e.time_ms),
                     short(&e.snap.to_string()),
+                    refs(store, &e.snap, head)?,
+                    targets,
                     vcs_str(&m),
-                    markers(store, &e.snap, head)?
-                );
+                    summary,
+                ]);
             }
+            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "JOBS"], &rows);
         }
         Some(job) => {
             // Oldest first internally, to mark changes; printed newest first.
-            let mut lines = Vec::new();
+            let mut rows = Vec::new();
             let mut prev: Option<String> = None;
             for e in entries.iter().rev() {
                 let (_, jobs) = jobs(store, &e.snap)?;
@@ -294,24 +338,36 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 let result = format!("{}{}", outputs_str(j), s(j, "nix_path"));
                 let changed = prev.as_ref().is_some_and(|p| *p != result && !result.is_empty());
                 if !result.is_empty() {
-                    prev = Some(result);
+                    prev = Some(result.clone());
                 }
-                lines.push(format!(
-                    "{} UTC  {}  {} {}{}",
+                let mut note = Vec::new();
+                if !s(j, "store").is_empty() {
+                    note.push(format!("store {}", s(j, "store")));
+                }
+                if !s(j, "why").is_empty() {
+                    note.push(s(j, "why").lines().next().unwrap_or("").to_owned());
+                }
+                if j.get("conflict") == Some(&Value::Bool(true)) {
+                    note.push("CONFLICT".into());
+                }
+                rows.push(vec![
                     utc(e.time_ms),
                     short(&e.snap.to_string()),
-                    if changed { "*" } else { " " },
-                    job_line(j),
-                    markers(store, &e.snap, head)?
-                ));
+                    refs(store, &e.snap, head)?,
+                    s(j, "state").to_owned(),
+                    if changed { "*" } else { "" }.to_owned(),
+                    short(s(j, "ih")),
+                    result,
+                    note.join("; "),
+                ]);
             }
-            if lines.is_empty() {
+            if rows.is_empty() {
                 println!("{job}: not in the last {limit} snapshots");
+                return Ok(());
             }
-            for l in lines.iter().rev() {
-                println!("{l}");
-            }
-            println!("(* = outputs changed since the previous entry)");
+            rows.reverse();
+            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows);
+            println!("(CHANGED * = outputs differ from the previous entry)");
         }
     }
     Ok(())

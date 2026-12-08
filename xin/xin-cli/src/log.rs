@@ -33,12 +33,20 @@ fn nix_log_source(path: &str) -> Option<String> {
     Some(from.unwrap_or_else(|| "Nix".to_owned()))
 }
 
-/// `job[:output]` (its latest appearance in the history), a path in the result view
-/// `results`, or a hex prefix of an OH or IH (optionally `oh_`/`ih_`-prefixed).
-pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
+/// `job[:output]` (its latest appearance in the history, or in snapshot `snap`), a path in the
+/// result view `results`, or a hex prefix of an OH or IH (optionally `oh_`/`ih_`-prefixed).
+pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
-    // A job id: its latest appearance in the history (failed runs included).
-    if let Some((snap, j)) = crate::history::latest_job(store, job)? {
+    // A job id: its latest appearance in the history (failed runs included), or its entry in
+    // the snapshot asked for.
+    let found = match snap {
+        None => crate::history::latest_job(store, job)?,
+        Some(snap) => match crate::history::jobs(store, snap)?.1.remove(job) {
+            Some(j) => Some((*snap, j)),
+            None => return Err(format!("{job} is not a job of snapshot snap_{} (see `xin history {job}`)", short(snap)).into()),
+        },
+    };
+    if let Some((snap, j)) = found {
         let get = |k: &str| match j.get(k) {
             Some(Value::Str(s)) => Some(s.clone()),
             _ => None,
@@ -167,8 +175,10 @@ impl Run {
     }
 }
 
-pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: bool, all: bool) -> Res<bool> {
-    let target = find(store, results, what)?;
+/// `streams`: which logs to print, in order (`stdout`, `stderr`). With both (or `all`), each
+/// gets a header on stderr, and an empty one is only named; one stream alone is printed bare.
+pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool) -> Res<bool> {
+    let target = find(store, results, what, snap)?;
     let mut runs = Vec::new();
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
@@ -255,18 +265,32 @@ pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: b
     if list_only || runs.is_empty() {
         return Ok(ingested || !runs.is_empty());
     }
-    let which = if stdout { "stdout" } else { "stderr" };
     let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
     let shown: Vec<&Run> = if all { runs.iter().collect() } else { runs.iter().rfind(with_logs).into_iter().collect() };
     let n = runs.len();
     let mut out = std::io::stdout().lock();
     for (i, r) in shown.iter().enumerate() {
         let idx = if all { i + 1 } else { runs.iter().position(|x| std::ptr::eq(x, *r)).map_or(n, |p| p + 1) };
-        writeln!(err, "── {which} of run {idx}/{n} ──")?;
-        err.flush()?;
-        match r.log(which) {
-            Some(id) => std::io::copy(&mut fs::File::open(store.log_path(&id))?, &mut out).map(drop)?,
-            None => writeln!(err, "(no {which} recorded)")?,
+        for which in streams {
+            let log = r.log(which).map(|id| store.log_path(&id));
+            let size = match &log {
+                Some(p) => fs::metadata(p)?.len(),
+                None => 0,
+            };
+            let empty = match (&log, size) {
+                (None, _) => " (none recorded)",
+                (Some(_), 0) => " (empty)",
+                _ => "",
+            };
+            // A single stream of a single run is printed bare.
+            if streams.len() > 1 || all {
+                writeln!(err, "── {which} of run {idx}/{n}{empty} ──")?;
+                err.flush()?;
+            }
+            if let Some(p) = log.filter(|_| size > 0) {
+                std::io::copy(&mut fs::File::open(p)?, &mut out)?;
+                out.flush()?;
+            }
         }
         out.flush()?;
     }

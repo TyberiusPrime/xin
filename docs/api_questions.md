@@ -25,8 +25,9 @@ Format per entry:
   together with its IH.
   - `xin build` prints `FAILED <job>: <why>` followed by
     `logs: xin log <job>    inspect: xin failed enter <ih>`.
-  - `xin log <job>` lists the runs on stderr and prints the latest run's **stderr** to stdout.
-    `--stdout` prints stdout instead, `--all` prints every run, `--list` only lists them.
+  - `xin log <job>` lists the runs on stderr and prints the latest run's stdout, then its
+    stderr, each under a header (see "no stdout in `xin log env`" below). `--stdout` or
+    `--stderr` prints just one, `--all` prints every run, `--list` only lists them.
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
     `<store>/failed/<ih>/<ts>-<rand>/<output>`. `xin failed enter` reopens the sandbox on them.
@@ -116,3 +117,228 @@ Format per entry:
   - Logs exist for build jobs (built or failed) and for fetches (the stderr of curl/git/tar).
 - **Refs:** §7.5 (`xin log`), D-35 (nix nodes), D-38 (snapshot states);
   `xin-cli/src/log.rs` (`find`).
+
+## A job prints to stdout, but `xin log env` shows nothing
+
+- **Q:** In catalog, the `env` job prints and also creates a file, but there's no stdout in
+  `xin log env`.
+- **A:** The stdout was recorded, but `xin log` printed only **stderr** by default (stdout only
+  with `--stdout`), and `env` writes nothing to stderr. So the user saw an empty
+  `── stderr ──` section. Fixed: by default `xin log` now prints both streams, stdout first
+  and stderr last, so errors end up at the bottom:
+  ```
+  run 1/1  2026-12-08 16:25:51 UTC  0.0s  ok  job env  ih_8388f482f970  x/83/…
+  ── stdout of run 1/1 ──
+  hello
+  …
+  ── stderr of run 1/1 (empty) ──
+  ```
+  - `--stdout` / `--stderr` print just that stream, bare, without a header (they conflict;
+    with `--all` each run still gets a header to tell them apart). The run list goes to
+    stderr, so `xin log env --stdout > env.out` captures the log alone. `--list` only lists
+    the runs (omitting stdout / stderr).
+  - An empty or unrecorded stream is only named: `(empty)` / `(none recorded)`.
+  - The two streams are separate files, so how stdout and stderr lines interleaved during the
+    run is lost. Keeping that would mean capturing both into one combined log as well.
+- **Refs:** §7.5 (`xin log`), D-37; `xin-cli/src/log.rs`, `xin-cli/src/main.rs` (`Cmd::Log`).
+
+## A fuzzy job finder (fzf/skim) that shows logs and knows about snapshots
+
+- **Q (feature request):** We want an fzf/skim-enabled job searcher that shows the log output
+  and is snapshot-aware.
+- **A:** *Open*: noted as Q-18 in `design.md` §11. The sketch: fuzzy search over the job ids of
+  HEAD (or a chosen snapshot), with a preview of state, outputs and `xin log`, and the job's
+  changes across snapshots. To decide: built-in skim or `fzf` with xin as the preview
+  command, and what Enter does (print the id, open the log, `xin failed enter`).
+- **Refs:** Q-18; §7.5 (`xin log`), D-38 (snapshots, `xin history`/`show`/`diff`).
+
+## Does `xin log` show the last run? Can I look at another snapshot?
+
+- **Q:** Does `xin log` show the last run? Can I query another snapshot?
+- **A (current behaviour):** `xin log <job>` looks the job up in the **latest snapshot that has
+  it**, takes the job's IH there, and shows the newest run *of that IH* that has logs. All runs of
+  the IH are listed, failed ones included.
+  - This is the log of the result you have now, not necessarily the job's last run. If the
+    latest build was `cached`, the log comes from the run that built it, possibly days ago.
+    Runs under an earlier recipe (another IH) aren't shown.
+  - Other snapshots work indirectly. `xin history <job>` lists the job's IH per snapshot, and
+    `xin log ih_<prefix>` shows that IH's runs:
+    ```
+    $ xin history env
+    2026-12-08 16:30:47 UTC  snap_f9aca911a9d2  * built  ih_b900850f7685  …  [HEAD]
+    2026-12-08 16:25:51 UTC  snap_322c7d62ce01  * built  ih_8388f482f970  …
+    $ xin log ih_8388f482f970
+    ```
+- **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin log env --snap HEAD~1`
+  looks the job up in that snapshot: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix,
+  as for `xin show` / `xin view`. A job that isn't in that snapshot is an error:
+  `env is not a job of snapshot snap_d129c101a8e9 (see `xin history env`)`. It combines
+  with `--list`, `--all`, `--stdout`/`--stderr`.
+  - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
+    same IH (e.g. after its output was garbage-collected).
+- **Open:** a flag that lists every run of the job id across IHs, newest first (the job's
+  "last run" in the literal sense).
+- **Refs:** §7.5 (`xin log`), D-38 (`xin history`); `xin-cli/src/log.rs` (`find`),
+  `xin-cli/src/history.rs` (`latest_job`).
+
+## `xin history` as a table
+
+- **Q (request):** `xin history` should output a table.
+- **A:** Done. Both forms print a header and aligned columns, newest first:
+  ```
+  $ xin history
+  TIME (UTC)           SNAPSHOT           REFS  TARGETS  SOURCE                  JOBS
+  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  env      git ad6baaa779 (dirty)  1 failed, 2 resolved
+  2026-12-08 16:33:11  snap_fc15c5dd9d31        env      git ad6baaa779 (dirty)  1 cached, 2 resolved
+
+  $ xin history env
+  TIME (UTC)           SNAPSHOT           REFS  STATE   CHANGED  IH               OUTPUTS              NOTE
+  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  failed           ih_5a124c426816                       exit code 127
+  2026-12-08 16:30:47  snap_f9aca911a9d2        built   *        ih_b900850f7685  out=oh_c7254e2345dd
+  ```
+  - REFS holds `HEAD` and bookmark names. TARGETS is `default` when the build named none
+    (D-61). SOURCE is the git commit (and dirty flag). JOBS counts jobs per state.
+  - For a job: CHANGED `*` marks a change of outputs from the previous entry. OUTPUTS shows
+    the OHs, or the store path for nix nodes. NOTE holds the failure reason, the store the
+    job was placed in, or CONFLICT.
+- **Refs:** D-38 (`xin history`); `xin-cli/src/history.rs` (`history`, `table`).
+
+## `xin bookmark` with an existing name
+
+- **Q (request):** `xin bookmark <existing-name>` should fail on duplication and need
+  `-f`/`--force` to overwrite.
+- **A:** Done. Moving an existing bookmark to another snapshot is an error without `-f`:
+  ```
+  $ xin bookmark v1
+  xin: bookmark v1 already exists (→ snap_e971…); use -f/--force to move it
+  $ xin bookmark v1 -f
+  v1 → snap_2e57…
+  ```
+  - Setting a bookmark to the snapshot it already points to is a no-op, not an error, so
+    scripts can repeat it.
+  - Moving it with `-f` rewrites its view `xin-results@<name>/` as before.
+  - `-f` and `-d` together are rejected.
+- **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/main.rs` (`Cmd::Bookmark`).
+
+## `xin bookmark` (list) as a table, with when it was made
+
+- **Q (request):** `xin bookmark` should also be a table, and list when each bookmark was made.
+- **A:** Done:
+  ```
+  $ xin bookmark
+  NAME    SET (UTC)            SNAPSHOT           BUILT (UTC)
+  latest  2026-12-08 16:42:35  snap_49c333e9c53c  2026-12-08 16:42:33
+  v1      2026-12-08 16:42:33  snap_73801ffcfe19  2026-12-08 16:42:30
+  ```
+  - SET is when the bookmark was set or last moved (`-f`), taken from its ref file's mtime
+    (`Store::bookmark_time_ms`). Re-setting a bookmark to the snapshot it already has leaves
+    the file alone, so the time stays. BUILT is when that snapshot's build started.
+- **Refs:** D-38; `xin-cli/src/main.rs` (`Cmd::Bookmark`), `xin-store/src/history.rs`,
+  `history::table`.
+
+## Spec references in `xin --help`
+
+- **Q (request):** Get the spec references (`(D-36)` etc.) out of xin's inline help.
+- **A:** Done. The `--help` texts no longer mention D-n. Each reference moved to a plain `//`
+  comment above the command's doc comment, so the code still points to the spec (as the
+  CLAUDE.md asks) but users don't see it.
+- **Refs:** `xin-cli/src/main.rs` (the `Cmd`, `*Cmd` enums).
+
+## `xin view` help: "only symlinks are ever removed", as opposed to what?
+
+- **Q:** The `view` help ends with "Run again to update; only symlinks are ever removed". As
+  opposed to what else that would be removed?
+- **A:** As opposed to anything *you* put into the view directory. Re-running `xin view` (or
+  moving a bookmark) replaces the links xin made, but it never deletes regular files or
+  directories you added there; it only removes directories its own links leave empty
+  (`results::remove_view`). The help now says so: "Run again to update it: stale links are
+  replaced, while files and directories you added there are left alone."
+- **Refs:** D-55, D-60; `xin-graph/src/results.rs` (`remove_view`).
+
+## Do entries ever leave `xin.lock`? Why aren't ingested nodes in it?
+
+- **Q:** Do we ever remove entries from the lock file? And why don't I see ingested nodes in
+  the lock file?
+- **A (removal, current behaviour):** Only by hand, with `xin lock update <job>`, which drops
+  the entries that job used so the next build pins them again. D-23 says that "entries that
+  the current graph doesn't use are pruned on write", but **that isn't implemented**: a
+  build only adds or changes entries, and `used_by` only grows. Renaming a job or dropping a
+  tool leaves its entry, and the old job id stays in `used_by`.
+  - Nothing is lost by pruning: every snapshot stores the lock before and after the run.
+  - Watch out when implementing: `xin build <target>` evaluates only part of the graph, so
+    "used" has to mean *declared in the whole graph* (every nix/fetch node's lock key), not
+    "evaluated in this run". `used_by` should be rewritten from the graph the same way. IFD
+    rounds (the graph grows during the build) count the final graph.
+- **A (ingest):** The lock holds **TOFU pins**: answers that can drift upstream without anything
+  in the project changing (a URL's content, what a nixpkgs revision's attribute evaluates
+  to). They are pinned on first use so later builds get the same answer. An ingest node has
+  nothing upstream: it is a file in the project, checked on every build (by a stat
+  fingerprint, re-hashed only when that changed: see the next-but-one entry). Its "pin" is the file
+  itself (and the VCS that tracks it). Which content a build used is recorded per build in
+  the snapshot (`outputs.out`, `changed`), and the path ↔ content history is in the store's
+  ingest records (`xin log <ingest node>` shows them).
+- **Open:** implement D-23's pruning as described above?
+- **Refs:** D-23 (lock file), D-18 (ingest), D-38 (snapshots carry the lock);
+  `xin-store/src/lock.rs`, `xin-graph/src/eval.rs`.
+
+## Why does a nix pin store `paths` when the flake is already locked?
+
+- **Q:** Why do we store the `paths` inside a locked flake's pin?
+- **A:** In principle a locked flake plus `attr`/`expr` already determines the store paths, so
+  `paths` is redundant information. It is kept for three practical reasons:
+  1. **Speed.** For a remote flake (nixpkgs) the pin answers without evaluating anything
+     (D-35). Evaluating a nixpkgs attribute takes seconds per node; reading the lock takes
+     nothing. Without `paths`, every build of every project would re-evaluate every tool.
+  2. **Drift detection.** Evaluation isn't perfectly stable: a different Nix version, a changed
+     `system`, or an impure expression can give another path from the same locked flake. When
+     the pinned paths are gone (Nix GC), xin re-evaluates and compares; a different answer is a
+     hard error (`PinMismatch`) instead of silently swapping a tool, and with it the IH of every
+     job using it.
+  3. **Record.** `xin.lock` in git says exactly which store path each tool was, readable
+     without Nix, and it is what downstream IHs actually contain.
+  - Local flakes (`path:`, `git+file:`) are the exception to (1): their source hash is
+    re-checked on every build, and a change re-evaluates and re-pins.
+- **Possible improvement:** when pinned paths are missing, xin re-evaluates the flake. It could
+  first try to fetch the pinned path itself from a binary cache (`nix-store --realise`),
+  which is faster and keeps the exact path even across Nix versions.
+- **Refs:** D-35 (nix nodes, TOFU resolution), D-23; `xin-sandbox/src/nix.rs` (`resolve`).
+
+## Are ingested nodes re-hashed on every build?
+
+- **Q:** Coming back to ingested nodes: do we re-hash them every time? Is there no
+  inode/size/mtime-based caching at all?
+- **A:** There is a stat cache (an earlier answer here said "hashed on every build"; that was
+  wrong). Per ingest path, `cache/ingest/<hash of path>.json` holds a **fingerprint** and the
+  OH. The fingerprint is a hash over every entry of the file or tree: relative path, size,
+  inode, device, mode (type and exec bit), mtime and ctime (with nanoseconds), and symlink
+  targets. If it matches and the object is still in the store, nothing is read
+  (`Ingested::Cached`, shown as "unchanged"). The fingerprint is taken again after copying, and
+  the cache is only written if the data didn't change during the copy.
+  - **Granularity is the whole node.** One changed file in an ingested directory means a full
+    re-read and copy of the entire tree, not just that file. For large data directories,
+    per-file caching (fingerprint → blob per entry) would avoid that.
+  - ctime is included, so `touch`, `chmod` or a `git checkout` that rewrites files count as
+    changes (a re-hash, but the OH, and with it everything downstream, stays the same if the
+    content is the same).
+  - `xin watch` polls the same fingerprint to notice edits.
+- **Refs:** D-18 (ingest), D-53 (watch); `xin-store/src/ingest.rs` (`ingest_from`, `fingerprint`).
+
+## Aren't large files kept out of the store?
+
+- **Q:** I thought we were not copying large files into the store?
+- **A:** That's D-18's second way in, **pinned external sources**, and it is **designed but not
+  implemented**. Today every ingest copies the data into `o/` (`ext/` exists in the store but
+  is unused).
+  - The copy uses `copy_file_range`, which reflinks (shares the blocks, no extra space) on
+    btrfs and XFS. On ZFS it is a real copy unless block cloning is enabled (OpenZFS ≥ 2.2,
+    `zfs_bclone_enabled`). On ext4 it always is.
+  - The design for external sources (D-18, 2.): the data stays where it is. The project store
+    records `ext/<sh>/<oh>.json` with the path and a per-file stat list. Recipes refer to it
+    by OH only, and the sandbox bind-mounts it read-only where the object would be. Stat
+    mismatches force a rehash. Moving the data takes `xin source relocate <oh> <path>`. It
+    can't be pushed to closure-complete stores without ingesting it there. GC may drop such
+    records freely.
+- **Open:** implement external sources. Questions: how a graph declares one (an `ingest`
+  flag such as `external=True`, or a size threshold?), and whether the per-file stat list
+  replaces the whole-node fingerprint for ordinary ingests too (see the previous entry).
+- **Refs:** D-18; `docs/store_structure.md` (`ext/`); `xin-store/src/ingest.rs`.

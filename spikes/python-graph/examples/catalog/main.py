@@ -33,11 +33,15 @@ xin.build("count/shu/count",
           )
 
 perl = tools.tool("perl").path("bin/perl")
-j = xin.build('env', script = t'''
+j = xin.build('envj', script = t'''
+echo "hello!"
 env | {perl} -pe 's~/~:~g'
 env | {perl} -pe 's~/~:~g' >env.txt
-''')
+cat /etc/xin/inputs.json | jq > inputs.json
+''',
+              path = [tools.tool("jq", 'bin')])
 #
 xin.export("default", total, xin.tree["count/*/count"])
 xin.export("tools", tools.tool("ripgrep"))
+xin.export("env", j)
 # xin.default(xin.results("/results/all", {"total.txt": total / "total.txt", "counts": counts}))
