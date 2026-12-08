@@ -1,5 +1,5 @@
-//! Result views (D-60): a build's target tree, assembled live in `<view>-live/` as jobs
-//! settle ([`Live`]), then moved to `<view>/` if complete, else to `<view>-partial/`. Links
+//! Result views (D-60): the jobs a build exports (D-61), assembled live in `<view>-live/` as
+//! jobs settle ([`Live`]), then moved to `<view>/` if complete, else to `<view>-partial/`. Links
 //! into the store are relative, so a moved project keeps working; Nix paths are absolute.
 //! Snapshot views (D-55) are made the same way ([`assemble`]), or per job ([`view`]).
 //!
@@ -17,7 +17,7 @@ use xin_store::{Digest, HashKind, Id, NixPath, Store};
 
 use crate::eval::{Evaluation, Status};
 pub use crate::format::{ADHOC_VIEW, RESULTS_DIR};
-use crate::format::{Leaf, RefExpr, Target};
+use crate::format::{Leaf, Target};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ResultsUpdate {
@@ -59,25 +59,14 @@ fn resolve(store: &Store, leaf: &Leaf, value: impl Fn(&str) -> Result<JobValue, 
         let p = fs::canonicalize(store.object_path(oh)).map_err(|e| e.to_string())?;
         Ok((p, true))
     };
-    let (base, in_store) = match &leaf.target {
-        RefExpr::Object(oh) => object(oh, &oh.to_string())?,
-        RefExpr::Nix(p) => (p.as_path().to_owned(), false),
-        RefExpr::Node { id, output } => match value(id)? {
-            JobValue::Outputs(o) => match o.get(output) {
-                Some(oh) => object(oh, &format!("{id}:{output}"))?,
-                None => return Err(format!("{id} has no output {output:?}")),
-            },
-            JobValue::Nix(p) => (p.as_path().to_owned(), false),
+    let (id, output) = (&leaf.job, &leaf.output);
+    match value(id)? {
+        JobValue::Outputs(o) => match o.get(output) {
+            Some(oh) => object(oh, &format!("{id}:{output}")),
+            None => Err(format!("{id} has no output {output:?}")),
         },
-    };
-    let full = match &leaf.path {
-        Some(p) => base.join(p),
-        None => base,
-    };
-    if fs::symlink_metadata(&full).is_err() {
-        return Err(format!("{} doesn't exist", leaf.path.as_deref().unwrap_or("the output")));
+        JobValue::Nix(p) => Ok((p.as_path().to_owned(), false)),
     }
-    Ok((full, in_store))
 }
 
 /// Make the link of `leaf` in `dir` point at `to` (a relative link if it is in the store).
@@ -148,8 +137,8 @@ pub struct Live {
 }
 
 impl Live {
-    /// Start `<view>-live/` empty, and link what is known: literal entries and the jobs in
-    /// `carried` (statuses a new version took over, D-53).
+    /// Start `<view>-live/` empty, and link the jobs in `carried` (statuses a new version took
+    /// over, D-53).
     pub fn start(root: &Path, store: &Store, target: &Target, carried: &[(String, Status)]) -> io::Result<Live> {
         let view = root.join(&target.view);
         let dir = root.join(format!("{}-live", target.view));
@@ -157,14 +146,7 @@ impl Live {
         fs::create_dir_all(&dir)?;
         let mut by_job: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, l) in target.leaves.iter().enumerate() {
-            match &l.target {
-                RefExpr::Node { id, .. } => by_job.entry(id.clone()).or_default().push(i),
-                _ => {
-                    if let Ok((to, in_store)) = resolve(store, l, |_| Err(String::new())) {
-                        link_leaf(&dir, l, &to, in_store)?;
-                    }
-                }
-            }
+            by_job.entry(l.job.clone()).or_default().push(i);
         }
         let live = Live { dir, view, leaves: target.leaves.clone(), by_job };
         for (id, st) in carried {
@@ -306,7 +288,7 @@ pub fn remove_view(dir: &Path) -> io::Result<usize> {
 }
 
 /// The project's views: every `xin-results*/` directory in `root` (the default view, other
-/// trees' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`).
+/// exports' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`).
 pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![];
     let it = match fs::read_dir(root) {

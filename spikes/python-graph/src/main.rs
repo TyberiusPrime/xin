@@ -13,6 +13,7 @@
 //! - `use`: code from a node's output. The same, for one job; the answer is the output's path.
 //! - `done`: the graph, the files that made it, the modules for the `.xin/py/` tree, timings.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
@@ -132,7 +133,7 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                         if !ok {
                             return json!({"err": format!("building {job} for xin.read failed")});
                         }
-                        let base = dir.join(IFD_VIEW).join(job).join(out);
+                        let base = ifd_path(dir, &wanted, job, out);
                         let p = if path.is_empty() { base } else { base.join(path) };
                         match std::fs::read_to_string(&p) {
                             Ok(s) => json!({"ok": s}),
@@ -150,7 +151,7 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                 let t = Instant::now();
                 let (job, out) = (msg["job"].as_str().unwrap(), msg["output"].as_str().unwrap());
                 let reply = if xin_build(dir, &msg["graph"], &[(job, out)], rounds) {
-                    let p = dir.join(IFD_VIEW).join(job).join(out);
+                    let p = ifd_path(dir, &[(job, out)], job, out);
                     json!({"path": p.to_str().unwrap()})
                 } else {
                     json!({"err": format!("building {job} for xin.use failed")})
@@ -196,24 +197,36 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
     outcome
 }
 
-/// The result tree an IFD round builds (D-60), and its view: the outputs that were asked for, at
-/// `<job id>/<output>`. A view of its own, so the user's views stay as they are.
-const IFD_TREE: &str = "xin-ifd";
+/// The export an IFD round builds (D-61), and its view: the outputs that were asked for. A view
+/// of its own, so the user's views stay as they are.
+const IFD_EXPORT: &str = "xin-ifd";
 const IFD_VIEW: &str = "xin-results-xin-ifd";
 
-/// One IFD round: write the graph so far with a tree of the wanted outputs, build that tree.
+/// The outputs an IFD round exports, by job.
+fn ifd_export<'a>(wanted: &[(&'a str, &'a str)]) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let mut export: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (j, o) in wanted {
+        export.entry(j).or_default().insert(o);
+    }
+    export
+}
+
+/// Where `job:out` is in the IFD view: at the job id if the job exports only `out` (D-61).
+fn ifd_path(dir: &Path, wanted: &[(&str, &str)], job: &str, out: &str) -> PathBuf {
+    let base = dir.join(IFD_VIEW).join(job);
+    if ifd_export(wanted)[job].iter().eq(["out"].iter()) { base } else { base.join(out) }
+}
+
+/// One IFD round: write the graph so far with an export of the wanted outputs, build it.
 fn xin_build(dir: &Path, graph: &J, wanted: &[(&str, &str)], round: usize) -> bool {
-    let mut jobs: Vec<&str> = wanted.iter().map(|(j, _)| *j).collect();
-    jobs.sort();
-    jobs.dedup();
-    eprintln!("── IFD round {round}: building {}", jobs.join(", "));
+    let export = ifd_export(wanted);
+    eprintln!("── IFD round {round}: building {}", export.keys().copied().collect::<Vec<_>>().join(", "));
     let mut graph = graph.clone();
-    let entries: serde_json::Map<String, J> = wanted.iter().map(|(j, o)| (format!("{j}/{o}"), json!(format!("{j}:{o}")))).collect();
-    graph["nodes"][IFD_TREE] = json!({"kind": "tree", "entries": entries});
+    graph["exports"] = json!({IFD_EXPORT: export});
     let text = serde_json::to_string_pretty(&graph).unwrap() + "\n";
     std::fs::write(dir.join(".xin-ifd.json"), text).expect("write .xin-ifd.json");
     let xin = std::env::var("XIN").unwrap_or_else(|_| "xin".into());
-    let out = Command::new(xin).current_dir(dir).args(["build", "-f", ".xin-ifd.json", IFD_TREE]).output();
+    let out = Command::new(xin).current_dir(dir).args(["build", "-f", ".xin-ifd.json", IFD_EXPORT]).output();
     match out {
         Ok(o) if o.status.success() => true,
         Ok(o) => {

@@ -31,14 +31,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Build a graph (D-36): ingest and resolve its leaves, build what isn't in the
-    /// store yet, and assemble the target tree's view (D-60): live in `<view>-live/`, then
-    /// `<view>/` if every entry is there, else `<view>-partial/`.
+    /// store yet, and assemble the target export's view (D-60, D-61): live in
+    /// `<view>-live/`, then `<view>/` if every entry is there, else `<view>-partial/`.
     Build {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
-        /// Tree or job ids to build (with what they need). Default: the graph's `default`
-        /// tree, in `xin-results/`. One tree: `xin-results-<tree>/`; else `xin-results-adhoc/`.
+        /// Exports or job ids to build (with what they need). Default: the `default` export
+        /// (without one, every node nothing uses), in `xin-results/`. One export:
+        /// `xin-results-<name>/`; else their union, in `xin-results-adhoc/`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -56,7 +57,7 @@ enum Cmd {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
-        /// Tree or job ids to build (with what they need), as for `build`.
+        /// Exports or job ids to build (with what they need), as for `build`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -637,7 +638,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
     use xin_graph::Status;
     let text = fs::read_to_string(file)?;
     let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    // What this build targets (D-60): checked before anything runs.
+    // What this build targets (D-61): checked before anything runs.
     let target = graph.target(targets).map_err(|e| format!("{}: {e}", file.display()))?;
     let root = fs::canonicalize(file)?.parent().expect("file has a parent").to_owned();
     let sup = supervisor()?;

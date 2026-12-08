@@ -134,29 +134,28 @@ Because plain values (`{n}`) change the script text, the generator sets `meta.gr
 the job id's parent *as declared* (without the `under` prefix) plus a hash of the template's shape. Jobs
 from one template are then one group, also under different prefixes.
 
-**What gets built: what the result tree reaches (D-60).** A program declares result trees
-with `xin.results(id, {path: target})` and names one with `xin.default(tree)`; `xin build`
-builds that tree and what it needs, into `xin-results/` (`examples/catalog`, `examples/under`):
-- Targets are nodes, outputs, paths inside outputs (`node.out("pdf") / "fig.pdf"`) or other
-  trees (subdirectories). `Results.add_jobs(xin.tree["qc/*"])` adds jobs at
-  `<job id>/<output>`; `rename("qc", "per-sample")` moves an entry or a prefix. The operations
-  apply in order when the graph is written, so globs see later nodes; a path given twice
-  differently, or inside another entry, is an error with both stacks
-  (`examples/errors/results-collision`). A second `default` is one too.
-- A path inside an output, or a tree, in a script is an error: jobs get whole outputs
-  (`examples/errors/results-path-as-input`).
-- Without a default tree, xin builds every job and shows the sinks at `<job id>/<output>`.
-- So a catalog can declare every tool: `examples/catalog` declares 11 nodes, and `xin build`
-  evaluates the 7 its tree reaches.
+**What gets built: the exports (D-61).** An export is a named list of jobs, like a flake's
+`outputs`: `xin.build(..., export=True)` adds a job's `out` to `default`, `export="qc"` to `qc`,
+`export={"pdf": True}` chooses outputs; `xin.export(name, node, node.out("pdf"), "job/id",
+xin.tree["qc/*"])` adds after the fact (ids and globs are resolved when the graph is written).
+`xin build` builds `default` into `xin-results/`, `xin build qc` builds `qc` into
+`xin-results-qc/` (`examples/under`):
+- Jobs appear at their job id, or at `<job id>/<output>` when they export more than `out`.
+- A job id inside another one of the same export (`align` and `align/s1`) is an error with
+  both stacks (`examples/errors/export-collision`); so is exporting a node without an `out`
+  without naming outputs (`examples/errors/export-without-out`).
+- Without a `default` export, xin builds every node and shows those nothing else uses, nix
+  nodes included: a catalog's unused tools are then built too. Declare a `default` export to
+  build only what it needs.
 - Declaring is still idempotent: the same job id with the same arguments returns the same
   node; other arguments are an error showing the differing fields and every declaration site
-  (`examples/errors/redeclared-differently`). The same goes for `xin.results` with one id.
+  (`examples/errors/redeclared-differently`).
 - An id starting with `/` is absolute: a tool stays one node inside any `under`. The same leaf
   recipe (`nix`, `fetch`, `ingest`) under several ids gets a warning, which catches a catalog
   function with a relative id used inside `under` (`examples/errors/tool-under-prefix`).
 - A catalog has to select one output (`attr="gawk^out"`): many packages also have `man`, and a
   nix node must select exactly one store path.
-- IFD rounds add a tree of the outputs they read (`xin-ifd`) and build that, into
+- IFD rounds build an export of the outputs they read (`xin-ifd`), into
   `xin-results-xin-ifd/`, so the user's views stay as they are.
 
 **Input names** come from the interpolated expression (`{samples}` gives `samples`). A template

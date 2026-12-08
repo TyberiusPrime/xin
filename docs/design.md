@@ -1838,8 +1838,9 @@ So the graph declares what a view shows, and where, and every build targets one 
 - **Job ids** are no longer result paths (§3.7): they name nodes, trees name files. Q-10 is
   about job ids only.
 
-**D-61. Exports: named lists of jobs, laid out by job id** (design; replaces D-60's tree
-nodes, `default` and `xin.results`). Trying D-60 on the spike's examples, declaring a tree was
+**D-61. Exports: named lists of jobs, laid out by job id** (implemented: `xin-graph`
+`format.rs` (`exports`, `Graph::target`), the Python spike's `xin.export` and `build(export=)`;
+replaces D-60's tree nodes, `default` and `xin.results`). Trying D-60 on the spike's examples, declaring a tree was
 cumbersome: every result needed a path, renames and nested trees were machinery for a layout
 the job ids already give, and paths inside outputs were rarely wanted. What remains useful is
 choosing *which* jobs a build is for (scientific work usually has several final results) and

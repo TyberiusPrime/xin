@@ -3,17 +3,17 @@
 A graph program (`main.py`) declares nodes, may change them with `set`, and when it ends the
 graph is written to `xin.json`. A node is a job: `ingest` (local data), `fetch` (a download),
 `nix` (tools) or `build` (a script run in the sandbox). Nodes are referred to by their job id.
-What you look at is a result tree: paths in `xin-results/` linked to outputs, or to files in them.
+What a build is for is an export (D-61): a named list of jobs, shown by job id.
 
     import xin
 
     reads = xin.ingest("raw/reads", "data/reads.fq")
-    count = xin.build("count", script=t"wc -l < {reads} > n.txt")
-    xin.default(xin.results("/results", {"n.txt": count / "n.txt"}))
+    count = xin.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 
-`xin build` builds the default tree and what it needs, nothing else. Without a default tree
-it builds every job, and `xin-results/` shows those nothing else uses, at
-`<job id>/<output>`. Declaring a job id again with the same arguments returns the same node
+`xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
+`xin-results/` (`xin-results/count`); `xin build qc` builds the export `qc`, into
+`xin-results-qc/`. Without a `default` export it builds every job, and `xin-results/` shows
+those nothing else uses. Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
 offers nodes through functions that can be called from anywhere. A node meant to be shared,
 such as a tool, gets an absolute id, starting with `/`, so that it stays one node inside
@@ -43,19 +43,16 @@ from . import _core
 from ._core import (
     STATE,
     Code,
-    Entry,
+    Exportable,
     InputValue,
     Node,
     Output,
-    OutputPath,
     Ref,
-    Results,
     Selection,
     Tree,
     XinError,
-    default,
+    export,
     node,
-    results,
     tree,
     under,
     user_stack,
@@ -65,19 +62,17 @@ from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 
 __all__ = [
     "Code",
-    "Entry",
+    "Exportable",
     "InputValue",
     "Node",
     "Output",
-    "OutputPath",
     "Ref",
-    "Results",
     "Selection",
     "Tree",
     "XinError",
     "build",
-    "default",
     "defaults",
+    "export",
     "fetch",
     "ingest",
     "lines",
@@ -90,7 +85,6 @@ __all__ = [
     "read_text",
     "read_toml",
     "read_tsv",
-    "results",
     "tree",
     "under",
     "use",
@@ -153,6 +147,7 @@ def build(
     store: str | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    export: bool | str | Mapping[str, bool] = False,
 ) -> Node:
     """A job: a script run in the sandbox, with its inputs read-only and no network.
 
@@ -179,9 +174,19 @@ def build(
     - `store`: which of the project's stores the outputs go to;
     - `group`: which jobs are alike, for time and memory estimates (default: the same template);
     - `trace`: record which inputs the job actually uses (`xin accessed`).
+
+    `export` (D-61) adds the job to an export, as `xin.export` does: `True` its `out` to
+    `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
     """
-    fields = {k: v for k, v in locals().items() if k != "id" and v is not None}
-    return _core.build_node(id, fields, user_stack())
+    fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
+    n = _core.build_node(id, fields, user_stack())
+    if export is True:
+        _core.export("default", n)
+    elif isinstance(export, str):
+        _core.export(export, n)
+    elif isinstance(export, Mapping):
+        _core.export("default", *(n.out(o) for o, on in export.items() if on))
+    return n
 
 
 def defaults(*, base: Ref) -> None:

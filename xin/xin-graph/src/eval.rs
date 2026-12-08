@@ -305,7 +305,7 @@ pub struct Version {
     /// Ingest nodes (and Nix nodes of project-local flakes) whose sources changed since the
     /// previous version: they are evaluated anew.
     pub changed: BTreeSet<String>,
-    /// The job ids to evaluate, with what they need (the jobs of the target tree, D-60);
+    /// The job ids to evaluate, with what they need (the jobs of the target export, D-61);
     /// `None`: every node.
     pub targets: Option<Vec<String>>,
 }

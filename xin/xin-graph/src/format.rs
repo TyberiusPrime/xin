@@ -39,39 +39,28 @@ pub struct Graph {
     pub remotes: Vec<RemoteDecl>,
     /// By job id (§3.7).
     pub nodes: BTreeMap<String, Node>,
-    /// Result views (D-60), by id (the namespace of job ids).
-    pub trees: BTreeMap<String, Tree>,
-    /// The tree `xin build` builds without targets.
-    pub default: Option<String>,
+    /// What builds are for (D-61): export name (the namespace of job ids) → its jobs.
+    pub exports: BTreeMap<String, Export>,
 }
 
-/// A result view (D-60): paths in the view → what is linked there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tree {
-    pub entries: BTreeMap<String, Entry>,
-}
+/// An export (D-61): job id → the outputs it exports (non-empty, declared).
+pub type Export = BTreeMap<String, BTreeSet<String>>;
 
-/// What a tree links at one path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Entry {
-    /// A job's output, an object or a Nix path; `path`: a path inside it.
-    Ref { target: RefExpr, path: Option<String> },
-    /// Another tree, as a subdirectory.
-    Tree(String),
-}
+/// The name of the export `xin build` builds without targets.
+pub const DEFAULT_EXPORT: &str = "default";
 
-/// One link of a flattened tree: a path in the view, what it points to, and the path inside.
+/// One link of a view: its path, and the job output it points to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub at: String,
-    pub target: RefExpr,
-    pub path: Option<String>,
+    pub job: String,
+    pub output: String,
 }
 
-/// What a build targets (D-60): a view and the jobs it needs.
+/// What a build targets (D-60, D-61): a view and the jobs it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// The view's directory in the project root: `xin-results`, `xin-results-<tree>` or
+    /// The view's directory in the project root: `xin-results`, `xin-results-<export>` or
     /// `xin-results-adhoc`.
     pub view: String,
     pub leaves: Vec<Leaf>,
@@ -81,12 +70,41 @@ pub struct Target {
 
 /// The default view's directory.
 pub const RESULTS_DIR: &str = "xin-results";
-/// The view of an implicit tree of targets.
+/// The view of a union of targets.
 pub const ADHOC_VIEW: &str = "xin-results-adhoc";
 
-/// The view directory of tree `id`, unless it is the default: `xin-results-<id, / as ->`.
-pub fn view_name(id: &str) -> String {
-    format!("{RESULTS_DIR}-{}", id.replace('/', "-"))
+/// The view directory of export `name`: `xin-results` for `default`, else
+/// `xin-results-<name, / as ->`.
+pub fn view_name(name: &str) -> String {
+    if name == DEFAULT_EXPORT { RESULTS_DIR.to_owned() } else { format!("{RESULTS_DIR}-{}", name.replace('/', "-")) }
+}
+
+/// An export's links (D-61): a job that exports only `out` at `<job id>`, otherwise each
+/// output at `<job id>/<output>`.
+pub fn export_leaves(export: &Export) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    for (job, outputs) in export {
+        let flat = outputs.len() == 1 && outputs.contains("out");
+        for o in outputs {
+            let at = if flat { job.clone() } else { format!("{job}/{o}") };
+            out.push(Leaf { at, job: job.clone(), output: o.clone() });
+        }
+    }
+    out
+}
+
+/// No job id in an export may be a `prefix/` of another (D-61).
+fn check_prefixes(export: &Export) -> std::result::Result<(), String> {
+    for job in export.keys() {
+        let mut p = job.as_str();
+        while let Some((parent, _)) = p.rsplit_once('/') {
+            if export.contains_key(parent) {
+                return Err(format!("{job:?} lies inside {parent:?}, which is exported too"));
+            }
+            p = parent;
+        }
+    }
+    Ok(())
 }
 
 /// A store the project uses besides its own (D-42): `{"name", "path", "id"}`.
@@ -271,121 +289,50 @@ impl Graph {
             .collect()
     }
 
-    /// Tree `id`'s links, nested trees flattened (paths below the nested tree's entry).
-    pub fn leaves(&self, id: &str) -> Vec<Leaf> {
-        let mut out = Vec::new();
-        self.flatten(id, "", &mut out);
-        out
-    }
-
-    fn flatten(&self, id: &str, prefix: &str, out: &mut Vec<Leaf>) {
-        for (at, e) in &self.trees[id].entries {
-            let at = if prefix.is_empty() { at.clone() } else { format!("{prefix}/{at}") };
-            match e {
-                Entry::Tree(t) => self.flatten(t, &at, out),
-                Entry::Ref { target, path } => out.push(Leaf {
-                    at,
-                    target: target.clone(),
-                    path: path.clone(),
-                }),
-            }
-        }
-    }
-
-    /// What a build of `targets` (job or tree ids) targets (D-60): without targets, the
-    /// `default` tree, else an implicit tree of the sinks (build, ingest and fetch nodes no
-    /// other node uses); one tree, that tree; otherwise an implicit tree of the targets
-    /// (`xin-results-adhoc`).
+    /// What a build of `targets` (job ids or export names) targets (D-61): without targets, the
+    /// `default` export, else every node no other node uses; one export, that export;
+    /// otherwise the union (a job named on its own with all its outputs), in
+    /// `xin-results-adhoc`.
     pub fn target(&self, targets: &[String]) -> Result<Target> {
-        let job_leaves = |id: &str, out: &mut Vec<Leaf>| {
-            for o in self.nodes[id].outputs() {
-                out.push(Leaf {
-                    at: format!("{id}/{o}"),
-                    target: RefExpr::Node { id: id.to_owned(), output: o },
-                    path: None,
-                });
-            }
-        };
-        let (view, leaves) = match targets {
-            [] => match &self.default {
-                Some(t) => (RESULTS_DIR.to_owned(), self.leaves(t)),
-                None => {
-                    let used: BTreeSet<&str> = self.nodes.values().flat_map(Node::deps).collect();
-                    let mut leaves = Vec::new();
-                    for (id, n) in &self.nodes {
-                        if !matches!(n, Node::Nix { .. }) && !used.contains(id.as_str()) {
-                            job_leaves(id, &mut leaves);
-                        }
-                    }
-                    if let Err(why) = check_paths(leaves.iter().map(|l| l.at.as_str())) {
-                        return invalid("graph", format!("{why}: without a `default` tree, the view puts every sink at <job id>/<output>; declare a tree"));
-                    }
-                    (RESULTS_DIR.to_owned(), leaves)
+        let all_outputs = |id: &str| self.nodes[id].outputs().into_iter().collect::<BTreeSet<_>>();
+        let (view, export) = match targets {
+            [] if self.exports.contains_key(DEFAULT_EXPORT) => (RESULTS_DIR.to_owned(), self.exports[DEFAULT_EXPORT].clone()),
+            [] => {
+                let used: BTreeSet<&str> = self.nodes.values().flat_map(Node::deps).collect();
+                let export: Export = self
+                    .nodes
+                    .keys()
+                    .filter(|id| !used.contains(id.as_str()))
+                    .map(|id| (id.clone(), all_outputs(id)))
+                    .collect();
+                if let Err(why) = check_prefixes(&export) {
+                    return invalid("graph", format!("{why}: without a `default` export, every node nothing uses is shown by its job id; declare one"));
                 }
-            },
-            [t] if self.trees.contains_key(t) => {
-                let view = if self.default.as_ref() == Some(t) { RESULTS_DIR.to_owned() } else { view_name(t) };
-                (view, self.leaves(t))
+                (RESULTS_DIR.to_owned(), export)
             }
+            [t] if self.exports.contains_key(t) => (view_name(t), self.exports[t].clone()),
             _ => {
-                let mut leaves = Vec::new();
-                for t in targets.iter().collect::<BTreeSet<_>>() {
-                    if self.trees.contains_key(t) {
-                        let mut sub = Vec::new();
-                        self.flatten(t, t, &mut sub);
-                        leaves.append(&mut sub);
+                let mut export = Export::new();
+                for t in targets {
+                    let add: Export = if let Some(e) = self.exports.get(t) {
+                        e.clone()
                     } else if self.nodes.contains_key(t) {
-                        job_leaves(t, &mut leaves);
+                        [(t.clone(), all_outputs(t))].into_iter().collect()
                     } else {
-                        return invalid(t, "no such node or tree");
+                        return invalid(t, "no such node or export");
+                    };
+                    for (job, outputs) in add {
+                        export.entry(job).or_default().extend(outputs);
                     }
                 }
-                if let Err(why) = check_paths(leaves.iter().map(|l| l.at.as_str())) {
+                if let Err(why) = check_prefixes(&export) {
                     return invalid("targets", why);
                 }
-                (ADHOC_VIEW.to_owned(), leaves)
+                (ADHOC_VIEW.to_owned(), export)
             }
         };
-        let jobs: BTreeSet<String> = leaves
-            .iter()
-            .filter_map(|l| match &l.target {
-                RefExpr::Node { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        Ok(Target { view, leaves, jobs: jobs.into_iter().collect() })
+        Ok(Target { view, leaves: export_leaves(&export), jobs: export.into_keys().collect() })
     }
-}
-
-/// No path may lie inside another (`qc` and `qc/a`: a link can't hold entries), and none may
-/// appear twice.
-pub fn check_paths<'a>(paths: impl Iterator<Item = &'a str>) -> std::result::Result<(), String> {
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let all: Vec<&str> = paths.collect();
-    for p in &all {
-        if !seen.insert(p) {
-            return Err(format!("{p:?} appears twice"));
-        }
-    }
-    for p in &all {
-        let mut prefix = *p;
-        while let Some((parent, _)) = prefix.rsplit_once('/') {
-            if seen.contains(parent) {
-                return Err(format!("{p:?} lies inside {parent:?}, which is an entry of its own"));
-            }
-            prefix = parent;
-        }
-    }
-    Ok(())
-}
-
-/// A path in a view or inside an output: `/`-separated segments of `[A-Za-z0-9._+-]`, no
-/// `.`/`..` segments.
-fn view_path_ok(p: &str) -> bool {
-    !p.is_empty()
-        && p.split('/').all(|seg| {
-            !seg.is_empty() && seg != "." && seg != ".." && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-        })
 }
 
 impl Node {
@@ -567,150 +514,71 @@ pub fn parse(text: &str) -> Result<Graph> {
     let Some(J::Object(nodes_json)) = top.get("nodes") else {
         return invalid("graph.nodes", "expected an object of nodes by job id");
     };
-    let default = match top.get("default") {
-        None => None,
-        Some(J::String(s)) => Some(s.clone()),
-        Some(_) => return invalid("graph.default", "expected the id of a tree"),
-    };
+    let exports_json = top.get("exports").cloned();
     top.finish()?;
 
     let mut nodes = BTreeMap::new();
-    let mut raw_trees = BTreeMap::new();
     for (id, v) in nodes_json {
         if !valid_job_id(id) {
             return invalid(id, "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])");
         }
-        if v.get("kind") == Some(&J::String("tree".into())) {
-            raw_trees.insert(id.clone(), parse_tree(id, v)?);
-        } else {
-            nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
-        }
+        nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
     }
-    let trees = resolve_trees(&nodes, &raw_trees)?;
-    if let Some(d) = &default
-        && !trees.contains_key(d)
-    {
-        return invalid("graph.default", format!("{d:?} is not a tree"));
-    }
-    let g = Graph { stores, remotes, nodes, trees, default };
+    let exports = parse_exports(exports_json.as_ref(), &nodes)?;
+    let g = Graph { stores, remotes, nodes, exports };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
 }
 
-/// A tree node's entries, as written: path → target string.
-fn parse_tree(id: &str, v: &J) -> Result<BTreeMap<String, String>> {
-    let mut f = Fields::new(id.to_owned(), v)?;
-    f.str("kind")?;
-    let mut out = BTreeMap::new();
-    match f.get("entries") {
-        Some(J::Object(m)) => {
-            for (at, t) in m {
-                let J::String(t) = t else { return invalid(f.at("entries"), format!("{at}: expected a target string")) };
-                if !view_path_ok(at) {
-                    return invalid(f.at("entries"), format!("invalid path {at:?} (`/`-separated segments of [A-Za-z0-9._+-], no `.` or `..`)"));
-                }
-                out.insert(at.clone(), t.clone());
+/// `exports` (D-61): name → job id → output names.
+fn parse_exports(v: Option<&J>, nodes: &BTreeMap<String, Node>) -> Result<BTreeMap<String, Export>> {
+    let mut exports = BTreeMap::new();
+    let Some(v) = v else { return Ok(exports) };
+    let J::Object(m) = v else { return invalid("graph.exports", "expected an object: export name → job id → outputs") };
+    let mut views: BTreeMap<String, &str> = BTreeMap::new();
+    for (name, jobs) in m {
+        let at = format!("exports.{name}");
+        if !valid_job_id(name) {
+            return invalid(&at, "invalid name (`/`-separated segments of [A-Za-z0-9._+-])");
+        }
+        if name == "adhoc" || name.ends_with("-live") || name.ends_with("-partial") {
+            return invalid(&at, "export names can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)");
+        }
+        if nodes.contains_key(name) {
+            return invalid(&at, "a node has this id too (exports share the namespace of job ids)");
+        }
+        if let Some(other) = views.insert(view_name(name), name) {
+            return invalid(&at, format!("its view {} is also {other:?}'s", view_name(name)));
+        }
+        let J::Object(jobs) = jobs else { return invalid(&at, "expected an object: job id → outputs") };
+        let mut export = Export::new();
+        for (job, outputs) in jobs {
+            let here = format!("{at}.{job}");
+            let Some(n) = nodes.get(job) else { return invalid(&here, "no such node") };
+            let J::Array(outputs) = outputs else { return invalid(&here, "expected a list of output names") };
+            if outputs.is_empty() {
+                return invalid(&here, "no outputs: name at least one");
             }
-        }
-        _ => return invalid(f.at("entries"), "required: an object of path → target"),
-    }
-    f.finish()?;
-    if let Err(why) = check_paths(out.keys().map(String::as_str)) {
-        return invalid(f_at(id, "entries"), why);
-    }
-    Ok(out)
-}
-
-fn f_at(id: &str, k: &str) -> String {
-    format!("{id}.{k}")
-}
-
-/// Resolve tree entries (D-60): `<job id>[:<output>[/<path>]]`, `oh_…[/<path>]`,
-/// `/nix/store/…[/<path>]` or a tree id. Checks targets, view names and cycles.
-fn resolve_trees(nodes: &BTreeMap<String, Node>, raw: &BTreeMap<String, BTreeMap<String, String>>) -> Result<BTreeMap<String, Tree>> {
-    let mut names: BTreeMap<String, &str> = BTreeMap::new();
-    for id in raw.keys() {
-        if id == "adhoc" || id.ends_with("-live") || id.ends_with("-partial") {
-            return invalid(id, "tree ids can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)");
-        }
-        if let Some(other) = names.insert(view_name(id), id) {
-            return invalid(id, format!("its view {} is also {other:?}'s", view_name(id)));
-        }
-    }
-    let mut trees = BTreeMap::new();
-    for (id, entries) in raw {
-        let mut out = BTreeMap::new();
-        for (at, t) in entries {
-            let here = format!("{id}.entries.{at}");
-            let split_path = |s: &str, from: usize| -> Result<(String, Option<String>)> {
-                match s[from..].find('/') {
-                    None => Ok((s.to_owned(), None)),
-                    Some(i) => {
-                        let (head, p) = (&s[..from + i], &s[from + i + 1..]);
-                        if !view_path_ok(p) {
-                            return invalid(&here, format!("invalid path {p:?} inside {head:?}"));
-                        }
-                        Ok((head.to_owned(), Some(p.to_owned())))
-                    }
+            let declared = n.outputs();
+            let mut set = BTreeSet::new();
+            for o in outputs {
+                let J::String(o) = o else { return invalid(&here, "expected a list of output names") };
+                if !declared.contains(o) {
+                    return invalid(&here, format!("{job:?} has no output {o:?} (it has: {})", declared.join(", ")));
                 }
-            };
-            let entry = if is_object_literal(t.get(..67).unwrap_or("")) {
-                let (head, path) = split_path(t, 67)?;
-                Entry::Ref { target: parse_ref(&here, &head)?, path }
-            } else if let Some(rest) = t.strip_prefix("/nix/store/") {
-                let (head, path) = split_path(t, t.len() - rest.len())?;
-                Entry::Ref { target: parse_ref(&here, &head)?, path }
-            } else if let Some((job, rest)) = t.split_once(':') {
-                let (output, path) = match rest.split_once('/') {
-                    None => (rest, None),
-                    Some((o, p)) if view_path_ok(p) => (o, Some(p.to_owned())),
-                    Some((o, p)) => return invalid(&here, format!("invalid path {p:?} inside {job}:{o}")),
-                };
-                let target = parse_ref(&here, &format!("{job}:{output}"))?;
-                if raw.contains_key(job) {
-                    return invalid(&here, format!("{job:?} is a tree: it has no outputs (name it without `:`)"));
-                }
-                Entry::Ref { target, path }
-            } else if raw.contains_key(t.as_str()) {
-                Entry::Tree(t.clone())
-            } else {
-                Entry::Ref { target: parse_ref(&here, t)?, path: None }
-            };
-            if let Entry::Ref { target: RefExpr::Node { id: job, output }, .. } = &entry {
-                let Some(n) = nodes.get(job) else { return invalid(&here, format!("no node or tree {job:?}")) };
-                if !n.outputs().contains(output) {
-                    return invalid(&here, format!("{job:?} has no output {output:?} (it has: {})", n.outputs().join(", ")));
+                if !set.insert(o.clone()) {
+                    return invalid(&here, format!("output {o:?} appears twice"));
                 }
             }
-            out.insert(at.clone(), entry);
+            export.insert(job.clone(), set);
         }
-        trees.insert(id.clone(), Tree { entries: out });
+        if let Err(why) = check_prefixes(&export) {
+            return invalid(&at, why);
+        }
+        exports.insert(name.clone(), export);
     }
-    // Cycles of nested trees.
-    fn visit<'a>(trees: &'a BTreeMap<String, Tree>, id: &'a str, stack: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>) -> Result<()> {
-        if let Some(i) = stack.iter().position(|s| *s == id) {
-            let mut cycle = stack[i..].to_vec();
-            cycle.push(id);
-            return invalid(id, format!("trees nest in a cycle: {}", cycle.join(" -> ")));
-        }
-        if !done.insert(id) {
-            return Ok(());
-        }
-        stack.push(id);
-        for e in trees[id].entries.values() {
-            if let Entry::Tree(t) = e {
-                visit(trees, t, stack, done)?;
-            }
-        }
-        stack.pop();
-        Ok(())
-    }
-    let mut done = BTreeSet::new();
-    for id in trees.keys() {
-        visit(&trees, id, &mut Vec::new(), &mut done)?;
-    }
-    Ok(trees)
+    Ok(exports)
 }
 
 fn store_name_ok(n: &str) -> bool {
@@ -1078,8 +946,8 @@ fn check_refs(g: &Graph) -> Result<()> {
         for (field, r) in all.chain([("base".to_owned(), &b.base)]) {
             if let RefExpr::Node { id: dep, output } = r {
                 let Some(target) = g.nodes.get(dep) else {
-                    if g.trees.contains_key(dep) {
-                        return invalid(format!("{id}.drv.{field}"), format!("{dep:?} is a tree: trees can't be inputs (D-60)"));
+                    if g.exports.contains_key(dep) {
+                        return invalid(format!("{id}.drv.{field}"), format!("{dep:?} is an export: exports can't be inputs (D-61)"));
                     }
                     return invalid(format!("{id}.drv.{field}"), format!("no node {dep:?}"));
                 };
@@ -1311,52 +1179,46 @@ mod tests {
     }
 
     #[test]
-    fn trees_and_targets() {
-        let g = |nodes: &str, top: &str| {
+    fn exports_and_targets() {
+        let g = |exports: &str| {
             parse(&format!(
-                r#"{{"xin":1,{top}"defaults":{{"drv":{{"base":"b"}}}},"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
+                r#"{{"xin":1,{exports}"defaults":{{"drv":{{"base":"b"}}}},"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
                 "a":{{"kind":"build","drv":{{"script":"x","outputs":["out","pdf"]}}}},"a/c":{{"kind":"build","drv":{{"script":"x"}}}},
-                "u":{{"kind":"build","drv":{{"script":"x","inputs":{{"a":"a"}}}}}}{}{nodes}}}}}"#,
-                if nodes.is_empty() { "" } else { "," }
+                "u":{{"kind":"build","drv":{{"script":"x","inputs":{{"a":"a"}}}}}}}}}}"#
             ))
         };
-        let tree = |e: &str| format!(r#""t":{{"kind":"tree","entries":{{{e}}}}}"#);
-        let ok = g(&format!(r#"{},"s":{{"kind":"tree","entries":{{"x":"a/c"}}}}"#, tree(r#""fig.pdf":"a:pdf/f/fig.pdf","sub":"s","nix":"/nix/store/00000000000000000000000000000000-x/bin""#)), r#""default":"t","#).unwrap();
-        let leaves = ok.leaves("t");
-        let at: Vec<&str> = leaves.iter().map(|l| l.at.as_str()).collect();
-        assert_eq!(at, ["fig.pdf", "nix", "sub/x"]);
-        assert_eq!(leaves[0].path.as_deref(), Some("f/fig.pdf"));
-        assert_eq!(leaves[1].path.as_deref(), Some("bin"));
-        // The default: the tree's jobs, and only those.
+        let at = |t: &Target| t.leaves.iter().map(|l| l.at.clone()).collect::<Vec<_>>();
+        let ok = g(r#""exports":{"default":{"a":["pdf"],"u":["out"]},"qc/x":{"a/c":["out"],"b":["out"]}},"#).unwrap();
+        // The default: its jobs, and only those; `out` alone is flat.
         let t = ok.target(&[]).unwrap();
-        assert_eq!((t.view.as_str(), t.jobs.clone()), ("xin-results", vec!["a".to_owned(), "a/c".to_owned()]));
-        assert_eq!(ok.target(&["s".into()]).unwrap().view, "xin-results-s");
-        assert_eq!(ok.target(&["t".into()]).unwrap().view, "xin-results", "the default tree is the default view");
-        let adhoc = ok.target(&["s".into(), "u".into()]).unwrap();
-        let at: Vec<&str> = adhoc.leaves.iter().map(|l| l.at.as_str()).collect();
-        assert_eq!((adhoc.view.as_str(), at), ("xin-results-adhoc", vec!["s/x", "u/out"]));
-        assert!(ok.target(&["nope".into()]).unwrap_err().to_string().contains("no such node or tree"));
-        // Without a default: the sinks (`a` and `b` are used).
-        let plain = g("", "").unwrap();
-        let at: Vec<String> = plain.target(&[]).unwrap().leaves.iter().map(|l| l.at.clone()).collect();
-        assert_eq!(at, ["a/c/out", "u/out"]);
+        assert_eq!((t.view.as_str(), at(&t), t.jobs.clone()), ("xin-results", vec!["a/pdf".to_owned(), "u".into()], vec!["a".to_owned(), "u".into()]));
+        assert_eq!(ok.target(&["default".into()]).unwrap().view, "xin-results");
+        let qc = ok.target(&["qc/x".into()]).unwrap();
+        assert_eq!((qc.view.as_str(), at(&qc)), ("xin-results-qc-x", vec!["a/c".to_owned(), "b".into()]));
+        // A union: a named job with all its outputs, merged with the export's.
+        let adhoc = ok.target(&["default".into(), "a".into()]).unwrap();
+        assert_eq!((adhoc.view.as_str(), at(&adhoc)), ("xin-results-adhoc", vec!["a/out".to_owned(), "a/pdf".into(), "u".into()]));
+        assert!(ok.target(&["qc/x".into(), "a".into()]).unwrap_err().to_string().contains("lies inside \"a\""));
+        assert!(ok.target(&["nope".into()]).unwrap_err().to_string().contains("no such node or export"));
+        // Without a default: every node nothing uses (`a` and `b` are used).
+        let plain = g("").unwrap();
+        assert_eq!(at(&plain.target(&[]).unwrap()), ["a/c", "u"]);
 
-        let e = |nodes: &str, top: &str| g(nodes, top).unwrap_err().to_string();
-        assert!(e(&tree(r#""q":"a","q/x":"a""#), "").contains("lies inside \"q\""));
-        assert!(e(&tree(r#""../q":"a""#), "").contains("invalid path"));
-        assert!(e(&tree(r#""q":"a:pdf/../x""#), "").contains("invalid path"));
-        assert!(e(&tree(r#""q":"a:svg""#), "").contains("has no output \"svg\""));
-        assert!(e(&tree(r#""q":"nope""#), "").contains("no node or tree"));
-        assert!(e(&tree(r#""q":"t""#), "").contains("cycle"));
-        assert!(e(&tree(r#""q":"a""#), r#""default":"a","#).contains("not a tree"));
-        assert!(e(r#""t":{"kind":"tree","entries":{"q":"a"}},"x":{"kind":"build","drv":{"script":"x","inputs":{"i":"t"}}}"#, "").contains("trees can't be inputs"));
-        assert!(e(r#""t-live":{"kind":"tree","entries":{}}"#, "").contains("-live"));
-        assert!(e(r#""p/q":{"kind":"tree","entries":{}},"p-q":{"kind":"tree","entries":{}}"#, "").contains("view"));
-        assert!(e(&format!(r#"{},"s":{{"kind":"tree","entries":{{"x":"t:out"}}}}"#, tree(r#""q":"a""#)), "").contains("is a tree"));
-        // A job's output `c` and the job `a/c` meet in the default view.
+        let e = |exports: &str| g(&format!(r#""exports":{{{exports}}},"#)).unwrap_err().to_string();
+        assert!(e(r#""d":{"a":["out"],"a/c":["out"]}"#).contains("lies inside \"a\""));
+        assert!(e(r#""d":{"a":["svg"]}"#).contains("has no output \"svg\""));
+        assert!(e(r#""d":{"a":[]}"#).contains("no outputs"));
+        assert!(e(r#""d":{"nope":["out"]}"#).contains("no such node"));
+        assert!(e(r#""u":{"a":["out"]}"#).contains("namespace"));
+        assert!(e(r#""d-live":{}"#).contains("-live"));
+        assert!(e(r#""p/q":{},"p-q":{}"#).contains("view"));
+        let input = parse(r#"{"xin":1,"exports":{"e":{}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
+            "x":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"e"}}}}}"#);
+        assert!(input.unwrap_err().to_string().contains("exports can't be inputs"));
+        // A job's output `c` and the job `a/c`: both unused, so they meet in the default view.
         let clash = parse(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
             "a":{"kind":"build","drv":{"script":"x","outputs":["out","c"]}},"a/c":{"kind":"build","drv":{"script":"x"}}}}"#).unwrap();
-        assert!(clash.target(&[]).unwrap_err().to_string().contains("declare a tree"));
+        assert!(clash.target(&[]).unwrap_err().to_string().contains("declare one"));
     }
 
     #[test]

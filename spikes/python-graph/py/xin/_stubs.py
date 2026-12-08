@@ -18,7 +18,7 @@ import xin
 from xin import _core
 
 HEADER = '''\
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from string.templatelib import Template
 from typing import Any, Literal

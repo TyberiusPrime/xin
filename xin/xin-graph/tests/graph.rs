@@ -70,7 +70,7 @@ impl Project {
         self.eval_watching(graph, targets, &mut |_, _| {})
     }
 
-    /// [`Project::eval`], assembling the target tree's view as jobs settle (as the CLI does,
+    /// [`Project::eval`], assembling the target export's view as jobs settle (as the CLI does,
     /// D-60), then calling `watch` with the job's id and status.
     fn eval_watching(&self, graph: &str, targets: &[&str], watch: &mut dyn FnMut(&str, &Status)) -> Evaluation {
         let g = parse(graph).unwrap();
@@ -122,7 +122,7 @@ impl Project {
     }
 
     fn result(&self, id: &str, file: &str) -> String {
-        fs::read_to_string(self.root.join(RESULTS_DIR).join(id).join("out").join(file)).unwrap()
+        fs::read_to_string(self.root.join(RESULTS_DIR).join(id).join(file)).unwrap()
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -186,15 +186,15 @@ fn pipeline_caches_and_cuts_off_early() {
         v(&[("raw", "ingested"), ("tools/base", "ingested"), ("count", "built"), ("report", "built")])
     );
     assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
-    // Without a `default` tree, the view holds the sinks (D-60), not the intermediates.
+    // Without a `default` export, the view holds what nothing uses (D-61), not the intermediates.
     assert!(!p.exists("xin-results/raw") && !p.exists("xin-results/count"));
     // Ingested data knows where it came from.
     let Status::Ingested { oh, .. } = status(&e, "raw") else { panic!() };
     assert_eq!(fs::read_to_string(p.store.object_path(oh)).unwrap(), "a\nb\nc\n");
     assert!(matches!(&p.store.producers(oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes()));
     // The result link is relative, into the project store.
-    let link = fs::read_link(p.root.join(RESULTS_DIR).join("report/out")).unwrap();
-    assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
+    let link = fs::read_link(p.root.join(RESULTS_DIR).join("report")).unwrap();
+    assert!(link.is_relative() && link.starts_with("../.xin/store/o"), "{}", link.display());
     // Runs are remembered per group (D-53), for estimates of its other members.
     let Status::Built { ih, .. } = status(&e, "count") else { panic!() };
     let recs = p.store.exec_records(ih).unwrap();
@@ -254,7 +254,7 @@ fn failures_stop_dependents_only() {
     for id in ["flaky", "after"] {
         assert!(!p.exists(&format!("xin-results-partial/{id}")), "{id}");
     }
-    assert!(p.exists("xin-results-partial/other/out/f") && !p.exists("xin-results-live"));
+    assert!(p.exists("xin-results-partial/other/f") && !p.exists("xin-results-live"));
     assert_eq!(p.result("other", "f"), "fine\n");
     assert_eq!(p.result("after", "f"), "ok\n");
     // Complete again: the partial view goes.
@@ -274,12 +274,11 @@ fn results_are_linked_as_jobs_settle() {
     let p = project();
     let graph = |second: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "default": "all", "nodes": {{
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "exports": {{"default": {{"first": ["out"], "second": ["out"], "third": ["out"]}}}}, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
               "first": {{"kind": "build", "drv": {{"script": "echo one > f"}}}},
               "second": {{"kind": "build", "drv": {{"inputs": {{"x": "first"}}, "script": "{second}"}}}},
-              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}},
-              "all": {{"kind": "tree", "entries": {{"first": "first", "second": "second", "third/f": "third:out/f"}}}}
+              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}}
             }}}}"#
         )
     };
@@ -289,8 +288,7 @@ fn results_are_linked_as_jobs_settle() {
         // Every entry of a job settled so far is linked, before the graph is done.
         seen.push(id.to_owned());
         for s in seen.iter().filter(|s| *s != "base") {
-            let at = if s == "third" { "third/f" } else { s };
-            assert!(live.join(at).exists(), "{s} not linked when {id} settled");
+            assert!(live.join(s).join("f").exists(), "{s} not linked when {id} settled");
         }
     });
     assert_eq!(fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(), "one\n");
@@ -313,58 +311,60 @@ fn results_are_linked_as_jobs_settle() {
 }
 
 #[test]
-fn trees_nest_and_name_their_views() {
-    if !scoped("trees_nest_and_name_their_views") {
+fn exports_name_their_views() {
+    if !scoped("exports_name_their_views") {
         return;
     }
     let p = project();
     let graph = |plot: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "default": "paper", "nodes": {{
+            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "exports": {{
+              "default": {{"plot": ["pdf"], "qc/a": ["out"], "qc/b": ["out"]}},
+              "qc/all": {{"qc/a": ["out"], "qc/b": ["out"]}}
+            }}, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
               "plot": {{"kind": "build", "drv": {{"outputs": ["out", "pdf"], "script": "{plot}"}}}},
               "qc/a": {{"kind": "build", "drv": {{"script": "echo a > report.txt"}}}},
               "qc/b": {{"kind": "build", "drv": {{"script": "echo b > report.txt"}}}},
-              "unused": {{"kind": "build", "drv": {{"script": "exit 1"}}}},
-              "results/qc": {{"kind": "tree", "entries": {{"a.txt": "qc/a:out/report.txt", "b": "qc/b"}}}},
-              "paper": {{"kind": "tree", "entries": {{"fig2.pdf": "plot:pdf/fig.pdf", "quality": "results/qc"}}}}
+              "unused": {{"kind": "build", "drv": {{"script": "exit 1"}}}}
             }}}}"#
         )
     };
     let ok = "echo fig > $out_pdf/fig.pdf; echo log > log";
     let e = p.eval(&graph(ok), &[]);
     assert!(e.ok(), "{:?}", e.nodes);
-    // Only what the default tree reaches is built: not `unused`.
+    // Only the default export's jobs are built: not `unused`.
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(ids, ["base", "plot", "qc/a", "qc/b"]);
     let read = |p: &Project, path: &str| fs::read_to_string(p.root.join(path)).unwrap();
-    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig\n");
-    assert_eq!(read(&p, "xin-results/quality/a.txt"), "a\n");
-    assert_eq!(read(&p, "xin-results/quality/b/report.txt"), "b\n");
-    let link = fs::read_link(p.root.join("xin-results/quality/a.txt")).unwrap();
-    assert!(link.is_relative() && link.ends_with("report.txt"), "{}", link.display());
+    // `out` alone is linked at the job id, other outputs below it.
+    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig\n");
+    assert!(!p.exists("xin-results/plot/out"));
+    assert_eq!(read(&p, "xin-results/qc/a/report.txt"), "a\n");
+    let link = fs::read_link(p.root.join("xin-results/qc/a")).unwrap();
+    assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
     // Results keep their outputs alive (GC roots).
     let Status::Built { outputs, .. } = status(&e, "plot") else { panic!() };
     assert!(results::linked_objects(&p.root).unwrap().contains(&outputs["pdf"]));
 
-    // Another tree: its own view, named after it.
-    p.eval(&graph(ok), &["results/qc"]);
-    assert_eq!(read(&p, "xin-results-results-qc/a.txt"), "a\n");
+    // Another export: its own view, named after it.
+    p.eval(&graph(ok), &["qc/all"]);
+    assert_eq!(read(&p, "xin-results-qc-all/qc/b/report.txt"), "b\n");
 
-    // A path missing in the output: left out, the view is partial; `xin-results/` stays.
-    let e = p.eval(&graph("echo fig > $out_pdf/other.pdf"), &[]);
-    assert!(e.ok());
-    assert!(p.exists("xin-results-partial/quality/a.txt") && !p.exists("xin-results-partial/fig2.pdf"));
-    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig\n");
+    // A failing job: left out, the view is partial; `xin-results/` stays.
+    let e = p.eval(&graph("exit 1"), &[]);
+    assert!(!e.ok());
+    assert!(p.exists("xin-results-partial/qc/a") && !p.exists("xin-results-partial/plot"));
+    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig\n");
     // Complete again: replaces `xin-results/` and removes the partial view.
     p.eval(&graph("echo fig2 > $out_pdf/fig.pdf"), &[]);
-    assert_eq!(read(&p, "xin-results/fig2.pdf"), "fig2\n");
+    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig2\n");
     assert!(!p.exists("xin-results-partial") && !p.exists("xin-results-live"));
 
-    // Job ids and trees mixed: an implicit tree.
-    p.eval(&graph(ok), &["results/qc", "plot"]);
-    assert_eq!(read(&p, "xin-results-adhoc/results/qc/a.txt"), "a\n");
-    assert!(p.exists("xin-results-adhoc/plot/pdf/fig.pdf"));
+    // An export and a job id: their union, the job with all its outputs.
+    p.eval(&graph(ok), &["qc/all", "plot"]);
+    assert_eq!(read(&p, "xin-results-adhoc/qc/a/report.txt"), "a\n");
+    assert!(p.exists("xin-results-adhoc/plot/pdf/fig.pdf") && p.exists("xin-results-adhoc/plot/out/log"));
 }
 
 #[test]
@@ -422,8 +422,8 @@ fn targets_and_removed_nodes() {
     let e = p.eval(g, &["b"]);
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(ids, ["base", "a", "b"]);
-    // Job ids as targets: an implicit tree of them, in its own view (D-60).
-    assert!(p.exists("xin-results-adhoc/b/out/f") && !p.exists("xin-results-adhoc/a"));
+    // Job ids as targets: their union, in its own view (D-61).
+    assert!(p.exists("xin-results-adhoc/b/f") && !p.exists("xin-results-adhoc/a"));
     assert!(!p.exists(RESULTS_DIR));
 
     p.eval(g, &[]);
@@ -573,7 +573,7 @@ fn every_build_is_a_snapshot() {
     let Value::Object(m2) = p.store.snapshot(&s2).unwrap() else { panic!() };
     assert_eq!(m2["config_before"], m2["config_after"]);
     assert_eq!(snap_job(&p, &s1, "dl")["state"], Value::str("fetched"));
-    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl/out")).unwrap(), "from upstream\n");
+    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(), "from upstream\n");
 }
 
 #[test]
@@ -611,7 +611,7 @@ fn nodes_fall_through_to_attached_stores() {
     assert!(matches!(status(&e, "raw"), Status::Ingested { how: Ingested::Glued { from }, .. } if from == "lab"));
     assert!(matches!(status(&e, "dl"), Status::Fetched { from: Some(s), .. } if s == "lab"));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
-    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl/out")).unwrap(), "from upstream\n");
+    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(), "from upstream\n");
     let Status::Cached { outputs, .. } = status(&e, "count") else { unreachable!() };
     let count_out = outputs["out"];
     assert!(p.store.is_glue(&count_out));
@@ -910,7 +910,7 @@ fn remote_hits_build_without_the_bytes() {
     client(&mut c);
     let e = c.eval(PIPELINE, &["count"]);
     assert!(e.ok() && c.store.available(&out(&e, "count")));
-    assert_eq!(fs::read_to_string(c.root.join("xin-results-adhoc/count/out/n")).unwrap().trim(), "3");
+    assert_eq!(fs::read_to_string(c.root.join("xin-results-adhoc/count/n")).unwrap().trim(), "3");
 
     // With the server gone, D builds everything itself, and says the remote was down.
     server.stop();

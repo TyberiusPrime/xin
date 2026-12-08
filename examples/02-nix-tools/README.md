@@ -6,12 +6,12 @@
   `path: ["python"]`.
 - `mean` gets `jq` on its `PATH`, but not python: only the inputs listed in `path` are,
   and only their closures are mounted. See `xin-results/mean/tools.txt`.
-- `results`: the default tree (D-60), what `xin-results/` shows: one file out of `summary`'s
-  output and all of `mean`'s.
+- `exports.default` (D-61): what `xin build` is for, and what `xin-results/` shows: `summary`
+  and `mean`, each at its job id.
 
 ```sh
 xin build
-cat xin-results/summary.json xin-results/mean/*.txt
+cat xin-results/summary/summary.json xin-results/mean/*.txt
 xin lock list                   # the pinned flake and store paths
 ```
 

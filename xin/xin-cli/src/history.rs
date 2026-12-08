@@ -77,18 +77,18 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 }
 
 /// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked: laid out like
-/// that build's view (its graph's target tree, D-60), or with `per_job` every job at
+/// that build's view (its graph's target export, D-61), or with `per_job` every job at
 /// `<job id>/<output>`.
 pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
         return Err(format!("snapshot {} has no result (interrupted, or still running)", short(&snap.to_string())).into());
     }
-    let tree = match per_job {
+    let target = match per_job {
         true => None,
         false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`--jobs` lays it out per job)", short(&snap.to_string())))?),
     };
-    match tree {
+    match target {
         Some(t) => {
             let values = jobs
                 .iter()
@@ -171,7 +171,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
     Ok(())
 }
 
-/// The tree a snapshot's build targeted: its graph and targets, parsed again.
+/// The view a snapshot's build targeted: its graph and targets, parsed again.
 fn snapshot_target(store: &Store, m: &BTreeMap<String, Value>) -> Res<xin_graph::Target> {
     let graph = Id::parse_as(HashKind::Oh, s(m, "graph"))?;
     let text = fs::read_to_string(store.object_path(&graph)).map_err(|e| format!("its graph: {e}"))?;
