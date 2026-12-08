@@ -55,9 +55,31 @@ Format per entry:
     because it goes into the script unquoted. A trailing `/` is kept: `t"{d}perl"` with
     `d = tools.path("bin/")` gives `…/bin/perl`.
   - Only usable in scripts. In `inputs=` it is an error ("as an input, pass Node(…)"), and
-    `f"…"` / `str()` are errors, as for nodes.
+    `f"…"` / `str()` are errors, as for nodes. *Open, low priority:* the user isn't sure
+    `inputs=` needs to be that strict. It could be allowed there, e.g. `$in_x` pointing at
+    the sub path, which would need a graph-format addition.
   - It doesn't check that the file exists; a typo shows up when the job runs.
 - **Side note:** a nixpkgs attribute with several outputs (perl has `out` and `man`) has to pick
-  one: `attr="perl^out"`. Otherwise the nix node fails with "selects 2 store paths".
+  one: `attr="perl^out"`. Otherwise the nix node fails and lists the outputs (next entry).
 - **Refs:** D-59 (Python graph spike); `spikes/python-graph/py/xin/_core.py` (`SubPath`,
   `render`); error cases `examples/errors/path-as-input`, `path-escapes`.
+
+## A nix node that selects several outputs: which ones are there?
+
+- **Q:** Without picking perl's output, the error says `selects 2 store paths; pick one output
+  (e.g. attr: "pkg^bin"): /nix/store/…-perl-5.40.0-man /nix/store/…-perl-5.40.0`. It doesn't
+  list the actual output names, and perl has no `^bin`.
+- **A:** Fixed. The error now names each output and gives a selector you can copy, using
+  `out` if it is one of them:
+  ```
+  FAILED    tools/perl: selects 2 outputs of perl-5.40.0; pick one with `attr: "perl^out"`:
+    man      /nix/store/6c4m…-perl-5.40.0-man
+    out      /nix/store/j1sc…-perl-5.40.0
+  ```
+  For `expr=` nodes the hint is `pick one in the expression, e.g. (…).out`.
+  - The pin in `xin.lock` stores only paths, so the names come from Nix's naming rule:
+    `out` is `<name>`, any other output is `<name>-<output>`.
+  - A nix node gives exactly one store path, i.e. one output. To use several outputs of one
+    package (`dev` and `lib`), declare one node each (`attr="zlib^dev"`, `attr="zlib^out"`).
+- **Refs:** D-35 (`nix` nodes); `xin-graph/src/eval.rs` (`several_outputs`),
+  `xin-store/src/nix.rs` (`NixPath::name`).

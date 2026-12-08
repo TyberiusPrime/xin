@@ -32,7 +32,8 @@ xin.build("count/shu/count",
           script = t'''cat $XIN_INPUTS'''
           )
 
-perl = tools.tool("perl").path("bin/perl")
+#perl = tools.tool("perl").path("bin/perl")
+perl = xin.nix(f"/tools/perl", flake=tools.NIXPKGS, attr='perl')
 xin.build('env', script = t'''
 env | {perl} -pe 's~/~:~g'
 ''')

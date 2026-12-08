@@ -1002,6 +1002,32 @@ fn failed_ih(ih: Option<Id>, why: impl Into<String>) -> NodeResult {
     Ok((failed_status(ih, why), None))
 }
 
+/// The error for a `nix` node that selects several outputs of one package (`perl` gives
+/// `out` and `man`): name them and show how to pick one. The pin has only paths, so the names
+/// come from Nix's naming rule: `out` is `<name>`, any other output `<name>-<output>`.
+fn several_outputs(select: &xin_sandbox::Select, paths: &[NixPath]) -> String {
+    let names: Vec<&str> = paths.iter().map(NixPath::name).collect();
+    let base = names.iter().copied().min_by_key(|n| n.len()).unwrap_or("");
+    let outputs: Vec<&str> = names
+        .iter()
+        .map(|n| match n.strip_prefix(base) {
+            Some("") => "out",
+            Some(o) => o.strip_prefix('-').unwrap_or(n),
+            None => n,
+        })
+        .collect();
+    let pick = outputs.iter().find(|o| **o == "out").unwrap_or(&outputs[0]);
+    let how = match select {
+        xin_sandbox::Select::Attr(a) => {
+            let a = a.as_deref().map_or("default", |a| a.split_once('^').map_or(a, |(a, _)| a));
+            format!("pick one with `attr: \"{a}^{pick}\"`")
+        }
+        xin_sandbox::Select::Expr(_) => format!("pick one in the expression, e.g. `(…).{pick}`"),
+    };
+    let list: String = outputs.iter().zip(paths).map(|(o, p)| format!("\n  {o:<8} {p}")).collect();
+    format!("selects {} outputs of {base}; {how}:{list}", paths.len())
+}
+
 fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
     match node {
         Node::Ingest { path } => {
@@ -1021,11 +1047,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeRe
             match xin_sandbox::resolve(cx.store, lock, &spec, Some(id)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
                     Ok([path]) => Ok((Status::Resolved { path: path.clone(), how: r.how }, out(Ref::Nix(path)))),
-                    Err(paths) => failed(format!(
-                        "selects {} store paths; pick one output (e.g. `attr: \"pkg^bin\"`): {}",
-                        paths.len(),
-                        paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" ")
-                    )),
+                    Err(paths) => failed(several_outputs(select, &paths)),
                 },
                 Err(xin_sandbox::NixError::Store(e)) => Err(e.into()),
                 Err(e) => failed(e.to_string()),

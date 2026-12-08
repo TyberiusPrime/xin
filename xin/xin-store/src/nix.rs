@@ -52,6 +52,11 @@ impl NixPath {
         &self.0[NIX_STORE.len() + 1..]
     }
 
+    /// `<name>`: the part after the hash, e.g. `perl-5.40.0-man`.
+    pub fn name(&self) -> &str {
+        &self.basename()[NIX_HASH_LEN + 1..]
+    }
+
     /// The 32-character hash part, which is what references are scanned for.
     pub fn hash_part(&self) -> [u8; NIX_HASH_LEN] {
         self.basename().as_bytes()[..NIX_HASH_LEN].try_into().expect("validated length")
