@@ -13,7 +13,7 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what)? {
         Target::Job(ih) => ih,
-        Target::Object(oh) => store
+        Target::Object(oh) | Target::Ingested { oh, .. } => store
             .producers(&oh)?
             .into_iter()
             .find_map(|p| match p {

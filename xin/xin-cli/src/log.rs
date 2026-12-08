@@ -12,6 +12,25 @@ use crate::Res;
 pub(crate) enum Target {
     Object(Id),
     Job(Id),
+    /// An ingest node: its object, and when the build that last ingested it ran.
+    Ingested { oh: Id, snap: Id, time_ms: i64, changed: bool },
+}
+
+/// Where `nix log` finds the build log of `path` (`daemon`, a binary cache URL), if anywhere.
+/// Asks Nix the same way the user would, so binary caches are consulted too (network).
+fn nix_log_source(path: &str) -> Option<String> {
+    let out = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command", "log", path])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let from = err.lines().find_map(|l| l.rsplit_once(" from '")).map(|(_, f)| f.trim_end_matches('\'').to_owned());
+    Some(from.unwrap_or_else(|| "Nix".to_owned()))
 }
 
 /// `job[:output]` (its latest appearance in the history), a path in the result view
@@ -19,11 +38,35 @@ pub(crate) enum Target {
 pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
     // A job id: its latest appearance in the history (failed runs included).
-    if let Some((_, j)) = crate::history::latest_job(store, job)? {
+    if let Some((snap, j)) = crate::history::latest_job(store, job)? {
         let get = |k: &str| match j.get(k) {
             Some(Value::Str(s)) => Some(s.clone()),
             _ => None,
         };
+        // Nodes xin runs nothing for have no logs: say what they are instead.
+        match get("state").as_deref() {
+            Some("resolved") => {
+                let path = get("nix_path").unwrap_or_default();
+                let nix = match nix_log_source(&path) {
+                    Some(from) => format!("Nix has its build log (from {from}): nix log {path}"),
+                    None => "Nix has no build log for it either".to_owned(),
+                };
+                return Err(format!("{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}").into());
+            }
+            Some("ingested") => {
+                let oh = match j.get("outputs") {
+                    Some(Value::Object(o)) => match o.get("out") {
+                        Some(Value::Str(oh)) => Id::parse_as(HashKind::Oh, oh)?,
+                        _ => return Err(format!("{job}: snapshot entry without an output").into()),
+                    },
+                    _ => return Err(format!("{job}: snapshot entry without an output").into()),
+                };
+                let time_ms = store.history()?.iter().rev().find(|e| e.snap == snap).map_or(0, |e| e.time_ms);
+                let changed = j.get("changed") == Some(&Value::Bool(true));
+                return Ok(Target::Ingested { oh, snap, time_ms, changed });
+            }
+            _ => {}
+        }
         if !what.contains(':')
             && let Some(ih) = get("ih").and_then(|s| crate::history::parse_id(HashKind::Ih, &s))
         {
@@ -41,7 +84,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str) -> Res<Target> {
         }
         let state = get("state").unwrap_or_default();
         let why = get("why").map(|w| format!(": {w}")).unwrap_or_default();
-        return Err(format!("{job} was {state} in its latest snapshot{why}").into());
+        return Err(format!("{job} has no log: it was {state} in its latest snapshot{why}").into());
     }
     // A path in the result view (D-60): the object its link points into.
     if let Ok(target) = fs::canonicalize(results.join(what))
@@ -130,6 +173,23 @@ pub fn log(store: &Store, results: &Path, what: &str, stdout: bool, list_only: b
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
     match target {
+        Target::Ingested { oh, snap, time_ms, changed } => {
+            writeln!(err, "{what} is an ingest node: xin copied it in, nothing ran, so there is no log.")?;
+            writeln!(err, "  content   oh_{}", short(&oh))?;
+            for p in store.producers(&oh)? {
+                if let Producer::Ingest { path, first_seen } = p {
+                    writeln!(
+                        err,
+                        "  from      {}  (this content first seen there {} UTC)",
+                        String::from_utf8_lossy(&path),
+                        utc(first_seen * 1000)
+                    )?;
+                }
+            }
+            let new = if changed { ", new content" } else { ", unchanged" };
+            writeln!(err, "  ingested  by the build started {} UTC (snap_{}{new})", utc(time_ms), short(&snap))?;
+            return Ok(true);
+        }
         Target::Object(oh) => {
             let producers = store.producers(&oh)?;
             if producers.is_empty() {

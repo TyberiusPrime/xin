@@ -32,10 +32,10 @@ xin.build("count/shu/count",
           script = t'''cat $XIN_INPUTS'''
           )
 
-#perl = tools.tool("perl").path("bin/perl")
-perl = xin.nix(f"/tools/perl", flake=tools.NIXPKGS, attr='perl')
-xin.build('env', script = t'''
+perl = tools.tool("perl").path("bin/perl")
+j = xin.build('env', script = t'''
 env | {perl} -pe 's~/~:~g'
+env | {perl} -pe 's~/~:~g' >env.txt
 ''')
 #
 xin.export("default", total, xin.tree["count/*/count"])
