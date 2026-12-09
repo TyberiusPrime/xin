@@ -2076,6 +2076,35 @@ in snapshots, and a materialized snapshot lacked them.
 - A snapshot is then fully described by its code, graph and lock, plus the store objects of
   its ingested nodes: enough for `xin clone` (planned) to recreate the run directory.
 
+**D-68. `xin clone`: another working directory over the same project store** (refines D-38,
+D-41, D-55, D-66). `xin clone <snapshot> <dir>` recreates a snapshot's run directory, to
+rebuild it or branch off from it, like `git worktree`:
+- **What it writes:** the snapshot's sources (copies, editable), `xin.json` (its graph) and
+  `xin.lock` (the lock after that run); each ingested node's path as a symlink to that
+  snapshot's ingested object; `xin-results/` linked as `xin link` would. Reference nodes
+  stay at their absolute paths (the lock says whether they changed since). `dir` must not
+  exist. It may be inside the project: branching an analysis off and keeping both in one
+  repository is a use case, so there is no default name.
+- **One store, many working directories.** `<dir>/.xin/store` is a relative symlink to the
+  original project store, and `<dir>/.xin/worktree` holds a random id. So a build there finds
+  everything already built (same recipes, same inputs: cache hits), and the original project
+  is never touched. The project root of a store opened at `<dir>/.xin/store` is `<dir>`,
+  never the symlink's target.
+- **History per working directory, bookmarks shared** (like git worktrees: one object store,
+  a `HEAD` each). The original project keeps `refs/HEAD` and `refs/history/`; a clone has
+  `refs/worktrees/<id>/HEAD`, `refs/worktrees/<id>/history/` and `refs/worktrees/<id>/root`
+  (its absolute path, refreshed on every build). `Store::open` picks the worktree from
+  `.xin/worktree` next to the store path it is given. A clone's history starts with the
+  cloned snapshot. Bookmarks (`refs/bookmarks/`) are one namespace for all of them.
+- **GC keeps what every working directory needs:** each one's HEAD, history window and
+  result links (`xin-results*` in its root). A clone whose directory is gone (or holds another
+  id) keeps its refs but its links can't be read; `xin gc` reports it. Deleting a clone is
+  `rm -rf` (after `chmod`: nothing in it is a store object, so plain `rm -rf` works).
+- **Roots in attached stores** (D-42) are per working directory: a clone registers as
+  `roots/<store id>-<worktree id>.json`, so it doesn't overwrite the original's.
+- Not refs in the clone's own `.xin/`: then GC would have to find every clone to know what
+  it keeps, and a "store" would be split across directories.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

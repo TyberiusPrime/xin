@@ -33,7 +33,8 @@ design doc or the code, those win.
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
-├── refs/bookmarks/<name>                named snapshots
+├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
+├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
 │
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
 ├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is (D-62)
