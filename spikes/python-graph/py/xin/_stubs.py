@@ -80,7 +80,10 @@ def _params(fn: Callable[..., Any], *, method: bool) -> tuple[list[str], str]:
         if p.kind is p.KEYWORD_ONLY and not star:
             out.append("*")
             star = True
-        text = p.name if ann is None else f"{p.name}: {ann}"
+        prefix = {p.VAR_POSITIONAL: "*", p.VAR_KEYWORD: "**"}.get(p.kind, "")
+        if p.kind is p.VAR_POSITIONAL:
+            star = True  # what follows is keyword-only already
+        text = prefix + (p.name if ann is None else f"{p.name}: {ann}")
         if p.default is not inspect.Parameter.empty:
             text += f" = {_default(p.default)}"
         out.append(text)

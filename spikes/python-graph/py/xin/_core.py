@@ -368,7 +368,8 @@ def _job_of(ref: str) -> str | None:
 class Fields(TypedDict, total=False):
     """The keyword arguments of `build`, which `set` can change."""
 
-    script: Template
+    script: Template | Node | Output
+    args: Template
     argv: Sequence[str]
     inputs: Mapping[str, InputValue]
     outputs: Sequence[str]
@@ -391,12 +392,16 @@ META = ("store", "group", "trace")
 
 
 class NodeDef:
-    __slots__ = ("also", "fields", "group", "id", "kind", "stack")
+    __slots__ = ("also", "builder", "derived", "fields", "group", "id", "kind", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
         self.group = group  # the generator's automatic group (from a template's shape)
         self.also: list[Stack] = []  # further, identical declarations
+        # For a build: its builder (D-63), and the inputs and env names its script made, which
+        # a `set(script=…)` replaces.
+        self.builder: Builder | None = None
+        self.derived: set[str] = set()
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""
@@ -539,6 +544,8 @@ class State:
                         f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
                         f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
                     )
+        if n.kind == "build" and (isinstance(vals.get("script"), (Template, Node, Output, Code)) or "args" in vals):
+            vals = rerender(n, vals, [op.stack for op in ops])
         if ops:
             self.check(n, vals, ops)
         self.cache[n.id] = vals
@@ -961,6 +968,29 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
     return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes)
 
 
+def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str, Any]:
+    """`set(script=…)` on a build: render the new script (in the node's language, D-63) in place
+    of the declared one, whose inputs and environment go."""
+    vals = dict(vals)
+    if not isinstance(vals.get("script"), (Template, Node, Output, Code)):
+        changed = "\n".join(where(st, "changed") for st in stacks)
+        raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
+    inputs = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.derived}
+    env = {k: v for k, v in vals.get("env", {}).items() if k not in n.derived}
+    conv = {"script": vals["script"], "args": vals.pop("args", None)}
+    if conv["args"] is None:
+        del conv["args"]
+    rendered = _script(conv, n.builder, inputs, env)
+    assert rendered is not None
+    vals["script"] = rendered[0]
+    for k, v in (("inputs", inputs), ("env", env)):
+        if v:
+            vals[k] = v
+        else:
+            vals.pop(k, None)
+    return vals
+
+
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None) -> Node:
     conv = convert_fields(fields)
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
@@ -969,7 +999,10 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
     if builder is not None:
         # The interpreter's own tools come first on PATH.
         conv["path"] = [builder.program.of, *conv.get("path", [])]
-    if (rendered := _script(conv, builder, inputs, env)) is not None:
+    rendered = _script(conv, builder, inputs, env)
+    # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
+    derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
+    if rendered is not None:
         script, shape = rendered
         conv["script"] = script
         # The script text changes with plain values, so D-53's own automatic group would split
@@ -992,8 +1025,12 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
                 inputs[hit[0]] = r
             names.append(hit[0])
         conv["path"] = names
+        derived -= set(names)  # `path=` needs them whatever the script
     if inputs:
         conv["inputs"] = inputs
     if env:
         conv["env"] = env
-    return STATE.declare(id, "build", conv, stack, group=group)
+    node = STATE.declare(id, "build", conv, stack, group=group)
+    nd = STATE.nodes[node.id]
+    nd.builder, nd.derived = builder, derived
+    return node
