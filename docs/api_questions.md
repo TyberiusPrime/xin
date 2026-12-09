@@ -391,8 +391,8 @@ Format per entry:
 - **Q:** How do we easily use an interpreter other than … what are we using? The busybox
   sh? Whatever the base provides? Is the busybox even still a thing?
 - **A (current behaviour):** whatever the **base** provides. Every build has a base, and there
-  is no implicit one: `xin.defaults(base=…)` for all builds, or `base=` per build. Without it,
-  the graph is rejected (`drv.base: required`). The script runs as
+  is no implicit or project-wide one: `base=` per build, or bound once with
+  `sh = xin.with_base(base)`. Without it, the build is rejected. The script runs as
   `/bin/sh -e -o pipefail -c <script>` (D-58). `/bin/sh` is the base's `bin/sh`, and the
   base's `bin/` comes last on `PATH`. The examples use a Nix `buildEnv` of `bashInteractive` and
   `coreutils`, so `/bin/sh` is bash.
@@ -440,3 +440,32 @@ Format per entry:
 - **Refs:** D-16, D-35 (base may be a Nix path), D-58, D-63; `xin-sandbox/src/exec.rs`
   (`bin_sh`), `xin-graph/src/format.rs` (base required), `spikes/python-graph/py/xin/_core.py`
   (`Builder`, `LANGS`).
+
+## How do I avoid repeating `base=` on every build?
+
+- **Q:** Every build needs a base. A library is written for one base and the project uses
+  another. How does the library make sure its jobs get its own base without writing `base=`
+  everywhere?
+- **A:** Bind it once with `xin.with_base`:
+  ```python
+  import xin
+
+  sh = xin.with_base(xin.nix("/qc/tools/base", flake=NIXPKGS, expr="pkgs: pkgs.buildEnv { … }"))
+  py = sh.builder(xin.nix("/qc/tools/python", flake=NIXPKGS, attr="python3"), "bin/python3")
+
+  def qc(reads):
+      n = sh.build("count", script=t"wc -l < {reads} > n")           # /bin/sh of the base
+      return py.build("plot", script=t"print(open({n} + '/n').read())")  # Python, same base
+  ```
+  - `sh.build(…)` takes everything `xin.build` takes, and a job's own `base=` still wins.
+    Type checkers (ty, pyright) check these calls like `xin.build`'s.
+  - The library's jobs get the base the library chose, wherever it is used. There is no
+    project-wide default (D-16): it would silently swap a library's base. A caller can still
+    change it explicitly: `xin.tree["qc/**"].set(base=…, override=True)`.
+  - A build without a base is an error that names the job and where it was declared.
+  - To bind other settings as well (`cpus=`, `path=`, `store=`), use
+    `functools.partial(sh.build, cpus=4)`. Pyright checks calls through `partial`, but ty
+    doesn't yet. A misspelled argument is a run-time error either way ("Did you mean
+    'script'?").
+- **Refs:** D-16, D-63; `spikes/python-graph/py/xin/__init__.py` (`with_base`),
+  `spikes/python-graph/py/xin/_core.py` (`Builder`).

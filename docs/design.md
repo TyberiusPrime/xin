@@ -95,7 +95,7 @@ this "build without the bytes". It means:
 | recipe format version | job id, description, tags |
 | platform (`x86_64-linux`) | resources: cores, RAM, GPU, walltime |
 | builder: tool refs (Nix paths / xin OHs), argv, explicit env | store placement (which store the outputs go to) |
-| **base environment** (D-16): the explicit busybox etc. | whether a fork host is used (§7) |
+| **base environment** (D-16): `drv.base`, usually a Nix node | whether a fork host is used (§7) |
 | **prelude** (fork-host code and its deps, §7) | |
 | inputs: name → OH | priority, retry policy |
 | declared output names | the precious/disposable GC class |
@@ -851,9 +851,11 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   warning when two `path` entries provide the same command.
 
 **D-16. The base environment is explicit.** Nothing is ambient in the sandbox. Every build
-names its base (`drv.base`; the graph's `defaults.drv.base`, in Python `xin.defaults(base=…)`)
-and there is no implicit one: a graph without it is rejected. It is visible in the recipe,
-part of IH, and replaceable per job. It provides `/bin/sh` (which runs `script`, D-58) and
+names its base (`drv.base`) and there is no implicit or graph-wide one: a build without it is
+rejected. It is visible in the recipe, part of IH, and replaceable per job. (A graph-wide
+default made a library's jobs run on whatever base the project chose, not the one they were
+written for. In Python, a library binds its base once: `xin.with_base(…)`, a builder's `base=`
+(D-63), or `functools.partial(xin.build, base=…)`.) It provides `/bin/sh` (which runs `script`, D-58) and
 the end of `PATH`. Usually it is a Nix node (D-35), e.g. a `buildEnv` of `bashInteractive`
 and `coreutils`. A static busybox, ingested as an object, serves the sandbox tests, which
 need a base without Nix. Shell environments from the caller never leak in.
@@ -1032,8 +1034,7 @@ pretty-print with sorted keys, so the graph diffs well. TOML was rejected: it is
 adds nothing once a generator exists.
 - **Nodes** by job id (§3.7), of kind `build`, `ingest`, `fetch` or `nix`, each with a `drv` and a `meta`
   part (D-44). **References** are strings: `job:output`,
-  or literal `oh_…` / `/nix/store/…`. Inputs have the D-33 shapes. `defaults.drv.base` supplies D-16's
-  base environment. Parsing is strict: unknown fields, dangling references and cycles are
+  or literal `oh_…` / `/nix/store/…`. Inputs have the D-33 shapes. Every build names its base (D-16). Parsing is strict: unknown fields, dangling references and cycles are
   errors, reported with node and field.
 - **The project root** is the graph file's directory. It holds `.xin/store` (the default project store,
   created on first build), `xin.lock` (D-23) and the result view `xin-results/`.
@@ -1249,7 +1250,7 @@ of IH (D-2).
   `meta` never rebuilds. Leaves have no `meta` fields yet. Unknown fields are errors in both
   parts, so a hint put into `drv` (or the reverse) fails to parse instead of silently changing,
   or not changing, the hash.
-- `defaults` has the same split: `defaults.drv.base`, `defaults.meta.store`.
+- `defaults` has the same split; it holds only `defaults.meta.store` (no base: D-16).
 - **`stores`** (top level, an array: the lookup order) declares the project's other stores
   (D-42). They are part of the project's definition and live in VCS with it; paths may be
   relative to the project root. `xin store init --shared` prints a ready declaration.
@@ -1960,6 +1961,10 @@ outputs of each.
   substituted in a file**: it stays valid in its own language, so it can be run, linted and
   tested outside xin. It gets its inputs as arguments (`args=`) or from
   `/etc/xin/inputs.json` (`inputs=`). Shebang lines don't apply (there is no `/usr/bin/env`).
+- **A base per builder:** `python.builder("bin/python3", base=b)`: its jobs get `b` unless they
+  give `base=`. `xin.with_base(b)` is the builder for shell scripts (`/bin/sh` of the base),
+  and its `.builder(node, "bin/python3")` makes interpreter builders with the same base. A
+  library binds its base this way once, and its calls stay type-checked (D-16).
 - **`args=`**: a t-string in shell syntax (`t"{reads} report.txt"`), appended to the command.
   For inline scripts and files, with `builder.build` and `xin.build`.
 - Generated code is ordinary `script` text in the graph (D-2, D-58): the graph format and the

@@ -31,7 +31,6 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 {
   "xin": 1,
   "stores": [{"name": "lab", "path": "/data/shared/xin/lab", "id": "<store_id>"}],
-  "defaults": {"drv": {"base": "tools/base"}},
   "nodes": {
     "tools/base": {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/<rev>",
                    "expr": "pkgs: pkgs.buildEnv { name = \"base\"; paths = [ pkgs.bash pkgs.coreutils ]; }"}},
@@ -44,6 +43,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
     "align/s1": {
       "kind": "build",
       "drv": {
+        "base": "tools/base",
         "inputs": {"reads": "raw/reads", "genome": "raw/genome",
                    "aligner": "tools/aligner", "samtools": "tools/samtools"},
         "path": ["aligner", "samtools"],
@@ -55,6 +55,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
     "report": {
       "kind": "build",
       "drv": {
+        "base": "tools/base",
         "inputs": {"stats": {"s1": "align/s1:stats"}},
         "script": "for s in $in_stats_labels; do echo $s; done > samples.txt"
       }
@@ -72,7 +73,6 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 | `exports` | optional | export name → job id → output names: what builds are for, and the views (D-61) |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
-| `defaults.drv.base` | optional | the base environment for build nodes that don't name one |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
 
 **Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;
@@ -173,7 +173,7 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 | Field | | |
 |---|---|---|
 | `script` *or* `argv` | required | `script` runs as `/bin/sh -e -o pipefail -c <script>` (D-58); `argv` is the command as a list |
-| `base` | required unless `defaults.drv.base` | the base environment: provides `/bin/sh` and the tail of `PATH` |
+| `base` | required | the base environment: provides `/bin/sh` and the tail of `PATH` (D-16). Every build names its own: there is no graph-wide default, so a library's jobs can't get another base than the one they were written for |
 | `inputs` | optional | name → reference, list of references, or labelled object of references |
 | `path` | optional | input names whose `bin/` goes on `PATH`, in order |
 | `outputs` | optional | output names, default `["out"]` |
