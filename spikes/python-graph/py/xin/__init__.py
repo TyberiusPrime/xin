@@ -293,6 +293,8 @@ def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str,
             del fields["base"]
         else:
             fields["base"] = given
+    if "store" not in fields and (store := _core._under_store.get()) is not None:  # pyright: ignore[reportPrivateUsage]
+        fields["store"] = store  # D-65: a default; the build's own store= wins
     n = _core.build_node(id, fields, user_stack(), builder)
     if caller:
         STATE.nodes[n.id].caller = True

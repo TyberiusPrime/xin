@@ -920,6 +920,7 @@ STATE = State()
 
 _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", default="")
 _under_base: contextvars.ContextVar[Ref | None] = contextvars.ContextVar("xin_under_base", default=None)  # D-65
+_under_store: contextvars.ContextVar[str | Store | None] = contextvars.ContextVar("xin_under_store", default=None)
 
 
 def absolute_id(id: str) -> str:
@@ -932,10 +933,13 @@ def absolute_id(id: str) -> str:
 
 
 @contextlib.contextmanager
-def under(prefix: str, *, base: Ref | None = None) -> Iterator[None]:
-    """Put everything declared inside under `prefix/`; with `base`, the base of the jobs of
-    libraries that take the caller's (`xin.with_base(xin.CALLER)`, D-65). Other jobs keep
-    theirs: a plain `xin.build` without a base stays an error.
+def under(prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None) -> Iterator[None]:
+    """Defaults for what is declared inside (D-65):
+    - `prefix`: put it under `prefix/`;
+    - `base`: the base of the jobs of libraries that take the caller's
+      (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
+      base stays an error;
+    - `store`: where builds that don't name a store put their outputs (`xin.store`, D-69).
 
     This is how a library's jobs are used more than once:
 
@@ -943,19 +947,29 @@ def under(prefix: str, *, base: Ref | None = None) -> Iterator[None]:
             qc.qc(reads_a)      # declares qc/a/count, qc/a/summary
         xin.tree["qc/*/count"].set(cpus=2)
 
+    and how its outputs go elsewhere, ids unchanged: `with xin.under(store=lab): …`.
+
     Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
-    they start with `/`. `under` nests.
+    they start with `/`. `under` nests; the innermost value of each wins.
     """
+    if prefix is None and base is None and store is None:
+        raise XinError(f"xin.under(): give a prefix, base= or store=\n{where(user_stack(), 'called')}")
     if base is not None:
         _ref(base)  # a reference, checked now
-    tok = _prefix.set(absolute_id(prefix))
+    if isinstance(store, Remote):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"xin.under(store={store.name!r}): a remote: outputs get there with `xin push`\n{where(user_stack(), 'called')}")
+    tok = _prefix.set(absolute_id(prefix)) if prefix is not None else None
     btok = _under_base.set(base) if base is not None else None
+    stok = _under_store.set(store) if store is not None else None
     try:
         yield
     finally:
+        if stok is not None:
+            _under_store.reset(stok)
         if btok is not None:
             _under_base.reset(btok)
-        _prefix.reset(tok)
+        if tok is not None:
+            _prefix.reset(tok)
 
 
 class Selection:

@@ -2015,6 +2015,14 @@ functions stay plain functions. The caller provides the base where it uses the l
   builders too. A single job can take it as well: `xin.build(…, base=xin.CALLER)` (or a
   builder's `.build(…, base=xin.CALLER)`).
 - Every job's resolved base is in its recipe, as before (D-16): the graph doesn't change.
+- **`under(store=)`** (D-69): where the builds declared inside put their outputs, as a
+  default. In order: `tree[…].set(store=)`; the build's own `store=`; the innermost
+  `under(store=)`; the default store; the project store. No opt-in as for `base`: a store is
+  placement, not part of a recipe, so it can't change a result.
+- **The prefix is optional:** `with xin.under(store=lab):` keeps the ids. The prefix names
+  (ids that don't collide, a group in views, something for `tree` globs to match); `base=`
+  and `store=` are defaults for what is built inside. One context manager, not two that nest
+  in confusing ways. `under()` with none of the three is an error.
 
 **D-66. A snapshot keeps the program it was made from; jj states are recorded as jj states**
 (refines D-38, D-53). A snapshot recorded the graph and the project's git commit with a dirty
