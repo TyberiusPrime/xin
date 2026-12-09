@@ -299,21 +299,27 @@ def _target(target: Node | Output) -> tuple[str, str]:
 # ---------------------------------------------------------------- data IFD
 
 
-async def read(target: Node | Output, path: str) -> str:
+async def read(target: Node | Output, path: str = "") -> str:
     """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
 
-    Builds the node if needed. Only the awaiting task waits; reads that happen together (e.g.
-    in `asyncio.gather`) are built together. After a read, the node and what it depends on can't
+    Any node: an ingested sample sheet as well as a build's output. Always awaited (D-67):
+    reads that happen together (e.g. in `asyncio.gather`) are answered together, and one that
+    needs no build waits for nothing. After a read, the node and what it depends on can't
     have their recipe changed: the graph would no longer match what was read.
     """
-    stack = user_stack()
+    text = await _request(target, path, False, user_stack())
+    assert isinstance(text, str)
+    return text
+
+
+async def _request(target: Node | Output, path: str, listing: bool, stack: _core.Stack) -> str | list[str]:
     job, out = _target(target)
     STATE.freeze(job, stack)
     import asyncio
 
     loop = asyncio.get_running_loop()
-    fut: asyncio.Future[str] = loop.create_future()
-    STATE.pending.append((job, out, path, fut))
+    fut: asyncio.Future[str | list[str]] = loop.create_future()
+    STATE.pending.append((job, out, path, listing, fut))
     if not STATE.flush_scheduled:
         STATE.flush_scheduled = True
         loop.call_soon(_check, loop)
@@ -331,14 +337,14 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
         return
     STATE.flush_scheduled = False
     reqs, STATE.pending = STATE.pending, []
-    jobs = sorted({j for j, _, _, _ in reqs})
+    jobs = sorted({j for j, _, _, _, _ in reqs})
     msg = {
         "t": "read",
         "graph": STATE.graph(jobs),
-        "reqs": [{"job": j, "output": o, "path": p} for j, o, p, _ in reqs],
+        "reqs": [{"job": j, "output": o, "path": p, "ls": ls} for j, o, p, ls, _ in reqs],
     }
     answers = json.loads(_xin.request(json.dumps(msg)))["answers"]
-    for (_, _, _, fut), a in zip(reqs, answers, strict=True):
+    for (_, _, _, _, fut), a in zip(reqs, answers, strict=True):
         if "ok" in a:
             fut.set_result(a["ok"])
         else:

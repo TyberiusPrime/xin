@@ -1,8 +1,12 @@
-"""Not an error: listings are sorted, and the files read show up in 'made from'."""
+"""Not an error: data comes in as a node, listings are sorted (D-67)."""
 
 import xin
 
 sh = xin.with_base("/nix/store/00000000000000000000000000000000-base")
-for name in xin.ls("data", suffix=".tsv"):
-    rows = xin.read_tsv(f"data/{name}")
-    sh.build(f"n/{name.removesuffix('.tsv')}", script=t"echo {len(rows)} > n.txt")
+
+
+async def main() -> None:
+    data = xin.ingest("data")
+    for name in await xin.ls(data, suffix=".tsv"):
+        rows = await xin.read_tsv(data, name)
+        sh.build(f"n/{name.removesuffix('.tsv')}", script=t"echo {len(rows)} > n.txt")

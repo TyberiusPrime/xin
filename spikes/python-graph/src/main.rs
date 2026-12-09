@@ -135,6 +135,18 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                         }
                         let base = ifd_path(dir, &wanted, job, out);
                         let p = if path.is_empty() { base } else { base.join(path) };
+                        if r["ls"].as_bool() == Some(true) {
+                            // A listing (D-67): the names, sorted.
+                            return match std::fs::read_dir(&p) {
+                                Ok(it) => {
+                                    let mut names: Vec<String> =
+                                        it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                                    names.sort();
+                                    json!({"ok": names})
+                                }
+                                Err(e) => json!({"err": format!("xin.ls {job}:{out} {path:?}: {e}")}),
+                            };
+                        }
                         match std::fs::read_to_string(&p) {
                             Ok(s) => json!({"ok": s}),
                             Err(e) => json!({"err": format!("xin.read {job}:{out} {path:?}: {e}")}),

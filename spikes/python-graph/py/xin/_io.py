@@ -1,56 +1,64 @@
-"""The extended part of the generator's stdlib: reading the project (D-59). Paths are relative
-to the project root. Listings are sorted."""
+"""The extended part of the generator's stdlib: reading data, which comes in as nodes (D-59,
+D-67). Every read is awaited. Listings are sorted."""
 
 from __future__ import annotations
 
 import csv
+import io
 import json
-import os
 import tomllib
 from typing import Any
 
-from . import _core
+from ._core import Node, Output, XinError, user_stack
 
 
-def _path(p: str) -> str:
-    return os.path.normpath(os.path.join(_core.PROJECT, p))
+def _node(target: Node | Output) -> None:
+    if not isinstance(target, (Node, Output)):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(
+            f"{target!r}: reads take a node (D-67): `data = xin.ingest({target!r})` (or xin.reference), "
+            "then `await xin.read_text(data)`"
+        )
 
 
-def read_text(path: str) -> str:
-    """A text file of the project (relative to its root). Editing it re-runs the program
-    under `xin watch`, as for every file read here."""
-    with open(_path(path), encoding="utf-8") as f:
-        return f.read()
+async def read_text(target: Node | Output, path: str = "") -> str:
+    """The text of a file in a node's output (`path` inside it; `""`: the output itself):
+    `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited (D-67)."""
+    from . import read
+
+    _node(target)
+    return await read(target, path)
 
 
-def read_tsv(path: str) -> list[dict[str, str]]:
-    """The rows of a tab-separated file, as dicts keyed by its header line."""
-    with open(_path(path), encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f, delimiter="\t"))
+async def read_tsv(target: Node | Output, path: str = "") -> list[dict[str, str]]:
+    """The rows of a tab-separated file, as dicts keyed by its header line:
+    `await xin.read_tsv(xin.ingest("samples.tsv"))`."""
+    return list(csv.DictReader(io.StringIO(await read_text(target, path), newline=""), delimiter="\t"))
 
 
-def read_csv(path: str) -> list[dict[str, str]]:
+async def read_csv(target: Node | Output, path: str = "") -> list[dict[str, str]]:
     """The rows of a comma-separated file, as dicts keyed by its header line."""
-    with open(_path(path), encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f))
+    return list(csv.DictReader(io.StringIO(await read_text(target, path), newline="")))
 
 
-def read_json(path: str) -> Any:
-    """A JSON file of the project."""
-    with open(_path(path), encoding="utf-8") as f:
-        return json.load(f)
+async def read_json(target: Node | Output, path: str = "") -> Any:
+    """A JSON file."""
+    return json.loads(await read_text(target, path))
 
 
-def read_toml(path: str) -> dict[str, Any]:
-    """A TOML file of the project."""
-    with open(_path(path), "rb") as f:
-        return tomllib.load(f)
+async def read_toml(target: Node | Output, path: str = "") -> dict[str, Any]:
+    """A TOML file."""
+    return tomllib.loads(await read_text(target, path))
 
 
-def ls(path: str = ".", suffix: str = "") -> list[str]:
-    """The names in a project directory, sorted, without hidden ones; only those ending in
-    `suffix` if given (`ls("data", suffix=".fq.gz")`)."""
-    return [n for n in sorted(os.listdir(_path(path))) if n.endswith(suffix) and not n.startswith(".")]
+async def ls(target: Node | Output, path: str = "", suffix: str = "") -> list[str]:
+    """The names in a directory of a node's output, sorted, without hidden ones; only those
+    ending in `suffix` if given: `await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")`.
+    A changed directory is a changed input: repin (reference) or re-ingest (D-67)."""
+    from . import _request  # pyright: ignore[reportPrivateUsage]
+
+    _node(target)
+    names = await _request(target, path, True, user_stack())
+    return [n for n in names if n.endswith(suffix) and not n.startswith(".")]
 
 
 def lines(text: str) -> list[str]:

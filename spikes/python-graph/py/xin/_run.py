@@ -53,6 +53,20 @@ def _is_user(filename: object) -> bool:
     return isinstance(filename, str) and _core.is_user(filename)
 
 
+def _importing() -> bool:
+    """Is this call Python's import machinery (which lists and opens what it imports), rather
+    than the program? Whichever is nearer the call wins: `main.py` itself runs under it."""
+    f = sys._getframe(2)  # pyright: ignore[reportPrivateUsage]
+    while f is not None:
+        name = f.f_code.co_filename
+        if name.startswith("<frozen importlib"):
+            return True
+        if _is_user(name):
+            return False
+        f = f.f_back
+    return False
+
+
 def _audit(event: str, args: tuple[Any, ...]) -> None:
     if event == "open":
         p = args[0]
@@ -60,7 +74,22 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
             p = os.path.abspath(p)
             rel = p[len(PROJECT) :]
             if p.startswith(PROJECT + "/") and not rel.startswith(("/.xin/", "/xin-results", "/.xin-ifd")) and "/__pycache__/" not in rel:
+                # D-67: the program opens code only; data comes in as nodes.
+                if not p.endswith(".py"):
+                    r = rel[1:]
+                    raise RuntimeError(
+                        f"xin: the program can't read {r}: data comes in as a node, "
+                        f"`data = xin.ingest({r!r})` (or xin.reference), then `await xin.read_text(data)` (D-67)"
+                    )
                 made_from.add(p)
+    elif event in ("os.listdir", "os.scandir"):
+        p = os.path.abspath(args[0] if args and isinstance(args[0], str) else ".")
+        if (p == PROJECT or p.startswith(PROJECT + "/")) and not _importing():
+            r = p[len(PROJECT) + 1 :] or "."
+            raise RuntimeError(
+                f"xin: the program can't list {r}: a directory comes in as a node, "
+                f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.ls(d)` (D-67)"
+            )
     elif event.startswith(BLOCKED_EVENTS):
         raise RuntimeError(f"xin: {event} isn't allowed in the generator")
 
