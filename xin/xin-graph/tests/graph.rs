@@ -113,6 +113,7 @@ impl Project {
                 lock_before: lock_before.as_deref(),
                 targets: &targets,
                 root: &self.root,
+                sources: &[],
             },
             lock_after.as_deref(),
             &e,
@@ -606,7 +607,9 @@ fn every_build_is_a_snapshot() {
     assert_eq!(m3["targets"], Value::Array(vec![Value::str("count")]));
     assert_eq!(m3["finished"], Value::Bool(true));
 
-    // Written when the graph arrives (D-53): until its result is, it has no jobs.
+    // Written when the graph arrives (D-53): until its result is, it has no jobs. It keeps the
+    // files the graph was made from (D-66); one that is gone is `null`.
+    fs::write(p.root.join("main.py"), "print('hi')\n").unwrap();
     let (s4, _) = snapshot::begin(
         &p.store,
         &snapshot::SnapshotInput {
@@ -614,12 +617,21 @@ fn every_build_is_a_snapshot() {
             lock_before: None,
             targets: &[],
             root: &p.root,
+            sources: &["main.py".into(), "gone.py".into()],
         },
     )
     .unwrap();
     assert_eq!(p.store.head().unwrap(), Some(s4));
     let Value::Object(m4) = p.store.snapshot(&s4).unwrap() else { panic!() };
     assert_eq!((m4["finished"].clone(), m4["jobs"].clone()), (Value::Bool(false), Value::object::<&str>([])));
+    let Value::Object(src) = &m4["sources"] else { panic!("no sources: {m4:?}") };
+    assert_eq!(src["gone.py"], Value::Null);
+    let Value::Str(oh) = &src["main.py"] else { panic!() };
+    let oh: xin_store::Id = oh.parse().unwrap();
+    assert_eq!(fs::read_to_string(p.store.object_path(&oh)).unwrap(), "print('hi')\n");
+    // GC keeps them, as it keeps the graph.
+    p.store.gc(&Default::default()).unwrap();
+    assert!(p.store.object_path(&oh).exists());
     // Results come from the last finished snapshot.
     let latest = xin_graph::locations::latest_results(&p.store).unwrap();
     assert!(latest.contains_key("count"));

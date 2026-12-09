@@ -8,7 +8,7 @@ mod watch;
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
@@ -113,11 +113,18 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show a snapshot: every job's state and outputs.
+    /// Show a snapshot: every job's state and outputs, and the files it keeps: the graph
+    /// and the sources it was made from (D-66).
     Show {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         #[arg(default_value = "HEAD")]
         snapshot: String,
+        /// Print this source file as it was (e.g. `main.py`).
+        #[arg(long, value_name = "PATH", conflicts_with = "graph")]
+        source: Option<String>,
+        /// Print the graph.
+        #[arg(long)]
+        graph: bool,
     },
     // D-55, D-60
     /// Make a directory of symlinks to a snapshot's outputs, laid out like that build's
@@ -395,9 +402,14 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             history::history(&s, job.as_deref(), limit)?;
         }
-        Cmd::Show { snapshot } => {
+        Cmd::Show { snapshot, source, graph } => {
             let s = Store::open(&store_path, None)?;
-            history::show(&s, &history::resolve_snap(&s, &snapshot)?)?;
+            let snap = history::resolve_snap(&s, &snapshot)?;
+            if graph || source.is_some() {
+                history::show_file(&s, &snap, source.as_deref())?;
+            } else {
+                history::show(&s, &snap)?;
+            }
         }
         Cmd::View { snapshot, dir, jobs } => {
             let s = Store::open(&store_path, None)?;
@@ -706,6 +718,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             } else {
                 eprintln!("xin: creating the project store {}", p.display());
                 fs::create_dir_all(&p)?;
+                ignore_xin_dir(&root)?;
                 Store::init(&p, InitOptions::default())?
             }
         }
@@ -743,6 +756,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             lock_before: lock_before.as_deref(),
             targets,
             root: &root,
+            sources: &graph.sources,
         },
     )?;
     let mut watcher = match watching {
@@ -1324,6 +1338,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                         lock_before: lock.as_deref(),
                         targets: &targets,
                         root: &root,
+                        sources: &graph.sources,
                     },
                     lock.as_deref(),
                     &eval,
@@ -1339,6 +1354,16 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
 
 fn parse_memory(s: &str) -> Result<u64, String> {
     xin_graph::format::parse_size(s).ok_or_else(|| format!("not a size: {s} (e.g. 512M, 16G)"))
+}
+
+/// `.xin/` holds the store and generated files: keep it out of git and jj, whose working-copy
+/// snapshots (D-66) would otherwise take the store's files in. Written once, if not there.
+fn ignore_xin_dir(root: &Path) -> std::io::Result<()> {
+    let p = root.join(".xin/.gitignore");
+    if !p.exists() {
+        fs::write(&p, "# Written by xin: everything here is generated.\n*\n")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

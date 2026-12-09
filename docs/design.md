@@ -484,8 +484,9 @@ This one record type covers:
 A snapshot is a content-addressed record of one evaluation of the graph:
 ```json
 { "v": 1, "parent": "<snap>|null", "time_ms": 1796399814000,
-  "project_vcs": {"git": "<commit>", "dirty": true} | null,
+  "project_vcs": {"git": "<commit>", "dirty": true} | {"jj": {"change", "commit", "op"}} | null,  // D-66
   "graph": "<oh of xin.json as read>", "targets": ["report"],
+  "sources": {"main.py": "<oh>|null"},                           // what the graph was made from (D-66)
   "config_before": "<oh>|null", "config_after": "<oh>|null",   // the lock file (§4.7a)
   "jobs": { "align/sample_07": {"state": "built", "ih": "...", "outputs": {"out": "<oh>"}, ...}, ... } }
 ```

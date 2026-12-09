@@ -167,10 +167,13 @@ A **snapshot** is written when a graph arrives (every `xin build`, every version
 takes, D-53): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was given:
 ```json
 {"v":2,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
- "graph":"oh_…","config_before":"oh_…","targets":[]}
+ "graph":"oh_…","config_before":"oh_…","targets":[],"sources":{"main.py":"oh_…"}}
 ```
 `graph` is the graph file and `config_before` the lock file, stored as single-file objects in
-`o/`. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
+`o/`. `sources` (D-66; only if the graph names any) are the files the graph was made from,
+stored the same way (`null`: the file was gone). In a jj repository, `project_vcs` is
+`{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-copy commit and the operation
+after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
 records name the snapshot they were started for. When that version is done or superseded,
 its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what happened:

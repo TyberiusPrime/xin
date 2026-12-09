@@ -5,8 +5,11 @@
 //! the lock after.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use fs_err as fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Store, StoreError, Value};
@@ -23,6 +26,8 @@ pub struct SnapshotInput<'a> {
     /// The job ids asked for (empty: all).
     pub targets: &'a [String],
     pub root: &'a Path,
+    /// The files the graph was made from (the graph's `sources`, D-66): kept in the snapshot.
+    pub sources: &'a [String],
 }
 
 fn now_ms() -> i64 {
@@ -38,7 +43,7 @@ fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, StoreError> {
 
 /// A graph arrived: write its snapshot and advance HEAD. Returns the snapshot id and history entry.
 pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry), StoreError> {
-    let snap = Value::object([
+    let mut fields = vec![
         ("v", Value::Int(2)),
         ("parent", store.head()?.map_or(Value::Null, Value::id)),
         ("time_ms", Value::Int(now_ms())),
@@ -46,7 +51,11 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
         ("graph", Value::id(store.put_bytes_object(input.graph)?)),
         ("config_before", bytes_object(store, input.lock_before)?),
         ("targets", Value::Array(input.targets.iter().map(Value::str).collect())),
-    ]);
+    ];
+    if !input.sources.is_empty() {
+        fields.push(("sources", sources(store, input)?));
+    }
+    let snap = Value::object(fields);
     let id = store.put_snapshot(&snap)?;
     let entry = store.advance_head(&id)?;
     Ok((id, entry))
@@ -140,8 +149,52 @@ pub fn job_entry(st: &Status) -> Value {
     Value::object(m)
 }
 
-/// The project's git state, if it is a git work tree (jj colocated repos included).
+/// The files the graph was made from, as objects (D-66): path → oh, `null` if it is gone.
+fn sources(store: &Store, input: &SnapshotInput) -> Result<Value, StoreError> {
+    let mut m = BTreeMap::new();
+    for p in input.sources {
+        let v = match fs::read(input.root.join(p)) {
+            Ok(b) => Value::id(store.put_bytes_object(&b)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+            Err(e) => return Err(e.into()),
+        };
+        m.insert(p.clone(), v);
+    }
+    Ok(Value::object(m))
+}
+
+/// The project's version-control state: jj's if it is a jj repository (colocated ones too,
+/// where git's HEAD is only the parent of the working copy, D-66), else git's.
 fn vcs(root: &Path) -> Value {
+    jj(root).unwrap_or_else(|| git(root))
+}
+
+/// `{"jj": {change, commit, op}}` of the working copy. Like every jj command, the first call
+/// snapshots the working copy, so `commit` has exactly its files now; `op` is the operation
+/// after that.
+fn jj(root: &Path) -> Option<Value> {
+    let jj = |args: &[&str]| {
+        let out = Command::new("jj")
+            .current_dir(root)
+            .args(["--no-pager", "--color", "never"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let at = jj(&["log", "-r", "@", "--no-graph", "-T", r#"change_id ++ " " ++ commit_id"#])?;
+    let (change, commit) = at.split_once(' ')?;
+    let op = jj(&["--ignore-working-copy", "op", "log", "-n", "1", "--no-graph", "-T", "id"])?;
+    Some(Value::object([(
+        "jj",
+        Value::object([("change", Value::str(change)), ("commit", Value::str(commit)), ("op", Value::str(op))]),
+    )]))
+}
+
+/// The project's git state, if it is a git work tree.
+fn git(root: &Path) -> Value {
     let git = |args: &[&str]| {
         let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())

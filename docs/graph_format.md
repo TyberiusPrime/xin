@@ -73,6 +73,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 | `exports` | optional | export name → job id → output names: what builds are for, and the views (D-61) |
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
+| `sources` | optional | the files the graph was made from (relative to the project root, or absolute): each snapshot keeps them (`xin show --source <path>`). Not part of any recipe (D-66) |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
 
 **Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;

@@ -162,14 +162,17 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
                 }
             }
             Some("done") => {
-                let graph = serde_json::to_string_pretty(&msg["graph"]).unwrap() + "\n";
-                std::fs::write(dir.join("xin.json"), graph).expect("write xin.json");
-                let _ = std::fs::remove_file(dir.join(".xin-ifd.json"));
-                py_tree(dir, msg["modules"].as_array().map(Vec::as_slice).unwrap_or_default());
                 let made_from: Vec<PathBuf> =
                     msg["made_from"].as_array().unwrap().iter().map(|p| PathBuf::from(p.as_str().unwrap())).collect();
                 let rel: Vec<String> =
                     made_from.iter().map(|p| p.strip_prefix(dir).unwrap_or(p).display().to_string()).collect();
+                // What the graph was made from: `xin build` keeps these files in the snapshot (D-66).
+                let mut g = msg["graph"].clone();
+                g["sources"] = serde_json::json!(rel);
+                let graph = serde_json::to_string_pretty(&g).unwrap() + "\n";
+                std::fs::write(dir.join("xin.json"), graph).expect("write xin.json");
+                let _ = std::fs::remove_file(dir.join(".xin-ifd.json"));
+                py_tree(dir, msg["modules"].as_array().map(Vec::as_slice).unwrap_or_default());
                 let tm = &msg["times"];
                 let wall = t0.elapsed();
                 eprintln!(
@@ -246,6 +249,11 @@ fn xin_build(dir: &Path, graph: &J, wanted: &[(&str, &str)], round: usize) -> bo
 fn py_tree(dir: &Path, modules: &[J]) {
     let tree = dir.join(".xin/py");
     std::fs::create_dir_all(&tree).expect("create .xin/py");
+    // Generated, like the store next to it: out of git and jj (as `xin build` does, D-66).
+    let ignore = dir.join(".xin/.gitignore");
+    if !ignore.exists() {
+        let _ = std::fs::write(&ignore, "# Written by xin: everything here is generated.\n*\n");
+    }
     for e in std::fs::read_dir(&tree).expect("read .xin/py").flatten() {
         let p = e.path();
         if e.file_name() != "xin" || p.is_symlink() {

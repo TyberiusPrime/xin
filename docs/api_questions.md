@@ -546,21 +546,22 @@ Format per entry:
 
 - **Q:** How can I view the Python input (`main.py`, the libraries) that a snapshot was
   built from?
-- **A (current behaviour):** Only through git. A snapshot records the git commit of the
-  project and whether the work tree was dirty, but not the Python files themselves:
+- **A:** Every snapshot keeps the files the graph was made from (D-66): the program, its
+  `xin.use` modules, and the files read with `xin.read_*`.
   ```
-  $ xin show HEAD~3
-  snapshot snap_332c…  
-    vcs     git 7b6e6b46ac (dirty)
-    graph   oh_e5e8e24d2d8d
+  $ xin show HEAD~1
+    vcs     jj rqpppuwp 5a25a7afa6  (op dbcb3ee7bbd0)
+    graph   oh_61dc3e183720  (--graph prints it)
+    sources main.py, stats.py  (--source <path> prints one)
+  $ xin show HEAD~1 --source main.py      # main.py as it was
+  $ xin show HEAD~1 --graph               # the graph it produced
   ```
-  - Clean: `git show 7b6e6b46ac:main.py` shows the program as it was.
-  - Dirty: the commit is only an approximation, and the uncommitted changes are lost.
-  - What the program produced is kept: the graph (`xin.json`) is the `graph` object, in
-    `.xin/store/o/<first 2 hex digits>/<hash>`. `xin show` only prints a prefix of its hash,
-    so the file has to be found by prefix (`cat .xin/store/o/e5/e5e8e24d2d8d*`).
-- **Open:** record the files the graph was made from (the program, its `xin.use` modules,
-  files read with `xin.read_*`) in the snapshot, and print them and the graph with
-  `xin show`.
-- **Refs:** D-38, D-53 (snapshots); `xin-graph/src/snapshot.rs` (`begin`: `project_vcs`,
-  `graph`).
+  - The files are stored as content-addressed objects: an unchanged file costs nothing
+    extra. They are kept as long as the snapshot is in the history.
+  - `vcs` is the version-control state. In a jj repository it is the working-copy commit,
+    which has exactly the files of that moment (`jj file show -r 5a25a7afa6 main.py`), and the
+    jj operation (`jj --at-op dbcb3ee7bbd0 …`). In git it is the commit, with `(dirty)` if
+    there were uncommitted changes.
+  - Snapshots from before D-66, and hand-written graphs, have no sources: use `--graph`.
+- **Refs:** D-38, D-53, D-66; `xin-graph/src/snapshot.rs` (`begin`), `xin-cli/src/history.rs`
+  (`show`, `show_file`).

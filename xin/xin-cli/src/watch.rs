@@ -136,6 +136,7 @@ impl<'a> FileWatch<'a> {
                 lock_before: lock_before.as_deref(),
                 targets: &self.targets,
                 root: &self.root,
+                sources: &graph.sources,
             },
         ) {
             Ok((snap, _)) => snap,

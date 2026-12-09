@@ -241,14 +241,72 @@ fn markers(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
 }
 
 fn vcs_str(m: &BTreeMap<String, Value>) -> String {
+    let cut = |t: &str, n: usize| t[..t.len().min(n)].to_owned();
     match m.get("project_vcs").and_then(obj) {
+        // jj (D-66): the working-copy commit, which has exactly the files of that moment.
+        Some(v) if v.contains_key("jj") => {
+            let j = v.get("jj").and_then(obj).cloned().unwrap_or_default();
+            format!("jj {} {}", cut(s(&j, "change"), 8), cut(s(&j, "commit"), 10))
+        }
         Some(v) => format!(
             "git {}{}",
-            &s(v, "git")[..s(v, "git").len().min(10)],
+            cut(s(v, "git"), 10),
             if v.get("dirty") == Some(&Value::Bool(true)) { " (dirty)" } else { "" }
         ),
         None => String::new(),
     }
+}
+
+/// The jj operation of a snapshot (D-66), for `xin show`.
+fn jj_op(m: &BTreeMap<String, Value>) -> Option<String> {
+    let j = m.get("project_vcs").and_then(obj)?.get("jj").and_then(obj)?;
+    Some(s(j, "op").chars().take(12).collect())
+}
+
+/// The sources recorded in a snapshot (D-66): path → oh, `None` if the file was gone.
+fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
+    m.get("sources")
+        .and_then(obj)
+        .into_iter()
+        .flatten()
+        .map(|(p, v)| {
+            let id = match v {
+                Value::Str(t) => Id::parse_as(HashKind::Oh, t).ok(),
+                _ => None,
+            };
+            (p.clone(), id)
+        })
+        .collect()
+}
+
+/// `xin show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
+pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
+    let m = store.snapshot(snap)?;
+    let m = obj(&m).ok_or("bad snapshot record")?;
+    let oh = match source {
+        None => Id::parse_as(HashKind::Oh, s(m, "graph"))?,
+        Some(path) => {
+            let all = sources(m);
+            if all.is_empty() {
+                return Err(format!(
+                    "{}: no sources recorded (a hand-written graph has none, and snapshots before D-66 don't: see --graph)",
+                    short(&snap.to_string())
+                )
+                .into());
+            }
+            match all.get(path) {
+                Some(Some(oh)) => *oh,
+                Some(None) => return Err(format!("{path} was gone when the snapshot was made").into()),
+                None => {
+                    let known: Vec<&str> = all.keys().map(String::as_str).collect();
+                    return Err(format!("no source {path:?} in this snapshot (sources: {})", known.join(", ")).into());
+                }
+            }
+        }
+    };
+    let bytes = fs::read(store.object_path(&oh))?;
+    std::io::Write::write_all(&mut std::io::stdout().lock(), &bytes)?;
+    Ok(())
 }
 
 /// `HEAD` and the bookmarks on `snap`, for a table column.
@@ -400,9 +458,17 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
     }
     let vcs = vcs_str(&m);
     if !vcs.is_empty() {
-        println!("  vcs     {vcs}");
+        match jj_op(&m) {
+            Some(op) => println!("  vcs     {vcs}  (op {op})"),
+            None => println!("  vcs     {vcs}"),
+        }
     }
-    println!("  graph   {}", short(s(&m, "graph")));
+    println!("  graph   {}  (--graph prints it)", short(s(&m, "graph")));
+    let src = sources(&m);
+    if !src.is_empty() {
+        let list: Vec<String> = src.iter().map(|(p, id)| if id.is_some() { p.clone() } else { format!("{p} (gone)") }).collect();
+        println!("  sources {}  (--source <path> prints one)", list.join(", "));
+    }
     let (before, after) = (s(&m, "config_before"), s(&m, "config_after"));
     println!(
         "  lock    {}{}",

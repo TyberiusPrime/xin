@@ -301,6 +301,14 @@ impl Store {
                     objects.insert(id);
                 }
             }
+            // The files the graph was made from (D-66): kept like the graph.
+            for s in m.get("sources").and_then(obj).into_iter().flat_map(|s| s.values()) {
+                if let Value::Str(s) = s
+                    && let Ok(id) = Id::parse_as(HashKind::Oh, s)
+                {
+                    objects.insert(id);
+                }
+            }
             if !keep.contains_key(snap) {
                 continue;
             }

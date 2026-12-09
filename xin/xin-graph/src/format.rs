@@ -41,6 +41,9 @@ pub struct Graph {
     pub nodes: BTreeMap<String, Node>,
     /// What builds are for (D-61): export name (the namespace of job ids) → its jobs.
     pub exports: BTreeMap<String, Export>,
+    /// The files the graph was made from (D-66), relative to the project root or absolute:
+    /// kept in the snapshot, not part of any recipe.
+    pub sources: Vec<String>,
 }
 
 /// An export (D-61): job id → the outputs it exports (non-empty, declared).
@@ -507,6 +510,10 @@ pub fn parse(text: &str) -> Result<Graph> {
         return invalid("graph.nodes", "expected an object of nodes by job id");
     };
     let exports_json = top.get("exports").cloned();
+    let sources = top.strings("sources")?.unwrap_or_default();
+    if let Some(bad) = sources.iter().find(|p| p.is_empty() || p.contains('\0')) {
+        return invalid("graph.sources", format!("not a path: {bad:?}"));
+    }
     top.finish()?;
 
     let mut nodes = BTreeMap::new();
@@ -517,7 +524,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
     }
     let exports = parse_exports(exports_json.as_ref(), &nodes)?;
-    let g = Graph { stores, remotes, nodes, exports };
+    let g = Graph { stores, remotes, nodes, exports, sources };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
@@ -1079,6 +1086,10 @@ mod tests {
         assert!(err(&cyc).contains("dependency cycle: a -> c -> a"), "{}", err(&cyc));
         assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv.base: required"));
         assert!(err(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{}}"#).contains("drv"), "defaults.drv is gone");
+        // `sources` (D-66): paths, kept in the snapshot.
+        assert_eq!(parse(r#"{"xin":1,"sources":["main.py","lib/qc.py"],"nodes":{}}"#).unwrap().sources, ["main.py", "lib/qc.py"]);
+        assert!(err(r#"{"xin":1,"sources":"main.py","nodes":{}}"#).contains("graph.sources: expected an array of strings"));
+        assert!(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#).contains("graph.sources: not a path"));
         assert!(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)).contains("invalid job id"));
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
