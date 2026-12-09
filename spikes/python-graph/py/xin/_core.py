@@ -341,7 +341,7 @@ class Builder:
         outputs: Sequence[str] | None = None,
         path: Sequence[str | Node | Output] | None = None,
         env: Mapping[str, str] | None = None,
-        base: Ref | None = None,
+        base: Ref | Caller | None = None,
         salt: str | None = None,
         cpus: int | Literal["all", "exclusive"] | None = None,
         memory: int | str | None = None,
@@ -365,19 +365,13 @@ class Builder:
         The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
         """
         fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
-        caller = isinstance(self.base, Caller)
         if base is None and self.base is not None:
-            given = _under_base.get() if caller else self.base
-            if given is not None:
-                fields["base"] = given
+            fields["base"] = self.base
         if self.program is not None and (argv is not None or script is None):
             raise XinError(f"{self!r}.build({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
-        node = _build(id, fields, export, self if self.program is not None else None)
-        if caller:
-            STATE.nodes[node.id].caller = True
-        return node
+        return _build(id, fields, export, self if self.program is not None else None)
 
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
@@ -719,7 +713,7 @@ class State:
             if n.kind == "build" and "base" not in self.effective(n):
                 if n.caller:
                     raise XinError(
-                        f"{id}: no base: its library takes the caller's (xin.CALLER): call it inside "
+                        f"{id}: no base: it takes the caller's (xin.CALLER): declare it inside "
                         f"`with xin.under(prefix, base=…)`, or set it: `xin.tree[…].set(base=…)`\n{n.declared()}"
                     )
                 raise XinError(

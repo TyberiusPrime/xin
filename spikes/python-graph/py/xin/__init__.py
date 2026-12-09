@@ -203,7 +203,7 @@ def build(
     outputs: Sequence[str] | None = None,
     path: Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
-    base: Ref | None = None,
+    base: Ref | Caller | None = None,
     salt: str | None = None,
     cpus: int | Literal["all", "exclusive"] | None = None,
     memory: int | str | None = None,
@@ -236,6 +236,7 @@ def build(
     - `env`: more environment variables;
     - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
       with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
+      `xin.CALLER`: the base of the enclosing `xin.under(…, base=)` (D-65);
     - `salt`: any text, to force a rebuild.
 
     Hints (changing them never rebuilds):
@@ -253,7 +254,16 @@ def build(
 
 
 def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str, bool], builder: Builder | None) -> Node:
+    caller = isinstance(fields.get("base"), Caller)
+    if caller:  # D-65: the base of the innermost `under(base=)`, if any
+        given = _core._under_base.get()  # pyright: ignore[reportPrivateUsage]
+        if given is None:
+            del fields["base"]
+        else:
+            fields["base"] = given
     n = _core.build_node(id, fields, user_stack(), builder)
+    if caller:
+        STATE.nodes[n.id].caller = True
     if export is True:
         _core.export("default", n)
     elif isinstance(export, str):
