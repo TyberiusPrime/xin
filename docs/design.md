@@ -2014,6 +2014,33 @@ functions stay plain functions. The caller provides the base where it uses the l
   builder's `.build(…, base=xin.CALLER)`).
 - Every job's resolved base is in its recipe, as before (D-16): the graph doesn't change.
 
+**D-66. A snapshot keeps the program it was made from; jj states are recorded as jj states**
+(refines D-38, D-53). A snapshot recorded the graph and the project's git commit with a dirty
+flag, but not the program that wrote the graph. While iterating, the tree is dirty most of the
+time, so the program behind an old snapshot was usually lost.
+- **`sources` in the graph** (top level, optional): the files the graph was made from, as
+  paths relative to the project root (or absolute). It's not part of any recipe, so no ids
+  change. The Python evaluation writes its "made from" list: the program, its `xin.use`
+  modules, and the files read with `xin.read_*`. A hand-written graph needs none, because the
+  graph itself is the source.
+- **The snapshot stores them:** `"sources": {path: oh}`, single-file objects like the graph.
+  A file missing when the snapshot is written is `null`. They are content-addressed, so an
+  unchanged file is stored once across snapshots. GC keeps them as long as the snapshot's
+  graph (every snapshot in the history).
+- The files are read when the snapshot is written. In the spike, the evaluation and
+  `xin build` are separate steps, so an edit in between is recorded as it is at build time.
+  Once xin runs the program itself (D-59), it reads them at evaluation.
+- **`xin show [snap]`** lists the sources; `xin show [snap] --source <path>` prints one, and
+  `--graph` prints the graph.
+- **jj:** in a jj repository (colocated with git, too), `project_vcs` is
+  `{"jj": {"change", "commit", "op"}}`, not git's `{git, dirty}`. In a colocated repo, git's
+  `HEAD` is the parent of the working-copy commit and "dirty" is nearly always true, so git
+  says little there. xin runs `jj` like any jj command does: jj first snapshots the working
+  copy, so `commit` holds exactly the files of that moment and there is no "dirty". `op` is
+  the operation after that snapshot (`jj --at-op <op>`, `jj op restore`). This snapshot is
+  the one side effect: a new operation, only if the working copy changed since the last jj
+  command, as `jj st` would do. If `jj` is missing or fails, xin records git as before.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
