@@ -2110,6 +2110,26 @@ rebuild it or branch off from it, like `git worktree`:
 - Not refs in the clone's own `.xin/`: then GC would have to find every clone to know what
   it keeps, and a "store" would be split across directories.
 
+**D-69. The program declares the project's stores and remotes** (the Python side of D-42,
+D-43, D-50). The graph format has `stores`, `remotes` and `defaults.meta.store`; the program
+writes them:
+- `lab = xin.store("lab", "/data/shared/xin/lab", id="<store_id>")` declares an attached
+  store, `cache = xin.remote("cache", "https://…", keys=["…"], ssh="host:/path")` a xin server.
+  Both return a handle for `build(store=lab)`, which also takes the name. The lookup order is
+  the order of declaration: stores first, then remotes.
+- `xin.store(…, default=True)`: build nodes that don't name a store put their outputs there
+  (`defaults.meta.store`). At most one default.
+- Declaring the same name again with the same values returns the same handle (a library and
+  the project may both declare the lab store); other values are an error naming both places.
+  Stores and remotes share one namespace, as in the graph.
+- `build(store="x")` with an undeclared name is an error at the end of the evaluation, with
+  where it was given. A remote can't be a build's store (D-50): error.
+- Placement and lookup don't change any recipe: declaring a store after a read is fine.
+- IFD rounds (D-59) get the stores and remotes too, so a read can glue in or download what
+  another store or a server has instead of building it.
+- The project store itself (`.xin/store`) is not declared: where it lives is a matter of the
+  machine, not of the analysis (it can be a symlink to a bigger disk, as a clone's is, D-68).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
