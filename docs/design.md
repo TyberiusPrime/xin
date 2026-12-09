@@ -2049,6 +2049,30 @@ time, so the program behind an old snapshot was usually lost.
   the one side effect: a new operation, only if the working copy changed since the last jj
   command, as `jj st` would do. If `jj` is missing or fails, xin records git as before.
 
+**D-67. The program reads data only through nodes, and every read is awaited** (refines D-59,
+D-66). D-59 let the program read project files directly (`xin.read_tsv("samples.tsv")`,
+`xin.ls("data")`), so the graph depended on files that were neither nodes nor pinned. They
+had to be tracked separately (the "made from" list), watched separately, and kept separately
+in snapshots, and a materialized snapshot lacked them.
+- **Data the graph's shape depends on is a node:** `sheet = xin.ingest("samples.tsv")`, then
+  `await xin.read_tsv(sheet)`. Likewise `read`, `read_text`, `read_csv`, `read_json`,
+  `read_toml` and `ls`, each taking a node or output and an optional path inside it. A
+  directory listing comes from a node too (`await xin.ls(xin.reference("data/run7"))`), so a
+  changed directory has to be repinned (or re-ingested), like any changed input.
+- **Always awaited,** whatever the node's kind. Otherwise a caller would have to know whether
+  a node needs a build, and a library that gets a `Node` can't know that. Reads that are
+  pending together are answered in one round, and a read that needs no build waits for
+  nothing. Functions that read are `async def`; that also marks where the graph's shape
+  depends on data. (A top-level `await` in `main.py` would be nicer, but ty and pyright reject
+  it: `async def main()`.)
+- **The program may only open Python files in the project.** Opening any other project file,
+  or listing a project directory, is an error that names the node to use instead. That makes
+  the snapshot's sources (D-66) exactly the code: `main.py` and what `xin.use` loaded. (In
+  the spike, an audit hook enforces this inside bwrap. It's a guard against mistakes, not a
+  security boundary: the program is the user's own code.)
+- `xin view sources` then gives the code, the graph and the lock. The data is in the store as
+  the ingested nodes' objects (linking them into that directory is a separate step).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
