@@ -54,7 +54,9 @@ from ._core import (
     Node,
     Output,
     Ref,
+    Remote,
     Selection,
+    Store,
     SubPath,
     Tree,
     XinError,
@@ -78,7 +80,9 @@ __all__ = [
     "Node",
     "Output",
     "Ref",
+    "Remote",
     "Selection",
+    "Store",
     "SubPath",
     "Tree",
     "XinError",
@@ -98,7 +102,9 @@ __all__ = [
     "read_text",
     "read_toml",
     "read_tsv",
+    "remote",
     "reference",
+    "store",
     "tree",
     "under",
     "use",
@@ -123,6 +129,31 @@ def follow(name: str, url: str) -> None:
     library may break on a revision it wasn't tested with: that's the project's choice.
     Applies to nodes declared before it too, but not to ones already read (rule 3)."""
     STATE.follow(name, url, user_stack())
+
+
+def store(name: str, path: str, *, id: str | None = None, default: bool = False) -> Store:
+    """Another store of the project (D-42, D-69): `lab = xin.store("lab", "/data/shared/xin/lab",
+    id="<store_id>")`. Builds, pinned fetches and ingests look there for what the project store
+    doesn't have and use it instead of building, downloading or copying; `build(store=lab)`
+    puts outputs there. `path` is absolute or relative to the project root; `id` (recommended,
+    as `xin store init` prints it) makes another store at `path` an error. `default=True`:
+    builds that name no store put their outputs here. The lookup order is the order of
+    declaration. Declaring it again with the same values (e.g. in a library) is fine."""
+    s = STATE.declare_store(Store(name, path, id, default, user_stack()))
+    assert isinstance(s, Store)
+    return s
+
+
+def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:
+    """A xin server (`xin serve`, D-48, D-69), asked after the stores: results signed by one of
+    `keys` (`<name>:<base64>`, as `xin key public` prints them) count as built, and are
+    downloaded only where needed. `ssh` (`[user@]host:/absolute/store/path`) is where
+    `xin push <name>` copies results to."""
+    if isinstance(keys, str):
+        raise XinError(f"xin.remote({name!r}, …): keys= is a list of keys")
+    s = STATE.declare_store(Remote(name, url, tuple(keys), ssh, user_stack()))
+    assert isinstance(s, Remote)
+    return s
 
 
 def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | None = None) -> Node:
@@ -209,7 +240,7 @@ def build(
     memory: int | str | None = None,
     pids: int | None = None,
     walltime: int | str | None = None,
-    store: str | None = None,
+    store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
     export: bool | str | Mapping[str, bool] = False,
@@ -242,7 +273,8 @@ def build(
     Hints (changing them never rebuilds):
     - `cpus`: a number (default 1), `"all"` or `"exclusive"`;
     - `memory`: a limit, in bytes or as `"8G"`; `pids`; `walltime`: seconds or `"2h"`;
-    - `store`: which of the project's stores the outputs go to;
+    - `store`: which of the project's stores the outputs go to (`xin.store`; default: the
+      project store, or the one declared with `default=True`);
     - `group`: which jobs are alike, for time and memory estimates (default: the same template);
     - `trace`: record which inputs the job actually uses (`xin accessed`).
 

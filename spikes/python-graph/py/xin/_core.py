@@ -212,6 +212,57 @@ class Flake:
         return f"flake({self.name!r}, {self.url!r})"
 
 
+class Store:
+    """One of the project's other stores (D-42, D-69), from `xin.store(name, path)`: lookup for
+    builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
+
+    __slots__ = ("default", "id", "name", "path", "stack")
+    name: str
+    path: str
+    """Absolute, or relative to the project root."""
+    id: str | None
+    """Its `store_id`: another store at `path` is an error instead of a silent switch."""
+    default: bool
+    """Builds that name no store put their outputs here."""
+
+    def __init__(self, name: str, path: str, id: str | None, default: bool, stack: Stack) -> None:
+        self.name, self.path, self.id, self.default, self.stack = name, path, id, default, stack
+
+    def _key(self) -> tuple[object, ...]:
+        return (self.name, self.path, self.id, self.default)
+
+    def __repr__(self) -> str:
+        return f"store({self.name!r}, {self.path!r})"
+
+    def emit(self) -> dict[str, Any]:
+        return {"name": self.name, "path": self.path} | ({"id": self.id} if self.id else {})
+
+
+class Remote:
+    """A xin server (D-48, D-50, D-69), from `xin.remote(name, url, keys=)`: its signed results
+    count as built and are downloaded where needed. Not a place for outputs: `xin push`."""
+
+    __slots__ = ("keys", "name", "ssh", "stack", "url")
+    name: str
+    url: str
+    keys: tuple[str, ...]
+    """The public keys (`<name>:<base64>`, as `xin key public` prints them) the project trusts."""
+    ssh: str | None
+    """Where `xin push` copies to: `[user@]host:/absolute/path/of/the/store`."""
+
+    def __init__(self, name: str, url: str, keys: tuple[str, ...], ssh: str | None, stack: Stack) -> None:
+        self.name, self.url, self.keys, self.ssh, self.stack = name, url, keys, ssh, stack
+
+    def _key(self) -> tuple[object, ...]:
+        return (self.name, self.url, self.keys, self.ssh)
+
+    def __repr__(self) -> str:
+        return f"remote({self.name!r}, {self.url!r})"
+
+    def emit(self) -> dict[str, Any]:
+        return {"name": self.name, "url": self.url, "keys": list(self.keys)} | ({"ssh": self.ssh} if self.ssh else {})
+
+
 class Code:
     """Python code made importable by `use`.
 
@@ -347,7 +398,7 @@ class Builder:
         memory: int | str | None = None,
         pids: int | None = None,
         walltime: int | str | None = None,
-        store: str | None = None,
+        store: str | Store | None = None,
         group: str | None = None,
         trace: bool | None = None,
         export: bool | str | Mapping[str, bool] = False,
@@ -443,7 +494,7 @@ class Fields(TypedDict, total=False):
     memory: int | str
     pids: int
     walltime: int | str
-    store: str
+    store: str | Store
     group: str
     trace: bool
 
@@ -534,6 +585,7 @@ class State:
         self.exports: dict[str, list[ExportOp]] = {}  # D-61
         self.flakes: dict[str, list[Flake]] = {}  # D-64: by name, one per pin
         self.follows: dict[str, tuple[str, Stack]] = {}  # D-64: name → (url, where)
+        self.stores: dict[str, Store | Remote] = {}  # D-69: in declaration order
 
     # declaring
 
@@ -568,6 +620,61 @@ class State:
                 return old
         pins.append(f)
         return f
+
+    def declare_store(self, new: Store | Remote) -> Store | Remote:
+        what = "store" if isinstance(new, Store) else "remote"
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", new.name):
+            raise XinError(f"xin.{what}({new.name!r}, …): a name of [A-Za-z0-9._-]\n{where(new.stack, 'declared')}")
+        old = self.stores.get(new.name)
+        if old is not None:
+            if type(old) is type(new) and old._key() == new._key():  # pyright: ignore[reportPrivateUsage]
+                return old
+            raise XinError(
+                f"{new.name!r} is declared twice, differently: {old!r} and {new!r}\n"
+                f"{where(old.stack, 'declared')}\n{where(new.stack, 'declared')}"
+            )
+        if isinstance(new, Store) and new.default:
+            for o in self.stores.values():
+                if isinstance(o, Store) and o.default:
+                    raise XinError(
+                        f"two default stores, {o.name!r} and {new.name!r}\n{where(o.stack, 'declared')}\n{where(new.stack, 'declared')}"
+                    )
+        self.stores[new.name] = new
+        return new
+
+    def top_level(self) -> dict[str, Any]:
+        """`stores`, `remotes` and `defaults` for the graph (D-69)."""
+        out: dict[str, Any] = {}
+        stores = [s.emit() for s in self.stores.values() if isinstance(s, Store)]
+        remotes = [r.emit() for r in self.stores.values() if isinstance(r, Remote)]
+        if stores:
+            out["stores"] = stores
+        if remotes:
+            out["remotes"] = remotes
+        default = next((s.name for s in self.stores.values() if isinstance(s, Store) and s.default), None)
+        if default:
+            out["defaults"] = {"meta": {"store": default}}
+        return out
+
+    def check_stores(self, nodes: dict[str, Any]) -> None:
+        """Every `store=` names a declared store, not a remote (D-69)."""
+        for id, n in nodes.items():
+            name = n.get("meta", {}).get("store")
+            if name is None:
+                continue
+            decl = self.stores.get(name)
+            if isinstance(decl, Store):
+                continue
+            stack = self.nodes[id].stack
+            for op in self.sets:
+                if op.rx.fullmatch(id) and op.fields.get("store") is not None:
+                    stack = op.stack
+            if isinstance(decl, Remote):
+                raise XinError(f"{id}: store={name!r} is a remote: outputs get there with `xin push`, not store=\n{where(stack, 'given')}")
+            known = ", ".join(n for n, d in self.stores.items() if isinstance(d, Store)) or "none"
+            raise XinError(
+                f"{id}: store={name!r} is not declared: `xin.store({name!r}, path)` (declared: {known})\n{where(stack, 'given')}"
+            )
 
     def flake_url(self, f: Flake) -> str:
         follow = self.follows.get(f.name)
@@ -705,7 +812,9 @@ class State:
         if roots is not None:
             self.check_bases(ids)
         nodes = {id: emit(self.nodes[id], self.effective(self.nodes[id])) for id in ids}
-        return {"xin": 1, "nodes": nodes}
+        if roots is not None:
+            self.check_stores(nodes)
+        return {"xin": 1, **self.top_level(), "nodes": nodes}
 
     def check_bases(self, ids: list[str]) -> None:
         for id in ids:
@@ -745,6 +854,7 @@ class State:
                 ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
                 raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
         self.check_bases(sorted(self.nodes))
+        self.check_stores(g["nodes"])
         return g
 
 
@@ -790,6 +900,8 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
         return {"kind": n.kind, "drv": drv}
     drv = {k: vals[k] for k in DRV if k in vals}
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
+    if isinstance(meta.get("store"), (Store, Remote)):
+        meta["store"] = meta["store"].name
     res = {k: vals[k] for k in RESOURCES if k in vals}
     if res:
         meta["resources"] = res
