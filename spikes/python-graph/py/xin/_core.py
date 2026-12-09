@@ -95,7 +95,7 @@ class Node:
         `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output."""
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
         """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
         scripts in its language: `py.build("stats", script=t"…")` (D-63). The language comes
         from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`. `base`:
@@ -139,7 +139,7 @@ class Output:
         """A path inside this output, for scripts; see `Node.path`."""
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None, base: Ref | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
 
@@ -174,6 +174,19 @@ class SubPath:
 
     def __format__(self, spec: str) -> str:
         raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
+
+
+class Caller:
+    """The type of `xin.CALLER` (D-65): `xin.with_base(xin.CALLER)` is a builder whose jobs take
+    the base of the enclosing `xin.under(prefix, base=…)`, the caller's."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "xin.CALLER"
+
+
+CALLER = Caller()
 
 
 class Flake:
@@ -296,10 +309,11 @@ class Builder:
     """The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`)."""
     lang: str
     """Its language: `python`, `R`, `perl` or `sh`."""
-    base: Ref | None
-    """The base environment of its jobs, unless a job gives `base=`."""
+    base: Ref | Caller | None
+    """The base environment of its jobs, unless a job gives `base=`; `xin.CALLER`: the base of
+    the enclosing `xin.under(…, base=)` (D-65)."""
 
-    def __init__(self, program: SubPath | None, lang: str | None, base: Ref | None = None) -> None:
+    def __init__(self, program: SubPath | None, lang: str | None, base: Ref | Caller | None = None) -> None:
         self.base = base
         if program is None:
             self.program, self.lang = None, "sh"
@@ -351,13 +365,19 @@ class Builder:
         The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
         """
         fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
+        caller = isinstance(self.base, Caller)
         if base is None and self.base is not None:
-            fields["base"] = self.base
+            given = _under_base.get() if caller else self.base
+            if given is not None:
+                fields["base"] = given
         if self.program is not None and (argv is not None or script is None):
             raise XinError(f"{self!r}.build({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
-        return _build(id, fields, export, self if self.program is not None else None)
+        node = _build(id, fields, export, self if self.program is not None else None)
+        if caller:
+            STATE.nodes[node.id].caller = True
+        return node
 
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
@@ -440,7 +460,7 @@ META = ("store", "group", "trace")
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
+    __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -451,6 +471,7 @@ class NodeDef:
         self.builder: Builder | None = None
         self.derived: set[str] = set()
         self.prefixed = False  # a relative id under a `under` prefix
+        self.caller = False  # from a `xin.CALLER` builder: takes the base of `under(base=)` (D-65)
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""
@@ -696,6 +717,11 @@ class State:
         for id in ids:
             n = self.nodes[id]
             if n.kind == "build" and "base" not in self.effective(n):
+                if n.caller:
+                    raise XinError(
+                        f"{id}: no base: its library takes the caller's (xin.CALLER): call it inside "
+                        f"`with xin.under(prefix, base=…)`, or set it: `xin.tree[…].set(base=…)`\n{n.declared()}"
+                    )
                 raise XinError(
                     f"{id}: no base: give base= (the environment with /bin/sh), or bind it once for a "
                     f"library or project: `sh = xin.with_base(base)`, then `sh.build(…)`\n{n.declared()}"
@@ -787,6 +813,7 @@ STATE = State()
 # ---------------------------------------------------------------- prefixes (rule 5)
 
 _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", default="")
+_under_base: contextvars.ContextVar[Ref | None] = contextvars.ContextVar("xin_under_base", default=None)  # D-65
 
 
 def absolute_id(id: str) -> str:
@@ -799,8 +826,10 @@ def absolute_id(id: str) -> str:
 
 
 @contextlib.contextmanager
-def under(prefix: str) -> Iterator[None]:
-    """Put everything declared inside under `prefix/`.
+def under(prefix: str, *, base: Ref | None = None) -> Iterator[None]:
+    """Put everything declared inside under `prefix/`; with `base`, the base of the jobs of
+    libraries that take the caller's (`xin.with_base(xin.CALLER)`, D-65). Other jobs keep
+    theirs: a plain `xin.build` without a base stays an error.
 
     This is how a library's jobs are used more than once:
 
@@ -811,10 +840,15 @@ def under(prefix: str) -> Iterator[None]:
     Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
     they start with `/`. `under` nests.
     """
+    if base is not None:
+        _ref(base)  # a reference, checked now
     tok = _prefix.set(absolute_id(prefix))
+    btok = _under_base.set(base) if base is not None else None
     try:
         yield
     finally:
+        if btok is not None:
+            _under_base.reset(btok)
         _prefix.reset(tok)
 
 

@@ -43,8 +43,10 @@ import _xin
 
 from . import _core
 from ._core import (
+    CALLER,
     STATE,
     Builder,
+    Caller,
     Code,
     Exportable,
     Flake,
@@ -66,7 +68,9 @@ from ._core import (
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 
 __all__ = [
+    "CALLER",
     "Builder",
+    "Caller",
     "Code",
     "Exportable",
     "Flake",
@@ -259,14 +263,18 @@ def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str,
     return n
 
 
-def with_base(base: Ref) -> Builder:
+def with_base(base: Ref | Caller) -> Builder:
     """A builder for shell scripts with `base` bound (D-16, D-63): `sh = xin.with_base(base)`,
     then `sh.build("count", script=t"…")` is `xin.build("count", base=base, script=t"…")`.
 
     Every build names its base; there is no project-wide default, so a library's jobs always
     get the base the library chose. Bind it once per library (or project) this way.
-    `sh.builder(python, "bin/python3")` makes an interpreter builder with the same base."""
-    _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
+    `sh.builder(python, "bin/python3")` makes an interpreter builder with the same base.
+
+    `xin.with_base(xin.CALLER)`: a library that takes the caller's base (D-65), given with
+    `with xin.under(prefix, base=…)` where the library is used."""
+    if not isinstance(base, Caller):
+        _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
     return Builder(None, None, base)
 
 

@@ -25,7 +25,10 @@ from typing import Any, Literal
 '''
 
 
-VALUE_DOCS = {"tree": 'All nodes, by job id: `xin.tree["align/*"].set(cpus=4)`.'}
+VALUE_DOCS = {
+    "tree": 'All nodes, by job id: `xin.tree["align/*"].set(cpus=4)`.',
+    "CALLER": "`xin.with_base(xin.CALLER)`: a library's jobs take the caller's base, from `under(base=)` (D-65).",
+}
 
 
 def _quote(d: str, indent: str) -> str:

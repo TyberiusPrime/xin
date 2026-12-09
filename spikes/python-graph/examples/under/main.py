@@ -16,7 +16,7 @@ sh = xin.with_base(base)  # every build names its base (D-16): bind it once
 
 for name in ["a", "b"]:
     reads = xin.ingest(f"raw/{name}", f"data/{name}.txt")
-    with xin.under(f"qc/{name}"):
+    with xin.under(f"qc/{name}", base=base):  # qc takes the caller's base (D-65)
         qc.qc(reads)
 
 # Applies to what matches when the tree is resolved, so a later `under` would be included too.
