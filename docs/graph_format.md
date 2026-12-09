@@ -114,7 +114,18 @@ A reference is a string:
 ```
 A file or directory, relative to the project root or absolute. It is copied into the store
 (reflinked where the filesystem can; never hardlinked) and identified by its content (OH).
-A stat cache avoids re-reading unchanged data. Output: `out`.
+A per-file stat cache avoids re-reading unchanged files (D-62). When the data changes, the next
+build copies the new content. Output: `out`.
+
+### `reference`: local data used where it is (D-62)
+```json
+{"kind": "reference", "drv": {"path": "/data/sequencer/run7"}}
+```
+Like `ingest`, but nothing is copied: for data too big to copy. Jobs see it read-only, as if
+it were an object. Its content (OH) is pinned in `xin.lock` on first use, keyed by
+`{"kind": "reference", "path": <path as written>}`. When the data changes, the node fails,
+naming the changed, added and removed files, until `xin lock update <job>` accepts the new
+content. A job that read it fails if it changed while the job ran. Output: `out`.
 
 ### `nix`: tools from Nix (D-35)
 ```json

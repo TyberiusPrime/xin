@@ -36,12 +36,14 @@ design doc or the code, those win.
 ├── refs/bookmarks/<name>                named snapshots
 │
 ├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
-├── cache/ingest/<hash of path>.json     stat cache for ingested data (rebuildable)
+├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is (D-62)
+├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
+├── cache/reference/<hash of path>.json  …and for referenced data (D-62)
 ├── cache/estimates/<hash of group>.json the last runs of a job group, for estimates (D-53)
 ├── tmp/<rand>/…                         staging areas, one per lease
 ├── tmp/<rand>/roots                     temp roots of that lease (shared stores, D-42)
 │
-├── glue/   acks/   ext/   b/            created, but not used yet
+├── glue/   acks/   b/                   created, but not used yet
 ```
 
 `<sh>` is the shard: the first two characters of the hash, so 256 shard directories per
@@ -102,6 +104,12 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
 - **Closure invariant** (D-10): every `ref` resolves to a sibling in the same `o/`, either a real
   object or a **glue stub** (`o/<sh>/<oh>` → a symlink into another store). Every `nix_ref` must
   have an import record in `n/`.
+- **References** (D-62): `o/<sh>/<oh>` can also be a symlink to the user's data, outside every
+  store, with a manifest in `m/` like any object and `ext/<sh>/<oh>.json` (`{"v":1,"oh":…,
+  "path":…}`) saying where the data is. A stub is a reference only while it points where its
+  `ext/` record says. Jobs get the data bind-mounted read-only like an object; GC removes the
+  stub, the manifest and the record, never the data. When newer content of the same path is
+  pinned, the stubs of older content are removed (they would show the new data).
 
 ## Jobs — `d/`, `r/`, `x/`, `l/`
 
@@ -186,9 +194,12 @@ Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `
 - **`failed/<ih-hex>/<attempt>/<output>`**: the outputs of a failed attempt, made writable again.
   `xin failed list | gc [--keep N] | enter <ih-prefix>` (D-34).
 
-- **`cache/ingest/`** maps an ingested path to its OH, with a fingerprint of the stat data
-  (size, mtime, ctime, inode, mode) of every entry. Any difference means re-reading. Deleting
-  `cache/` is always safe.
+- **`cache/ingest/`** maps an ingested path to its OH, with the stat data (size, mtime, ctime,
+  inode, device, mode) and `blob_` hash of every file (D-62):
+  `{"v":2,"path":…,"oh":…,"files":[["rel/path","<stat>","blob_…"],…]}`. A file whose stat
+  differs is read again; the others keep their hash. A changed object is staged from the
+  previous one: its unchanged files are hard links of the previous object's files. `cache/reference/`
+  is the same for references. Deleting `cache/` is always safe: everything is read once.
 
 The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
 the result views (D-60, D-61): `xin-results/` for the default export, `xin-results-<export>/` and
@@ -249,7 +260,6 @@ These directories are created by `xin store init` but nothing writes to them yet
 |---|---|
 | `glue/` | registry of glue stubs (the stubs themselves live in `o/`) (§5.3) |
 | `acks/` | conflict acknowledgements (D-22) |
-| `ext/` | pinned external sources (§4.8) |
 | `b/` | blob representation for remote stores (§6.3) |
 
 ## Removing things

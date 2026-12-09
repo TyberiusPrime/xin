@@ -572,7 +572,7 @@ A lock file has known problems, and each one is addressed:
   is the same class of problem as D-4 and is reported the same way.
 
 ### 4.8 Sources (user inputs)
-**D-18.** There are two ways in:
+**D-18.** (Refined by D-62: `ingest` and `reference` node kinds, per-file tracking.) There are two ways in:
 1. **Ingest:** hash the data, then reflink, hardlink or copy it into `o/`. This is the default.
 2. **Pinned external source** (for multi-TB raw data that can't be moved): the data stays
    where it is. The project store records `ext/<sh>/<oh>.json`:
@@ -1881,6 +1881,50 @@ outputs of each.
   plot = xin.build("plot", outputs=["pdf", "png"], …, export={"pdf": True, "png": True})
   xin.export("qc", xin.tree["qc/*"])
   ```
+
+**D-62. `ingest` copies, `reference` points; both track files one by one** (refines D-18). D-18's two ways in become two node kinds the user picks:
+- **`ingest`** (as now): the data is copied into the store, and a change is simply a new
+  object: the next build copies anew and everything downstream sees the new OH.
+- **`reference`** (D-18's pinned external source, opt-in): the data stays where it is and
+  nothing is copied. Its first content is **pinned** (TOFU, D-23) and a later change is an
+  **error** until the user unpins it: big raw data that changes is almost always a mistake
+  (a re-run of the sequencer into the same folder, a half-finished copy), not an edit.
+  - **Pin:** `xin.lock` entry keyed `{kind: reference, path}` (the path as written in the
+    graph: relative to the project root where it is), pin `{oh}`; `used_by` as for every entry.
+    The per-file stat list is machine-local and rebuildable: `cache/reference/` (as
+    `cache/ingest/`, below).
+  - **Check on every build:** stat every entry against the record. Unchanged: the pinned OH,
+    nothing read. Stat changed: re-hash *the changed files* (below); the same OH (a `touch`, a
+    copy back) quietly updates the record; another OH fails the node, naming the changed,
+    added and removed files: `reference raw/run7 changed (3 files); xin lock update raw/run7
+    accepts the new content`. Unpinning is that command (D-23); the next build pins again.
+    While the pin is wrong, the stat list of the pinned content is kept, so each build can say
+    again what differs (re-reading only those files).
+  - **In the sandbox** the data is bind-mounted read-only at its object position
+    (`o/<sh>/<oh>`): the project store holds a stub `o/<sh>/<oh> → <path>`, like a glue stub
+    (D-10) but pointing outside every store, a manifest in `m/` as for any object, and
+    `ext/<sh>/<oh>.json` (`{v, oh, path}`); a stub is a reference only while it points where
+    that record says. Jobs can't tell it from an object. Because the files can still change
+    underneath a running job, consumers re-check the stat list after the job exits, before
+    anything is committed or claimed; a change fails the job (`input_changed` in its execution
+    record: its result can't be trusted). When new content of a path is pinned, the stubs of
+    its older content are removed: they would show the new data. Only a project store holds
+    references (a shared store must be closure-complete, D-42).
+  - **GC** never touches the data; a dead reference's stub, manifest and `ext/` record are
+    deleted freely (`xin gc` keeps the lock pin, which is the user's). **Push/serve/copy** read
+    a reference's content through its stub, so the receiving store gets a real object: it is
+    ingested there (D-18).
+  - Moving the data: `xin lock update <job>` after editing the path is a new key anyway (the
+    path is in the key), and the same content gives the same OH, so nothing rebuilds.
+- **Per-file change tracking for both.** The fingerprint is no longer one hash of the whole
+  tree: the stat cache (`cache/ingest/`, and `ext/` for references) keeps a stat entry and the
+  `blob_` hash per file. A build re-reads only files whose stat changed (and new ones); their
+  hashes plus the unchanged files' cached hashes give the new manifest and OH. For an ingest,
+  the new object is staged from the old one: unchanged files are hard-linked from the
+  previous object (store objects are immutable and read-only, so this is safe, unlike
+  hard-linking user files, D-18), and only changed files are copied from the source.
+- **Python (D-59):** `xin.ingest(id, path)` and `xin.reference(id, path)`; both are leaves with
+  one output `out` and are used, exported and `.path()`-ed the same way.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

@@ -338,7 +338,24 @@ Format per entry:
     mismatches force a rehash. Moving the data takes `xin source relocate <oh> <path>`. It
     can't be pushed to closure-complete stores without ingesting it there. GC may drop such
     records freely.
-- **Open:** implement external sources. Questions: how a graph declares one (an `ingest`
-  flag such as `external=True`, or a size threshold?), and whether the per-file stat list
-  replaces the whole-node fingerprint for ordinary ingests too (see the previous entry).
-- **Refs:** D-18; `docs/store_structure.md` (`ext/`); `xin-store/src/ingest.rs`.
+- **Decided (follow-up):** opt-in, as its own node kind: **`xin.ingest` vs `xin.reference`**.
+  An ingest copies, and copies anew when the source changes. A reference doesn't copy: its
+  content is pinned on first use, and a later change is an error until the user unpins it
+  (`xin lock update <job>`). Both track files one by one, so a changed file re-reads only that
+  file, not the rest of the folder. Written down as **D-62**, and implemented:
+  - `xin.reference("raw/run7", "/data/run7")` (graph kind `reference`). The pin is
+    `{"kind": "reference", "path": …}` → `{"oh": …}` in `xin.lock`. The build prints
+    `referenced raw/run7 … (pinned in xin.lock | unchanged | re-read changed files; same
+    content)`.
+  - After a change: `FAILED raw/run7: reference raw/run7 changed: 2 files (changed: a.fq;
+    added: c.fq); `xin lock update raw/run7` accepts the new content`. Its dependents are
+    skipped. A `touch` (stat changed, same content) is no error.
+  - A job reading a reference re-checks it when it exits. If the data changed meanwhile,
+    the job fails ("… changed while the job ran: …") before anything is committed.
+  - `xin log raw/run7` says where the data is, which content is pinned, and which build
+    checked it.
+  - Ingest: a changed file is read and copied; unchanged files are neither read nor copied
+    (they are hard links of the previous object's files). A `touch` is no new content.
+- **Refs:** D-18, D-62; `docs/store_structure.md` (`ext/`, `cache/ingest/`,
+  `cache/reference/`); `docs/graph_format.md` (`reference`); `xin-store/src/ingest.rs`,
+  `xin-store/src/reference.rs`.
