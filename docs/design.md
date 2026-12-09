@@ -501,8 +501,9 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   `xin log <job id>` finds them by name, which the result view can't (it has no failed links).
 - The graph and the lock (before and after) are stored as single-file objects. A snapshot
   is the full state of a run; the history is when.
-- Commands: `xin history [job]` (a table, newest first; for a job, `*` marks a change of its
-  outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
+- Commands: `xin history [job]` (a table, oldest first so the newest is next to the
+  prompt, as in a shell's `history`; a line on top says when older snapshots aren't shown;
+  for a job, `*` marks a change of its outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
   "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d | -f]` (an existing name is
   moved only with `-f`). A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.

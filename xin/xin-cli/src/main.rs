@@ -105,7 +105,7 @@ enum Cmd {
         #[arg(long, short)]
         paths: bool,
     },
-    /// The dated history of builds (snapshots), newest first; with a job id, that
+    /// The dated history of builds (snapshots), newest last; with a job id, that
     /// job's states and outputs over time.
     History {
         job: Option<String>,

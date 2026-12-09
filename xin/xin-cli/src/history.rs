@@ -288,7 +288,7 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) {
     }
 }
 
-/// `xin history [job]`: a table, newest first.
+/// `xin history [job]`: a table, newest last (next to the prompt).
 pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let all = store.history()?;
     let total = all.len();
@@ -302,14 +302,14 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let more = || {
         if older > 0 {
             let job = job.map(|j| format!(" {j}")).unwrap_or_default();
-            println!("… {older} older snapshot(s) not looked at: `xin history{job} -n {total}`");
+            println!("… {older} older snapshot(s) not shown: `xin history{job} -n {total}`");
         }
     };
     let head = store.head()?;
     match job {
         None => {
             let mut rows = Vec::new();
-            for e in &entries {
+            for e in entries.iter().rev() {
                 let (m, jobs) = jobs(store, &e.snap)?;
                 let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
                 for j in jobs.values() {
@@ -336,11 +336,12 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     summary,
                 ]);
             }
-            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "JOBS"], &rows);
+            // Oldest first: the newest is next to the prompt, as in a shell's `history`.
             more();
+            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "JOBS"], &rows);
         }
         Some(job) => {
-            // Oldest first internally, to mark changes; printed newest first.
+            // Oldest first, as printed: each row's CHANGED compares it with the one above.
             let mut rows = Vec::new();
             let mut prev: Option<String> = None;
             for e in entries.iter().rev() {
@@ -373,14 +374,13 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 ]);
             }
             if rows.is_empty() {
-                println!("{job}: not in the last {} snapshot(s)", entries.len());
                 more();
+                println!("{job}: not in the last {} snapshot(s)", entries.len());
                 return Ok(());
             }
-            rows.reverse();
-            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows);
-            println!("(CHANGED * = outputs differ from the previous entry)");
             more();
+            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows);
+            println!("(CHANGED * = outputs differ from the row above)");
         }
     }
     Ok(())

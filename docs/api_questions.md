@@ -184,18 +184,21 @@ Format per entry:
 ## `xin history` as a table
 
 - **Q (request):** `xin history` should output a table.
-- **A:** Done. Both forms print a header and aligned columns, newest first:
+- **A:** Done. Both forms print a header and aligned columns, newest last (next to the
+  prompt, as in a shell's `history`):
   ```
   $ xin history
   TIME (UTC)           SNAPSHOT           REFS  TARGETS  SOURCE                  JOBS
-  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  env      git ad6baaa779 (dirty)  1 failed, 2 resolved
   2026-12-08 16:33:11  snap_fc15c5dd9d31        env      git ad6baaa779 (dirty)  1 cached, 2 resolved
+  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  env      git ad6baaa779 (dirty)  1 failed, 2 resolved
 
   $ xin history env
   TIME (UTC)           SNAPSHOT           REFS  STATE   CHANGED  IH               OUTPUTS              NOTE
-  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  failed           ih_5a124c426816                       exit code 127
   2026-12-08 16:30:47  snap_f9aca911a9d2        built   *        ih_b900850f7685  out=oh_c7254e2345dd
+  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  failed           ih_5a124c426816                       exit code 127
   ```
+  - Beyond the window (`-n`, default 20), a line on top says how many older snapshots
+    aren't shown, and the command that shows them.
   - REFS holds `HEAD` and bookmark names. TARGETS is `default` when the build named none
     (D-61). SOURCE is the git commit (and dirty flag). JOBS counts jobs per state.
   - For a job: CHANGED `*` marks a change of outputs from the previous entry. OUTPUTS shows
