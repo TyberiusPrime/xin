@@ -624,45 +624,60 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             }
         }
         Some(job) => {
-            // Oldest first, as printed: each row's CHANGED compares it with the one above.
+            // A glob (`'align/*'`) shows every matching job, with a JOB column.
+            let many = xin_graph::glob::is_glob(job);
+            let glob = xin_graph::glob::Glob::new(job)?;
+            // Oldest first, as printed: each row's CHANGED compares it with the job's row above.
             let mut rows = Vec::new();
-            let mut prev: Option<String> = None;
+            let mut prev: BTreeMap<String, String> = BTreeMap::new();
             for e in entries.iter().rev() {
                 let (_, jobs) = jobs(store, &e.snap)?;
-                let Some(j) = jobs.get(job) else { continue };
-                let result = format!("{}{}", outputs_str(j), s(j, "nix_path"));
-                let changed = prev.as_ref().is_some_and(|p| *p != result && !result.is_empty());
-                if !result.is_empty() {
-                    prev = Some(result.clone());
+                for (id, j) in &jobs {
+                    if !(if many { glob.matches(id) } else { id == job }) {
+                        continue;
+                    }
+                    let result = format!("{}{}", outputs_str(j), s(j, "nix_path"));
+                    let changed = prev.get(id).is_some_and(|p| *p != result && !result.is_empty());
+                    if !result.is_empty() {
+                        prev.insert(id.clone(), result.clone());
+                    }
+                    let mut note = Vec::new();
+                    if !s(j, "store").is_empty() {
+                        note.push(format!("store {}", s(j, "store")));
+                    }
+                    if !s(j, "why").is_empty() {
+                        note.push(s(j, "why").lines().next().unwrap_or("").to_owned());
+                    }
+                    if j.get("conflict") == Some(&Value::Bool(true)) {
+                        note.push("CONFLICT".into());
+                    }
+                    let mut row = vec![utc(e.time_ms), snap8(&e.snap), refs(store, &e.snap, head)?];
+                    if many {
+                        row.push(id.clone());
+                    }
+                    row.extend([
+                        s(j, "state").to_owned(),
+                        if changed { "*" } else { "" }.to_owned(),
+                        short(s(j, "ih")),
+                        result,
+                        note.join("; "),
+                    ]);
+                    rows.push(row);
                 }
-                let mut note = Vec::new();
-                if !s(j, "store").is_empty() {
-                    note.push(format!("store {}", s(j, "store")));
-                }
-                if !s(j, "why").is_empty() {
-                    note.push(s(j, "why").lines().next().unwrap_or("").to_owned());
-                }
-                if j.get("conflict") == Some(&Value::Bool(true)) {
-                    note.push("CONFLICT".into());
-                }
-                rows.push(vec![
-                    utc(e.time_ms),
-                    snap8(&e.snap),
-                    refs(store, &e.snap, head)?,
-                    s(j, "state").to_owned(),
-                    if changed { "*" } else { "" }.to_owned(),
-                    short(s(j, "ih")),
-                    result,
-                    note.join("; "),
-                ]);
             }
             if rows.is_empty() {
                 more();
-                println!("{job}: not in the last {} snapshot(s)", entries.len());
+                let what = if many { "no job matches" } else { "not" };
+                println!("{job}: {what} in the last {} snapshot(s)", entries.len());
                 return Ok(());
             }
             more();
-            table_with(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows, usize::MAX, None);
+            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS"];
+            if many {
+                header.push("JOB");
+            }
+            header.extend(["STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"]);
+            table_with(&header, &rows, usize::MAX, None);
             if tty() {
                 println!("(CHANGED * = outputs differ from the row above)");
             }

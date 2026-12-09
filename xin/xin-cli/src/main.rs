@@ -38,9 +38,10 @@ enum Cmd {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
         file: PathBuf,
-        /// Exports or job ids to build (with what they need). Default: the `default` export
-        /// (without one, every node nothing uses), in `xin-results/`. One export:
-        /// `xin-results-<name>/`; else their union, in `xin-results-adhoc/`.
+        /// Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to
+        /// build, with what they need. Default: the `default` export (without one, every node
+        /// nothing uses), in `xin-results/`. One export: `xin-results-<name>/`; else their
+        /// union, in `xin-results-adhoc/`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -106,7 +107,8 @@ enum Cmd {
         paths: bool,
     },
     /// The dated history of builds (snapshots), newest last; with a job id, that
-    /// job's states and outputs over time.
+    /// job's states and outputs over time; with a glob (quoted: `'align/*'`), every
+    /// matching job's.
     History {
         job: Option<String>,
         /// How many snapshots to look at.
@@ -245,7 +247,7 @@ enum Cmd {
     Push {
         /// One of the graph's `remotes`.
         remote: String,
-        /// Job ids (default: every job with a result).
+        /// Job ids or globs, quoted (`'align/*'`; default: every job with a result).
         jobs: Vec<String>,
     },
 }
@@ -1053,12 +1055,25 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
     let wanted: Vec<&String> = if jobs.is_empty() {
         graph.nodes.keys().filter(|j| latest.contains_key(*j)).collect()
     } else {
+        let mut wanted = Vec::new();
         for j in jobs {
-            if !latest.contains_key(j) {
+            if xin_graph::glob::is_glob(j) {
+                // Every job with a result that matches.
+                let g = xin_graph::glob::Glob::new(j)?;
+                let found: Vec<&String> = latest.keys().filter(|id| g.matches(id)).collect();
+                if found.is_empty() {
+                    return Err(format!("{j}: matches no job with a result (build first)").into());
+                }
+                wanted.extend(found);
+            } else if latest.contains_key(j) {
+                wanted.push(latest.get_key_value(j).expect("checked").0);
+            } else {
                 return Err(format!("{j}: no result to push (build it first)").into());
             }
         }
-        jobs.iter().collect()
+        wanted.sort();
+        wanted.dedup();
+        wanted
     };
     let mut todo = Vec::new();
     for j in wanted {

@@ -5,7 +5,8 @@ them. It is the interface between whatever generates the graph (the Python gener
 a script, a human) and xin, which evaluates it (D-36). Generators should pretty-print it
 with sorted keys, so that diffs of the graph stay readable.
 
-`xin build [-f xin.json] [job id…]` evaluates it. The file's directory is the **project
+`xin build [-f xin.json] [target…]` evaluates it (targets: exports, job ids, or globs as
+`xin.tree` has them, e.g. `'align/*'`). The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`: the jobs of
 the `default` export, by job id (see Exports below).

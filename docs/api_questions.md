@@ -627,6 +627,7 @@ Format per entry:
   there is nothing to iterate over while it runs. To give a job many nodes as inputs, collect
   them in a Python list where you declare them. That way a job's inputs are visible where it
   is declared.
-  - The CLI takes exact job ids and export names, no globs (`xin build`, `xin history <job>`,
-    `xin push`). *Open:* globs there would be harmless, since they only pick what to build or
-    show.
+  - The CLI takes the same globs, quoted so the shell leaves them alone: `xin build 'align/*'`
+    (every match, in `xin-results-adhoc/`), `xin history '**/report'` (with a JOB column),
+    `xin push lab-server 'qc/**'`. They only pick what to build, show or push, never what
+    the graph is. A pattern that matches nothing is an error.

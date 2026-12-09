@@ -320,6 +320,14 @@ impl Graph {
                 for t in targets {
                     let add: Export = if let Some(e) = self.exports.get(t) {
                         e.clone()
+                    } else if crate::glob::is_glob(t) {
+                        // Every node it matches, as a job named on its own.
+                        let g = crate::glob::Glob::new(t).map_err(|why| FormatError::Invalid { at: "targets".into(), why })?;
+                        let add: Export = self.nodes.keys().filter(|id| g.matches(id)).map(|id| (id.clone(), all_outputs(id))).collect();
+                        if add.is_empty() {
+                            return invalid(t, "matches no node");
+                        }
+                        add
                     } else if self.nodes.contains_key(t) {
                         [(t.clone(), all_outputs(t))].into_iter().collect()
                     } else {
