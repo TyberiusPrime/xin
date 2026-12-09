@@ -171,7 +171,7 @@ Format per entry:
     ```
 - **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin log env --snap HEAD~1`
   looks the job up in that snapshot: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix,
-  as for `xin show` / `xin view`. A job that isn't in that snapshot is an error:
+  as for `xin show` / `xin link`. A job that isn't in that snapshot is an error:
   `env is not a job of snapshot d129c101 (see `xin history env`)`. It combines
   with `--list`, `--all`, `--stdout`/`--stderr`.
   - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
@@ -257,11 +257,11 @@ Format per entry:
   CLAUDE.md asks) but users don't see it.
 - **Refs:** `xin-cli/src/main.rs` (the `Cmd`, `*Cmd` enums).
 
-## `xin view` help: "only symlinks are ever removed", as opposed to what?
+## `xin link` help: "only symlinks are ever removed", as opposed to what?
 
 - **Q:** The `view` help ends with "Run again to update; only symlinks are ever removed". As
   opposed to what else that would be removed?
-- **A:** As opposed to anything *you* put into the view directory. Re-running `xin view` (or
+- **A:** As opposed to anything *you* put into the view directory. Re-running `xin link` (or
   moving a bookmark) replaces the links xin made, but it never deletes regular files or
   directories you added there; it only removes directories its own links leave empty
   (`results::remove_view`). The help now says so: "Run again to update it: stale links are
@@ -565,10 +565,7 @@ Format per entry:
     sources main.py, stats.py  (--source <path> prints one)
   $ xin show HEAD~1 --source main.py      # main.py as it was
   $ xin show HEAD~1 --graph               # the graph it produced
-  $ xin view sources HEAD~1               # all of it, as files: xin-sources@<hash>/
   ```
-  - `xin view sources` writes the sources, `xin.json` and the lock after that run
-    (`xin.lock`) into a new directory, the input-side twin of `xin view results`.
   - The files are stored as content-addressed objects: an unchanged file costs nothing
     extra. They are kept as long as the snapshot is in the history.
   - `vcs` is the version-control state. In a jj repository it is the working-copy commit,

@@ -1,4 +1,4 @@
-//! `xin history`, `xin show`, `xin view`, `xin diff`, `xin bookmark` (§4.7, D-38, D-55).
+//! `xin history`, `xin show`, `xin link`, `xin diff`, `xin bookmark` (§4.7, D-38, D-55).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -86,7 +86,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
     }
     let target = match per_job {
         true => None,
-        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`--jobs` lays it out per job)", snap8(snap)))?),
+        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`xin link --jobs` lays it out per job)", snap8(snap)))?),
     };
     match target {
         Some(t) => {
@@ -280,73 +280,6 @@ fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
             (p.clone(), id)
         })
         .collect()
-}
-
-/// The prefix of `xin view sources`' default directories (D-66).
-pub const SOURCES_PREFIX: &str = "xin-sources@";
-
-/// `xin view sources` (D-66): copies of what a snapshot was made from, in a new directory:
-/// the sources at their paths, `xin.json`, and `xin.lock` as it was after that run (so a
-/// build there resolves the same). A `.gitignore` of `*` keeps the copies out of git and jj.
-pub fn view_sources(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
-    let m = store.snapshot(snap)?;
-    let m = obj(&m).ok_or("bad snapshot record")?;
-    if fs::symlink_metadata(dir).is_ok() {
-        return Err(format!("{}: exists; `xin view sources` only writes a new directory", dir.display()).into());
-    }
-    let object = |field: &str| -> Res<Option<Vec<u8>>> {
-        match Id::parse_as(HashKind::Oh, s(m, field)) {
-            Ok(oh) => Ok(Some(fs::read(store.object_path(&oh))?)),
-            Err(_) => Ok(None),
-        }
-    };
-    // Everything is checked and read before the directory is made.
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let (mut gone, mut skipped) = (Vec::new(), Vec::new());
-    for (path, oh) in sources(m) {
-        let rel = Path::new(&path);
-        let inside = rel.is_relative() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        match oh {
-            _ if !inside || path == "xin.json" || path == "xin.lock" => skipped.push(path),
-            None => gone.push(path),
-            Some(oh) => files.push((path, fs::read(store.object_path(&oh))?)),
-        }
-    }
-    let n_sources = files.len();
-    files.push(("xin.json".into(), object("graph")?.ok_or("the snapshot has no graph")?));
-    // The lock after the run has every pin it used; one that never finished has only the one before.
-    let lock = match object("config_after")? {
-        Some(l) => Some(l),
-        None => object("config_before")?,
-    };
-    if let Some(l) = lock {
-        files.push(("xin.lock".into(), l));
-    }
-    files.push((".gitignore".into(), b"# Written by `xin view sources`: copies, kept out of git and jj.\n*\n".to_vec()));
-    fs::create_dir_all(dir)?;
-    for (path, bytes) in &files {
-        let p = dir.join(path);
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&p, bytes)?;
-    }
-    println!(
-        "{}/: {n_sources} source file(s), xin.json{} of snapshot {}",
-        dir.display(),
-        if files.iter().any(|(p, _)| p == "xin.lock") { ", xin.lock" } else { "" },
-        snap8(snap)
-    );
-    if n_sources == 0 && gone.is_empty() {
-        println!("no sources recorded (a hand-written graph has none, and snapshots before D-66 don't): xin.json is what there is");
-    }
-    if !gone.is_empty() {
-        println!("gone when the snapshot was made: {}", gone.join(" "));
-    }
-    if !skipped.is_empty() {
-        println!("left out (not a path inside the project): {}", skipped.join(" "));
-    }
-    Ok(())
 }
 
 /// `xin show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.

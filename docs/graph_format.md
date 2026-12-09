@@ -259,7 +259,7 @@ end in `-live` or `-partial`; two names whose views collide (`a/b` and `a-b`) ar
    atomically, and removing `<view>-partial/`), and `<view>-partial/` otherwise (`<view>/` keeps the last complete view). `<view>` is
    `xin-results` for the `default` (or implicit) export, `xin-results-<name with / as ->` for
    another export, and `xin-results-adhoc` for a union of targets.
-   `xin view results <snapshot> [dir]` lays out any snapshot the way its build did (`--jobs`: every job at
+   `xin link <snapshot> [dir]` lays out any snapshot the way its build did (`--jobs`: every job at
    `<job id>/<output>`; default directory `xin-results@<bookmark>` or `xin-results@<8 hex digits>`),
    and every bookmark has one, `xin-results@<name>/`. Every `xin-results*` directory in the
    project root keeps its outputs alive in `xin gc` (D-55).

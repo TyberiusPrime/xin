@@ -508,8 +508,8 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d | -f]` (an existing name is
   moved only with `-f`). A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
-- `xin view results <snapshot> [dir]` links any snapshot's outputs like the result view (D-55); `xin view sources <snapshot> [dir]` copies what it was made from (D-66).
-- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin view`
+- `xin link <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
+- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin link`
   into `xin-results/`) and
   collapsing TOFU-only steps in the history display. Which snapshots keep their outputs alive:
   D-41.
@@ -1591,17 +1591,17 @@ hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
 
 **D-55. Browsable snapshots are views made on demand, not trees kept in the store** (with
-D-60, laid out by the snapshot's target tree; the per-job layout is `xin view results --jobs`). A
+D-60, laid out by the snapshot's target tree; the per-job layout is `xin link --jobs`). A
 snapshot's result already maps each job to its outputs; a stored symlink tree per snapshot
 would duplicate that, pile up (`xin watch` makes a snapshot per change) and dangle once GC has
-collected the outputs of snapshots outside the kept window (D-41). Instead `xin view results <snapshot>
+collected the outputs of snapshots outside the kept window (D-41). Instead `xin link <snapshot>
 [dir]` makes the tree when asked: `<dir>/<job id>/<output>`, relative symlinks, laid out like
 `xin-results/`. Outputs no longer in the store are listed (collected, or only on a remote or
 another store), and so are jobs without outputs in that snapshot (failed, skipped). Running it
 again updates the view: it removes links that are no longer part of it, and only ever symlinks
 and empty directories. The default directory is `<root>/xin-results@<bookmark>` (or
 `@<8 hex digits of the snapshot>`, as `xin history` shows it). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
-it links alive, D-41); a view elsewhere is not. `xin view` says which it is ("protected" /
+it links alive, D-41); a view elsewhere is not. `xin link` says which it is ("protected" /
 "not protected"). **A bookmark is such a
 view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
 rewrites it (`--force`), and deleting the bookmark removes it (its links; other files stay). A view of a
@@ -1780,7 +1780,7 @@ still work, so this decision can be reversed without touching the format.
 
 **D-60. Result views are trees: declared nodes, assembled live** (the tree nodes, `default`
 and `xin.results` are replaced by D-61's exports; the live assembly, the view names, roots, GC
-and `xin view` stand, implemented in `xin-graph` `results.rs` (`Live`, `assemble`) and the
+and `xin link` stand, implemented in `xin-graph` `results.rs` (`Live`, `assemble`) and the
 CLI's `build`, `watch`, `view` and `show`; replaces D-54's forest, changes D-55 and §3.7).
 D-54 linked every job at `xin-results/<job id>/<output>`, which uses the job namespace as a file
 layout:
@@ -1831,7 +1831,7 @@ So the graph declares what a view shows, and where, and every build targets one 
     interrupted build leaves `<view>-live/` until the next build of that view.
 - **GC:** every `xin-results*` directory in the project root is a root (D-41).
 - **`xin log`/`xin accessed <job id>`** look the job up in HEAD's snapshot, not in a view.
-- **`xin view <snapshot>`** (D-55) lays a snapshot out by its own graph and targets, like the
+- **`xin link <snapshot>`** (D-55) lays a snapshot out by its own graph and targets, like the
   build did; `--jobs` gives D-55's per-job layout, for browsing every job by id.
 - **Python (D-59):** `xin.results(id, entries)` declares a tree and returns it; `Results.add`,
   `add_jobs` (the `<job id>/<output>` layout for a selection) and `rename` (move an entry or a
@@ -2033,10 +2033,9 @@ time, so the program behind an old snapshot was usually lost.
   `xin build` are separate steps, so an edit in between is recorded as it is at build time.
   Once xin runs the program itself (D-59), it reads them at evaluation.
 - **`xin show [snap]`** lists the sources; `xin show [snap] --source <path>` prints one, and
-  `--graph` prints the graph. `xin show` prints, `xin view` writes directories:
-  `xin view results <snap> [dir]` links the outputs (D-55), and `xin view sources <snap> [dir]`
-  copies the sources, the graph (`xin.json`) and the lock after that run (`xin.lock`) into a
-  new directory (default `xin-sources@<bookmark or 8 hex>`, with a `.gitignore` of `*`).
+  `--graph` prints the graph. `xin link <snap> [dir]` links a snapshot's results (D-55;
+  formerly `xin link`). A copy of the whole run, to rebuild or branch off from, is `xin clone`
+  (planned; it replaces the short-lived `xin view sources`).
 - **No sources outside the project:** the program runs in bwrap with only the project,
   `/nix/store` and xin's own Python visible (D-59), so it can't read anything else. Data from
   elsewhere comes in as nodes (`xin.reference`, `xin.ingest`), which the graph pins.
@@ -2074,8 +2073,8 @@ in snapshots, and a materialized snapshot lacked them.
   their path now, which is what the build then ingests (or checks against the pin; a changed
   reference still fails there). The evaluator answers them directly, without an IFD round.
   Only reads of `fetch`, `nix` and build outputs wait for a round.
-- `xin view sources` then gives the code, the graph and the lock. The data is in the store as
-  the ingested nodes' objects (linking them into that directory is a separate step).
+- A snapshot is then fully described by its code, graph and lock, plus the store objects of
+  its ingested nodes: enough for `xin clone` (planned) to recreate the run directory.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

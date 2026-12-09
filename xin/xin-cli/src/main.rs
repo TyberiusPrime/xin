@@ -126,11 +126,20 @@ enum Cmd {
         #[arg(long)]
         graph: bool,
     },
-    // D-55, D-60, D-66
-    /// Make a directory of a snapshot: its results (`view results`) or what it was made from
-    /// (`view sources`). `xin show` prints; `xin view` writes directories.
-    #[command(subcommand)]
-    View(ViewCmd),
+    // D-55, D-60
+    /// Link a snapshot's results: a directory of symlinks to its outputs, laid out like that
+    /// build's view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in
+    /// the project root; those keep their outputs alive in `xin gc`. Entries no longer in the
+    /// store are listed. Run again to update it: stale links are replaced, while files and
+    /// directories you added there are left alone.
+    Link {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        snapshot: String,
+        dir: Option<PathBuf>,
+        /// Every job's outputs at `<job id>/<output>` instead.
+        #[arg(long)]
+        jobs: bool,
+    },
     /// Compare two snapshots by job id.
     Diff {
         from: String,
@@ -227,32 +236,6 @@ enum Cmd {
         remote: String,
         /// Job ids (default: every job with a result).
         jobs: Vec<String>,
-    },
-}
-
-#[derive(Subcommand)]
-enum ViewCmd {
-    /// Symlinks to a snapshot's outputs, laid out like that build's view. Default directory:
-    /// `xin-results@<bookmark>` or `xin-results@<hash>` in the project root; those keep their
-    /// outputs alive in `xin gc`. Entries no longer in the store are listed. Run again to
-    /// update it: stale links are replaced, while files and directories you added there are
-    /// left alone.
-    Results {
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        snapshot: String,
-        dir: Option<PathBuf>,
-        /// Every job's outputs at `<job id>/<output>` instead.
-        #[arg(long)]
-        jobs: bool,
-    },
-    /// Copies of what a snapshot was made from (D-66): its sources at their paths, the graph
-    /// (`xin.json`) and the lock after that run (`xin.lock`), so `xin build` there resolves
-    /// the same. Default directory: `xin-sources@<bookmark>` or `xin-sources@<hash>` in the
-    /// project root. An existing directory is refused.
-    Sources {
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        snapshot: String,
-        dir: Option<PathBuf>,
     },
 }
 
@@ -428,29 +411,22 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 history::show(&s, &snap)?;
             }
         }
-        Cmd::View(what) => {
-            let (snapshot, dir, prefix) = match &what {
-                ViewCmd::Results { snapshot, dir, .. } => (snapshot, dir, xin_graph::results::VIEW_PREFIX),
-                ViewCmd::Sources { snapshot, dir } => (snapshot, dir, history::SOURCES_PREFIX),
-            };
+        Cmd::Link { snapshot, dir, jobs } => {
             let s = Store::open(&store_path, None)?;
-            let snap = history::resolve_snap(&s, snapshot)?;
+            let snap = history::resolve_snap(&s, &snapshot)?;
             let project = project_of(&store_path);
             let dir = match (dir, &project) {
-                (Some(d), _) => d.clone(),
+                (Some(d), _) => d,
                 (None, Some(root)) => {
-                    let name = match s.bookmark(snapshot) {
+                    let name = match s.bookmark(&snapshot) {
                         Ok(Some(_)) => snapshot.clone(),
                         _ => history::snap8(&snap),
                     };
-                    root.join(format!("{prefix}{name}"))
+                    root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
                 }
                 (None, None) => return Err("not a project store (<project>/.xin/store): name the directory".into()),
             };
-            match what {
-                ViewCmd::Results { jobs, .. } => history::view(&s, &snap, &dir, project.as_deref(), jobs)?,
-                ViewCmd::Sources { .. } => history::view_sources(&s, &snap, &dir)?,
-            }
+            history::view(&s, &snap, &dir, project.as_deref(), jobs)?;
         }
         Cmd::Diff { from, to } => {
             let s = Store::open(&store_path, None)?;
