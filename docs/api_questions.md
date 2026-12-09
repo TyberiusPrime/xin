@@ -208,6 +208,9 @@ Format per entry:
     per state, with a column per state that occurs in the rows shown.
   - Columns that are empty in every row shown are left out (SOURCE outside a repository,
     for example).
+  - Piped (not a terminal), all three tables are tab-separated with every column, counts as
+    numbers, and no decoration; the "older snapshots" hint goes to stderr:
+    `xin history | awk -F'\t' 'NR>1 {print $2, $7}'`.
   - For a job: CHANGED `*` marks a change of outputs from the previous entry. OUTPUTS shows
     the OHs, or the store path for nix nodes. NOTE holds the failure reason, the store the
     job was placed in, or CONFLICT.

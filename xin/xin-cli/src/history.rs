@@ -337,6 +337,11 @@ fn inputs(jobs: &Jobs) -> BTreeMap<String, Value> {
         .collect()
 }
 
+/// Is stdout a terminal? If not, tables are tab-separated and notes go to stderr.
+pub fn tty() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
+}
+
 /// A snapshot as `xin history` shows it: 8 hex digits, which every command accepts.
 pub fn snap8(snap: &Id) -> String {
     snap.digest.to_hex()[..8].to_owned()
@@ -351,6 +356,20 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) {
 /// are right-aligned (counts), and those from `group.0` on have a line above them with the
 /// label `group.1`.
 fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option<(usize, &str)>) {
+    if !tty() {
+        // For `cut -f`, `awk -F'\t'`, spreadsheets: tab-separated, every column (so their
+        // positions don't depend on the rows), no decoration, counts as numbers.
+        let clean = |c: &str| c.replace(['\t', '\n'], " ");
+        println!("{}", header.iter().map(|h| clean(h)).collect::<Vec<_>>().join("\t"));
+        for r in rows {
+            let cells = (0..header.len()).map(|i| match r.get(i).map(String::as_str) {
+                Some("") | None if i >= right => "0".to_owned(),
+                c => clean(c.unwrap_or("")),
+            });
+            println!("{}", cells.collect::<Vec<_>>().join("\t"));
+        }
+        return;
+    }
     // Columns empty in every row go (with a header only, there's nothing to show).
     let keep: Vec<usize> = (0..header.len()).filter(|&i| rows.is_empty() || rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()))).collect();
     let header: Vec<&str> = keep.iter().map(|&i| header[i]).collect();
@@ -417,7 +436,12 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let more = || {
         if older > 0 {
             let job = job.map(|j| format!(" {j}")).unwrap_or_default();
-            println!("… {older} older snapshot(s) not shown: `xin history{job} -n {total}`");
+            let hint = format!("… {older} older snapshot(s) not shown: `xin history{job} -n {total}`");
+            if tty() {
+                println!("{hint}");
+            } else {
+                eprintln!("{hint}");
+            }
         }
     };
     let head = store.head()?;
@@ -471,7 +495,10 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     states.push(k.clone());
                 }
             }
-            states.retain(|st| counts.iter().any(|c| c.contains_key(st)));
+            // On a terminal, the states that occur; piped, all of them (stable columns).
+            if tty() {
+                states.retain(|st| counts.iter().any(|c| c.contains_key(st)));
+            }
             for (row, c) in rows.iter_mut().zip(&counts) {
                 row.extend(states.iter().map(|st| c.get(st).map_or_else(String::new, usize::to_string)));
             }
@@ -482,7 +509,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             // Oldest first: the newest is next to the prompt, as in a shell's `history`.
             more();
             table_with(&header, &rows, first - 1, Some((first, "JOBS")));
-            if rows.iter().any(|r| !r[first - 1].is_empty()) {
+            if tty() && rows.iter().any(|r| !r[first - 1].is_empty()) {
                 println!("(INPUTS = inputs whose content changed since the row above, or that are new)");
             }
         }
@@ -526,7 +553,9 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             }
             more();
             table_with(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows, usize::MAX, None);
-            println!("(CHANGED * = outputs differ from the row above)");
+            if tty() {
+                println!("(CHANGED * = outputs differ from the row above)");
+            }
         }
     }
     Ok(())
