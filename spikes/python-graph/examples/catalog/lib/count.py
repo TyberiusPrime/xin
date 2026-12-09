@@ -8,4 +8,7 @@ import tools
 
 def count(reads: xin.Node) -> xin.Node:
     gawk = tools.tool("gawk")
-    return xin.build("count", script=t"awk 'END {{print NR}}' {reads} > n.txt", path=[gawk])
+    return xin.build("count", script=t"awk 'END {{print NR}}' {reads} > n.txt", path=[gawk],
+                     base = xin.CALLER
+
+                     )

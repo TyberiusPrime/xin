@@ -3,7 +3,7 @@ calling one again (from anywhere, inside any `under`) returns the same node."""
 
 import xin
 
-NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 
 
 def tool(attr: str, output: str = "out") -> xin.Node:
