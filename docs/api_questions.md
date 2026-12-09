@@ -472,3 +472,31 @@ Format per entry:
     'script'?").
 - **Refs:** D-16, D-63; `spikes/python-graph/py/xin/__init__.py` (`with_base`),
   `spikes/python-graph/py/xin/_core.py` (`Builder`).
+
+## How does a library run on the caller's base instead of its own?
+
+- **Q:** With no project-wide base, how do I write a library that doesn't choose a base and
+  uses whatever the project uses?
+- **A:** The caller passes it in. Usually that means a builder parameter:
+  ```python
+  from xin import Builder, Node
+
+  def qc(sh: Builder, reads: Node) -> Node:
+      return sh.build("count", script=t"wc -l < {reads} > n")
+
+  # in the project
+  sh = xin.with_base(base)
+  qc.qc(sh, reads)
+  ```
+  - The dependency is visible in the signature and type-checked. A call without it is an
+    error in the editor, not at evaluation.
+  - The library can derive interpreter builders from it with the caller's base:
+    `sh.builder(python, "bin/python3")`.
+  - The library's scripts then rely on the caller's base having what they need (`wc`, `awk`,
+    …). Libraries should bring their own tools with `path=[xin.nix("/qc/tools/gawk", …)]` and
+    take only `/bin/sh` from the base.
+  - Without a parameter, the library calls `xin.build(…)` without a base, and the caller sets
+    one on its subtree: `xin.tree["qc/**"].set(base=…)`. If the caller forgets, the error
+    names the job and the library line that declared it. Prefer the parameter: this way the
+    requirement isn't visible until evaluation.
+- **Refs:** D-16, D-63; `spikes/python-graph/py/xin/__init__.py` (`with_base`, `Builder`).
