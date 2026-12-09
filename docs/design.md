@@ -508,7 +508,7 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d | -f]` (an existing name is
   moved only with `-f`). A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
-- `xin view <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
+- `xin view results <snapshot> [dir]` links any snapshot's outputs like the result view (D-55); `xin view sources <snapshot> [dir]` copies what it was made from (D-66).
 - Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin view`
   into `xin-results/`) and
   collapsing TOFU-only steps in the history display. Which snapshots keep their outputs alive:
@@ -1591,10 +1591,10 @@ hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
 
 **D-55. Browsable snapshots are views made on demand, not trees kept in the store** (with
-D-60, laid out by the snapshot's target tree; the per-job layout is `xin view --jobs`). A
+D-60, laid out by the snapshot's target tree; the per-job layout is `xin view results --jobs`). A
 snapshot's result already maps each job to its outputs; a stored symlink tree per snapshot
 would duplicate that, pile up (`xin watch` makes a snapshot per change) and dangle once GC has
-collected the outputs of snapshots outside the kept window (D-41). Instead `xin view <snapshot>
+collected the outputs of snapshots outside the kept window (D-41). Instead `xin view results <snapshot>
 [dir]` makes the tree when asked: `<dir>/<job id>/<output>`, relative symlinks, laid out like
 `xin-results/`. Outputs no longer in the store are listed (collected, or only on a remote or
 another store), and so are jobs without outputs in that snapshot (failed, skipped). Running it
@@ -2033,7 +2033,13 @@ time, so the program behind an old snapshot was usually lost.
   `xin build` are separate steps, so an edit in between is recorded as it is at build time.
   Once xin runs the program itself (D-59), it reads them at evaluation.
 - **`xin show [snap]`** lists the sources; `xin show [snap] --source <path>` prints one, and
-  `--graph` prints the graph.
+  `--graph` prints the graph. `xin show` prints, `xin view` writes directories:
+  `xin view results <snap> [dir]` links the outputs (D-55), and `xin view sources <snap> [dir]`
+  copies the sources, the graph (`xin.json`) and the lock after that run (`xin.lock`) into a
+  new directory (default `xin-sources@<bookmark or 8 hex>`, with a `.gitignore` of `*`).
+- **No sources outside the project:** the program runs in bwrap with only the project,
+  `/nix/store` and xin's own Python visible (D-59), so it can't read anything else. Data from
+  elsewhere comes in as nodes (`xin.reference`, `xin.ingest`), which the graph pins.
 - **jj:** in a jj repository (colocated with git, too), `project_vcs` is
   `{"jj": {"change", "commit", "op"}}`, not git's `{git, dirty}`. In a colocated repo, git's
   `HEAD` is the parent of the working-copy commit and "dirty" is nearly always true, so git

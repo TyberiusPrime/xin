@@ -565,7 +565,10 @@ Format per entry:
     sources main.py, stats.py  (--source <path> prints one)
   $ xin show HEAD~1 --source main.py      # main.py as it was
   $ xin show HEAD~1 --graph               # the graph it produced
+  $ xin view sources HEAD~1               # all of it, as files: xin-sources@<hash>/
   ```
+  - `xin view sources` writes the sources, `xin.json` and the lock after that run
+    (`xin.lock`) into a new directory, the input-side twin of `xin view results`.
   - The files are stored as content-addressed objects: an unchanged file costs nothing
     extra. They are kept as long as the snapshot is in the history.
   - `vcs` is the version-control state. In a jj repository it is the working-copy commit,
