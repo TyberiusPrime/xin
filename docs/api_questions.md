@@ -613,3 +613,20 @@ Format per entry:
   xin.tree["**/report"].set(trace=True)               # every job named report, at any depth
   xin.export("figures", xin.tree["plots/*"])
   ```
+
+## Where can `xin.tree[...]` be used?
+
+- **Q:** speaking of tree, where can it be used? Obviously in export, but otherwise?
+- **A:** In two places only:
+  - **`xin.tree[pat].set(**fields)`** changes every matching node: resources, `store`,
+    `base`, `script`, any field of `build`. A field that is already set needs `override=True`.
+  - **`xin.export(name, xin.tree[pat])`** adds their `out` to an export (D-61).
+
+  A selection is not a list: you can't iterate over it, take its `len`, use it as a build's
+  input or `read` it. It is matched when the graph is written, after the program has run, so
+  there is nothing to iterate over while it runs. To give a job many nodes as inputs, collect
+  them in a Python list where you declare them. That way a job's inputs are visible where it
+  is declared.
+  - The CLI takes exact job ids and export names, no globs (`xin build`, `xin history <job>`,
+    `xin push`). *Open:* globs there would be harmless, since they only pick what to build or
+    show.
