@@ -24,6 +24,8 @@ xin-py-spike --watch <project dir> # re-evaluates on change and prints the time 
    groups and names, then counts per group). It contains the awk scripts that broke Rune.
 3. `examples/under`: a small library subtree (`lib/qc.py`) used twice under different
    prefixes and mutated (rule 5), with a glob mutation of resources (rule 4).
+4. `examples/builders` (not a port): scripts in Python and Perl (D-63), inline and as files with `args=`;
+   a shell file run by `xin.build`.
 
 The same data and graph shape as in the Rune examples, so the resulting `xin.json` files can be
 diffed against the Rune spike's output (they should differ only where the design differs).
@@ -39,7 +41,7 @@ diffed against the Rune spike's output (they should differ only where the design
    as `xin store receive` does. Tracing with D-57's tracer is optional (step 8).
 3. **The `xin` module** (Rust, exposed through pyo3), with a thin Python layer where that is
    simpler:
-   - `xin.nix`, `xin.ingest`, `xin.reference` (D-62), `xin.fetch`, `xin.build`, with keyword arguments and typed
+   - `xin.nix`, `xin.ingest`, `xin.reference` (D-62), `xin.fetch`, `xin.build`, builders (`node.builder("bin/python3").build(…)`, D-63), with keyword arguments and typed
      stubs (`.pyi`); fields are validated at the call, and errors carry the user's stack;
    - the tree: `xin.tree[path]`, mutation of `drv`/`meta` fields, glob mutation, `under(prefix,
      subtree)`, explicit override;

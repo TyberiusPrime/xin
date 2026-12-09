@@ -8,7 +8,7 @@ What a build is for is an export (D-61): a named list of jobs, shown by job id.
 
     import xin
 
-    reads = xin.ingest("raw/reads", "data/reads.fq")
+    reads = xin.ingest("data/reads.fq")  # the job id is the path
     count = xin.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 
 `xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from string.templatelib import Template
 from typing import TYPE_CHECKING, Literal
@@ -43,6 +44,7 @@ import _xin
 from . import _core
 from ._core import (
     STATE,
+    Builder,
     Code,
     Exportable,
     InputValue,
@@ -63,6 +65,7 @@ from ._core import (
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 
 __all__ = [
+    "Builder",
     "Code",
     "Exportable",
     "InputValue",
@@ -95,6 +98,9 @@ __all__ = [
 ]
 
 
+_ID_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
+
+
 def nix(id: str, *, flake: str, attr: str | None = None, expr: str | None = None) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
@@ -106,17 +112,39 @@ def nix(id: str, *, flake: str, attr: str | None = None, expr: str | None = None
     return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr}, user_stack())
 
 
-def ingest(id: str, path: str) -> Node:
+def _data(kind: str, id: str, path: str | None) -> Node:
+    if path is not None:
+        return STATE.declare(id, kind, {"path": path}, user_stack())
+    # One argument: the path, which is also the job id. Not under the current prefix: the data
+    # is the same wherever it is used, so it is one node.
+    path = id
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if path.startswith("/") or ".." in parts or not parts or not all(_ID_SEGMENT.fullmatch(p) for p in parts):
+        raise XinError(
+            f"{path!r} can't be its own job id (only a relative path inside the project, of "
+            f"[A-Za-z0-9._+-] segments, can); name it: xin.{kind}(\"raw/x\", {path!r})"
+        )
+    path = "/".join(parts)
+    return STATE.declare("/" + path, kind, {"path": path}, user_stack())
+
+
+def ingest(id: str, path: str | None = None) -> Node:
     """A file or directory of the project (relative to its root, or absolute), copied into the
-    store. Its identity is its content: editing the data rebuilds what uses it."""
-    return STATE.declare(id, "ingest", {"path": path}, user_stack())
+    store. Its identity is its content: editing the data rebuilds what uses it.
+
+    With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
+    `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
+    "/data/hg38.fa")`."""
+    return _data("ingest", id, path)
 
 
-def reference(id: str, path: str) -> Node:
+def reference(id: str, path: str | None = None) -> Node:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
-    the data changes, the node fails until `xin lock update <id>` accepts the new content."""
-    return STATE.declare(id, "reference", {"path": path}, user_stack())
+    the data changes, the node fails until `xin lock update <id>` accepts the new content.
+
+    The id may be left out as for `ingest`: `xin.reference("data/run7")`."""
+    return _data("reference", id, path)
 
 
 def fetch(
@@ -143,7 +171,8 @@ def fetch(
 def build(
     id: str,
     *,
-    script: Template | None = None,
+    script: Template | Node | Output | None = None,
+    args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     outputs: Sequence[str] | None = None,
@@ -169,6 +198,10 @@ def build(
     - `{value:env}` is passed through the environment: inserted as `"$p_<name>"`;
     - `{value}` is inserted as text.
     The job runs in its first output's directory; awk's braces are written `{{ }}`.
+    `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
+    `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
+    in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
+    `python.builder("bin/python3").build(…)` (`Builder`, D-63).
 
     What the job computes (changing it rebuilds):
     - `script` or `argv`: the command, one of the two;
@@ -190,7 +223,11 @@ def build(
     `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
     """
     fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
-    n = _core.build_node(id, fields, user_stack())
+    return _build(id, fields, export, None)
+
+
+def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str, bool], builder: Builder | None) -> Node:
+    n = _core.build_node(id, fields, user_stack(), builder)
     if export is True:
         _core.export("default", n)
     elif isinstance(export, str):

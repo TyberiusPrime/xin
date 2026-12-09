@@ -95,6 +95,12 @@ class Node:
         `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output."""
         return SubPath(self, sub)
 
+    def builder(self, sub: str, *, lang: str | None = None) -> Builder:
+        """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
+        scripts in its language: `py.build("stats", script=t"…")` (D-63). The language comes
+        from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`."""
+        return Builder(SubPath(self, sub), lang)
+
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build`.
 
@@ -130,6 +136,10 @@ class Output:
     def path(self, sub: str) -> SubPath:
         """A path inside this output, for scripts; see `Node.path`."""
         return SubPath(self, sub)
+
+    def builder(self, sub: str, *, lang: str | None = None) -> Builder:
+        """The interpreter at `sub` in this output; see `Node.builder`."""
+        return Builder(SubPath(self, sub), lang)
 
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
@@ -192,6 +202,123 @@ class Code:
 
 type Ref = Node | Output | Code | str
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
+
+
+class Lang(NamedTuple):
+    """How a language spells an input's path (D-63): `J` is its read of `/etc/xin/inputs.json`."""
+
+    ext: str
+    one: str  # {n}: the input's name
+    many: str
+    labelled: str
+    labels: str
+    env: str  # {n}: the variable's name
+    sub: str  # {e}: the path's expression, {s}: the relative path
+
+
+_PY_J = '__import__("json").load(open("/etc/xin/inputs.json"))'
+_R_J = 'jsonlite::fromJSON("/etc/xin/inputs.json", simplifyVector = FALSE)'
+_PL_J = '(do {{ require JSON::PP; open(my $f, "<", "/etc/xin/inputs.json") or die "$!"; local $/; JSON::PP::decode_json(<$f>) }})'
+LANGS: dict[str, Lang] = {
+    "sh": Lang("sh", "$in_{n}", "$in_{n}", "$in_{n}", "$in_{n}_labels", '"${n}"', "{e}/{s}"),
+    "python": Lang(
+        "py",
+        _PY_J + '["{n}"]["path"]',
+        '[_x["path"] for _x in ' + _PY_J + '["{n}"]]',
+        '{{_k: _v["path"] for _k, _v in ' + _PY_J + '["{n}"].items()}}',
+        "list(" + _PY_J + '["{n}"])',
+        '__import__("os").environ["{n}"]',
+        '({e} + "/{s}")',
+    ),
+    "R": Lang(
+        "R",
+        _R_J + '[["{n}"]][["path"]]',
+        "vapply(" + _R_J + '[["{n}"]], function(x) x[["path"]], "")',
+        "vapply(" + _R_J + '[["{n}"]], function(x) x[["path"]], "")',
+        "names(" + _R_J + '[["{n}"]])',
+        'Sys.getenv("{n}")',
+        'file.path({e}, "{s}")',
+    ),
+    "perl": Lang(
+        "pl",
+        _PL_J + "->{{{n}}}{{path}}",
+        "(map {{ $_->{{path}} }} @{{" + _PL_J + "->{{{n}}}}})",
+        "(do {{ my $h = " + _PL_J + "->{{{n}}}; map {{ ($_ => $h->{{$_}}{{path}}) }} sort keys %$h }})",
+        "(sort keys %{{" + _PL_J + "->{{{n}}}}})",
+        "$ENV{{{n}}}",
+        '({e} . "/{s}")',
+    ),
+}
+_LANG_OF = [
+    (re.compile(r"python[0-9.]*"), "python"),
+    (re.compile(r"Rscript"), "R"),
+    (re.compile(r"perl[0-9.]*"), "perl"),
+    (re.compile(r"(ba|da|z)?sh"), "sh"),
+]
+
+
+class Builder:
+    """An interpreter, to run scripts in its language (D-63): `py = python.builder("bin/python3")`,
+    then `py.build("stats", script=t"…")`. Made by `Node.builder` / `Output.builder`."""
+
+    __slots__ = ("lang", "program")
+    program: SubPath
+    """The interpreter: a path inside a node's output."""
+    lang: str
+    """Its language: `python`, `R`, `perl` or `sh`."""
+
+    def __init__(self, program: SubPath, lang: str | None) -> None:
+        name = program.sub.rsplit("/", 1)[-1]
+        what = f"{program.of!r}.builder({program.sub!r})"
+        if lang is None:
+            if name == "R":
+                raise XinError(f"{what}: `R` doesn't run script files; use bin/Rscript")
+            lang = next((lg for rx, lg in _LANG_OF if rx.fullmatch(name)), None)
+            if lang is None:
+                raise XinError(f"{what}: which language is {name!r}? pass lang= ({', '.join(LANGS)})")
+        if lang not in LANGS:
+            raise XinError(f"{what}: unknown lang {lang!r} ({', '.join(LANGS)})")
+        self.program, self.lang = program, lang
+
+    def build(
+        self,
+        id: str,
+        *,
+        script: Template | Node | Output,
+        args: Template | None = None,
+        inputs: Mapping[str, InputValue] | None = None,
+        outputs: Sequence[str] | None = None,
+        path: Sequence[str | Node | Output] | None = None,
+        env: Mapping[str, str] | None = None,
+        base: Ref | None = None,
+        salt: str | None = None,
+        cpus: int | Literal["all", "exclusive"] | None = None,
+        memory: int | str | None = None,
+        pids: int | None = None,
+        walltime: int | str | None = None,
+        store: str | None = None,
+        group: str | None = None,
+        trace: bool | None = None,
+        export: bool | str | Mapping[str, bool] = False,
+    ) -> Node:
+        """A job whose script is in this builder's language (D-63); takes what `xin.build` takes.
+
+        `script` is a t-string in the language, or a file (a node such as
+        `xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> <args>`. In a t-string, a
+        node becomes an expression of the language for its path, read from
+        `/etc/xin/inputs.json`: `open({table})` in Python, `readLines({table})` in R (which needs
+        `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as
+        text (`{name!r}` for a Python string). Nothing is substituted in a file: it gets its
+        inputs through `args` (a t-string in shell syntax: `t"{reads} out.txt"`) or `inputs=`.
+        The builder's node goes on `PATH` first.
+        """
+        fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
+        from . import _build  # pyright: ignore[reportPrivateUsage]
+
+        return _build(id, fields, export, self)
+
+    def __repr__(self) -> str:
+        return f"{self.program.of!r}.builder({self.program.sub!r})"
 
 
 def _ref(v: object) -> str:
@@ -696,9 +823,11 @@ def _is_ref(v: object) -> bool:
     return False
 
 
-def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
-    """A script template → (script text, shape). Nodes and outputs become inputs (`$in_<name>`),
-    `{v:env}` goes through the environment (`"$p_<name>"`), other values are inserted as text."""
+def render(t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True) -> tuple[str, str]:
+    """A script template → (script text, shape). Nodes and outputs become inputs (in shell
+    `$in_<name>`, in other languages an expression for the path, D-63), `{v:env}` goes through
+    the environment (`"$p_<name>"`), other values are inserted as text. `strip`: dedent."""
+    lg = LANGS[lang]
     parts: list[str] = []
     subst: list[str] = []
     shape: list[str] = []
@@ -728,9 +857,12 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
                 name, i = f"{base}_{i}", i + 1
             inputs[name] = want
             if spec == "labels":
-                text = f"$in_{name}_labels"
+                text = lg.labels.format(n=name)
             elif spec == "":
-                text = f"$in_{name}" if sub is None else f"$in_{name}/{sub}"
+                form = lg.one if isinstance(want, str) else lg.many if isinstance(want, list) else lg.labelled
+                text = form.format(n=name)
+                if sub is not None:
+                    text = lg.sub.format(e=text, s=sub)
             else:
                 raise XinError(f"{{{item.expression}:{spec}}}: a node takes no format spec but `labels`")
             shape.append(f"<in:{name}:{spec}>" if sub is None else f"<in:{name}:/{sub}>")
@@ -740,7 +872,7 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
             if name in env and env[name] != val:
                 raise XinError(f"{{{item.expression}:env}} has two values in one script")
             env[name] = val
-            text = f'"${name}"'
+            text = lg.env.format(n=name)
             shape.append(f"<env:{name}>")
         else:
             conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
@@ -748,7 +880,7 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str]) -> tuple[st
             shape.append("<text>")
         parts.append(f"\x00{len(subst)}\x00")
         subst.append(text)
-    script = dedent("".join(parts))
+    script = dedent("".join(parts)) if strip else "".join(parts)
     script = re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], script)
     return script, "\x00".join(shape)
 
@@ -760,11 +892,16 @@ def convert_fields(fields: dict[str, Any]) -> dict[str, Any]:
         if v is None:
             continue
         if k == "script":
-            if not isinstance(v, Template):
+            if not isinstance(v, (Template, Node, Output, Code)):
                 raise XinError(
-                    "script must be a t-string (t\"…\", rt\"\"\"…\"\"\"), not "
+                    "script must be a t-string (t\"…\", rt\"\"\"…\"\"\") or a file (a node: "
+                    "xin.ingest(\"scripts/x.sh\")), not "
                     + type(v).__name__  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
                 )
+            out[k] = v
+        elif k == "args":
+            if not isinstance(v, Template):
+                raise XinError("args must be a t-string in shell syntax (t\"{reads} out.txt\")")
             out[k] = v
         elif k == "inputs":
             out[k] = {str(name): _input(x) for name, x in v.items()}
@@ -779,13 +916,61 @@ def convert_fields(fields: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def build_node(id: str, fields: dict[str, Any], stack: Stack) -> Node:
+def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str]) -> tuple[str, str] | None:
+    """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
+    language, or a file; with `args`."""
+    script, args = conv.get("script"), conv.pop("args", None)
+    if script is None:
+        if args is not None:
+            raise XinError("args= needs script=")
+        return None
+    if builder is None and isinstance(script, Template) and args is None:
+        return render(script, inputs, env)
+    texts: list[str] = []
+    shapes: list[str] = []
+
+    def sh(*items: str | Interpolation) -> None:
+        text, shape = render(Template(*items), inputs, env, strip=False)
+        texts.append(text)
+        shapes.append(shape)
+
+    if builder is None:
+        if isinstance(script, Template):  # with args: a script that takes arguments
+            code, shape = render(script, inputs, env)
+            delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
+            texts.append(f"cat > /tmp/xin-script.sh <<'{delim}'\n{code}{delim}\n")
+            shapes.append(shape)
+            sh("exec /bin/sh -e -o pipefail /tmp/xin-script.sh")
+        else:
+            sh("exec /bin/sh -e -o pipefail ", Interpolation(script, "script"))
+    else:
+        prog = Interpolation(builder.program, "builder")
+        if isinstance(script, Template):
+            ext = LANGS[builder.lang].ext
+            code, shape = render(script, inputs, env, builder.lang)
+            delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
+            texts.append(f"cat > /tmp/xin-script.{ext} <<'{delim}'\n{code}{delim}\n")
+            shapes.append(shape)
+            sh("exec ", prog, f" /tmp/xin-script.{ext}")
+        else:
+            sh("exec ", prog, " ", Interpolation(script, "script"))
+    if args is not None:
+        text, shape = render(args, inputs, env)
+        texts.append(" " + " ".join(text.split("\n")).strip())
+        shapes.append(shape)
+    return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes)
+
+
+def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None) -> Node:
     conv = convert_fields(fields)
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
     group = None
-    if isinstance(t := conv.get("script"), Template):
-        script, shape = render(t, inputs, env)
+    if builder is not None:
+        # The interpreter's own tools come first on PATH.
+        conv["path"] = [builder.program.of, *conv.get("path", [])]
+    if (rendered := _script(conv, builder, inputs, env)) is not None:
+        script, shape = rendered
         conv["script"] = script
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.

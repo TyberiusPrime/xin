@@ -1,0 +1,22 @@
+# Editor and checker settings for this graph program (D-59). `.xin/py/` is written by each
+# evaluation: the xin package and everything `xin.use` loaded.
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "ISC001", "ISC002", "UP", "I", "SIM"]
+ignore = ["E402", "E501"]  # imports follow `xin.use(...)`; long lines in scripts
+
+[tool.pyright]
+extraPaths = [".xin/py"]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+
+[tool.ty.environment]
+extra-paths = [".xin/py"]
+python-version = "3.14"
+
+[tool.pyrefly]
+search-path = [".xin/py"]
+python-version = "3.14"
