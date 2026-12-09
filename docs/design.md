@@ -2009,7 +2009,8 @@ functions stay plain functions. The caller provides the base where it uses the l
   can't get the caller's base by accident (forgetting to choose one); only by declaring it.
   This is the difference from the rejected graph-wide default.
 - Builders made from a `CALLER` builder (`sh.builder(python, "bin/python3")`) are `CALLER`
-  builders too.
+  builders too. A single job can take it as well: `xin.build(…, base=xin.CALLER)` (or a
+  builder's `.build(…, base=xin.CALLER)`).
 - Every job's resolved base is in its recipe, as before (D-16): the graph doesn't change.
 
 ## 9. Parked topics
