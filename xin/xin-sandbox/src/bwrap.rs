@@ -38,7 +38,7 @@ pub struct SandboxSpec {
     /// Environment of the job; added to the fixed profile environment.
     pub env: Vec<(OsString, OsString)>,
     pub argv: Vec<OsString>,
-    /// An interactive session (`xin failed enter`): keeps the controlling terminal, so
+    /// An interactive session (`xin job enter`): keeps the controlling terminal, so
     /// `--new-session` (which protects against TIOCSTI from untrusted jobs) is omitted.
     pub interactive: bool,
 }

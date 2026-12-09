@@ -231,7 +231,7 @@ pub fn fetch_from(
         }
     }
 
-    // Download. The record and stderr log are kept for failures too (`xin log`).
+    // Download. The record and stderr log are kept for failures too (`xin job log`).
     let start = SystemTime::now();
     let t0 = Instant::now();
     let st = store.stage()?;

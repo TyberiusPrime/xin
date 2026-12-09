@@ -636,7 +636,7 @@ fn every_build_is_a_snapshot() {
     let latest = xin_graph::locations::latest_results(&p.store).unwrap();
     assert!(latest.contains_key("count"));
 
-    // The failed run is on record with its IH (for `xin log count`).
+    // The failed run is on record with its IH (for `xin job log count`).
     let failed = snap_job(&p, &s2, "count");
     assert_eq!(failed["state"], Value::str("failed"));
     assert!(matches!(&failed["ih"], Value::Str(s) if s.starts_with("ih_")));
@@ -774,7 +774,7 @@ fn builds_are_placed_into_attached_stores() {
     let e = p.eval(&graph, &[]);
     assert!(matches!(status(&e, "count"), Status::Cached { from: Some(s), .. } if s == "lab"));
 
-    // A failed placed build is kept in the project store, for `xin failed enter`.
+    // A failed placed build is kept in the project store, for `xin job enter`.
     let failing = graph.replace("echo $in_data > data", "echo $in_data > data; exit 3");
     let e = p.eval(&failing, &[]);
     let Status::Failed { kept: Some(k), .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };

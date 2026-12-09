@@ -276,7 +276,7 @@ def build(
     - `store`: which of the project's stores the outputs go to (`xin.store`; default: the
       project store, or the one declared with `default=True`);
     - `group`: which jobs are alike, for time and memory estimates (default: the same template);
-    - `trace`: record which inputs the job actually uses (`xin accessed`).
+    - `trace`: record which inputs the job actually uses (`xin job accessed`).
 
     `export` (D-61) adds the job to an export, as `xin.export` does: `True` its `out` to
     `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.

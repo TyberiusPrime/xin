@@ -1,4 +1,4 @@
-//! `xin accessed`: what a traced run of a job used, per input (D-57, H-2).
+//! `xin job accessed`: what a traced run of a job used, per input (D-57, H-2).
 
 use std::collections::BTreeMap;
 use std::path::Path;

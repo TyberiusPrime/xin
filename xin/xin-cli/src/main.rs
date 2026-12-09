@@ -2,6 +2,7 @@
 
 mod history;
 mod accessed;
+mod job;
 mod log;
 mod watch;
 
@@ -71,50 +72,16 @@ enum Cmd {
         memory: Option<u64>,
     },
     // D-37
-    /// Show the runs behind an object or job, and their logs. Run list and
-    /// headers go to stderr, the log itself to stdout.
-    Log {
-        /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
-        /// job (`oh_…`, `ih_…`, or bare hex).
-        what: String,
-        /// Show only stdout, without a header (default: stdout, then stderr, each under a
-        /// header).
-        #[arg(long, conflicts_with = "stderr")]
-        stdout: bool,
-        /// Show only stderr, without a header.
-        #[arg(long)]
-        stderr: bool,
-        /// Only list the runs (omit stdout / stderr).
-        #[arg(long, short)]
-        list: bool,
-        /// Look the job id up in this snapshot instead of the latest one that has it:
-        /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin history <job>`).
-        #[arg(long)]
-        snap: Option<String>,
-        /// Show the log of every run, not just the latest.
-        #[arg(long, short)]
-        all: bool,
-    },
-    // D-57
-    /// What the latest traced run of a job used, per input: paths opened or
-    /// executed, and paths only looked up (stat, or missing). Unused inputs may be unneeded. Tracing is enabled with `"trace": true` in a
-    /// job's `meta`.
-    Accessed {
-        /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
-        what: String,
-        /// List the paths, too.
-        #[arg(long, short)]
-        paths: bool,
-    },
-    /// The dated history of builds (snapshots), newest last; with a job id, that
-    /// job's states and outputs over time; with a glob (quoted: `'align/*'`), every
-    /// matching job's.
+    /// The dated history of builds (snapshots), newest last. A job's history:
+    /// `xin job history <job>`.
     History {
-        job: Option<String>,
         /// How many snapshots to look at.
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
+    /// One job: what it is, its logs, a shell in its sandbox, what it used, its history.
+    #[command(subcommand)]
+    Job(JobCmd),
     /// Show a snapshot: every job's state and outputs, and the files it keeps: the graph
     /// and the sources it was made from (D-66).
     Show {
@@ -253,6 +220,75 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum JobCmd {
+    /// What a job is and what happened to it: state, outputs, base, inputs (by job), env,
+    /// its latest run, and its script.
+    Show {
+        /// A job id.
+        job: String,
+        /// Look it up in this snapshot instead of the latest one that has it.
+        #[arg(long)]
+        snap: Option<String>,
+        /// Print only the script (or command), e.g. to pipe it somewhere.
+        #[arg(long)]
+        script: bool,
+    },
+    /// Show the runs behind an object or job, and their logs. Run list and
+    /// headers go to stderr, the log itself to stdout.
+    Log {
+        /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
+        /// job (`oh_…`, `ih_…`, or bare hex).
+        what: String,
+        /// Show only stdout, without a header (default: stdout, then stderr, each under a
+        /// header).
+        #[arg(long, conflicts_with = "stderr")]
+        stdout: bool,
+        /// Show only stderr, without a header.
+        #[arg(long)]
+        stderr: bool,
+        /// Only list the runs (omit stdout / stderr).
+        #[arg(long, short)]
+        list: bool,
+        /// Look the job id up in this snapshot instead of the latest one that has it:
+        /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin job history <job>`).
+        #[arg(long)]
+        snap: Option<String>,
+        /// Show the log of every run, not just the latest.
+        #[arg(long, short)]
+        all: bool,
+    },
+    // D-57
+    /// What the latest traced run of a job used, per input: paths opened or
+    /// executed, and paths only looked up (stat, or missing). Unused inputs may be unneeded. Tracing is enabled with `"trace": true` in a
+    /// job's `meta`.
+    Accessed {
+        /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
+        what: String,
+        /// List the paths, too.
+        #[arg(long, short)]
+        paths: bool,
+    },
+    /// A shell in a job's sandbox, its command in /etc/xin/rerun. A failed job: its kept
+    /// attempt, outputs writable. A built one: writable copies of its outputs, removed on
+    /// exit; nothing done there changes its result.
+    Enter {
+        /// A job id, or what `xin failed list` prints (`failed/<ih>/<attempt>`, an ih prefix).
+        job: String,
+        /// Look the job up in this snapshot instead of the latest one that has it.
+        #[arg(long)]
+        snap: Option<String>,
+    },
+    /// The job's states and outputs over the snapshots; with a glob (quoted: `'align/*'`),
+    /// every matching job's.
+    History {
+        job: String,
+        /// How many snapshots to look at.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeyCmd {
     /// Make a new secret key and print its public key (what projects list as trusted).
     Generate {
@@ -379,12 +415,6 @@ enum FailedCmd {
         #[arg(long, default_value_t = 0)]
         keep: usize,
     },
-    /// Re-enter the sandbox of a failed attempt with an interactive shell; its outputs
-    /// are writable and the job's command is in /etc/xin/rerun.
-    Enter {
-        /// `failed/<ih>/<attempt>`, or a prefix of the ih (its newest attempt is used).
-        attempt: String,
-    },
 }
 
 pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -411,9 +441,25 @@ fn run(cli: Cli) -> Res<ExitCode> {
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
         Cmd::Build { .. } | Cmd::Watch { .. } => unreachable!("handled above"),
-        Cmd::History { job, limit } => {
+        Cmd::History { limit } => {
             let s = Store::open(&store_path, None)?;
-            history::history(&s, job.as_deref(), limit)?;
+            history::history(&s, None, limit)?;
+        }
+        Cmd::Job(JobCmd::History { job, limit }) => {
+            let s = Store::open(&store_path, None)?;
+            history::history(&s, Some(&job), limit)?;
+        }
+        Cmd::Job(JobCmd::Show { job, snap, script }) => {
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            job::show(&s, &job, snap.as_ref(), script)?;
+        }
+        Cmd::Job(JobCmd::Enter { job, snap }) => {
+            // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
+            let sup = supervisor()?;
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            return job::enter(&s, &sup, &job, snap.as_ref());
         }
         Cmd::Show { snapshot, source, graph } => {
             let s = Store::open(&store_path, None)?;
@@ -556,7 +602,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             l.save()?;
             println!("removed {n} pin(s); the next build pins again");
         }
-        Cmd::Log { what, stdout, stderr, list, snap, all } => {
+        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all }) => {
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
             let streams: &[&str] = match (stdout, stderr) {
@@ -567,7 +613,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
-        Cmd::Accessed { what, paths } => {
+        Cmd::Job(JobCmd::Accessed { what, paths }) => {
             let s = Store::open(&store_path, None)?;
             let found = accessed::accessed(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, paths)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
@@ -714,13 +760,6 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             println!("removed {} failed attempt(s)", s.gc_failed(keep)?);
         }
-        Cmd::Failed(FailedCmd::Enter { attempt }) => {
-            let sup = supervisor()?;
-            let s = Store::open(&store_path, None)?;
-            let attempt = resolve_attempt(&s, &attempt)?;
-            let status = xin_sandbox::enter_failed(&s, &sup, &attempt, None)?;
-            return Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8));
-        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -863,13 +902,8 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             Status::Failed { why, kept, .. } => {
                 // Detail lines (indented by two) line up under the job id.
                 let why = why.replace('\n', "\n        ");
-                match kept {
-                Some(k) => {
-                    let ih = k.split('/').nth(1).map_or("", |h| &h[..12]);
-                    format!("FAILED    {id}: {why}\n          logs: xin log {id}    inspect: xin failed enter {ih}")
-                }
-                None => format!("FAILED    {id}: {why}"),
-                }
+                let enter = if kept.is_some() { format!("    inspect: xin job enter {id}") } else { String::new() };
+                format!("FAILED    {id}: {why}\n          logs: xin job log {id}    script: xin job show {id}{enter}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
@@ -958,7 +992,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
 
 /// Take over our delegated cgroup scope, re-executing via systemd-run if we're not in
 /// one yet (D-32).
-fn supervisor() -> Res<Supervisor> {
+pub(crate) fn supervisor() -> Res<Supervisor> {
     match Supervisor::enter() {
         Ok(sup) => Ok(sup),
         Err(CgroupError::NotDelegated(_)) if std::env::var_os("XIN_SCOPED").is_none() => {
@@ -986,7 +1020,7 @@ fn confirm(question: &str) -> Res<bool> {
 }
 
 /// `failed/<ih>/<attempt>` as given, or the newest attempt of the ih with this prefix.
-fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
+pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
     if which.starts_with("failed/") {
         return Ok(which.trim_end_matches('/').to_owned());
     }

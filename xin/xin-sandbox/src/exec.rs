@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -25,7 +26,7 @@ use crate::trace::{self, Seen, Tracer};
 pub const PLATFORM: &str = "x86_64-linux";
 /// Where the machine-readable input description lives inside the sandbox.
 pub const INPUTS_FILE: &str = "/etc/xin/inputs.json";
-/// A shell script re-running the job's command (for `xin failed enter`).
+/// A shell script re-running the job's command (for `xin job enter`).
 pub const RERUN_FILE: &str = "/etc/xin/rerun";
 
 #[derive(Debug, thiserror::Error)]
@@ -225,7 +226,7 @@ impl BuildJob {
         ])
     }
 
-    /// Parse a stored recipe back (for `xin failed enter`).
+    /// Parse a stored recipe back (for `xin job enter`).
     pub fn from_recipe(v: &Value) -> Result<Self> {
         let bad = |w: &str| ExecError::Invalid(format!("recipe: {w}"));
         let Value::Object(m) = v else { return Err(bad("not an object")) };
@@ -634,7 +635,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         }
     }
 
-    // Keep what the failed job left behind, for `xin failed enter`.
+    // Keep what the failed job left behind, for `xin job enter`.
     let mut failed = None;
     if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled) {
         let attempt = format!("{}-{}", unix_now(), random_hex(4));
@@ -724,10 +725,7 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
         return Err(bad());
     };
     let ih = Id::new(HashKind::Ih, Digest::from_hex(ih_hex).map_err(|_| bad())?);
-    let rpath = store.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
-    let data = fs::read(&rpath)?;
-    let job = BuildJob::from_recipe(&Value::decode_canonical(&data).map_err(StoreError::from)?)?;
-
+    let job = stored_job(store, &ih)?;
     let dir = store.root().join(failed);
     let mut outputs = Vec::new();
     for name in &job.outputs {
@@ -737,20 +735,72 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
         }
         outputs.push((name.clone(), p));
     }
-    let interactive = argv.is_none();
-    let argv = argv.unwrap_or_else(|| vec!["/bin/sh".into(), "-i".into()]);
-    let nonce = random_hex(8);
-    let mut prep = prepare(store, &job, &nonce, outputs, &Limits::default(), argv, interactive)?;
-    prep.spec.env.push((
-        "PS1".into(),
-        format!("[xin failed {}] \\w $ ", &ih.digest.to_hex()[..12]).into(),
-    ));
-
-    if interactive {
+    if argv.is_none() {
         eprintln!(
             "xin: entering failed attempt {failed}\n     outputs are writable; the job's command is in {RERUN_FILE} (`sh {RERUN_FILE}`)"
         );
     }
+    enter(store, sup, &job, outputs, &format!("failed {}", &ih.digest.to_hex()[..12]), argv)
+}
+
+/// The job a recipe in `d/` describes.
+fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
+    let rpath = store.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
+    let data = fs::read(&rpath)?;
+    BuildJob::from_recipe(&Value::decode_canonical(&data).map_err(StoreError::from)?)
+}
+
+/// Re-create the sandbox of a built job, with **writable copies** of its outputs in a temporary
+/// directory (removed afterwards), and run `argv` in it (default: an interactive shell).
+/// Nothing done there changes the job's result.
+pub fn enter_built(store: &Store, sup: &Supervisor, ih: &Id, built: &BTreeMap<String, Id>, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
+    let job = stored_job(store, ih)?;
+    let scratch = dir_stage(store)?;
+    let mut outputs = Vec::new();
+    for name in &job.outputs {
+        let p = scratch.payload().join(name);
+        match built.get(name) {
+            Some(oh) => copy_writable(&store.object_path(oh), &p)?,
+            None => fs::create_dir(&p)?,
+        }
+        outputs.push((name.clone(), p));
+    }
+    if argv.is_none() {
+        eprintln!(
+            "xin: entering a copy of {}'s sandbox\n     outputs are writable copies, removed on exit; the job's command is in {RERUN_FILE} (`sh {RERUN_FILE}`)",
+            &ih.digest.to_hex()[..12]
+        );
+    }
+    // The stage (and the copies in it) is removed when it goes out of scope.
+    enter(store, sup, &job, outputs, &format!("copy {}", &ih.digest.to_hex()[..12]), argv)
+}
+
+/// Copy a store object (read-only) to `to`, owner-writable.
+fn copy_writable(from: &Path, to: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        fs_err::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+    } else if meta.is_dir() {
+        fs::create_dir(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            copy_writable(&e.path(), &to.join(e.file_name()))?;
+        }
+        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700))?;
+    } else {
+        fs::copy(from, to)?;
+        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o600))?;
+    }
+    Ok(())
+}
+
+/// Run `argv` (default: an interactive shell) in a job's sandbox with these output directories.
+fn enter(store: &Store, sup: &Supervisor, job: &BuildJob, outputs: Vec<(String, PathBuf)>, label: &str, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
+    let interactive = argv.is_none();
+    let argv = argv.unwrap_or_else(|| vec!["/bin/sh".into(), "-i".into()]);
+    let nonce = random_hex(8);
+    let mut prep = prepare(store, job, &nonce, outputs, &Limits::default(), argv, interactive)?;
+    prep.spec.env.push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
     let cg = sup.job(&nonce, &Limits::default())?;
     let mut cmd = Command::new("bwrap");
     cmd.args(bwrap::args(&prep.spec));

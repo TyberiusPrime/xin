@@ -1,4 +1,4 @@
-//! `xin log`: find the runs behind an object or a job and show their logs (D-37).
+//! `xin job log`: find the runs behind an object or a job and show their logs (D-37).
 
 use std::io::Write;
 use std::path::Path;
@@ -44,7 +44,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         None => crate::history::latest_job(store, job)?,
         Some(snap) => match crate::history::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
-            None => return Err(format!("{job} is not a job of snapshot {} (see `xin history {job}`)", crate::history::snap8(snap)).into()),
+            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {job}`)", crate::history::snap8(snap)).into()),
         },
     };
     if let Some((snap, j)) = found {
