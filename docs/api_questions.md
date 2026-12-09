@@ -521,3 +521,20 @@ Format per entry:
     follows too.
 - **Refs:** D-16, D-64, D-65; `spikes/python-graph/py/xin/__init__.py` (`flake`, `follow`,
   `with_base`, `CALLER`).
+
+## What is `.xin/py/`?
+
+- **Q:** What's the `.xin/py/` directory in my project for?
+- **A:** It's for editors and type checkers only; evaluation doesn't read it.
+  - `xin/__init__.pyi` and `py.typed` are stubs for the `xin` module, which is built into the
+    `xin` binary rather than installed. They give completion, hover docs and type checking.
+  - `<name>.py` is a symlink for each module `xin.use` loaded (to the file, or into the
+    store for a job's output), so `import qc` resolves in the editor too.
+  - Point your checker at it (`pyproject.toml`: pyright `extraPaths`, ty `extra-paths`,
+    pyrefly `search-path`).
+  - Every evaluation rewrites it. You can delete it, and you shouldn't commit it (`.xin/` is
+    ignored).
+  - In a copy made with `cp`, the stubs may be outdated, because they're rewritten only when
+    they're older than xin. Delete `.xin/py/xin/__init__.pyi` to force a rewrite.
+- **Refs:** D-59; `spikes/python-graph/src/main.rs` (the `.xin/py/` tree),
+  `spikes/python-graph/py/xin/_stubs.py`.
