@@ -811,13 +811,17 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                 let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
                 format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
             }
-            Status::Failed { why, kept, .. } => match kept {
+            Status::Failed { why, kept, .. } => {
+                // Detail lines (indented by two) line up under the job id.
+                let why = why.replace('\n', "\n        ");
+                match kept {
                 Some(k) => {
                     let ih = k.split('/').nth(1).map_or("", |h| &h[..12]);
                     format!("FAILED    {id}: {why}\n          logs: xin log {id}    inspect: xin failed enter {ih}")
                 }
                 None => format!("FAILED    {id}: {why}"),
-            },
+                }
+            }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
             Status::Superseded { .. } => return,

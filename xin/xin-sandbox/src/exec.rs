@@ -589,8 +589,8 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     if failure.is_none() {
         for oh in prep.closure.iter().filter(|o| store.is_reference(o)) {
             if let Some(c) = store.reference_changed(oh)? {
-                let at = store.reference_path(oh).map_or_else(|| oh.to_string(), |p| p.display().to_string());
-                failure = Some(Failure::InputChanged(format!("{at} changed while the job ran: {}", c.describe())));
+                let at = c.path.display();
+                failure = Some(Failure::InputChanged(format!("{at} changed while the job ran: {}\n{}", c.describe(), c.details().join("\n"))));
                 break;
             }
         }

@@ -43,6 +43,19 @@ pub struct FileStat {
 /// Paths relative to a tracked tree's root.
 pub type RelPaths = Vec<Vec<u8>>;
 
+impl FileStat {
+    /// The size recorded in [`FileStat::stat`].
+    pub fn size(&self) -> u64 {
+        self.stat.split(' ').next().and_then(|s| s.parse().ok()).unwrap_or(0)
+    }
+
+    /// The mtime recorded in [`FileStat::stat`], in Unix milliseconds.
+    pub fn mtime_ms(&self) -> Option<i64> {
+        let (s, ns) = self.stat.split(' ').nth(4)?.split_once('.')?;
+        Some(s.parse::<i64>().ok()? * 1000 + ns.parse::<i64>().ok()? / 1_000_000)
+    }
+}
+
 /// A tracked tree, hashed with the help of what was known of it before ([`scan`]).
 #[derive(Debug)]
 pub struct Scan {

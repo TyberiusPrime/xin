@@ -504,6 +504,11 @@ fn references_pin_and_check() {
         let Err(c) = s.reference(&data, Some(&oh)).unwrap() else { panic!() };
         assert_eq!((c.pinned, c.changed.clone(), c.added.clone()), (oh, vec![b"run1/a.fq".to_vec()], vec![b"c.fq".to_vec()]));
         assert_eq!(c.describe(), "2 files (changed: run1/a.fq; added: c.fq)");
+        let d = c.details();
+        assert_eq!(d[0], format!("  data     {}", fs::canonicalize(&data).unwrap().display()));
+        assert!(d[1].starts_with("  pinned   oh_") && d[1].contains(", now oh_"), "{d:?}");
+        assert!(d[2].starts_with("  changed  run1/a.fq  4 B, same size, modified 20") && d[2].ends_with(" UTC"), "{d:?}");
+        assert!(d[3].starts_with("  added    c.fq  1 B, modified 20"), "{d:?}");
     }
     let changed = s.reference_changed(&oh).unwrap().unwrap();
     assert_eq!(changed.changed, vec![b"run1/a.fq".to_vec()]);

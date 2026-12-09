@@ -1063,8 +1063,9 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeRe
                     Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
                 }
                 Err(c) => failed(format!(
-                    "reference {id} changed: {}; `xin lock update {id}` accepts the new content",
-                    c.describe()
+                    "reference {id} changed: {}; `xin lock update {id}` accepts the new content\n{}",
+                    c.describe(),
+                    c.details().join("\n")
                 )),
             }
         }

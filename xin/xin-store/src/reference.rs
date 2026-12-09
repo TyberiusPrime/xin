@@ -13,7 +13,8 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, Id};
-use crate::ingest::{Scan, files_value, read_stat_cache, scan, still_current};
+use crate::history::utc;
+use crate::ingest::{FileStat, Scan, files_value, read_stat_cache, scan, still_current};
 use crate::store::{Result, Store, StoreError, manifest_value, random_hex};
 
 /// How a reference check was answered.
@@ -30,6 +31,8 @@ pub enum Referenced {
 /// The data of a reference no longer has its pinned content (D-62).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefChanged {
+    /// Where the data is.
+    pub path: PathBuf,
     pub pinned: Id,
     pub now: Id,
     /// Relative paths (`""`: the reference is one file). Empty when what the pinned
@@ -37,10 +40,44 @@ pub struct RefChanged {
     pub changed: Vec<Vec<u8>>,
     pub added: Vec<Vec<u8>>,
     pub removed: Vec<Vec<u8>>,
+    /// What was known of the changed and removed files when the content was pinned…
+    pub old: BTreeMap<Vec<u8>, FileStat>,
+    /// …and what they are now (changed and added files).
+    pub new: BTreeMap<Vec<u8>, FileStat>,
+}
+
+/// At most this many files are listed in [`RefChanged::details`].
+const MAX_LISTED: usize = 10;
+
+fn bytes(n: u64) -> String {
+    match n {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1 << 20 => format!("{:.1} KiB", n as f64 / 1024.0),
+        n if n < 1 << 30 => format!("{:.1} MiB", n as f64 / (1u64 << 20) as f64),
+        n => format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64),
+    }
+}
+
+fn mtime(f: &FileStat) -> String {
+    f.mtime_ms().map_or_else(|| "?".to_owned(), utc)
+}
+
+fn short(id: &Id) -> String {
+    format!("oh_{}", &id.digest.to_hex()[..12])
 }
 
 impl RefChanged {
-    /// A short account: `3 files (changed: a, b; added: c)`, `the file changed`.
+    fn new(path: &Path, pinned: Id, scan: &Scan, prev: Option<&BTreeMap<Vec<u8>, FileStat>>) -> Self {
+        let (changed, added, removed) = prev.map(|p| scan.changes(p)).unwrap_or_default();
+        let pick = |m: &BTreeMap<Vec<u8>, FileStat>, keys: &[&Vec<Vec<u8>>]| -> BTreeMap<Vec<u8>, FileStat> {
+            keys.iter().flat_map(|k| k.iter()).filter_map(|r| Some((r.clone(), m.get(r)?.clone()))).collect()
+        };
+        let old = prev.map(|p| pick(p, &[&changed, &removed])).unwrap_or_default();
+        let new = pick(&scan.files, &[&changed, &added]);
+        RefChanged { path: path.to_owned(), pinned, now: scan.node.oh(), changed, added, removed, old, new }
+    }
+
+    /// A short account, one line: `3 files (changed: a, b; added: c)`, `the file changed`.
     pub fn describe(&self) -> String {
         let root: &[Vec<u8>] = &[vec![]];
         if self.changed == root {
@@ -51,7 +88,7 @@ impl RefChanged {
         }
         let n = self.changed.len() + self.added.len() + self.removed.len();
         if n == 0 {
-            return format!("content {} instead of the pinned {}", self.now, self.pinned);
+            return format!("content {} instead of the pinned {}", short(&self.now), short(&self.pinned));
         }
         let list = |what: &str, v: &[Vec<u8>]| {
             (!v.is_empty()).then(|| {
@@ -64,6 +101,53 @@ impl RefChanged {
         };
         let parts: Vec<String> = [list("changed", &self.changed), list("added", &self.added), list("removed", &self.removed)].into_iter().flatten().collect();
         format!("{n} file{} ({})", if n == 1 { "" } else { "s" }, parts.join("; "))
+    }
+
+    /// The details, one line each (indented by two): where the data is, the pinned and the
+    /// current content, and per file (at most [`MAX_LISTED`]) its size and mtime, then → now.
+    pub fn details(&self) -> Vec<String> {
+        let mut out = vec![format!("  data     {}", self.path.display())];
+        if self.removed != [Vec::<u8>::new()] {
+            out.push(format!("  pinned   {}, now {}", short(&self.pinned), short(&self.now)));
+        } else {
+            out.push(format!("  pinned   {}", short(&self.pinned)));
+        }
+        let name = |r: &[u8]| match r {
+            [] => self.path.file_name().map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned()),
+            r => String::from_utf8_lossy(r).into_owned(),
+        };
+        let mut lines = Vec::new();
+        for r in &self.changed {
+            let (o, n) = (self.old.get(r), self.new.get(r));
+            let line = match (o, n) {
+                (Some(o), Some(n)) => {
+                    let size = match (o.size(), n.size()) {
+                        (a, b) if a == b => format!("{}, same size", bytes(b)),
+                        (a, b) => format!("{} → {}", bytes(a), bytes(b)),
+                    };
+                    format!("{size}, modified {} → {} UTC", mtime(o), mtime(n))
+                }
+                _ => String::new(),
+            };
+            lines.push(format!("  changed  {}  {line}", name(r)));
+        }
+        for r in &self.added {
+            let line = self.new.get(r).map_or_else(String::new, |n| format!("{}, modified {} UTC", bytes(n.size()), mtime(n)));
+            lines.push(format!("  added    {}  {line}", name(r)));
+        }
+        for r in &self.removed {
+            let line = self.old.get(r).map_or_else(String::new, |o| format!("(was {}, modified {} UTC)", bytes(o.size()), mtime(o)));
+            lines.push(format!("  removed  {}  {line}", name(r)));
+        }
+        let n = lines.len();
+        out.extend(lines.into_iter().take(MAX_LISTED).map(|l| l.trim_end().to_owned()));
+        if n > MAX_LISTED {
+            out.push(format!("  … and {} more file(s)", n - MAX_LISTED));
+        }
+        if n == 0 {
+            out.push("  (which files differ is not known here: no stat list of the pinned content)".to_owned());
+        }
+        out
     }
 }
 
@@ -94,11 +178,8 @@ impl Store {
         {
             // The stat list of the pinned content stays, so the next check can tell again
             // what differs (and reads only those files).
-            let (changed, added, removed) = match cached_oh == Some(*p) {
-                true => scan.changes(&prev),
-                false => Default::default(),
-            };
-            return Ok(Err(RefChanged { pinned: *p, now: oh, changed, added, removed }));
+            let known = (cached_oh == Some(*p)).then_some(&prev);
+            return Ok(Err(RefChanged::new(&src, *p, &scan, known)));
         }
         self.add_reference(&src, &scan)?;
         if cached_oh != Some(oh) || !scan.read.is_empty() {
@@ -176,19 +257,24 @@ impl Store {
         let scan = match scan(&src, &prev) {
             Ok(s) => s,
             Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Some(RefChanged { pinned: *oh, now: *oh, changed: vec![], added: vec![], removed: vec![b"".to_vec()] }));
+                return Ok(Some(RefChanged {
+                    path: src,
+                    pinned: *oh,
+                    now: *oh,
+                    changed: vec![],
+                    added: vec![],
+                    removed: vec![vec![]],
+                    old: BTreeMap::new(),
+                    new: BTreeMap::new(),
+                }));
             }
             Err(e) => return Err(e),
         };
-        let now = scan.node.oh();
-        if now == *oh {
+        if scan.node.oh() == *oh {
             return Ok(None);
         }
-        let (changed, added, removed) = match cached_oh == Some(*oh) {
-            true => scan.changes(&prev),
-            false => Default::default(),
-        };
-        Ok(Some(RefChanged { pinned: *oh, now, changed, added, removed }))
+        let known = (cached_oh == Some(*oh)).then_some(&prev);
+        Ok(Some(RefChanged::new(&src, *oh, &scan, known)))
     }
 
     /// The references in this store: OH → where the data is.
