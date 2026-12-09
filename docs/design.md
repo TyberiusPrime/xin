@@ -1972,6 +1972,29 @@ outputs of each.
 - Generated code is ordinary `script` text in the graph (D-2, D-58): the graph format and the
   executor don't change, and the recipe shows exactly what runs.
 
+**D-64. Named flakes: a library pins its own, the project can unify them** (Python API; the
+graph format doesn't change). Libraries own their base and tools (D-16): what a library's
+scripts need is in its base by construction. Two bases share their packages only if they
+come from the same nixpkgs revision, though. A `buildEnv` is cheap; another revision means
+other packages throughout. So what the caller controls is the revision, not the base. This is
+the Nix flakes model (`inputs.nixpkgs.follows`), and it works for every `nix` node, not only
+bases.
+- **`xin.flake(name, url)`** declares a named flake with the declarer's pin. Use it as
+  `xin.nix(…, flake=NIXPKGS)`. A library that pins this way works, and is reproducible, on its
+  own.
+- **`xin.follow(name, url)`** (the project): every flake of that name uses `url`. Names are
+  global, so one call unifies all libraries. A library that must not follow uses another name.
+  The flake is resolved when the graph is written (and for a `read`), so `follow` also applies
+  to nodes declared before it.
+- **Different pins under one name**, without a `follow`: each keeps its own. A warning lists
+  them and where they were declared, so the duplication is visible and one line removes it.
+- **Errors:** two `follow`s of one name with different urls; a `follow` of a name that no
+  flake has; a `follow` that would change a node already read (rule 3).
+- The lock key (D-35) has the resolved url. A `follow` changes it, so the next evaluation pins
+  again (TOFU, D-23).
+- Following trades a library's tested revision for sharing: a library may break on the
+  project's revision. Only the project can make that choice, and it does so explicitly.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

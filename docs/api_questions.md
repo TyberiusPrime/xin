@@ -475,28 +475,27 @@ Format per entry:
 
 ## How does a library run on the caller's base instead of its own?
 
-- **Q:** With no project-wide base, how do I write a library that doesn't choose a base and
-  uses whatever the project uses?
-- **A:** The caller passes it in. Usually that means a builder parameter:
+- **Q:** With no project-wide base, how do I write a library that uses whatever base the
+  project uses? Doesn't every library bringing its own base and tools duplicate everything?
+- **A:** A library doesn't take the caller's base. It owns its base (its scripts' tools are in
+  it by construction); the caller controls which nixpkgs revision it comes from:
   ```python
-  from xin import Builder, Node
+  # lib/qc.py
+  NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
+  sh = xin.with_base(xin.nix("/qc/tools/base", flake=NIXPKGS, expr="pkgs: pkgs.buildEnv { … }"))
 
-  def qc(sh: Builder, reads: Node) -> Node:
+  def qc(reads):
       return sh.build("count", script=t"wc -l < {reads} > n")
 
-  # in the project
-  sh = xin.with_base(base)
-  qc.qc(sh, reads)
+  # main.py: every flake named "nixpkgs", the libraries' too, uses this one
+  xin.follow("nixpkgs", "github:NixOS/nixpkgs/<project rev>")
   ```
-  - The dependency is visible in the signature and type-checked. A call without it is an
-    error in the editor, not at evaluation.
-  - The library can derive interpreter builders from it with the caller's base:
-    `sh.builder(python, "bin/python3")`.
-  - The library's scripts then rely on the caller's base having what they need (`wc`, `awk`,
-    …). Libraries should bring their own tools with `path=[xin.nix("/qc/tools/gawk", …)]` and
-    take only `/bin/sh` from the base.
-  - Without a parameter, the library calls `xin.build(…)` without a base, and the caller sets
-    one on its subtree: `xin.tree["qc/**"].set(base=…)`. If the caller forgets, the error
-    names the job and the library line that declared it. Prefer the parameter: this way the
-    requirement isn't visible until evaluation.
-- **Refs:** D-16, D-63; `spikes/python-graph/py/xin/__init__.py` (`with_base`, `Builder`).
+  - Duplication comes from revisions, not bases: bases from one revision share all their
+    packages (a `buildEnv` is just links), and identical base recipes are one node.
+  - Without a `follow`, each library keeps its pin, and xin warns when one name has several
+    pins, listing where each was declared.
+  - Following can break a library that was tested on another revision. That is the caller's
+    explicit choice, as with Nix flakes' `follows`.
+  - Tools work the same way: `path=[xin.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")]`
+    follows too.
+- **Refs:** D-16, D-64; `spikes/python-graph/py/xin/__init__.py` (`flake`, `follow`).
