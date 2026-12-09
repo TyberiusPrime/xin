@@ -2070,6 +2070,10 @@ in snapshots, and a materialized snapshot lacked them.
   the snapshot's sources (D-66) exactly the code: `main.py` and what `xin.use` loaded. (In
   the spike, an audit hook enforces this inside bwrap. It's a guard against mistakes, not a
   security boundary: the program is the user's own code.)
+- **Reads of `ingest` and `reference` nodes need no build:** their content is the file at
+  their path now, which is what the build then ingests (or checks against the pin; a changed
+  reference still fails there). The evaluator answers them directly, without an IFD round.
+  Only reads of `fetch`, `nix` and build outputs wait for a round.
 - `xin view sources` then gives the code, the graph and the lock. The data is in the store as
   the ingested nodes' objects (linking them into that directory is a separate step).
 

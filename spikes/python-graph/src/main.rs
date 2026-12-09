@@ -121,19 +121,33 @@ fn evaluate(dir: &Path) -> Option<Outcome> {
         };
         match msg["t"].as_str() {
             Some("read") => {
-                rounds += 1;
                 let t = Instant::now();
                 let reqs = msg["reqs"].as_array().cloned().unwrap_or_default();
-                let wanted: Vec<(&str, &str)> = reqs.iter().filter_map(|r| Some((r["job"].as_str()?, r["output"].as_str()?))).collect();
-                let ok = xin_build(dir, &msg["graph"], &wanted, rounds);
+                // Reads of ingest and reference nodes need no build: their content is the file
+                // at their path now, which is what the build then ingests (or checks against
+                // the pin). Only the rest need an IFD round.
+                let leaf = |job: &str| -> Option<PathBuf> {
+                    let n = &msg["graph"]["nodes"][job];
+                    matches!(n["kind"].as_str(), Some("ingest" | "reference")).then(|| dir.join(n["drv"]["path"].as_str().unwrap_or("")))
+                };
+                let wanted: Vec<(&str, &str)> = reqs
+                    .iter()
+                    .filter_map(|r| Some((r["job"].as_str()?, r["output"].as_str()?)))
+                    .filter(|(job, _)| leaf(job).is_none())
+                    .collect();
+                let ok = wanted.is_empty() || {
+                    rounds += 1;
+                    xin_build(dir, &msg["graph"], &wanted, rounds)
+                };
                 let answers: Vec<J> = reqs
                     .iter()
                     .map(|r| {
                         let (job, out, path) = (r["job"].as_str().unwrap(), r["output"].as_str().unwrap(), r["path"].as_str().unwrap());
-                        if !ok {
-                            return json!({"err": format!("building {job} for xin.read failed")});
-                        }
-                        let base = ifd_path(dir, &wanted, job, out);
+                        let base = match leaf(job) {
+                            Some(src) => src,
+                            None if !ok => return json!({"err": format!("building {job} for xin.read failed")}),
+                            None => ifd_path(dir, &wanted, job, out),
+                        };
                         let p = if path.is_empty() { base } else { base.join(path) };
                         if r["ls"].as_bool() == Some(true) {
                             // A listing (D-67): the names, sorted.
