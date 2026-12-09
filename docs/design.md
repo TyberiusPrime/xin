@@ -1601,7 +1601,8 @@ another store), and so are jobs without outputs in that snapshot (failed, skippe
 again updates the view: it removes links that are no longer part of it, and only ever symlinks
 and empty directories. The default directory is `<root>/xin-results@<bookmark>` (or
 `@snap_<12 hex>`). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
-it links alive, D-41); a view elsewhere is not, and `xin view` says so. **A bookmark is such a
+it links alive, D-41); a view elsewhere is not. `xin view` says which it is ("protected" /
+"not protected"). **A bookmark is such a
 view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
 rewrites it (`--force`), and deleting the bookmark removes it (its links; other files stay). A view of a
 snapshot without a result (interrupted, or still running) is refused. Outputs in an attached

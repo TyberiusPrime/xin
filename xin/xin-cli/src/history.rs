@@ -162,9 +162,12 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
         dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
             && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
     });
-    if !protected {
+    if protected {
+        println!("protected: `xin gc` keeps what it links to (a view in the project root, D-41)");
+    } else {
         println!(
-            "note: xin gc doesn't know this directory; its targets can be collected (views it keeps: <project>/{}*/)",
+            "not protected: `xin gc` doesn't know this directory, so what it links to can be collected \
+             (views it keeps: <project>/{}*/)",
             xin_graph::results::RESULTS_DIR
         );
     }
