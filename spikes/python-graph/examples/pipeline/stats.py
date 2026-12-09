@@ -7,7 +7,8 @@ from string.templatelib import Template
 import xin
 from xin import Node
 
-NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+# The library's own pin; a project can make it its own with `xin.follow("nixpkgs", …)` (D-64).
+NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 sh = xin.with_base(
     xin.nix(
         "/stats/tools/base",

@@ -47,6 +47,7 @@ from ._core import (
     Builder,
     Code,
     Exportable,
+    Flake,
     InputValue,
     Node,
     Output,
@@ -68,6 +69,7 @@ __all__ = [
     "Builder",
     "Code",
     "Exportable",
+    "Flake",
     "InputValue",
     "Node",
     "Output",
@@ -79,6 +81,8 @@ __all__ = [
     "build",
     "export",
     "fetch",
+    "flake",
+    "follow",
     "ingest",
     "lines",
     "ls",
@@ -101,10 +105,27 @@ __all__ = [
 _ID_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
 
 
-def nix(id: str, *, flake: str, attr: str | None = None, expr: str | None = None) -> Node:
+def flake(name: str, url: str) -> Flake:
+    """A named flake with this pin, for `xin.nix(…, flake=)` (D-64): `NIXPKGS =
+    xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`. A library pins its own this way and
+    works on its own; the project can make every flake of a name one with `xin.follow`.
+    One name with several pins (and no `follow`) is a warning."""
+    return STATE.flake(name, url, user_stack())
+
+
+def follow(name: str, url: str) -> None:
+    """Every flake named `name`, the libraries' too, uses `url` (D-64), like Nix flakes'
+    `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are shared. A
+    library may break on a revision it wasn't tested with: that's the project's choice.
+    Applies to nodes declared before it too, but not to ones already read (rule 3)."""
+    STATE.follow(name, url, user_stack())
+
+
+def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | None = None) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
-    `flake` is any flake reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a
+    `flake` is a named flake (`xin.flake`, which the project can `follow`), or any flake
+    reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a
     package (`"samtools"`), `expr` applies a function to the package set instead
     (`"pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])"`); without either, the flake's default
     package. Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).

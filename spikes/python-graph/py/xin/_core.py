@@ -176,6 +176,29 @@ class SubPath:
         raise XinError(f"{self!r} can't be formatted: an f-string? Use a t-string (t\"…\")")
 
 
+class Flake:
+    """A named flake (D-64), from `xin.flake(name, url)`: use it as `xin.nix(…, flake=)`. The
+    project's `xin.follow(name, url)` replaces `url` for every flake of that name."""
+
+    __slots__ = ("name", "stack", "url")
+    name: str
+    """The name `xin.follow` matches."""
+    url: str
+    """The pin of whoever declared it (a library's own, unless the project follows)."""
+
+    def __init__(self, name: str, url: str, stack: Stack) -> None:
+        self.name, self.url, self.stack = name, url, stack
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Flake) and (other.name, other.url) == (self.name, self.url)
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.url))
+
+    def __repr__(self) -> str:
+        return f"flake({self.name!r}, {self.url!r})"
+
+
 class Code:
     """Python code made importable by `use`.
 
@@ -417,7 +440,7 @@ META = ("store", "group", "trace")
 
 
 class NodeDef:
-    __slots__ = ("also", "builder", "derived", "fields", "group", "id", "kind", "stack")
+    __slots__ = ("also", "builder", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
 
     def __init__(self, id: str, kind: str, fields: dict[str, Any], stack: Stack, group: str | None = None) -> None:
         self.id, self.kind, self.fields, self.stack = id, kind, fields, stack
@@ -427,6 +450,7 @@ class NodeDef:
         # a `set(script=…)` replaces.
         self.builder: Builder | None = None
         self.derived: set[str] = set()
+        self.prefixed = False  # a relative id under a `under` prefix
 
     def declared(self) -> str:
         """Where the node was declared: every place, so a merged declaration stays traceable."""
@@ -493,6 +517,8 @@ class State:
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
         self.exports: dict[str, list[ExportOp]] = {}  # D-61
+        self.flakes: dict[str, list[Flake]] = {}  # D-64: by name, one per pin
+        self.follows: dict[str, tuple[str, Stack]] = {}  # D-64: name → (url, where)
 
     # declaring
 
@@ -501,8 +527,10 @@ class State:
     ) -> Node:
         """Declare a node. Declaring the same job id again with the same fields (as declared, not
         as changed by `set` since) returns the same node; with other fields it is an error."""
+        prefixed = not absolute and not id.startswith("/") and _prefix.get() != ""
         id = id if absolute else absolute_id(id)
         n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack, group)
+        n.prefixed = prefixed
         if old := self.nodes.get(id):
             if d := _diff(old, n):
                 raise XinError(f"{id} is declared twice, differently:\n{d}\n{old.declared()}\n{where(stack, 'again')}")
@@ -513,19 +541,65 @@ class State:
         self.cache.clear()
         return Node(id)
 
+    # named flakes (D-64)
+
+    def flake(self, name: str, url: str, stack: Stack) -> Flake:
+        if not re.fullmatch(r"[A-Za-z0-9._+-]+", name) or not url:
+            raise XinError(f"xin.flake({name!r}, {url!r}): a name of [A-Za-z0-9._+-] and a flake url\n{where(stack, 'declared')}")
+        f = Flake(name, url, stack)
+        pins = self.flakes.setdefault(name, [])
+        for old in pins:
+            if old == f:
+                return old
+        pins.append(f)
+        return f
+
+    def flake_url(self, f: Flake) -> str:
+        follow = self.follows.get(f.name)
+        return follow[0] if follow else f.url
+
+    def follow(self, name: str, url: str, stack: Stack) -> None:
+        if (old := self.follows.get(name)) is not None:
+            if old[0] != url:
+                raise XinError(
+                    f"xin.follow({name!r}): two urls\n  {old[0]}\n{where(old[1], 'followed')}\n  {url}\n{where(stack, 'followed')}"
+                )
+            return
+        for id, (_, rstack) in self.frozen.items():
+            f = self.nodes[id].fields.get("flake")
+            if isinstance(f, Flake) and f.name == name and self.flake_url(f) != url:
+                raise XinError(
+                    f"xin.follow({name!r}) would change {id}, which was read before (rule 3: reading freezes); "
+                    f"follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
+                )
+        self.follows[name] = (url, stack)
+        self.cache.clear()
+
+    def flake_warnings(self) -> list[str]:
+        out: list[str] = []
+        for name, pins in sorted(self.flakes.items()):
+            if len(pins) > 1 and name not in self.follows:
+                places = "\n".join(f"  {f.url}\n{where(f.stack, 'declared')}" for f in pins)
+                out.append(
+                    f"warning: flake {name!r} has {len(pins)} pins, each with its own packages; "
+                    f"`xin.follow({name!r}, url)` makes them one\n{places}"
+                )
+        return out
+
     def same_leaves(self) -> list[str]:
-        """Leaves with one recipe under several ids: usually a catalog function called inside a
-        `under` with a relative id (use `/tools/…`)."""
+        """Leaves with one recipe under several ids, one of them from a relative id under a prefix:
+        a catalog function called inside `under` (use `/tools/…`). Absolute ids with one recipe
+        are fine: a library's `/qc/tools/gawk` that follows the project's flake (D-64)."""
         seen: dict[str, list[str]] = {}
         for n in self.nodes.values():
             if n.kind != "build":
-                key = json.dumps([n.kind, n.fields], sort_keys=True)
+                key = json.dumps([n.kind, emit(n, n.fields)], sort_keys=True)
                 seen.setdefault(key, []).append(n.id)
         return [
             f"warning: one {self.nodes[ids[0]].kind} recipe under {len(ids)} job ids: {', '.join(ids)}"
             + " (called inside `under`? an absolute id starts with `/`)"
             for ids in seen.values()
-            if len(ids) > 1
+            if len(ids) > 1 and any(self.nodes[i].prefixed for i in ids)
         ]
 
     def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
@@ -635,6 +709,10 @@ class State:
         return ids
 
     def resolve(self) -> dict[str, Any]:
+        for name, (_, stack) in self.follows.items():
+            if name not in self.flakes:
+                known = ", ".join(sorted(self.flakes)) or "none"
+                raise XinError(f"xin.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
         self.closure(sorted(self.nodes))  # every reference must name a declared node
         g = self.graph()
         if self.exports:
@@ -688,7 +766,8 @@ KIND_FIELDS: dict[str, tuple[str, ...]] = {
 
 def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     if n.kind != "build":
-        return {"kind": n.kind, "drv": dict(sorted(vals.items()))}
+        drv = {k: STATE.flake_url(v) if isinstance(v, Flake) else v for k, v in sorted(vals.items())}
+        return {"kind": n.kind, "drv": drv}
     drv = {k: vals[k] for k in DRV if k in vals}
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
     res = {k: vals[k] for k in RESOURCES if k in vals}

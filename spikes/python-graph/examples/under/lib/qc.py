@@ -4,7 +4,8 @@ binds the base its scripts are written for (D-16): the caller's can't leak in.""
 import xin
 from xin import Node
 
-NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+# The library's own pin; a project can make it its own with `xin.follow("nixpkgs", …)` (D-64).
+NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 # An absolute id: one node however often the library is used. The same declaration as the
 # project's own base, so it is the same node; a different one would be an error naming both.
 sh = xin.with_base(

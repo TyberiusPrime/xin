@@ -5,7 +5,7 @@ import xin
 xin.use("lib/qc.py")
 import qc
 
-NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 
 base = xin.nix(
     "tools/base",
