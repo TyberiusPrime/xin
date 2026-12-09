@@ -579,22 +579,24 @@ Format per entry:
 ## What glob syntax does `xin.tree[...]` take?
 
 - **Q:** speaking of `xin.tree`, can you document the glob syntax?
-- **A:** A pattern matches **whole job ids** (`align/sample_07`), segment by segment:
+- **A:** A pattern matches **whole job ids** (`align/sample_07`) the way gitignore matches
+  paths:
 
   | Pattern | Matches | Example |
   |---|---|---|
   | `*` | any characters within one segment (not `/`) | `align/*` → `align/s1`, not `align/s1/bam` |
-  | `**` | any characters, `/` included | `qc/**` → `qc/a`, `qc/a/count` |
+  | `**` (a whole segment) | zero or more segments | `a/**/b` → `a/b`, `a/x/y/b`; `**/report` → `report`, `qc/a/report` |
   | `?` | one character, not `/` | `s?` → `s1`, not `s10` |
   | anything else | itself | `.`, `+`, `-`, `_` are literal |
 
   - **The whole id must match:** `align` matches only the node `align`, never `align/s1`.
   - **No character classes or alternatives:** no `[ab]` or `{a,b}`. Job ids can't contain
     those characters anyway. For alternatives, use one `tree[...]` per pattern.
-  - **`**` is plain "anything", unlike gitignore's:**
-    - `qc/**` doesn't match `qc` itself;
-    - `a/**/b` needs at least one segment in between, so it doesn't match `a/b`;
-    - `qc**` also matches `qc2/x`.
+  - **`**` only as a whole segment:** `qc**` is an error (write `qc*/**` or `qc/**`). A
+    trailing `/**` matches everything below, not the node itself: `qc/**` matches `qc/a`
+    and `qc/a/count`, not `qc`. `**` alone matches every node.
+  - **No regular expressions:** job ids are structured paths, and globs cover them. For
+    something globs can't say, use several `tree[...]` calls.
   - **Relative to `under`:** inside `with xin.under("qc"):`, `tree["*/count"]` means
     `qc/*/count`. A leading `/` makes a pattern absolute (`tree["/tools/*"]`).
   - **Matched when the graph is written,** not when `tree[...]` is called, so nodes declared

@@ -552,22 +552,31 @@ class SetOp:
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
+    """A job-id glob as gitignore has it: `*` and `?` within a segment, `**` as a whole segment
+    for zero or more segments (`a/**/b` matches `a/b`; `qc/**` everything below `qc`)."""
+    segs = pattern.split("/")
     out = ""
-    i = 0
-    while i < len(pattern):
-        if pattern.startswith("**", i):
-            out += ".*"
-            i += 2
-        elif pattern[i] == "*":
-            out += "[^/]*"
-            i += 1
-        elif pattern[i] == "?":
-            out += "[^/]"
-            i += 1
-        else:
-            out += re.escape(pattern[i])
-            i += 1
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if seg == "**":
+            if len(segs) == 1:
+                out += ".*"
+            elif last:
+                out += "/.+"  # everything below; not the directory itself, as in gitignore
+            else:
+                out += "(?:.*/)?" if i == 0 else "/(?:.*/)?"
+            continue
+        if i > 0 and segs[i - 1] != "**":
+            out += "/"
+        for c in seg:
+            out += "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c)
     return re.compile(out)
+
+
+def check_glob(pattern: str) -> None:
+    """`**` only as a whole segment (gitignore's rule)."""
+    if any("**" in seg and seg != "**" for seg in pattern.split("/")):
+        raise XinError(f"{pattern!r}: `**` only as a whole segment (`qc/**`, `**/report`, `a/**/b`)")
 
 
 # ---------------------------------------------------------------- the tree
@@ -997,13 +1006,18 @@ class Tree:
     """All nodes, by job id: `tree["align/*"]`. Use the instance `xin.tree`."""
 
     def __getitem__(self, pattern: str) -> Selection:
-        """Select nodes by job id, matched against the whole id: `*` any characters within one
-        segment, `**` any characters including `/`, `?` one character (not `/`); everything else
-        is literal (no `[...]` or `{a,b}`). `tree["align/*"]` matches `align/s1`, not
-        `align/s1/bam`; `qc/**` matches everything below `qc/` (not `qc` itself).
+        """Select nodes by job id, matched against the whole id, as gitignore matches paths: `*`
+        any characters within one segment, `?` one character (not `/`), `**` as a whole segment
+        zero or more segments; everything else is literal (no `[...]` or `{a,b}`).
+        `tree["align/*"]` matches `align/s1`, not `align/s1/bam`; `qc/**` everything below `qc`
+        (not `qc` itself); `a/**/b` matches `a/b` and `a/x/y/b`; `**/report` every `report`.
 
         Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
         is written, so nodes declared later are included; matching nothing is an error."""
+        try:
+            check_glob(pattern)
+        except XinError as e:
+            raise XinError(f"{e}\n{where(user_stack(), 'selected')}") from None
         return Selection(absolute_id(pattern))
 
 
