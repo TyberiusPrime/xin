@@ -9,12 +9,12 @@ base = xin.nix(
     flake=NIXPKGS,
     expr='pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnused ]; }',
 )
-xin.defaults(base=base)
+sh = xin.with_base(base)  # shell scripts; the builders below get the same base
 
-py = xin.nix("tools/python", flake=NIXPKGS, attr="python3").builder("bin/python3")
-perl = xin.nix("tools/perl", flake=NIXPKGS, attr="perl^out").builder("bin/perl")
+py = sh.builder(xin.nix("tools/python", flake=NIXPKGS, attr="python3"), "bin/python3")
+perl = xin.nix("tools/perl", flake=NIXPKGS, attr="perl^out").builder("bin/perl", base=base)
 # R: `xin.nix(…, expr="pkgs: pkgs.rWrapper.override { packages = [ pkgs.rPackages.jsonlite ]; }")
-# .builder("bin/Rscript")`; inputs are read with jsonlite.
+# .builder("bin/Rscript", base=base)`; inputs are read with jsonlite.
 
 samples = xin.ingest("data/samples.tsv")  # the job id is the path
 min_reads = 100
@@ -47,4 +47,4 @@ perl.build(
 )
 
 # A shell file, run by the base's /bin/sh.
-xin.build("first", export=True, script=xin.ingest("scripts/head.sh"), args=t"{samples} first.tsv")
+sh.build("first", export=True, script=xin.ingest("scripts/head.sh"), args=t"{samples} first.tsv")

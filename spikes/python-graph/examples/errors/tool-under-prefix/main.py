@@ -3,6 +3,7 @@
 import xin
 
 NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+sh = xin.with_base("/nix/store/00000000000000000000000000000000-base")
 
 
 def gawk() -> xin.Node:
@@ -11,4 +12,4 @@ def gawk() -> xin.Node:
 
 for name in ["a", "b"]:
     with xin.under(f"qc/{name}"):
-        xin.build("count", script=t"awk 'END {{print NR}}' /dev/null > n.txt", path=[gawk()])
+        sh.build("count", script=t"awk 'END {{print NR}}' /dev/null > n.txt", path=[gawk()])

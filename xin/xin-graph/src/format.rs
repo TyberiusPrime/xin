@@ -210,10 +210,9 @@ impl BuildNode {
     }
 }
 
-/// The graph's `defaults` for build nodes: `drv.base` and `meta.store`.
+/// The graph's `defaults` for build nodes: `meta.store`. (Every build names its base, D-16.)
 #[derive(Default)]
 struct Defaults {
-    base: Option<RefExpr>,
     store: Option<String>,
 }
 
@@ -491,15 +490,6 @@ pub fn parse(text: &str) -> Result<Graph> {
         None => Defaults::default(),
         Some(d) => {
             let mut f = Fields::new("defaults".into(), d)?;
-            let base = match f.get("drv") {
-                None => None,
-                Some(v) => {
-                    let mut drv = Fields::new("defaults.drv".into(), v)?;
-                    let base = drv.str("base")?.map(|b| parse_ref("defaults.drv.base", b)).transpose()?;
-                    drv.finish()?;
-                    base
-                }
-            };
             let store = match f.get("meta") {
                 None => None,
                 Some(v) => {
@@ -510,7 +500,7 @@ pub fn parse(text: &str) -> Result<Graph> {
                 }
             };
             f.finish()?;
-            Defaults { base, store }
+            Defaults { store }
         }
     };
     let Some(J::Object(nodes_json)) = top.get("nodes") else {
@@ -761,10 +751,7 @@ fn parse_store_name(f: &mut Fields, stores: &[StoreDecl], remotes: &[RemoteDecl]
 fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &[StoreDecl], remotes: &[RemoteDecl]) -> Result<BuildNode> {
     let base = match f.str("base")? {
         Some(b) => parse_ref(&f.at("base"), b)?,
-        None => match &defaults.base {
-            Some(b) => b.clone(),
-            None => return invalid(f.at("base"), "required (or set defaults.drv.base)"),
-        },
+        None => return invalid(f.at("base"), "required"),
     };
     let argv: Vec<Vec<u8>> = match (f.str("script")?, f.strings("argv")?) {
         (Some(_), Some(_)) => return invalid(&f.at, "`script` and `argv` are mutually exclusive"),
@@ -1030,14 +1017,13 @@ mod tests {
     const EXAMPLE: &str = r#"{
       "xin": 1,
       "stores": [{"name": "lab", "path": "/data/xin/lab"}],
-      "defaults": {"drv": {"base": "tools/base"}},
       "nodes": {
         "tools/base":   {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/abc", "expr": "pkgs: pkgs.bash"}},
         "tools/samtools": {"kind": "nix", "drv": {"flake": "github:NixOS/nixpkgs/abc", "attr": "samtools"}},
         "raw/reads":    {"kind": "ingest", "drv": {"path": "data/reads.sam"}},
         "align/s1": {
           "kind": "build",
-          "drv": {
+          "drv": {"base": "tools/base", 
             "inputs": {"reads": "raw/reads", "samtools": "tools/samtools"},
             "path": ["samtools"],
             "script": "samtools view -b $in_reads > aligned.bam",
@@ -1047,7 +1033,7 @@ mod tests {
         },
         "report": {
           "kind": "build",
-          "drv": {
+          "drv": {"base": "tools/base", 
             "inputs": {"bams": ["align/s1"], "stats": {"s1": "align/s1:stats"}},
             "argv": ["/bin/sh", "-c", "true"]
           }
@@ -1079,25 +1065,25 @@ mod tests {
     fn errors_name_the_place() {
         let wrap = |nodes: &str| {
             format!(
-                r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"defaults":{{"drv":{{"base":"b"}}}},
-                   "nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#
+                r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#
             )
         };
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inptus":{}}}"#)).contains("a.drv: unknown field \"inptus\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inptus":{}}}"#)).contains("a.drv: unknown field \"inptus\""));
         // Hints are not part of the result: they go in `meta`, not `drv`.
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","resources":{}}}"#)).contains("a.drv: unknown field \"resources\""));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field \"salt\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","resources":{}}}"#)).contains("a.drv: unknown field \"resources\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field \"salt\""));
         assert!(err(&wrap(r#""a":{"kind":"build","script":"x"}"#)).contains("a.drv: required"));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));
-        let cyc = wrap(r#""a":{"kind":"build","drv":{"script":"x","inputs":{"i":"c"}}},"c":{"kind":"build","drv":{"script":"x","inputs":{"i":"a"}}}"#);
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));
+        let cyc = wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"c"}}},"c":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"a"}}}"#);
         assert!(err(&cyc).contains("dependency cycle: a -> c -> a"), "{}", err(&cyc));
         assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv.base: required"));
+        assert!(err(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{}}"#).contains("drv"), "defaults.drv is gone");
         assert!(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)).contains("invalid job id"));
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"script":"x"},"meta":{"store":"archive"}}"#)).contains("a.meta.store: no store \"archive\""));
-        let cpus = |c: &str| wrap(&format!(r#""a":{{"kind":"build","drv":{{"script":"x"}},"meta":{{"resources":{{"cpus":{c}}}}}}}"#));
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"store":"archive"}}"#)).contains("a.meta.store: no store \"archive\""));
+        let cpus = |c: &str| wrap(&format!(r#""a":{{"kind":"build","drv":{{"base":"b","script":"x"}},"meta":{{"resources":{{"cpus":{c}}}}}}}"#));
         assert!(matches!(&parse(&cpus("\"all\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::All));
         assert!(matches!(&parse(&cpus("\"exclusive\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::Exclusive));
         assert!(err(&cpus("\"most\"")).contains("a.meta.resources.cpus: expected a positive integer"));
@@ -1110,9 +1096,8 @@ mod tests {
     fn placement_is_per_node_or_a_default() {
         let g = parse(
             r#"{"xin":1,"stores":[{"name":"lab","path":"lab","id":"x"},{"name":"archive","path":"/a"}],
-                "defaults":{"drv":{"base":"b"},"meta":{"store":"lab"}},
-                "nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
-                "a":{"kind":"build","drv":{"script":"x"}},"c":{"kind":"build","drv":{"script":"x"},"meta":{"store":"archive"}}}}"#,
+                "defaults":{"meta":{"store":"lab"}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
+                "a":{"kind":"build","drv":{"base": "b", "script":"x"}},"c":{"kind":"build","drv":{"base": "b", "script":"x"},"meta":{"store":"archive"}}}}"#,
         )
         .unwrap();
         let store = |id: &str| match &g.nodes[id] {
@@ -1143,24 +1128,23 @@ mod tests {
         assert!(err(&remote(&format!(r#"{{"name":"c","url":"ftp://x","keys":["{key}"]}}"#))).contains("remotes[0].url"));
         assert!(err(&remote(&format!(r#"{{"name":"lab","url":"https://x","keys":["{key}"]}}"#))).contains("declared twice"));
         let placed = format!(
-            r#"{{"xin":1,"remotes":[{{"name":"c","url":"https://x","keys":["{key}"]}}],"defaults":{{"drv":{{"base":"b"}}}},
-                "nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},"a":{{"kind":"build","drv":{{"script":"x"}},"meta":{{"store":"c"}}}}}}}}"#
+            r#"{{"xin":1,"remotes":[{{"name":"c","url":"https://x","keys":["{key}"]}}],"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},"a":{{"kind":"build","drv":{{"base": "b", "script":"x"}},"meta":{{"store":"c"}}}}}}}}"#
         );
         assert!(err(&placed).contains("a.meta.store: \"c\" is a remote"), "{}", err(&placed));
     }
 
     #[test]
     fn groups_explicit_and_automatic() {
-        let g = |nodes: &str| parse(&format!(r#"{{"xin":1,"defaults":{{"drv":{{"base":"b"}}}},"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#)).unwrap();
+        let g = |nodes: &str| parse(&format!(r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#)).unwrap();
         let sample = |id: &str, n: &str, extra: &str| {
-            format!(r#""{id}":{{"kind":"build","drv":{{"script":"align $in_r","inputs":{{"r":"b"}},"env":{{"SAMPLE":"{n}"}}}}{extra}}}"#)
+            format!(r#""{id}":{{"kind":"build","drv":{{"base":"b","script":"align $in_r","inputs":{{"r":"b"}},"env":{{"SAMPLE":"{n}"}}}}{extra}}}"#)
         };
         let graph = g(&[
             sample("align/s1", "1", ""),
             sample("align/s2", "2", ""),
             sample("other/s3", "3", ""),
             sample("align/s4", "4", r#","meta":{"group":"aligners"}"#),
-            r#""align/qc":{"kind":"build","drv":{"script":"qc","inputs":{"r":"b"}}}"#.into(),
+            r#""align/qc":{"kind":"build","drv":{"base":"b","script":"qc","inputs":{"r":"b"}}}"#.into(),
         ]
         .join(","));
         let group = |id: &str| {
@@ -1174,7 +1158,7 @@ mod tests {
         assert_ne!(group("align/s1"), group("other/s3"));
         assert_ne!(group("align/s1"), group("align/qc"));
         assert_eq!(group("align/s4"), "aligners");
-        let bad = format!(r#"{{"xin":1,"nodes":{{"a":{{"kind":"build","drv":{{"script":"x","base":"oh_{}"}},"meta":{{"group":"../x"}}}}}}}}"#, "0".repeat(64));
+        let bad = format!(r#"{{"xin":1,"nodes":{{"a":{{"kind":"build","drv":{{"base":"b","script":"x","base":"oh_{}"}},"meta":{{"group":"../x"}}}}}}}}"#, "0".repeat(64));
         assert!(err(&bad).contains("a.meta.group"), "{}", err(&bad));
         // `meta` is not the recipe.
         let (Node::Build(a), Node::Build(b)) = (&graph.nodes["align/s1"], &graph.nodes["align/s4"]) else { panic!() };
@@ -1188,9 +1172,9 @@ mod tests {
     fn exports_and_targets() {
         let g = |exports: &str| {
             parse(&format!(
-                r#"{{"xin":1,{exports}"defaults":{{"drv":{{"base":"b"}}}},"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
-                "a":{{"kind":"build","drv":{{"script":"x","outputs":["out","pdf"]}}}},"a/c":{{"kind":"build","drv":{{"script":"x"}}}},
-                "u":{{"kind":"build","drv":{{"script":"x","inputs":{{"a":"a"}}}}}}}}}}"#
+                r#"{{"xin":1,{exports}"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
+                "a":{{"kind":"build","drv":{{"base": "b", "script":"x","outputs":["out","pdf"]}}}},"a/c":{{"kind":"build","drv":{{"base": "b", "script":"x"}}}},
+                "u":{{"kind":"build","drv":{{"base": "b", "script":"x","inputs":{{"a":"a"}}}}}}}}}}"#
             ))
         };
         let at = |t: &Target| t.leaves.iter().map(|l| l.at.clone()).collect::<Vec<_>>();
@@ -1222,8 +1206,8 @@ mod tests {
             "x":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"e"}}}}}"#);
         assert!(input.unwrap_err().to_string().contains("exports can't be inputs"));
         // A job's output `c` and the job `a/c`: both unused, so they meet in the default view.
-        let clash = parse(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
-            "a":{"kind":"build","drv":{"script":"x","outputs":["out","c"]}},"a/c":{"kind":"build","drv":{"script":"x"}}}}"#).unwrap();
+        let clash = parse(r#"{"xin":1,"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
+            "a":{"kind":"build","drv":{"base": "b", "script":"x","outputs":["out","c"]}},"a/c":{"kind":"build","drv":{"base": "b", "script":"x"}}}}"#).unwrap();
         assert!(clash.target(&[]).unwrap_err().to_string().contains("declare one"));
     }
 

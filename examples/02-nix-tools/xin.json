@@ -1,9 +1,4 @@
 {
-  "defaults": {
-    "drv": {
-      "base": "tools/base"
-    }
-  },
   "exports": {
     "default": {
       "mean": [
@@ -17,6 +12,7 @@
   "nodes": {
     "mean": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "jq": "tools/jq",
           "summary": "summary"
@@ -42,6 +38,7 @@
     },
     "summary": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "data": "raw/values",
           "python": "tools/python",

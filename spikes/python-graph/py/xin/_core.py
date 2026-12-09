@@ -95,11 +95,13 @@ class Node:
         `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output."""
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Ref | None = None) -> Builder:
         """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
         scripts in its language: `py.build("stats", script=t"…")` (D-63). The language comes
-        from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`."""
-        return Builder(SubPath(self, sub), lang)
+        from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`. `base`:
+        the base environment of its jobs (unless a job gives its own), so a library's builder
+        carries everything its jobs need."""
+        return Builder(SubPath(self, sub), lang, base)
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build`.
@@ -137,9 +139,9 @@ class Output:
         """A path inside this output, for scripts; see `Node.path`."""
         return SubPath(self, sub)
 
-    def builder(self, sub: str, *, lang: str | None = None) -> Builder:
+    def builder(self, sub: str, *, lang: str | None = None, base: Ref | None = None) -> Builder:
         """The interpreter at `sub` in this output; see `Node.builder`."""
-        return Builder(SubPath(self, sub), lang)
+        return Builder(SubPath(self, sub), lang, base)
 
     def __repr__(self) -> str:
         return f"Output({self.id!r}, {self.name!r})"
@@ -258,16 +260,24 @@ _LANG_OF = [
 
 
 class Builder:
-    """An interpreter, to run scripts in its language (D-63): `py = python.builder("bin/python3")`,
-    then `py.build("stats", script=t"…")`. Made by `Node.builder` / `Output.builder`."""
+    """Runs scripts with a bound interpreter and base (D-63). `py = python.builder("bin/python3",
+    base=b)`, then `py.build("stats", script=t"…")` runs Python; `sh = xin.with_base(b)`, then
+    `sh.build(…)` runs shell scripts with `/bin/sh` of `b`. A library binds its base this way
+    once (D-16), and its calls are checked like `xin.build`'s."""
 
-    __slots__ = ("lang", "program")
-    program: SubPath
-    """The interpreter: a path inside a node's output."""
+    __slots__ = ("base", "lang", "program")
+    program: SubPath | None
+    """The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`)."""
     lang: str
     """Its language: `python`, `R`, `perl` or `sh`."""
+    base: Ref | None
+    """The base environment of its jobs, unless a job gives `base=`."""
 
-    def __init__(self, program: SubPath, lang: str | None) -> None:
+    def __init__(self, program: SubPath | None, lang: str | None, base: Ref | None = None) -> None:
+        self.base = base
+        if program is None:
+            self.program, self.lang = None, "sh"
+            return
         name = program.sub.rsplit("/", 1)[-1]
         what = f"{program.of!r}.builder({program.sub!r})"
         if lang is None:
@@ -284,8 +294,9 @@ class Builder:
         self,
         id: str,
         *,
-        script: Template | Node | Output,
+        script: Template | Node | Output | None = None,
         args: Template | None = None,
+        argv: Sequence[str] | None = None,
         inputs: Mapping[str, InputValue] | None = None,
         outputs: Sequence[str] | None = None,
         path: Sequence[str | Node | Output] | None = None,
@@ -301,7 +312,8 @@ class Builder:
         trace: bool | None = None,
         export: bool | str | Mapping[str, bool] = False,
     ) -> Node:
-        """A job whose script is in this builder's language (D-63); takes what `xin.build` takes.
+        """A job whose script is in this builder's language (D-63), with its base; takes what `xin.build`
+        takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
 
         `script` is a t-string in the language, or a file (a node such as
         `xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> <args>`. In a t-string, a
@@ -310,14 +322,24 @@ class Builder:
         `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as
         text (`{name!r}` for a Python string). Nothing is substituted in a file: it gets its
         inputs through `args` (a t-string in shell syntax: `t"{reads} out.txt"`) or `inputs=`.
-        The builder's node goes on `PATH` first.
+        The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
         """
         fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
+        if base is None and self.base is not None:
+            fields["base"] = self.base
+        if self.program is not None and (argv is not None or script is None):
+            raise XinError(f"{self!r}.build({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
-        return _build(id, fields, export, self)
+        return _build(id, fields, export, self if self.program is not None else None)
+
+    def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
+        """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
+        return Builder(SubPath(of, sub), lang, self.base)
 
     def __repr__(self) -> str:
+        if self.program is None:
+            return f"with_base({self.base!r})"
         return f"{self.program.of!r}.builder({self.program.sub!r})"
 
 
@@ -462,8 +484,6 @@ class State:
     def __init__(self) -> None:
         self.nodes: dict[str, NodeDef] = {}
         self.sets: list[SetOp] = []
-        self.base: str | None = None
-        self.base_stack: Stack = ()
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, asyncio.Future[str]]] = []
         self.flush_scheduled = False
@@ -578,7 +598,7 @@ class State:
             vals = self.effective(n)
             refs = list(_refs_in(vals.get("inputs", {})))
             if n.kind == "build":
-                refs.append(vals.get("base", self.base or ""))
+                refs.append(vals.get("base", ""))
             for r in refs:
                 if r and (j := _job_of(r)):
                     if j not in self.nodes:
@@ -587,12 +607,22 @@ class State:
         return sorted(seen)
 
     def graph(self, roots: list[str] | None = None) -> dict[str, Any]:
+        """The graph of `roots` and what they need (for a `read`, every base is checked), or of
+        everything (`resolve` checks the bases last, after the more specific errors)."""
         ids = self.closure(roots) if roots is not None else sorted(self.nodes)
+        if roots is not None:
+            self.check_bases(ids)
         nodes = {id: emit(self.nodes[id], self.effective(self.nodes[id])) for id in ids}
-        g: dict[str, Any] = {"xin": 1, "nodes": nodes}
-        if self.base:
-            g["defaults"] = {"drv": {"base": self.base}}
-        return g
+        return {"xin": 1, "nodes": nodes}
+
+    def check_bases(self, ids: list[str]) -> None:
+        for id in ids:
+            n = self.nodes[id]
+            if n.kind == "build" and "base" not in self.effective(n):
+                raise XinError(
+                    f"{id}: no base: give base= (the environment with /bin/sh), or bind it once for a "
+                    f"library or project: `sh = xin.with_base(base)`, then `sh.build(…)`\n{n.declared()}"
+                )
 
     def freeze(self, job: str, stack: Stack) -> list[str]:
         ids = self.closure([job])
@@ -613,6 +643,7 @@ class State:
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
                 ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
                 raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
+        self.check_bases(sorted(self.nodes))
         return g
 
 
@@ -951,6 +982,7 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
         else:
             sh("exec /bin/sh -e -o pipefail ", Interpolation(script, "script"))
     else:
+        assert builder.program is not None
         prog = Interpolation(builder.program, "builder")
         if isinstance(script, Template):
             ext = LANGS[builder.lang].ext
@@ -998,6 +1030,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
     group = None
     if builder is not None:
         # The interpreter's own tools come first on PATH.
+        assert builder.program is not None
         conv["path"] = [builder.program.of, *conv.get("path", [])]
     rendered = _script(conv, builder, inputs, env)
     # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.

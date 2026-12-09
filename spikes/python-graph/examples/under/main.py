@@ -12,7 +12,7 @@ base = xin.nix(
     flake=NIXPKGS,
     expr='pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils ]; }',
 )
-xin.defaults(base=base)
+sh = xin.with_base(base)  # every build names its base (D-16): bind it once
 
 for name in ["a", "b"]:
     reads = xin.ingest(f"raw/{name}", f"data/{name}.txt")
@@ -26,7 +26,7 @@ xin.tree["qc/b/summary"].set(memory="2G", override=True)
 
 # What `xin build` builds and shows (D-61): the report, and each sample's summary, in
 # xin-results/ at their job ids. `xin build counts` builds just the counts.
-report = xin.build(
+report = sh.build(
     "report",
     script=t"cat {xin.node('qc/a/summary')}/summary.txt {xin.node('qc/b/summary')}/summary.txt > report.txt",
     export=True,

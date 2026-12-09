@@ -13,12 +13,12 @@ base = xin.nix(
     expr='pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils '
     + "pkgs.diffutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.findutils pkgs.gnutar pkgs.gzip ]; }",
 )
-xin.defaults(base=base)
+sh = xin.with_base(base)  # every build names its base (D-16): bind it once
 
 samples = xin.ingest("raw/samples", "data/samples.tsv")
 
 # A raw t-string: shell's `$` and awk's `\t` need nothing; awk's braces are doubled.
-groups = xin.build(
+groups = sh.build(
     "groups",
     script=rt"""
         tail -n +2 {samples} | cut -f2 | sort | uniq -c \
@@ -30,4 +30,4 @@ means = stats.means("means", samples, digits=2)
 stats.report("report", [("group sizes", groups), ("means", means)])
 
 
-xin.build("test", script=t"echo 'hello' >hello.txt")
+sh.build("test", script=t"echo 'hello' >hello.txt")

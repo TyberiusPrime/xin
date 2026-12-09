@@ -1,12 +1,8 @@
 {
-  "defaults": {
-    "drv": {
-      "base": "tools/base"
-    }
-  },
   "nodes": {
     "analyse": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "numbers": "prepare"
         },
@@ -16,12 +12,14 @@
     },
     "independent": {
       "drv": {
+        "base": "tools/base",
         "script": "echo still built > note.txt"
       },
       "kind": "build"
     },
     "plot": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "sum": "analyse"
         },
@@ -31,6 +29,7 @@
     },
     "prepare": {
       "drv": {
+        "base": "tools/base",
         "script": "seq 1 10 > numbers.txt; echo prepared >&2"
       },
       "kind": "build"

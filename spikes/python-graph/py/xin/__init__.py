@@ -77,7 +77,6 @@ __all__ = [
     "Tree",
     "XinError",
     "build",
-    "defaults",
     "export",
     "fetch",
     "ingest",
@@ -95,6 +94,7 @@ __all__ = [
     "tree",
     "under",
     "use",
+    "with_base",
 ]
 
 
@@ -209,7 +209,8 @@ def build(
     - `outputs`: the output names, default `["out"]`; each is a directory, `$out_<name>`;
     - `path`: tools whose `bin/` goes on `PATH`, in this order;
     - `env`: more environment variables;
-    - `base`: the base environment (`/bin/sh` and the end of `PATH`), default `defaults(base=)`;
+    - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
+      with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
     - `salt`: any text, to force a rebuild.
 
     Hints (changing them never rebuilds):
@@ -237,13 +238,15 @@ def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str,
     return n
 
 
-def defaults(*, base: Ref) -> None:
-    """The base environment of every `build` that doesn't give `base`: usually a `nix` node
-    with a shell and coreutils. Must be set before the first `read`."""
-    if STATE.frozen:
-        raise XinError("defaults can't change after a node was read (rule 3)")
-    STATE.base = _core._ref(base)  # pyright: ignore[reportPrivateUsage]
-    STATE.base_stack = user_stack()
+def with_base(base: Ref) -> Builder:
+    """A builder for shell scripts with `base` bound (D-16, D-63): `sh = xin.with_base(base)`,
+    then `sh.build("count", script=t"…")` is `xin.build("count", base=base, script=t"…")`.
+
+    Every build names its base; there is no project-wide default, so a library's jobs always
+    get the base the library chose. Bind it once per library (or project) this way.
+    `sh.builder(python, "bin/python3")` makes an interpreter builder with the same base."""
+    _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
+    return Builder(None, None, base)
 
 
 def _target(target: Node | Output) -> tuple[str, str]:

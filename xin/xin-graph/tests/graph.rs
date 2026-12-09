@@ -163,12 +163,11 @@ fn v(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
 
 const PIPELINE: &str = r#"{
   "xin": 1,
-  "defaults": {"drv": {"base": "tools/base"}},
   "nodes": {
     "tools/base": {"kind": "ingest", "drv": {"path": "base"}},
     "raw": {"kind": "ingest", "drv": {"path": "data/samples.txt"}},
-    "count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},
-    "report": {"kind": "build", "drv": {"inputs": {"count": "count"}, "script": "echo lines: $(cat $in_count/n) > report.txt"}}
+    "count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},
+    "report": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"count": "count"}, "script": "echo lines: $(cat $in_count/n) > report.txt"}}
   }
 }"#;
 
@@ -226,11 +225,10 @@ fn pipeline_caches_and_cuts_off_early() {
 
 const REFERENCE: &str = r#"{
   "xin": 1,
-  "defaults": {"drv": {"base": "tools/base"}},
   "nodes": {
     "tools/base": {"kind": "ingest", "drv": {"path": "base"}},
     "raw": {"kind": "reference", "drv": {"path": "data"}},
-    "count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "sleep $(cat $in_data/sleep); cat $in_data/x > n"}}
+    "count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "sleep $(cat $in_data/sleep); cat $in_data/x > n"}}
   }
 }"#;
 
@@ -298,11 +296,11 @@ fn failures_stop_dependents_only() {
     let p = project();
     let graph = |flaky: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+            r#"{{"xin": 1, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
-              "flaky": {{"kind": "build", "drv": {{"script": "{flaky}"}}}},
-              "after": {{"kind": "build", "drv": {{"inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}}}},
-              "other": {{"kind": "build", "drv": {{"script": "echo fine > f"}}}}
+              "flaky": {{"kind": "build", "drv": {{"base": "base", "script": "{flaky}"}}}},
+              "after": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}}}},
+              "other": {{"kind": "build", "drv": {{"base": "base", "script": "echo fine > f"}}}}
             }}}}"#
         )
     };
@@ -342,11 +340,11 @@ fn results_are_linked_as_jobs_settle() {
     let p = project();
     let graph = |second: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "exports": {{"default": {{"first": ["out"], "second": ["out"], "third": ["out"]}}}}, "nodes": {{
+            r#"{{"xin": 1, "exports": {{"default": {{"first": ["out"], "second": ["out"], "third": ["out"]}}}}, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
-              "first": {{"kind": "build", "drv": {{"script": "echo one > f"}}}},
-              "second": {{"kind": "build", "drv": {{"inputs": {{"x": "first"}}, "script": "{second}"}}}},
-              "third": {{"kind": "build", "drv": {{"inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}}
+              "first": {{"kind": "build", "drv": {{"base": "base", "script": "echo one > f"}}}},
+              "second": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"x": "first"}}, "script": "{second}"}}}},
+              "third": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"x": "second"}}, "script": "cat $in_x/f > f"}}}}
             }}}}"#
         )
     };
@@ -386,15 +384,15 @@ fn exports_name_their_views() {
     let p = project();
     let graph = |plot: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "exports": {{
+            r#"{{"xin": 1, "exports": {{
               "default": {{"plot": ["pdf"], "qc/a": ["out"], "qc/b": ["out"]}},
               "qc/all": {{"qc/a": ["out"], "qc/b": ["out"]}}
             }}, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
-              "plot": {{"kind": "build", "drv": {{"outputs": ["out", "pdf"], "script": "{plot}"}}}},
-              "qc/a": {{"kind": "build", "drv": {{"script": "echo a > report.txt"}}}},
-              "qc/b": {{"kind": "build", "drv": {{"script": "echo b > report.txt"}}}},
-              "unused": {{"kind": "build", "drv": {{"script": "exit 1"}}}}
+              "plot": {{"kind": "build", "drv": {{"base": "base", "outputs": ["out", "pdf"], "script": "{plot}"}}}},
+              "qc/a": {{"kind": "build", "drv": {{"base": "base", "script": "echo a > report.txt"}}}},
+              "qc/b": {{"kind": "build", "drv": {{"base": "base", "script": "echo b > report.txt"}}}},
+              "unused": {{"kind": "build", "drv": {{"base": "base", "script": "exit 1"}}}}
             }}}}"#
         )
     };
@@ -443,9 +441,9 @@ fn views_of_other_snapshots_are_gc_roots() {
     let p = project();
     let graph = |word: &str| {
         format!(
-            r#"{{"xin": 1, "defaults": {{"drv": {{"base": "base"}}}}, "nodes": {{
+            r#"{{"xin": 1, "nodes": {{
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
-              "w": {{"kind": "build", "drv": {{"script": "echo {word} > f"}}}}
+              "w": {{"kind": "build", "drv": {{"base": "base", "script": "echo {word} > f"}}}}
             }}}}"#
         )
     };
@@ -481,11 +479,11 @@ fn targets_and_removed_nodes() {
         return;
     }
     let p = project();
-    let g = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+    let g = r#"{"xin": 1, "nodes": {
       "base": {"kind": "ingest", "drv": {"path": "base"}},
-      "a": {"kind": "build", "drv": {"script": "echo a > f"}},
-      "b": {"kind": "build", "drv": {"inputs": {"a": "a"}, "script": "cat $in_a/f > f"}},
-      "c": {"kind": "build", "drv": {"script": "echo c > f"}}
+      "a": {"kind": "build", "drv": {"base": "base", "script": "echo a > f"}},
+      "b": {"kind": "build", "drv": {"base": "base", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"}},
+      "c": {"kind": "build", "drv": {"base": "base", "script": "echo c > f"}}
     }}"#;
     let e = p.eval(g, &["b"]);
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
@@ -500,10 +498,10 @@ fn targets_and_removed_nodes() {
     p.eval(g, &["a"]);
     assert_eq!(p.result("c", "f"), "c\n");
     // A node removed from the graph loses its result link.
-    let without_c = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+    let without_c = r#"{"xin": 1, "nodes": {
       "base": {"kind": "ingest", "drv": {"path": "base"}},
-      "a": {"kind": "build", "drv": {"script": "echo a > f"}},
-      "b": {"kind": "build", "drv": {"inputs": {"a": "a"}, "script": "cat $in_a/f > f"}}
+      "a": {"kind": "build", "drv": {"base": "base", "script": "echo a > f"}},
+      "b": {"kind": "build", "drv": {"base": "base", "inputs": {"a": "a"}, "script": "cat $in_a/f > f"}}
     }}"#;
     p.eval(without_c, &[]);
     assert!(!p.root.join(RESULTS_DIR).join("c").exists());
@@ -546,10 +544,10 @@ fn nix_node_with_a_project_local_flake() {
         .status()
         .unwrap();
     assert!(st.success());
-    let g = r#"{"xin": 1, "defaults": {"drv": {"base": "base"}}, "nodes": {
+    let g = r#"{"xin": 1, "nodes": {
       "base": {"kind": "ingest", "drv": {"path": "base"}},
       "tools/shout": {"kind": "nix", "drv": {"flake": "./tools/shout"}},
-      "loud": {"kind": "build", "drv": {"inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}}
+      "loud": {"kind": "build", "drv": {"base": "base", "inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}}
     }}"#;
     let e = p.eval(g, &[]);
     assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "tools/shout"));
@@ -728,8 +726,8 @@ fn builds_are_placed_into_attached_stores() {
     // in the project store until then.
     let graph = PIPELINE
         .replace(
-            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
-            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n; echo $in_data > data"},
+            r#""count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
+            r#""count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n; echo $in_data > data"},
                          "meta": {"store": "lab"}},"#,
         )
         .replace(r#""xin": 1,"#, &format!(r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#, lab_dir.display()));
@@ -784,8 +782,8 @@ fn locations_are_verified_and_made_so() {
     let with_lab = PIPELINE.replace(r#""xin": 1,"#, &format!(r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#, lab_dir.display()));
     let count_in = |store: &str| {
         with_lab.replace(
-            r#""count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
-            &format!(r#""count": {{"kind": "build", "drv": {{"inputs": {{"data": "raw"}}, "script": "wc -l < $in_data > n"}}, "meta": {{"store": "{store}"}}}},"#),
+            r#""count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
+            &format!(r#""count": {{"kind": "build", "drv": {{"base": "tools/base", "inputs": {{"data": "raw"}}, "script": "wc -l < $in_data > n"}}, "meta": {{"store": "{store}"}}}},"#),
         )
     };
     let g = parse(&with_lab).unwrap();
@@ -1011,7 +1009,7 @@ impl Watch for Feed {
 
 fn watched(nodes: &str) -> String {
     format!(
-        r#"{{"xin":1,"defaults":{{"drv":{{"base":"base"}}}},"nodes":{{"base":{{"kind":"ingest","drv":{{"path":"base"}}}},{nodes}}}}}"#
+        r#"{{"xin":1,"nodes":{{"base":{{"kind":"ingest","drv":{{"path":"base"}}}},{nodes}}}}}"#
     )
 }
 
@@ -1026,10 +1024,10 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         return;
     }
     let p = project();
-    let keep = r#""keep":{"kind":"build","drv":{"script":"sleep 2; echo k > k"}}"#;
-    let slow = r#""slow":{"kind":"build","drv":{"script":"sleep 60; echo s > s"}}"#;
-    let quick = |v: &str| format!(r#""quick":{{"kind":"build","drv":{{"script":"echo {v} > q"}}}}"#);
-    let after = r#""after":{"kind":"build","drv":{"inputs":{"k":"keep"},"script":"cat $in_k/k > a"}}"#;
+    let keep = r#""keep":{"kind":"build","drv":{"base":"base","script":"sleep 2; echo k > k"}}"#;
+    let slow = r#""slow":{"kind":"build","drv":{"base":"base","script":"sleep 60; echo s > s"}}"#;
+    let quick = |v: &str| format!(r#""quick":{{"kind":"build","drv":{{"base":"base","script":"echo {v} > q"}}}}"#);
+    let after = r#""after":{"kind":"build","drv":{"base":"base","inputs":{"k":"keep"},"script":"cat $in_k/k > a"}}"#;
     let v1 = parse(&watched(&[keep, slow, &quick("1")].join(","))).unwrap();
     let v2 = parse(&watched(&[keep, &quick("2"), after].join(","))).unwrap();
     let cx = Context {

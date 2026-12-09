@@ -1,12 +1,8 @@
 {
-  "defaults": {
-    "drv": {
-      "base": "tools/base"
-    }
-  },
   "nodes": {
     "compare": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "readme": "dl/readme",
           "repo": "dl/repo",

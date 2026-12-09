@@ -1,12 +1,8 @@
 {
-  "defaults": {
-    "drv": {
-      "base": "tools/base"
-    }
-  },
   "nodes": {
     "groups": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "samples": "raw/samples"
         },
@@ -16,6 +12,7 @@
     },
     "means": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "samples": "raw/samples"
         },
@@ -31,6 +28,7 @@
     },
     "report": {
       "drv": {
+        "base": "tools/base",
         "inputs": {
           "counts": "groups",
           "means": "means"
