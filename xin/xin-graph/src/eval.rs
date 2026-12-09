@@ -13,7 +13,7 @@ use fs_err as fs;
 
 use xin_remote::{FetchError, Fetched, Remote};
 use xin_sandbox::{BuildJob, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
-use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Store, StoreError, Value};
+use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Referenced, Store, StoreError, Value};
 
 use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, topo_order};
 use crate::sched::{Admission, Budget, pin_thread};
@@ -32,6 +32,8 @@ pub enum EvalError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Ingested { oh: Id, how: Ingested },
+    /// Used where it is, its content pinned (D-62).
+    Referenced { oh: Id, how: Referenced },
     Resolved { path: NixPath, how: How },
     /// `from`: the attached store it was glued in from (D-42).
     Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String, from: Option<String> },
@@ -58,6 +60,7 @@ impl Status {
         matches!(
             self,
             Status::Ingested { .. }
+                | Status::Referenced { .. }
                 | Status::Fetched { .. }
                 | Status::Resolved { .. }
                 | Status::Cached { .. }
@@ -81,6 +84,7 @@ impl Status {
     pub fn state(&self) -> &'static str {
         match self {
             Status::Ingested { .. } => "ingested",
+            Status::Referenced { .. } => "referenced",
             Status::Fetched { .. } => "fetched",
             Status::Resolved { .. } => "resolved",
             Status::Cached { .. } => "cached",
@@ -443,6 +447,7 @@ fn supersede(old: &mut Run, new: &mut Run, cancels: &HashMap<u64, Arc<AtomicBool
             let s = match s.clone() {
                 Status::Built { ih, outputs, into, .. } => Status::Cached { ih, outputs, from: into },
                 Status::Ingested { oh, how: Ingested::Copied } => Status::Ingested { oh, how: Ingested::Cached },
+                Status::Referenced { oh, .. } => Status::Referenced { oh, how: Referenced::Unchanged },
                 Status::Fetched { oh, ih, pin, from, .. } => Status::Fetched { oh, ih, how: xin_sandbox::fetch::How::Cached, pin, from },
                 s => s,
             };
@@ -1038,6 +1043,31 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeRe
             let (oh, how) = cx.store.ingest_from(&p, cx.attached)?;
             Ok((Status::Ingested { oh, how }, out(Ref::Object(oh))))
         }
+        Node::Reference { path } => {
+            let p = cx.root.join(path);
+            if !p.exists() {
+                return failed(format!("{} does not exist", p.display()));
+            }
+            // Keyed by the path as written: relative to the project root where it is (D-62).
+            let spec = Value::object([("kind", Value::str("reference")), ("path", Value::bytes(path.as_os_str().as_encoded_bytes()))]);
+            let pin = lock.get(&spec).and_then(|e| match &e.pin {
+                Value::Object(m) => match m.get("oh") {
+                    Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+                    _ => None,
+                },
+                _ => None,
+            });
+            match cx.store.reference(&p, pin.as_ref())? {
+                Ok((oh, how)) => {
+                    lock.pin(&spec, Value::object([("oh", Value::id(oh))]), Some(id));
+                    Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
+                }
+                Err(c) => failed(format!(
+                    "reference {id} changed: {}; `xin lock update {id}` accepts the new content",
+                    c.describe()
+                )),
+            }
+        }
         Node::Nix { flake, select } => {
             let spec = NixSpec {
                 flake: flake.clone(),
@@ -1453,7 +1483,7 @@ fn describe_failure(f: &xin_sandbox::Failure) -> String {
         OutOfMemory => "out of memory (raise resources.memory)".into(),
         Timeout => "walltime exceeded".into(),
         Cancelled => "cancelled".into(),
-        Commit(e) => e.clone(),
+        Commit(e) | InputChanged(e) => e.clone(),
     }
 }
 

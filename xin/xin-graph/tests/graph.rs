@@ -139,6 +139,8 @@ fn kind(s: &Status) -> &'static str {
         Status::Ingested { how: Ingested::Copied, .. } => "ingested",
         Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
         Status::Ingested { how: Ingested::Glued { .. }, .. } => "ingest-glued",
+        Status::Referenced { how: xin_store::Referenced::Pinned, .. } => "pinned",
+        Status::Referenced { .. } => "referenced",
         Status::Resolved { .. } => "resolved",
         Status::Fetched { .. } => "fetched",
         Status::Cached { .. } => "cached",
@@ -220,6 +222,72 @@ fn pipeline_caches_and_cuts_off_early() {
     let e = p.eval(PIPELINE, &[]);
     assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
     assert_eq!(p.result("report", "report.txt"), "lines: 4\n");
+}
+
+const REFERENCE: &str = r#"{
+  "xin": 1,
+  "defaults": {"drv": {"base": "tools/base"}},
+  "nodes": {
+    "tools/base": {"kind": "ingest", "drv": {"path": "base"}},
+    "raw": {"kind": "reference", "drv": {"path": "data"}},
+    "count": {"kind": "build", "drv": {"inputs": {"data": "raw"}, "script": "sleep $(cat $in_data/sleep); cat $in_data/x > n"}}
+  }
+}"#;
+
+#[test]
+fn references_are_pinned_and_checked() {
+    // D-62: the data is used where it is; a change is an error until unpinned.
+    if !scoped("references_are_pinned_and_checked") {
+        return;
+    }
+    let p = project();
+    let data = p.root.join("data");
+    fs::write(data.join("x"), "1").unwrap();
+    fs::write(data.join("sleep"), "0").unwrap();
+
+    let e = p.eval(REFERENCE, &[]);
+    assert_eq!(kinds(&e), v(&[("raw", "pinned"), ("tools/base", "ingested"), ("count", "built")]));
+    assert_eq!(p.result("count", "n"), "1");
+    let Status::Referenced { oh, .. } = status(&e, "raw") else { panic!() };
+    let oh = *oh;
+    assert!(p.store.is_reference(&oh), "not copied");
+    let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
+    assert!(lock.contains("\"reference\"") && lock.contains(&oh.to_string()), "{lock}");
+
+    let e = p.eval(REFERENCE, &[]);
+    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count"))), ("referenced", "cached"));
+
+    // Changed: the node fails, and says how to accept the change.
+    fs::write(data.join("x"), "2").unwrap();
+    let e = p.eval(REFERENCE, &[]);
+    let Status::Failed { why, .. } = status(&e, "raw") else { panic!("{:?}", status(&e, "raw")) };
+    assert!(why.contains("1 file (changed: x)") && why.contains("xin lock update raw"), "{why}");
+    assert_eq!(kind(status(&e, "count")), "skipped");
+
+    // Unpinned (`xin lock update raw`): the new content is pinned and used.
+    let mut l = LockFile::load(&p.root.join("xin.lock")).unwrap();
+    assert_eq!(l.unpin_job("raw"), 1);
+    l.save().unwrap();
+    let e = p.eval(REFERENCE, &[]);
+    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count"))), ("pinned", "built"));
+    assert_eq!(p.result("count", "n"), "2");
+
+    // A change while a job reads it fails the job.
+    fs::write(data.join("sleep"), "2").unwrap();
+    let mut l = LockFile::load(&p.root.join("xin.lock")).unwrap();
+    l.unpin_job("raw");
+    l.save().unwrap();
+    let writer = {
+        let x = data.join("x");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            fs::write(x, "3").unwrap();
+        })
+    };
+    let e = p.eval(REFERENCE, &[]);
+    writer.join().unwrap();
+    let Status::Failed { why, .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
+    assert!(why.contains("changed while the job ran: 1 file (changed: x)"), "{why}");
 }
 
 #[test]

@@ -512,6 +512,7 @@ class State:
 
 KIND_FIELDS: dict[str, tuple[str, ...]] = {
     "ingest": ("path",),
+    "reference": ("path",),
     "nix": ("flake", "attr", "expr"),
     "fetch": ("url", "git", "sha256", "unpack", "strip", "rev", "submodules"),
 }

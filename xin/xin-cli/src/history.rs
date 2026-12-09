@@ -461,7 +461,7 @@ pub fn diff(store: &Store, a: &Id, b: &Id) -> Res<()> {
 }
 
 fn is_ok(j: &BTreeMap<String, Value>) -> bool {
-    matches!(s(j, "state"), "built" | "cached" | "ingested" | "fetched" | "resolved")
+    matches!(s(j, "state"), "built" | "cached" | "ingested" | "referenced" | "fetched" | "resolved")
 }
 
 /// The most recent snapshot entry for `job`: (snapshot, entry).

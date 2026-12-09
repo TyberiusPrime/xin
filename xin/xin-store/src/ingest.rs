@@ -1,33 +1,240 @@
-//! Ingesting user data (D-18): copy a file or directory tree into a stage and commit
+//! Ingesting user data (D-18, D-62): copy a file or directory tree into a stage and commit
 //! it. Never hardlinks user files: an in-place edit of the original would corrupt the
 //! object. `fs::copy` uses `copy_file_range`, which reflinks where the filesystem can.
 //!
-//! A stat cache in `cache/ingest/` avoids re-reading unchanged data on every run: the
-//! fingerprint covers path, type, size, mtime, ctime, inode, exec bit and symlink targets
-//! of every entry. Any difference means a full re-hash.
+//! Changes are tracked file by file (D-62): a stat cache in `cache/ingest/` keeps, per
+//! file, its stat (size, inode, device, mode, mtime, ctime) and `blob_` hash. A run stats
+//! everything but reads only files whose stat changed (and new ones). The new object is
+//! staged from the previous one: unchanged files are hard links of its (immutable) files,
+//! and only changed files are copied from the source.
 
-use std::io;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
-use crate::seal::ScanSpec;
 use crate::store::{Result, Store, StoreError};
-use crate::tree::TreeError;
+use crate::tree::{Node, TreeError, check_name};
 
 /// How an ingest was answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ingested {
-    /// From the stat cache: unchanged since the last ingest.
+    /// Unchanged since the last ingest of this path.
     Cached,
-    /// Hashed and copied into the store.
+    /// New content for this path: copied into the store (or already there).
     Copied,
-    /// Hashed, found in the attached store `from` and glued in instead of copied (D-42).
+    /// New content, found in the attached store `from` and glued in instead of copied (D-42).
     Glued { from: String },
+}
+
+/// What is known of one file of a tracked tree: its stat, and its content hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    /// Size, inode, device, mode, mtime and ctime (ns), as one comparable string.
+    pub stat: String,
+    pub blob: Digest,
+}
+
+/// Paths relative to a tracked tree's root.
+pub type RelPaths = Vec<Vec<u8>>;
+
+/// A tracked tree, hashed with the help of what was known of it before ([`scan`]).
+#[derive(Debug)]
+pub struct Scan {
+    pub node: Node,
+    /// Every file, by path relative to the root (`""`: the root is a file).
+    pub files: BTreeMap<Vec<u8>, FileStat>,
+    /// Files that were read: new, or their stat changed.
+    pub read: Vec<Vec<u8>>,
+}
+
+impl Scan {
+    /// Compared with `prev`: files whose content changed, added files and removed files.
+    pub fn changes(&self, prev: &BTreeMap<Vec<u8>, FileStat>) -> (RelPaths, RelPaths, RelPaths) {
+        let mut changed = Vec::new();
+        let mut added = Vec::new();
+        for (rel, f) in &self.files {
+            match prev.get(rel) {
+                Some(p) if p.blob == f.blob => {}
+                Some(_) => changed.push(rel.clone()),
+                None => added.push(rel.clone()),
+            }
+        }
+        let removed = prev.keys().filter(|r| !self.files.contains_key(*r)).cloned().collect();
+        (changed, added, removed)
+    }
+}
+
+fn stat_string(m: &std::fs::Metadata) -> String {
+    format!(
+        "{} {} {} {:o} {}.{:09} {}.{:09}",
+        m.size(),
+        m.ino(),
+        m.dev(),
+        m.mode(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    )
+}
+
+fn hash_file(path: &Path) -> Result<(u64, Digest)> {
+    let mut f = fs::File::open(path)?;
+    let mut h = blake3::Hasher::new();
+    let mut size = 0u64;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, Digest(*h.finalize().as_bytes())))
+}
+
+/// Hash the tree at `root` (symlinks inside are kept, never followed), reading only the
+/// files whose stat differs from `prev`; the others keep their known hash.
+pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
+    fn walk(path: &Path, rel: &[u8], prev: &BTreeMap<Vec<u8>, FileStat>, out: &mut Scan) -> Result<Node> {
+        let m = fs::symlink_metadata(path)?;
+        let ft = m.file_type();
+        if ft.is_symlink() {
+            Ok(Node::symlink(fs::read_link(path)?.as_os_str().as_bytes()))
+        } else if ft.is_file() {
+            let exec = m.mode() & 0o100 != 0;
+            let stat = stat_string(&m);
+            let (size, blob) = match prev.get(rel) {
+                Some(p) if p.stat == stat => (m.size(), p.blob),
+                _ => {
+                    out.read.push(rel.to_vec());
+                    hash_file(path)?
+                }
+            };
+            out.files.insert(rel.to_vec(), FileStat { stat, blob });
+            Ok(Node::file_from_parts(exec, size, blob))
+        } else if ft.is_dir() {
+            let mut entries = BTreeMap::new();
+            for e in fs::read_dir(path)? {
+                let name = e?.file_name().as_bytes().to_vec();
+                check_name(&name).map_err(|e| StoreError::Seal(e.into()))?;
+                let child_rel = if rel.is_empty() { name.clone() } else { [rel, b"/", &name].concat() };
+                let child = walk(&path.join(std::ffi::OsStr::from_bytes(&name)), &child_rel, prev, out)?;
+                entries.insert(name, child);
+            }
+            Ok(Node::dir(entries).map_err(|e| StoreError::Seal(e.into()))?)
+        } else {
+            Err(StoreError::Seal(TreeError::Unsupported(path.to_owned()).into()))
+        }
+    }
+    let mut out = Scan { node: Node::symlink(b""), files: BTreeMap::new(), read: Vec::new() };
+    out.node = walk(root, b"", prev, &mut out)?;
+    Ok(out)
+}
+
+/// The entries of `files` whose stat is still what was recorded: a file that changed while
+/// it was hashed or copied is left out, so it is read again next time.
+pub fn still_current(root: &Path, files: BTreeMap<Vec<u8>, FileStat>) -> BTreeMap<Vec<u8>, FileStat> {
+    files
+        .into_iter()
+        .filter(|(rel, f)| fs::symlink_metadata(join_rel(root, rel)).is_ok_and(|m| stat_string(&m) == f.stat))
+        .collect()
+}
+
+/// `root/rel` (`rel` empty: `root` itself).
+pub fn join_rel(root: &Path, rel: &[u8]) -> PathBuf {
+    match rel {
+        [] => root.to_owned(),
+        r => root.join(std::ffi::OsStr::from_bytes(r)),
+    }
+}
+
+/// A list of stat entries as stored: `[[rel, stat, blob_…], …]`.
+pub fn files_value(files: &BTreeMap<Vec<u8>, FileStat>) -> Value {
+    Value::Array(
+        files
+            .iter()
+            .map(|(rel, f)| Value::Array(vec![Value::bytes(rel), Value::str(&f.stat), Value::id(Id::new(HashKind::Blob, f.blob))]))
+            .collect(),
+    )
+}
+
+/// Read what [`files_value`] wrote (a damaged entry is skipped: it is read again).
+pub fn files_from_value(v: Option<&Value>) -> BTreeMap<Vec<u8>, FileStat> {
+    let Some(Value::Array(a)) = v else { return BTreeMap::new() };
+    a.iter()
+        .filter_map(|e| match e {
+            Value::Array(x) => match x.as_slice() {
+                [rel, Value::Str(stat), Value::Str(blob)] => Some((
+                    rel.as_bytes().ok()?,
+                    FileStat {
+                        stat: stat.clone(),
+                        blob: Id::parse_as(HashKind::Blob, blob).ok()?.digest,
+                    },
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A stat cache file (`cache/ingest/`, `cache/reference/`): the OH it was for, and its
+/// stat list. Missing or unreadable: nothing known.
+pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTreeMap<Vec<u8>, FileStat>) {
+    let m = fs::read(path).ok().and_then(|b| Value::decode_lenient(&b).ok());
+    let Some(Value::Object(m)) = m else { return (None, BTreeMap::new()) };
+    if m.get("v") != Some(&Value::Int(2)) {
+        return (None, BTreeMap::new());
+    }
+    let oh = match m.get("oh") {
+        Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+        _ => None,
+    };
+    (oh, files_from_value(m.get("files")))
+}
+
+/// The files of a committed object, from its manifest: path → (exec, `blob_` hash).
+fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
+    fn walk(t: &Value, rel: &[u8], out: &mut HashMap<Vec<u8>, (bool, Digest)>) {
+        let Value::Object(m) = t else { return };
+        match m.get("t") {
+            Some(Value::Str(k)) if k == "f" => {
+                if let (Some(Value::Bool(x)), Some(Value::Str(h))) = (m.get("x"), m.get("h"))
+                    && let Ok(id) = Id::parse_as(HashKind::Blob, h)
+                {
+                    out.insert(rel.to_vec(), (*x, id.digest));
+                }
+            }
+            Some(Value::Str(k)) if k == "d" => {
+                let Some(Value::Array(es)) = m.get("e") else { return };
+                for e in es {
+                    if let Value::Array(pair) = e
+                        && let [name, child] = pair.as_slice()
+                        && let Ok(name) = name.as_bytes()
+                    {
+                        let child_rel = if rel.is_empty() { name } else { [rel, b"/", &name].concat() };
+                        walk(child, &child_rel, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashMap::new();
+    if let Ok(m) = store.manifest(oh)
+        && let Some(t) = m.get("tree")
+    {
+        walk(t, b"", &mut out);
+    }
+    out
 }
 
 impl Store {
@@ -38,60 +245,101 @@ impl Store {
     }
 
     /// [`Self::ingest`], but data that an attached store already has is glued in from
-    /// there instead of copied (D-42). That needs its hash before the copy, so with
-    /// attached stores, changed data is read twice when no attached store has it.
+    /// there instead of copied (D-42).
     pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Id, Ingested)> {
         let src = fs::canonicalize(src)?;
-        let fp = fingerprint(&src)?;
         let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
-        let cache = self.root().join("cache/ingest").join(format!("{key}.json"));
-        if let Some(oh) = read_cache(&cache, &fp)
-            && self.protect([oh]).is_ok()
-            && self.available(&oh)
-        {
-            self.index_ingest(&oh, &src)?;
-            return Ok((oh, Ingested::Cached));
-        }
-        let glued = match attached {
-            [] => None,
-            _ => {
-                let oh = crate::tree::hash_path(&src).map_err(|e| StoreError::Seal(e.into()))?.oh();
-                match self.has_object(&oh) {
-                    true => None,
-                    false => self.glue_from_attached(attached, &oh)?.map(|from| (oh, from)),
-                }
+        let cache_path = self.root().join("cache/ingest").join(format!("{key}.json"));
+        let (cached_oh, cached_files) = read_stat_cache(&cache_path);
+        let scan = scan(&src, &cached_files)?;
+        let oh = scan.node.oh();
+        let have = self.protect([oh]).is_ok() && self.available(&oh);
+        let how = if have && cached_oh == Some(oh) {
+            Ingested::Cached
+        } else if have {
+            Ingested::Copied
+        } else if let Some(from) = self.glue_from_attached(attached, &oh)? {
+            Ingested::Glued { from }
+        } else {
+            let committed = self.stage_from_previous(&src, &scan.node, cached_oh.as_ref())?;
+            // The data may have changed while we copied it: what we committed is what counts.
+            if committed != oh {
+                self.index_ingest(&committed, &src)?;
+                return Ok((committed, Ingested::Copied));
             }
-        };
-        let (oh, how) = match glued {
-            Some((oh, from)) => (oh, Ingested::Glued { from }),
-            None => {
-                let st = self.stage()?;
-                copy_tree(&src, &st.payload())?;
-                (self.commit(&st, &ScanSpec::default())?.oh, Ingested::Copied)
-            }
+            Ingested::Copied
         };
         self.index_ingest(&oh, &src)?;
-        // The data may have changed while we copied it; then the next run re-hashes.
-        if fingerprint(&src)? == fp {
-            self.write_cache_entry(
-                &cache,
-                &Value::object([
-                    ("path", Value::bytes(src.as_os_str().as_bytes())),
-                    ("fingerprint", Value::str(fp.to_hex())),
-                    ("oh", Value::id(oh)),
-                ])
-                .pretty(),
-            )?;
+        if how != Ingested::Cached || !scan.read.is_empty() {
+            let files = still_current(&src, scan.files);
+            let rec = Value::object([
+                ("v", Value::Int(2)),
+                ("path", Value::bytes(src.as_os_str().as_bytes())),
+                ("oh", Value::id(oh)),
+                ("files", files_value(&files)),
+            ]);
+            self.write_cache_entry(&cache_path, &rec.pretty())?;
         }
         Ok((oh, how))
     }
-}
 
-fn read_cache(path: &Path, fp: &Digest) -> Option<Id> {
-    let Value::Object(m) = Value::decode_lenient(&fs::read(path).ok()?).ok()? else { return None };
-    match (m.get("fingerprint"), m.get("oh")) {
-        (Some(Value::Str(f)), Some(Value::Str(oh))) if *f == fp.to_hex() => Id::parse_as(HashKind::Oh, oh).ok(),
-        _ => None,
+    /// Stage `node` (the hashed tree at `src`) and commit it. Files `prev` (a committed
+    /// object of this store, not a glue stub) has at the same path with the same content
+    /// are hard-linked from it; the others are copied from `src`. Returns the committed OH.
+    fn stage_from_previous(&self, src: &Path, node: &Node, prev: Option<&Id>) -> Result<Id> {
+        let prev = prev.filter(|p| self.has_object(p) && !self.is_glue(p));
+        let reuse = prev.map(|p| manifest_files(self, p)).unwrap_or_default();
+        let prev_root = prev.map(|p| self.object_path(p));
+        let st = self.stage()?;
+        let mut known = HashMap::new();
+        fn place(
+            node: &Node,
+            src: &Path,
+            dst: &Path,
+            rel: &[u8],
+            reuse: &HashMap<Vec<u8>, (bool, Digest)>,
+            prev_root: Option<&Path>,
+            known: &mut HashMap<PathBuf, Digest>,
+        ) -> Result<()> {
+            match node {
+                Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), dst)?,
+                Node::File { exec, blob, .. } => {
+                    let linked = match (prev_root, reuse.get(rel)) {
+                        (Some(root), Some((x, b))) if x == exec && b == blob => match fs::hard_link(join_rel(root, rel), dst) {
+                            Ok(()) => true,
+                            // Another filesystem, too many links, …: copy instead.
+                            Err(_) => false,
+                        },
+                        _ => false,
+                    };
+                    if linked {
+                        known.insert(PathBuf::from(std::ffi::OsStr::from_bytes(rel)), *blob);
+                    } else {
+                        fs::copy(src, dst)?;
+                    }
+                }
+                Node::Dir { entries, .. } => {
+                    fs::create_dir(dst)?;
+                    for (name, child) in entries {
+                        let n = std::ffi::OsStr::from_bytes(name);
+                        let child_rel = if rel.is_empty() { name.clone() } else { [rel, b"/", name].concat() };
+                        place(child, &src.join(n), &dst.join(n), &child_rel, reuse, prev_root, known)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        match place(node, src, &st.payload(), b"", &reuse, prev_root.as_deref(), &mut known) {
+            Ok(()) => {}
+            // The tree changed since it was hashed (an entry went away): stage it plainly.
+            Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                let st = self.stage()?;
+                copy_tree(src, &st.payload())?;
+                return Ok(self.commit(&st, &Default::default())?.oh);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(self.commit_reusing(&st, &known)?.oh)
     }
 }
 

@@ -187,14 +187,14 @@ fn names(ids: &BTreeSet<String>) -> String {
     ids.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
 }
 
-/// The watched sources of `graph`: ingest paths and project-local flakes.
+/// The watched sources of `graph`: ingest and reference paths, and project-local flakes.
 fn source_paths(root: &Path, graph: &Graph) -> BTreeMap<String, PathBuf> {
     graph
         .nodes
         .iter()
         .filter_map(|(id, n)| {
             let path = match n {
-                Node::Ingest { path } => root.join(path),
+                Node::Ingest { path } | Node::Reference { path } => root.join(path),
                 n => root.join(n.local_flake()?),
             };
             Some((id.clone(), fs::canonicalize(&path).unwrap_or(path)))

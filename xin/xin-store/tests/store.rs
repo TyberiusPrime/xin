@@ -422,6 +422,105 @@ fn ingest_copies_and_caches() {
 }
 
 #[test]
+fn ingest_tracks_files_one_by_one() {
+    // D-62: a changed file is read and copied; the others keep their hash and are
+    // hard links of the previous object's files.
+    use xin_store::Ingested;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let data = tmp.path().join("data");
+    fs::create_dir_all(data.join("sub")).unwrap();
+    fs::write(data.join("big.bin"), vec![7u8; 100_000]).unwrap();
+    fs::write(data.join("sub/a.txt"), "a").unwrap();
+    let (oh1, _) = s.ingest(&data).unwrap();
+
+    // A touch: re-read, same content, still the same object.
+    let f = fs::File::options().write(true).open(data.join("sub/a.txt")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(f);
+    assert_eq!(s.ingest(&data).unwrap(), (oh1, Ingested::Cached));
+
+    fs::write(data.join("sub/a.txt"), "b").unwrap();
+    let scan = xin_store::ingest::scan(&data, &Default::default()).unwrap();
+    let (oh2, how) = s.ingest(&data).unwrap();
+    assert_eq!((oh2, how), (scan.node.oh(), Ingested::Copied));
+    let (o1, o2) = (s.object_path(&oh1), s.object_path(&oh2));
+    assert_eq!(fs::metadata(o1.join("big.bin")).unwrap().ino(), fs::metadata(o2.join("big.bin")).unwrap().ino(), "unchanged: linked");
+    assert_ne!(fs::metadata(o2.join("big.bin")).unwrap().ino(), fs::metadata(data.join("big.bin")).unwrap().ino());
+    assert_eq!(fs::read_to_string(o2.join("sub/a.txt")).unwrap(), "b");
+    assert_eq!(fs::read_to_string(o1.join("sub/a.txt")).unwrap(), "a");
+    assert_eq!(xin_store::hash_path(&o2).unwrap().oh(), oh2);
+
+    // Only the changed file is read when the cache knows the rest.
+    let cache = |p: &Path| {
+        let scan = xin_store::ingest::scan(p, &Default::default()).unwrap();
+        scan.files
+    };
+    let prev = cache(&data);
+    fs::write(data.join("sub/new.txt"), "n").unwrap();
+    let scan = xin_store::ingest::scan(&data, &prev).unwrap();
+    assert_eq!(scan.read, vec![b"sub/new.txt".to_vec()]);
+    let (changed, added, removed) = scan.changes(&prev);
+    assert!(changed.is_empty() && removed.is_empty());
+    assert_eq!(added, vec![b"sub/new.txt".to_vec()]);
+
+    // Back to the first content: the object is there already.
+    fs::remove_file(data.join("sub/new.txt")).unwrap();
+    fs::write(data.join("sub/a.txt"), "a").unwrap();
+    assert_eq!(s.ingest(&data).unwrap(), (oh1, Ingested::Copied));
+    assert_eq!(s.ingest(&data).unwrap(), (oh1, Ingested::Cached));
+}
+
+#[test]
+fn references_pin_and_check() {
+    // D-62: the data stays where it is; a stub and a manifest make it an object.
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let data = tmp.path().join("raw");
+    fs::create_dir_all(data.join("run1")).unwrap();
+    fs::write(data.join("run1/a.fq"), "ACGT").unwrap();
+    fs::write(data.join("b.fq"), "TTTT").unwrap();
+
+    let Ok((oh, how)) = s.reference(&data, None).unwrap() else { panic!() };
+    assert_eq!((oh, how), (xin_store::hash_path(&data).unwrap().oh(), Referenced::Pinned));
+    assert!(s.has_object(&oh) && s.available(&oh) && s.is_reference(&oh));
+    assert_eq!(fs::read_link(s.object_path(&oh)).unwrap(), fs::canonicalize(&data).unwrap());
+    assert_eq!(s.mount_source(&oh).unwrap(), fs::canonicalize(&data).unwrap());
+    assert_eq!(s.references().unwrap().into_keys().collect::<Vec<_>>(), vec![oh]);
+    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Unchanged)));
+
+    // A touch: read again, same content.
+    let f = fs::File::options().write(true).open(data.join("b.fq")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(f);
+    assert_eq!(s.reference_changed(&oh).unwrap(), None);
+    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Rehashed)));
+    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Unchanged)));
+
+    // A change: an error naming the files, for as long as the pin stands.
+    fs::write(data.join("run1/a.fq"), "ACGA").unwrap();
+    fs::write(data.join("c.fq"), "C").unwrap();
+    for _ in 0..2 {
+        let Err(c) = s.reference(&data, Some(&oh)).unwrap() else { panic!() };
+        assert_eq!((c.pinned, c.changed.clone(), c.added.clone()), (oh, vec![b"run1/a.fq".to_vec()], vec![b"c.fq".to_vec()]));
+        assert_eq!(c.describe(), "2 files (changed: run1/a.fq; added: c.fq)");
+    }
+    let changed = s.reference_changed(&oh).unwrap().unwrap();
+    assert_eq!(changed.changed, vec![b"run1/a.fq".to_vec()]);
+    // Unpinned (the caller drops the lock entry): the new content is pinned.
+    let Ok((oh2, Referenced::Pinned)) = s.reference(&data, None).unwrap() else { panic!() };
+    assert_ne!(oh2, oh);
+    assert!(s.is_reference(&oh2) && !s.is_reference(&oh) && !s.has_object(&oh), "the old content is gone: so is its stub");
+
+    // GC removes stubs and records, never the data.
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.deleted, vec![(oh2, 0)]);
+    assert!(r.dead_ingests.is_empty());
+    assert!(!s.has_object(&oh2) && !s.is_reference(&oh2) && s.references().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(data.join("c.fq")).unwrap(), "C");
+}
+
+#[test]
 fn producers_index() {
     use xin_store::Producer;
     let tmp = tempfile::tempdir().unwrap();

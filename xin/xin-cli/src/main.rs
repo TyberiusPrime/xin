@@ -777,6 +777,15 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                     xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
                 }
             ),
+            Status::Referenced { oh, how } => format!(
+                "referenced {id}  {}{}",
+                short(oh),
+                match how {
+                    xin_store::Referenced::Unchanged => " (unchanged)",
+                    xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
+                    xin_store::Referenced::Pinned => " (pinned in xin.lock)",
+                }
+            ),
             Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
             Status::Fetched { oh, how, pin, from, .. } => {
                 let how = match (how, from) {

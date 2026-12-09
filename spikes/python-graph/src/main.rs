@@ -493,7 +493,7 @@ fn check_node(id: &str, n: &J) -> Result<(), String> {
     let drv = &n["drv"];
     let (d, m): (&[&str], &[&str]) = match kind {
         "build" => (&["script", "argv", "base", "inputs", "path", "outputs", "env", "salt"], &["resources", "store", "group", "trace"]),
-        "ingest" => (&["path"], &[]),
+        "ingest" | "reference" => (&["path"], &[]),
         "nix" => (&["flake", "attr", "expr"], &[]),
         "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
         _ => return Err(format!("unknown kind {kind:?}")),

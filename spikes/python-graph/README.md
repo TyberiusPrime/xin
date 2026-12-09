@@ -39,7 +39,7 @@ diffed against the Rune spike's output (they should differ only where the design
    as `xin store receive` does. Tracing with D-57's tracer is optional (step 8).
 3. **The `xin` module** (Rust, exposed through pyo3), with a thin Python layer where that is
    simpler:
-   - `xin.nix`, `xin.ingest`, `xin.fetch`, `xin.build`, with keyword arguments and typed
+   - `xin.nix`, `xin.ingest`, `xin.reference` (D-62), `xin.fetch`, `xin.build`, with keyword arguments and typed
      stubs (`.pyi`); fields are validated at the call, and errors carry the user's stack;
    - the tree: `xin.tree[path]`, mutation of `drv`/`meta` fields, glob mutation, `under(prefix,
      subtree)`, explicit override;

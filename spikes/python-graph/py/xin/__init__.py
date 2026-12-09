@@ -1,8 +1,9 @@
 """Describe a xin project's graph in Python.
 
 A graph program (`main.py`) declares nodes, may change them with `set`, and when it ends the
-graph is written to `xin.json`. A node is a job: `ingest` (local data), `fetch` (a download),
-`nix` (tools) or `build` (a script run in the sandbox). Nodes are referred to by their job id.
+graph is written to `xin.json`. A node is a job: `ingest` (local data, copied), `reference`
+(local data used where it is), `fetch` (a download), `nix` (tools) or `build` (a script run in
+the sandbox). Nodes are referred to by their job id.
 What a build is for is an export (D-61): a named list of jobs, shown by job id.
 
     import xin
@@ -87,6 +88,7 @@ __all__ = [
     "read_text",
     "read_toml",
     "read_tsv",
+    "reference",
     "tree",
     "under",
     "use",
@@ -108,6 +110,13 @@ def ingest(id: str, path: str) -> Node:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it."""
     return STATE.declare(id, "ingest", {"path": path}, user_stack())
+
+
+def reference(id: str, path: str) -> Node:
+    """A file or directory of the project (relative to its root, or absolute) used where it is,
+    not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
+    the data changes, the node fails until `xin lock update <id>` accepts the new content."""
+    return STATE.declare(id, "reference", {"path": path}, user_stack())
 
 
 def fetch(

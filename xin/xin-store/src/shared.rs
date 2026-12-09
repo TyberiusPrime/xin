@@ -417,7 +417,8 @@ impl Store {
         }
     }
 
-    /// Every glue stub in this store (symlinks in `o/`), whether its target exists or not.
+    /// Every glue stub in this store (symlinks in `o/`, but not references, D-62), whether
+    /// its target exists or not.
     fn glue_stubs(&self) -> Result<Vec<Id>> {
         let mut out = Vec::new();
         let shards = match fs::read_dir(self.root().join("o")) {
@@ -432,7 +433,10 @@ impl Store {
                     continue;
                 }
                 let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else { continue };
-                out.push(Id::new(HashKind::Oh, d));
+                let oh = Id::new(HashKind::Oh, d);
+                if !self.is_reference(&oh) {
+                    out.push(oh);
+                }
             }
         }
         Ok(out)

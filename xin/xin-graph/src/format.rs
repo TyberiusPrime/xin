@@ -139,6 +139,8 @@ impl RemoteDecl {
 pub enum Node {
     /// Local data, relative to the project root (or absolute). Output: `out`.
     Ingest { path: PathBuf },
+    /// Local data used where it is, its content pinned in `xin.lock` (D-62). Output: `out`.
+    Reference { path: PathBuf },
     /// A Nix flake attribute or expression (D-35). Output: `out`.
     Nix { flake: String, select: Select },
     /// A download or git checkout (D-39). Output: `out`.
@@ -666,12 +668,16 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
     let mut meta = Fields::new(format!("{id}.meta"), meta_json.unwrap_or(&empty))?;
     let mut f = Fields::new(format!("{id}.drv"), drv_json)?;
     let node = match kind {
-        "ingest" => Node::Ingest {
-            path: match f.str("path")? {
+        "ingest" | "reference" => {
+            let path = match f.str("path")? {
                 Some(p) if !p.is_empty() => PathBuf::from(p),
                 _ => return invalid(f.at("path"), "required"),
-            },
-        },
+            };
+            match kind {
+                "ingest" => Node::Ingest { path },
+                _ => Node::Reference { path },
+            }
+        }
         "nix" => {
             let Some(flake) = f.str("flake")? else { return invalid(f.at("flake"), "required") };
             let select = match (f.str("attr")?, f.str("expr")?) {
@@ -686,7 +692,7 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
         "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores, remotes)?)),
-        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix)")),
+        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix, reference)")),
     };
     f.finish()?;
     meta.finish()?;

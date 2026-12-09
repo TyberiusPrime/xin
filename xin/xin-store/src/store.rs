@@ -1,7 +1,7 @@
 //! A materialized on-disk store: creation, opening (D-27), the object commit
 //! protocol (D-28), realisation claims (D-4, §4.5) and logical deletion (§6.2).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::Permissions;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -435,22 +435,29 @@ impl Store {
     /// moved into the store; on failure it is still in the stage (sealed, read-only),
     /// so the caller can keep it with [`Store::keep_failed`].
     pub fn commit(&self, stage: &Stage, scan: &ScanSpec) -> Result<Committed> {
-        self.commit_inner(stage, scan, None)
+        self.commit_inner(stage, scan, None, &HashMap::new())
+    }
+
+    /// [`Store::commit`] an unscanned stage some of whose files are hard links of files of
+    /// committed objects, with known content (`known`: path in the stage → `blob_` hash,
+    /// D-62): those are not read again.
+    pub fn commit_reusing(&self, stage: &Stage, known: &HashMap<PathBuf, Digest>) -> Result<Committed> {
+        self.commit_inner(stage, &ScanSpec::default(), None, known)
     }
 
     /// [`Store::commit`] a stage of this store whose references may live in `from` (the
     /// project store of a build placed here, D-43): missing ones are copied in with their
     /// closure ([`Store::copy_closure_from`]) before the closure check.
     pub fn commit_from(&self, stage: &Stage, scan: &ScanSpec, from: &Store) -> Result<Committed> {
-        self.commit_inner(stage, scan, Some(from))
+        self.commit_inner(stage, scan, Some(from), &HashMap::new())
     }
 
-    fn commit_inner(&self, stage: &Stage, scan: &ScanSpec, from: Option<&Store>) -> Result<Committed> {
+    fn commit_inner(&self, stage: &Stage, scan: &ScanSpec, from: Option<&Store>, known: &HashMap<PathBuf, Digest>) -> Result<Committed> {
         let payload = stage.payload();
         let policy = self.header.read;
 
         // 2. Seal.
-        let (node, ScanResult { refs, nix_refs, captures, captures_total }) = seal::seal(&payload, policy, scan)?;
+        let (node, ScanResult { refs, nix_refs, captures, captures_total }) = seal::seal_reusing(&payload, policy, scan, known)?;
         if !captures.is_empty() {
             return Err(StoreError::Capture {
                 captures,
@@ -853,6 +860,7 @@ impl Store {
     /// Logical deletion (§6.2 phase 1): remove the manifest, then move the object
     /// aside within its shard directory. Works for any user with write access.
     pub fn trash(&self, oh: &Id) -> Result<bool> {
+        self.drop_reference_record(oh)?;
         let m = self.manifest_path(oh);
         match fs::remove_file(&m) {
             Ok(()) => {}

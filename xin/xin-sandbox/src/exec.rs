@@ -337,6 +337,8 @@ pub enum Failure {
     Cancelled,
     /// The outputs could not be committed (capture, closure violation, …).
     Commit(String),
+    /// A reference it read (D-62) changed while it ran: its result can't be trusted.
+    InputChanged(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -583,6 +585,17 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         Some(Failure::Signal(exit.signal().unwrap_or(0)))
     };
 
+    // The data of references can change underneath a running job (D-62).
+    if failure.is_none() {
+        for oh in prep.closure.iter().filter(|o| store.is_reference(o)) {
+            if let Some(c) = store.reference_changed(oh)? {
+                let at = store.reference_path(oh).map_or_else(|| oh.to_string(), |p| p.display().to_string());
+                failure = Some(Failure::InputChanged(format!("{at} changed while the job ran: {}", c.describe())));
+                break;
+            }
+        }
+    }
+
     // Commit outputs (only on success).
     let mut outputs = BTreeMap::new();
     let (mut captures, mut captures_total) = (Vec::new(), 0);
@@ -776,6 +789,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Timeout) => ("timeout", Value::Null),
         Some(Failure::Cancelled) => ("cancelled", Value::Null),
         Some(Failure::Commit(e)) => ("commit", Value::str(e)),
+        Some(Failure::InputChanged(e)) => ("input_changed", Value::str(e)),
     };
     let start_ms = i.start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let (l, u) = (&i.hints.limits, i.usage);

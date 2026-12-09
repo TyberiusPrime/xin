@@ -12,8 +12,9 @@ use crate::Res;
 pub(crate) enum Target {
     Object(Id),
     Job(Id),
-    /// An ingest node: its object, and when the build that last ingested it ran.
-    Ingested { oh: Id, snap: Id, time_ms: i64, changed: bool },
+    /// An ingest node (or a reference, D-62): its object, and when the build that last
+    /// ingested (checked) it ran.
+    Ingested { oh: Id, snap: Id, time_ms: i64, changed: bool, reference: bool },
 }
 
 /// Where `nix log` finds the build log of `path` (`daemon`, a binary cache URL), if anywhere.
@@ -61,7 +62,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                 };
                 return Err(format!("{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}").into());
             }
-            Some("ingested") => {
+            Some(state @ ("ingested" | "referenced")) => {
                 let oh = match j.get("outputs") {
                     Some(Value::Object(o)) => match o.get("out") {
                         Some(Value::Str(oh)) => Id::parse_as(HashKind::Oh, oh)?,
@@ -71,7 +72,8 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                 };
                 let time_ms = store.history()?.iter().rev().find(|e| e.snap == snap).map_or(0, |e| e.time_ms);
                 let changed = j.get("changed") == Some(&Value::Bool(true));
-                return Ok(Target::Ingested { oh, snap, time_ms, changed });
+                let reference = state == "referenced";
+                return Ok(Target::Ingested { oh, snap, time_ms, changed, reference });
             }
             _ => {}
         }
@@ -183,7 +185,18 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
     match target {
-        Target::Ingested { oh, snap, time_ms, changed } => {
+        Target::Ingested { oh, snap, time_ms, changed, reference: true } => {
+            writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.")?;
+            writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&oh))?;
+            match store.reference_path(&oh) {
+                Some(p) => writeln!(err, "  at        {}", p.display())?,
+                None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)")?,
+            }
+            let new = if changed { ", newly pinned" } else { ", unchanged" };
+            writeln!(err, "  checked   by the build started {} UTC (snap_{}{new})", utc(time_ms), short(&snap))?;
+            return Ok(true);
+        }
+        Target::Ingested { oh, snap, time_ms, changed, .. } => {
             writeln!(err, "{what} is an ingest node: xin copied it in, nothing ran, so there is no log.")?;
             writeln!(err, "  content   oh_{}", short(&oh))?;
             for p in store.producers(&oh)? {

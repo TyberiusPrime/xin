@@ -130,8 +130,15 @@ pub struct ScanResult {
 /// moving a directory to a different parent needs write permission on the directory
 /// itself. The caller finishes it with [`finish_root`] after placing it.
 pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, ScanResult), SealError> {
+    seal_reusing(root, policy, spec, &HashMap::new())
+}
+
+/// [`seal`], but the files in `known` (path relative to the root → `blob_` hash) are not
+/// read: they are hard links of files of committed objects (D-62), whose content is known
+/// and can't have changed. Only for objects that are not scanned (an empty `spec`).
+pub fn seal_reusing(root: &Path, policy: ReadPolicy, spec: &ScanSpec, known: &HashMap<PathBuf, Digest>) -> Result<(Node, ScanResult), SealError> {
     let mut res = ScanResult::default();
-    let node = walk(root, Path::new(""), true, policy, spec, &mut res)?;
+    let node = walk(root, Path::new(""), true, policy, spec, known, &mut res)?;
     Ok((node, res))
 }
 
@@ -152,6 +159,7 @@ fn walk(
     is_root: bool,
     policy: ReadPolicy,
     spec: &ScanSpec,
+    known: &HashMap<PathBuf, Digest>,
     res: &mut ScanResult,
 ) -> Result<Node, SealError> {
     let meta = fs::symlink_metadata(path)?;
@@ -165,6 +173,10 @@ fn walk(
         Ok(Node::symlink(target))
     } else if ft.is_file() {
         let exec = meta.permissions().mode() & 0o100 != 0;
+        if let Some(blob) = known.get(rel) {
+            // Already sealed: right mode and mtime.
+            return Ok(Node::file_from_parts(exec, meta.len(), *blob));
+        }
         let mut f = fs::File::open(path)?;
         let mut h = blake3::Hasher::new();
         let mut sc = Scanner::new(spec);
@@ -190,7 +202,7 @@ fn walk(
             let e = e?;
             let name = e.file_name();
             check_name(name.as_bytes())?;
-            let child = walk(&e.path(), &rel.join(&name), false, policy, spec, res)?;
+            let child = walk(&e.path(), &rel.join(&name), false, policy, spec, known, res)?;
             entries.insert(name.as_bytes().to_vec(), child);
         }
         let mode = if is_root { policy.exec_mode() | 0o200 } else { policy.exec_mode() };

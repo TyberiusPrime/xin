@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Store, StoreError, Value};
+use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Store, StoreError, Value};
 
 use crate::eval::{Evaluation, Status};
 use crate::results::ViewOutcome;
@@ -97,6 +97,10 @@ pub fn job_entry(st: &Status) -> Value {
         Status::Ingested { oh, how } => {
             m.push(("outputs", Value::object([("out", Value::id(*oh))])));
             m.push(("changed", Value::Bool(*how != Ingested::Cached)));
+        }
+        Status::Referenced { oh, how } => {
+            m.push(("outputs", Value::object([("out", Value::id(*oh))])));
+            m.push(("changed", Value::Bool(*how == Referenced::Pinned)));
         }
         Status::Fetched { oh, ih, .. } => {
             m.push(("ih", Value::id(*ih)));
