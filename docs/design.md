@@ -1964,7 +1964,9 @@ outputs of each.
 - **A base per builder:** `python.builder("bin/python3", base=b)`: its jobs get `b` unless they
   give `base=`. `xin.with_base(b)` is the builder for shell scripts (`/bin/sh` of the base),
   and its `.builder(node, "bin/python3")` makes interpreter builders with the same base. A
-  library binds its base this way once, and its calls stay type-checked (D-16).
+  library binds its base this way once, and its calls stay type-checked (D-16). A builder
+  also has the rest of the module (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …, as static
+  methods in the stubs), so a library can work with its builder alone.
 - **`args=`**: a t-string in shell syntax (`t"{reads} report.txt"`), appended to the command.
   For inline scripts and files, with `builder.build` and `xin.build`.
 - Generated code is ordinary `script` text in the graph (D-2, D-58): the graph format and the

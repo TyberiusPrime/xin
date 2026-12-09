@@ -459,6 +459,9 @@ Format per entry:
   ```
   - `sh.build(…)` takes everything `xin.build` takes, and a job's own `base=` still wins.
     Type checkers (ty, pyright) check these calls like `xin.build`'s.
+  - The builder has the rest of the module too: `sh.ingest`, `sh.reference`, `sh.nix`,
+    `sh.tree`, `sh.under`, `sh.read_tsv`, …. A library can use `sh` alone. Types (`xin.Node`)
+    stay on the module.
   - The library's jobs get the base the library chose, wherever it is used. There is no
     project-wide default (D-16): it would silently swap a library's base. A caller can still
     change it explicitly: `xin.tree["qc/**"].set(base=…, override=True)`.
