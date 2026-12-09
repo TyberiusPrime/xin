@@ -20,7 +20,7 @@ pub mod tree;
 pub use canon::{CanonError, Value};
 pub use gc::{GcLock, GcOptions, GcReport, Keep, RootStatus, SweepReport};
 pub use hash::{Digest, HashKind, Id, IdError};
-pub use history::HistoryEntry;
+pub use history::{HistoryEntry, Worktree};
 pub use ingest::Ingested;
 pub use lock::{LockEntry, LockError, LockFile};
 pub use nix::{ImportMode, NixImport, NixPath};

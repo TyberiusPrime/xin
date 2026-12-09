@@ -306,6 +306,18 @@ pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+/// The project root of a store opened at `<root>/.xin/store`: `<root>`, absolute. The store
+/// itself is not resolved: in a clone it is a symlink to the project's store, and the root is
+/// the clone (D-68).
+pub fn project_root(store: &Path) -> Option<PathBuf> {
+    let xin = store.parent()?;
+    if store.file_name()? != "store" || xin.file_name().is_some_and(|n| n != ".xin") {
+        return None;
+    }
+    let xin = fs::canonicalize(if xin.as_os_str().is_empty() { Path::new(".") } else { xin }).ok()?;
+    (xin.file_name()? == ".xin").then(|| xin.parent().map(PathBuf::from)).flatten()
+}
+
 /// The objects the project's views link to (GC roots, D-41, D-55).
 pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
     let mut links = Vec::new();
@@ -408,6 +420,20 @@ pub fn relative_to(target: &Path, from: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_root_of_a_clone_is_the_clone() {
+        // D-68: `.xin/store` is a symlink to the project's store; its root is not followed.
+        let tmp = tempfile::tempdir().unwrap();
+        let (p, c) = (tmp.path().join("p"), tmp.path().join("p/branch"));
+        fs::create_dir_all(p.join(".xin/store")).unwrap();
+        fs::create_dir_all(c.join(".xin")).unwrap();
+        fs_err::os::unix::fs::symlink("../../.xin/store", c.join(".xin/store")).unwrap();
+        let canon = |x: &Path| fs::canonicalize(x).unwrap();
+        assert_eq!(project_root(&c.join(".xin/store")), Some(canon(&c)));
+        assert_eq!(project_root(&p.join(".xin/store")), Some(canon(&p)));
+        assert_eq!(project_root(&p.join(".xin")), None);
+    }
 
     #[test]
     fn relative_paths() {

@@ -1,7 +1,8 @@
 //! Snapshots and history (§4.7, D-38): content-addressed snapshot records in `s/`,
 //! `refs/HEAD`, one file per history entry in `refs/history/`, bookmarks in
 //! `refs/bookmarks/`. Pointers are written to the lease's tmp and renamed into place
-//! (the last writer wins, which is right for a pointer).
+//! (the last writer wins, which is right for a pointer). A clone (D-68) has its own HEAD
+//! and history in `refs/worktrees/<id>/`; bookmarks are shared.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,41 @@ use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
 use crate::seal::ScanSpec;
 use crate::store::{Result, Store, StoreError, random_hex, write_file};
+
+/// A clone's id file, next to the store path it opens (`<clone>/.xin/worktree`, D-68).
+pub const WORKTREE_FILE: &str = "worktree";
+
+/// The clone a store path belongs to (D-68): the id in `worktree` next to `<dir>/.xin/store`,
+/// read from the path as given (not where a symlinked store leads).
+pub(crate) fn worktree_of(store: &Path) -> Result<Option<String>> {
+    let Some(xin) = store.parent().filter(|_| store.file_name().is_some_and(|n| n == "store")) else {
+        return Ok(None);
+    };
+    match fs::read_to_string(xin.join(WORKTREE_FILE)) {
+        Ok(s) => {
+            let id = s.trim().to_owned();
+            check_worktree(&id)?;
+            Ok(Some(id))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn check_worktree(id: &str) -> Result<()> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StoreError::Invalid(format!("bad worktree id {id:?} (16 hex digits)")));
+    }
+    Ok(())
+}
+
+/// A clone that uses this store (D-68).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub id: String,
+    /// Where it was last built from; `None` if not recorded.
+    pub root: Option<PathBuf>,
+}
 
 /// One entry of the history: when, and which snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,22 +125,107 @@ impl Store {
         Ok(Value::Object(m))
     }
 
-    /// Record `snap` as the newest state: a history entry, then HEAD.
+    /// The clone this store was opened from (D-68); `None`: the project itself.
+    pub fn worktree(&self) -> Option<&str> {
+        self.worktree.as_deref()
+    }
+
+    /// Where a working directory's HEAD and history live, relative to `refs/`.
+    fn wt_refs(wt: Option<&str>) -> PathBuf {
+        wt.map_or_else(PathBuf::new, |id| Path::new("worktrees").join(id))
+    }
+
+    /// Make a new clone id (D-68) and record its root. The caller writes the id to
+    /// `<clone>/.xin/worktree`.
+    pub fn new_worktree(&self, root: &Path) -> Result<String> {
+        let id = random_hex(8);
+        self.write_worktree_root(&id, root)?;
+        Ok(id)
+    }
+
+    /// Record where our clone lives (D-68), so GC finds its result links. Only for a clone.
+    pub fn refresh_worktree_root(&self, root: &Path) -> Result<()> {
+        match &self.worktree {
+            Some(id) => self.write_worktree_root(id, root),
+            None => Ok(()),
+        }
+    }
+
+    fn write_worktree_root(&self, id: &str, root: &Path) -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = self.root().join("refs/worktrees").join(id).join("root");
+        if fs::read(&path).ok().as_deref() == Some(root.as_os_str().as_bytes()) {
+            return Ok(());
+        }
+        self.ensure_dirs(path.parent().expect("has a parent"))?;
+        let tmp = path.with_file_name(format!(".tmp-{}", random_hex(8)));
+        write_file(&tmp, root.as_os_str().as_bytes(), 0o640)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// The clones that use this store (D-68), by id.
+    pub fn worktrees(&self) -> Result<Vec<Worktree>> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut out = Vec::new();
+        let it = match fs::read_dir(self.root().join("refs/worktrees")) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
+        };
+        for e in it {
+            let e = e?;
+            let id = e.file_name().to_string_lossy().into_owned();
+            if check_worktree(&id).is_err() {
+                continue;
+            }
+            let root = fs::read(e.path().join("root")).ok().map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)));
+            out.push(Worktree { id, root });
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+
+    /// Record `snap` as the newest state of our working directory: a history entry, then
+    /// HEAD.
     pub fn advance_head(&self, snap: &Id) -> Result<HistoryEntry> {
         let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let entry = self.root().join("refs/history").join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
+        let refs = Self::wt_refs(self.worktree());
+        let entry = self.root().join("refs").join(&refs).join("history").join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
         self.put_immutable(&entry, b"")?;
-        self.set_ref(Path::new("HEAD"), snap)?;
+        self.set_ref(&refs.join("HEAD"), snap)?;
         Ok(HistoryEntry { time_ms, snap: *snap })
     }
 
+    /// Our working directory's HEAD.
     pub fn head(&self) -> Result<Option<Id>> {
-        self.get_ref(Path::new("HEAD"))
+        self.head_of(self.worktree())
     }
 
-    /// The history, oldest first.
+    /// The HEAD of a working directory: the project (`None`) or a clone (D-68).
+    pub fn head_of(&self, wt: Option<&str>) -> Result<Option<Id>> {
+        self.get_ref(&Self::wt_refs(wt).join("HEAD"))
+    }
+
+    /// Our working directory's history, oldest first.
     pub fn history(&self) -> Result<Vec<HistoryEntry>> {
-        let dir = self.root().join("refs/history");
+        self.history_of(self.worktree())
+    }
+
+    /// The histories of all working directories together (the project's and its clones',
+    /// D-68), oldest first: for finding a snapshot by hash, wherever it was built.
+    pub fn all_history(&self) -> Result<Vec<HistoryEntry>> {
+        let mut out = self.history_of(None)?;
+        for wt in self.worktrees()? {
+            out.extend(self.history_of(Some(&wt.id))?);
+        }
+        out.sort_by_key(|e| (e.time_ms, e.snap));
+        Ok(out)
+    }
+
+    /// The history of a working directory (see [`Store::head_of`]), oldest first.
+    pub fn history_of(&self, wt: Option<&str>) -> Result<Vec<HistoryEntry>> {
+        let dir = self.root().join("refs").join(Self::wt_refs(wt)).join("history");
         let mut out = Vec::new();
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
@@ -181,7 +302,7 @@ impl Store {
     fn set_ref(&self, rel: &Path, snap: &Id) -> Result<()> {
         let path = self.root().join("refs").join(rel);
         let parent = path.parent().expect("ref has a parent");
-        self.ensure_dir(parent)?;
+        self.ensure_dirs(parent)?;
         let tmp = parent.join(format!(".tmp-{}", random_hex(8)));
         write_file(&tmp, format!("{snap}\n").as_bytes(), 0o640)?;
         fs::rename(&tmp, &path)?;

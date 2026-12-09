@@ -252,8 +252,7 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
     Ok(done)
 }
 
-/// `<project>` for a project store at `<project>/.xin/store`.
+/// `<project>` for a project store at `<project>/.xin/store` (a clone's, D-68: the clone).
 fn project_root_path(project: &Store) -> Option<std::path::PathBuf> {
-    let abs = fs_err::canonicalize(project.root()).ok()?;
-    Some(abs.parent()?.parent()?.to_owned())
+    crate::results::project_root(project.root())
 }

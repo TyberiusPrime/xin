@@ -32,7 +32,8 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
     }
     let prefix = what.strip_prefix("snap_").unwrap_or(what).to_ascii_lowercase();
     if prefix.len() >= 4 && prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut found: Vec<Id> = store.history()?.into_iter().map(|e| e.snap).filter(|s| s.digest.to_hex().starts_with(&prefix)).collect();
+        // Any working directory's snapshot (D-68): a hash names it wherever it was built.
+        let mut found: Vec<Id> = store.all_history()?.into_iter().map(|e| e.snap).filter(|s| s.digest.to_hex().starts_with(&prefix)).collect();
         found.sort();
         found.dedup();
         match &found[..] {
@@ -280,6 +281,112 @@ fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
             (p.clone(), id)
         })
         .collect()
+}
+
+/// `xin clone <snapshot> <dir>` (D-68): the snapshot's run directory, as a new working
+/// directory over the same project store: sources (copies), `xin.json`, `xin.lock`, ingested
+/// data (links to the snapshot's objects), its result view (links), and a history that
+/// starts at the snapshot.
+pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
+    let m = store.snapshot(snap)?;
+    let m = obj(&m).ok_or("bad snapshot record")?;
+    if fs::symlink_metadata(dir).is_ok() {
+        return Err(format!("{}: exists; `xin clone` only makes a new directory", dir.display()).into());
+    }
+    let inside = |p: &str| {
+        let rel = Path::new(p);
+        rel.is_relative() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    };
+    let object = |field: &str| -> Res<Option<Vec<u8>>> {
+        match Id::parse_as(HashKind::Oh, s(m, field)) {
+            Ok(oh) => Ok(Some(fs::read(store.object_path(&oh))?)),
+            Err(_) => Ok(None),
+        }
+    };
+    // Everything is checked and read before the directory is made.
+    let graph = object("graph")?.ok_or("the snapshot has no graph")?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let (mut gone, mut skipped) = (Vec::new(), Vec::new());
+    for (path, oh) in sources(m) {
+        match oh {
+            _ if !inside(&path) || path == "xin.json" || path == "xin.lock" => skipped.push(path),
+            None => gone.push(path),
+            Some(oh) => files.push((path, fs::read(store.object_path(&oh))?)),
+        }
+    }
+    let n_sources = files.len();
+    // The lock after the run has every pin it used; one that never finished has only the one before.
+    let lock = match object("config_after")? {
+        Some(l) => Some(l),
+        None => object("config_before")?,
+    };
+    // Ingested data: the object that snapshot ingested, at the node's path.
+    let jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
+    let (mut data, mut no_data) = (Vec::new(), Vec::new());
+    let g = Value::decode_lenient(&graph).map_err(|e| format!("the snapshot's graph: {e}"))?;
+    for (id, node) in obj(&g).and_then(|g| g.get("nodes")).and_then(obj).into_iter().flatten() {
+        let Some(node) = obj(node).filter(|n| s(n, "kind") == "ingest") else { continue };
+        let path = node.get("drv").and_then(obj).map(|d| s(d, "path").to_owned()).unwrap_or_default();
+        if !inside(&path) {
+            continue; // outside the project: still where it was
+        }
+        let out = jobs.get(id).and_then(obj).and_then(|j| j.get("outputs")).and_then(obj).map(|o| s(o, "out").to_owned());
+        match out.and_then(|o| Id::parse_as(HashKind::Oh, &o).ok()).filter(|oh| store.has_object(oh)) {
+            Some(oh) => data.push((path, oh)),
+            None => no_data.push(path),
+        }
+    }
+
+    fs::create_dir_all(dir.join(".xin"))?;
+    let dir = fs::canonicalize(dir)?;
+    for (path, bytes) in files.iter().chain([("xin.json".to_owned(), graph)].iter()).chain(lock.iter().map(|l| ("xin.lock".to_owned(), l.clone())).collect::<Vec<_>>().iter()) {
+        let p = dir.join(path);
+        fs::create_dir_all(p.parent().expect("in dir"))?;
+        fs::write(&p, bytes)?;
+    }
+    // One store: `.xin/store` leads to the project's (relative, so a repository holding both
+    // can move), with our own HEAD and history.
+    let project_store = fs::canonicalize(store.root())?;
+    fs_err::os::unix::fs::symlink(xin_graph::results::relative_to(&project_store, &dir.join(".xin")), dir.join(".xin/store"))?;
+    fs::write(dir.join(".xin/.gitignore"), "# Written by xin: everything here is generated.\n*\n")?;
+    let id = store.new_worktree(&dir)?;
+    fs::write(dir.join(".xin").join(xin_store::history::WORKTREE_FILE), format!("{id}\n"))?;
+    let ours = Store::open(&dir.join(".xin/store"), None)?;
+    ours.advance_head(snap)?;
+    for (path, oh) in &data {
+        let link = dir.join(path);
+        let parent = link.parent().expect("in dir");
+        fs::create_dir_all(parent)?;
+        let rel = store.object_path(oh).strip_prefix(store.root()).map(Path::to_owned).map_err(|_| "object outside the store")?;
+        fs_err::os::unix::fs::symlink(xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent), &link)?;
+    }
+    println!(
+        "{}/: snapshot {}: {n_sources} source file(s), xin.json{}, {} ingested input(s) linked",
+        dir.display(),
+        snap8(snap),
+        if lock.is_some() { ", xin.lock" } else { "" },
+        data.len()
+    );
+    if n_sources == 0 && gone.is_empty() {
+        println!("no sources recorded (a hand-written graph has none, and snapshots before D-66 don't): xin.json is what there is");
+    }
+    if !gone.is_empty() {
+        println!("gone when the snapshot was made: {}", gone.join(" "));
+    }
+    if !skipped.is_empty() {
+        println!("left out (not a path inside the project): {}", skipped.join(" "));
+    }
+    if !no_data.is_empty() {
+        println!("ingested data no longer in the store (a build there ingests it again, if it's there): {}", no_data.join(" "));
+    }
+    // Its result view, where its build put it.
+    let view_dir = m.get("view").and_then(obj).map(|v| s(v, "dir").to_owned()).filter(|d| !d.is_empty());
+    let view_dir = view_dir.unwrap_or_else(|| xin_graph::format::RESULTS_DIR.to_owned());
+    if let Err(e) = view(&ours, snap, &dir.join(view_dir), Some(&dir), false) {
+        println!("no results linked: {e}");
+    }
+    println!("its own history: `xin history` there starts at {}; the store is the project's (D-68)", snap8(snap));
+    Ok(())
 }
 
 /// `xin show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.

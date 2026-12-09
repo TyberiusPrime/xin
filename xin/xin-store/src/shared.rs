@@ -502,7 +502,11 @@ impl Store {
     pub fn refresh_root_in(&self, shared: &Store, project_root: &Path, wanted: &BTreeSet<Id>) -> Result<usize> {
         let mut objects = self.stubs_into(shared)?;
         objects.extend(wanted.iter().filter(|oh| shared.has_object(oh)));
-        let project = self.header().store_id.clone();
+        // A clone registers on its own (D-68), so it doesn't replace the project's root.
+        let project = match self.worktree() {
+            Some(wt) => format!("{}-{wt}", self.header().store_id),
+            None => self.header().store_id.clone(),
+        };
         if objects.is_empty() {
             shared.remove_project_root(&project)?;
             return Ok(0);

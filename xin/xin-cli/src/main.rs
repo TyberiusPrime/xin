@@ -126,6 +126,17 @@ enum Cmd {
         #[arg(long)]
         graph: bool,
     },
+    // D-68
+    /// Make a new working directory from a snapshot, to rebuild it or branch off from it: its
+    /// sources, `xin.json` and `xin.lock`, its ingested data and its results (links), over
+    /// the same project store, so everything it built is there. It has its own history,
+    /// starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be inside
+    /// the project. Delete it with `rm -rf`.
+    Clone {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        snapshot: String,
+        dir: PathBuf,
+    },
     // D-55, D-60
     /// Link a snapshot's results: a directory of symlinks to its outputs, laid out like that
     /// build's view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in
@@ -411,6 +422,14 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 history::show(&s, &snap)?;
             }
         }
+        Cmd::Clone { snapshot, dir } => {
+            let s = Store::open(&store_path, None)?;
+            let snap = history::resolve_snap(&s, &snapshot)?;
+            if project_of(&store_path).is_none() || s.header().shared {
+                return Err("not a project store (<project>/.xin/store): `xin clone` clones a project".into());
+            }
+            history::clone(&s, &snap, &dir)?;
+        }
         Cmd::Link { snapshot, dir, jobs } => {
             let s = Store::open(&store_path, None)?;
             let snap = history::resolve_snap(&s, &snapshot)?;
@@ -441,7 +460,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         println!("no bookmarks");
                         return Ok(ExitCode::SUCCESS);
                     }
-                    let built: std::collections::HashMap<_, _> = s.history()?.into_iter().map(|e| (e.snap, e.time_ms)).collect();
+                    // The first time it appeared in any working directory (D-68).
+                    let mut built = std::collections::HashMap::new();
+                    for e in s.all_history()? {
+                        built.entry(e.snap).or_insert(e.time_ms);
+                    }
                     let when = |ms: Option<i64>| ms.map_or_else(|| "?".to_owned(), log::utc);
                     let mut rows = Vec::new();
                     for (n, id) in b {
@@ -714,6 +737,15 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             let p = root.join(".xin/store");
             if p.join(xin_store::store::HEADER).exists() {
                 Store::open(&p, None)?
+            } else if let Ok(to) = fs::read_link(&p) {
+                // A clone (D-68) whose link no longer leads to its project's store.
+                return Err(format!(
+                    "{}: a clone's store link leads to {}, which is not a xin store; \
+                     moved away from its project? point it at the project's .xin/store again",
+                    p.display(),
+                    to.display()
+                )
+                .into());
             } else {
                 eprintln!("xin: creating the project store {}", p.display());
                 fs::create_dir_all(&p)?;
@@ -722,6 +754,8 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             }
         }
     };
+    // A clone records where it is, so GC finds its result links (D-68).
+    store.refresh_worktree_root(&root)?;
     let attached = graph.open_stores(&root, &store).map_err(|e| format!("{}: {e}", file.display()))?;
     for (name, s) in &attached {
         if !s.writable() {
@@ -986,11 +1020,10 @@ fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
     None
 }
 
-/// The project root of a store at `<root>/.xin/store`.
+/// The project root of a store at `<root>/.xin/store`. In a clone, `.xin/store` is a symlink
+/// to the project's store: its root is the clone, not where the link leads (D-68).
 fn project_of(store: &std::path::Path) -> Option<PathBuf> {
-    let abs = fs::canonicalize(store).ok()?;
-    let xin = abs.parent()?;
-    (abs.file_name()? == "store" && xin.file_name()? == ".xin").then(|| xin.parent().map(PathBuf::from)).flatten()
+    xin_graph::results::project_root(store)
 }
 
 fn human(bytes: u64) -> String {
@@ -1145,15 +1178,26 @@ struct GcArgs {
 
 fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
     let GcArgs { dry_run, remove_ingested, days, verbose, stale_days } = *a;
-    let project = project_of(store_path);
-    let extra_roots = match &project {
-        Some(root) => xin_graph::results::linked_objects(root)?,
-        None if s.header().shared => Vec::new(),
-        None => {
-            eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive");
-            Vec::new()
+    // Every working directory's result links (D-55): the project's and its clones' (D-68).
+    let mut extra_roots = Vec::new();
+    match xin_graph::results::project_root(&fs::canonicalize(store_path)?) {
+        Some(root) => extra_roots.extend(xin_graph::results::linked_objects(&root)?),
+        None if s.header().shared => {}
+        None => eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive"),
+    }
+    for wt in s.worktrees()? {
+        let here = wt.root.as_ref().filter(|r| {
+            fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE)).is_ok_and(|id| id.trim() == wt.id)
+        });
+        match here {
+            Some(root) => extra_roots.extend(xin_graph::results::linked_objects(root)?),
+            None => eprintln!(
+                "xin: clone {} ({}) is gone: its HEAD and history are kept, its result links can't be read",
+                wt.id,
+                wt.root.as_deref().map_or("no path recorded".into(), |p| p.display().to_string())
+            ),
         }
-    };
+    }
     let r = s.gc(&xin_store::GcOptions {
         dry_run,
         remove_ingested,
@@ -1247,7 +1291,7 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
         }
     }
     // A project store: tell the stores we use what we still need (dead stubs are gone).
-    if project.is_some() && !dry_run {
+    if project_of(store_path).is_some() && !dry_run {
         let (root, graph) = match project_graph(store_path) {
             Ok(x) => x,
             Err(e) => {

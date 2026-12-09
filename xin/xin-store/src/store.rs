@@ -257,6 +257,8 @@ pub struct Store {
     root: PathBuf,
     header: Header,
     lease: Option<Lease>,
+    /// The working directory we were opened from, if it's a clone (D-68): its id.
+    pub(crate) worktree: Option<String>,
     /// Temp roots already written to our lease (shared stores, D-42).
     pub(crate) protected: std::sync::Mutex<BTreeSet<String>>,
 }
@@ -327,6 +329,7 @@ impl Store {
             root: root.to_owned(),
             header,
             lease: None,
+            worktree: crate::history::worktree_of(root)?,
             protected: Default::default(),
         };
         // Best-effort recovery before taking our own lease, so we never see ourselves.
@@ -1063,6 +1066,16 @@ impl Store {
     }
 
     /// Directories outside objects: created with the store's meta-directory mode.
+    /// [`Store::ensure_dir`] for `dir` and its parents inside the store.
+    pub(crate) fn ensure_dirs(&self, dir: &Path) -> Result<()> {
+        let mut d = self.root.clone();
+        for c in dir.strip_prefix(&self.root).expect("in store").components() {
+            d.push(c);
+            self.ensure_dir(&d)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn ensure_dir(&self, dir: &Path) -> Result<()> {
         match fs::create_dir(dir) {
             Ok(()) => set_mode(dir, meta_dir_mode(&self.header)),

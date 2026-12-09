@@ -901,3 +901,55 @@ fn a_moved_store_gets_its_glue_back() {
     assert_eq!(project.repoint_glue(&moved).unwrap(), 0);
     assert!(project.is_glue(&lost) && !project.available(&lost));
 }
+
+#[test]
+fn clones_have_their_own_history() {
+    // D-68: a clone opens the project store through a symlink, with its own HEAD and history.
+    let tmp = tempfile::tempdir().unwrap();
+    let (proj, clone) = (tmp.path().join("p"), tmp.path().join("c"));
+    let s = Store::init(&proj.join(".xin/store"), InitOptions::default()).unwrap();
+    let snap = |n: i64, oh: Option<Id>| {
+        let id = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(n))])).unwrap();
+        let jobs = match oh {
+            Some(oh) => Value::object([("a", Value::object([("state", Value::str("built")), ("outputs", Value::object([("out", Value::id(oh))]))]))]),
+            None => Value::object::<&str>([]),
+        };
+        s.put_snapshot_result(&id, &Value::object([("config_after", Value::Null), ("jobs", jobs)])).unwrap();
+        id
+    };
+    let a = snap(1, None);
+    s.advance_head(&a).unwrap();
+    let id = s.new_worktree(&clone).unwrap();
+    fs::create_dir_all(clone.join(".xin")).unwrap();
+    symlink("../../p/.xin/store", clone.join(".xin/store")).unwrap();
+    fs::write(clone.join(".xin/worktree"), format!("{id}\n")).unwrap();
+
+    let c = Store::open(&clone.join(".xin/store"), None).unwrap();
+    assert_eq!(c.worktree(), Some(id.as_str()));
+    assert_eq!(c.head().unwrap(), None, "a clone starts without a HEAD");
+    let only_clone = c.commit(&stage_dir(&c, "clone"), &ScanSpec::default()).unwrap().oh;
+    let b = snap(2, Some(only_clone));
+    c.advance_head(&a).unwrap();
+    c.advance_head(&b).unwrap();
+    assert_eq!(c.head().unwrap(), Some(b));
+    assert_eq!(s.head().unwrap(), Some(a), "the project's HEAD is untouched");
+    assert_eq!(s.history().unwrap().len(), 1);
+    assert_eq!(c.history().unwrap().iter().map(|e| e.snap).collect::<Vec<_>>(), vec![a, b]);
+    assert_eq!(s.history_of(Some(&id)).unwrap().len(), 2);
+    assert_eq!(s.worktrees().unwrap(), vec![Worktree { id: id.clone(), root: Some(clone.clone()) }]);
+    // Bookmarks are shared.
+    c.set_bookmark("from-clone", &b).unwrap();
+    assert_eq!(s.bookmark("from-clone").unwrap(), Some(b));
+    c.delete_bookmark("from-clone").unwrap();
+    drop(c);
+
+    // GC from the project keeps what the clone's HEAD needs.
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.is_empty(), "{:?}", r.deleted);
+    assert!(s.has_object(&only_clone));
+    assert!(r.kept.iter().any(|(_, k, why)| *k == b && why.contains(&Keep::Head)));
+
+    // A bad id is refused, not ignored.
+    fs::write(clone.join(".xin/worktree"), "../x\n").unwrap();
+    assert!(Store::open(&clone.join(".xin/store"), None).is_err());
+}

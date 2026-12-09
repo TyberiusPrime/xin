@@ -238,46 +238,56 @@ impl Store {
         }
 
         let mut report = GcReport::default();
-        let history = self.history()?;
+        // Every working directory: the project and its clones (D-68), each with its own
+        // history and HEAD.
+        let wts: Vec<Option<String>> = std::iter::once(None).chain(self.worktrees()?.into_iter().map(|w| Some(w.id))).collect();
         let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-        for e in &history {
-            if let std::collections::btree_map::Entry::Vacant(slot) = snaps.entry(e.snap) {
-                let v = self.snapshot(&e.snap)?;
-                slot.insert(obj(&v).cloned().unwrap_or_default());
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
+        let mut all: Vec<(i64, Id)> = Vec::new();
+        for wt in &wts {
+            let history = self.history_of(wt.as_deref())?;
+            all.extend(history.iter().map(|e| (e.time_ms, e.snap)));
+            for e in &history {
+                if let std::collections::btree_map::Entry::Vacant(slot) = snaps.entry(e.snap) {
+                    let v = self.snapshot(&e.snap)?;
+                    slot.insert(obj(&v).cloned().unwrap_or_default());
+                }
+            }
+
+            // Change detection along the history.
+            let mut entries = Vec::new();
+            let mut last_job: BTreeMap<String, String> = BTreeMap::new();
+            let (mut last_graph, mut last_lock) = (None::<String>, None::<String>);
+            for e in &history {
+                let m = &snaps[&e.snap];
+                let graph = str_of(m, "graph").map(str::to_owned);
+                let lock = str_of(m, "config_after").map(str::to_owned);
+                let mut changed = graph != last_graph || lock != last_lock;
+                (last_graph, last_lock) = (graph, lock);
+                if let Some(jobs) = m.get("jobs").and_then(obj) {
+                    for (id, j) in jobs {
+                        let sig = job_signature(obj(j).unwrap_or(&BTreeMap::new()));
+                        if last_job.get(id) != Some(&sig) {
+                            changed = true;
+                            last_job.insert(id.clone(), sig);
+                        }
+                    }
+                }
+                entries.push(WindowEntry {
+                    time_ms: e.time_ms,
+                    snap: e.snap,
+                    changed,
+                });
+            }
+            for (snap, why) in select_window(&entries, now_ms, opts.active_days, local_day) {
+                keep.entry(snap).or_default().extend(why);
+            }
+            if let Some(h) = self.head_of(wt.as_deref())? {
+                keep.entry(h).or_default().insert(Keep::Head);
             }
         }
         report.snapshots = snaps.len();
-
-        // Change detection along the history.
-        let mut entries = Vec::new();
-        let mut last_job: BTreeMap<String, String> = BTreeMap::new();
-        let (mut last_graph, mut last_lock) = (None::<String>, None::<String>);
-        for e in &history {
-            let m = &snaps[&e.snap];
-            let graph = str_of(m, "graph").map(str::to_owned);
-            let lock = str_of(m, "config_after").map(str::to_owned);
-            let mut changed = graph != last_graph || lock != last_lock;
-            (last_graph, last_lock) = (graph, lock);
-            if let Some(jobs) = m.get("jobs").and_then(obj) {
-                for (id, j) in jobs {
-                    let sig = job_signature(obj(j).unwrap_or(&BTreeMap::new()));
-                    if last_job.get(id) != Some(&sig) {
-                        changed = true;
-                        last_job.insert(id.clone(), sig);
-                    }
-                }
-            }
-            entries.push(WindowEntry {
-                time_ms: e.time_ms,
-                snap: e.snap,
-                changed,
-            });
-        }
-        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let mut keep = select_window(&entries, now_ms, opts.active_days, local_day);
-        if let Some(h) = self.head()? {
-            keep.entry(h).or_default().insert(Keep::Head);
-        }
         for (_, b) in self.bookmarks()? {
             keep.entry(b).or_default().insert(Keep::Bookmark);
         }
@@ -328,7 +338,8 @@ impl Store {
                 }
             }
         }
-        for (t, snap) in history.iter().map(|e| (e.time_ms, e.snap)) {
+        all.sort();
+        for (t, snap) in all {
             if let Some(why) = keep.get(&snap)
                 && !report.kept.iter().any(|(_, s, _)| *s == snap)
             {
