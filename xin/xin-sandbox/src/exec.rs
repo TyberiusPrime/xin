@@ -32,6 +32,8 @@ pub const RERUN_FILE: &str = "/etc/xin/rerun";
 pub const SCRIPT_FILE: &str = "/etc/xin/script";
 /// Linux's limit for one string of a command line or environment (MAX_ARG_STRLEN).
 const MAX_ARG_STRLEN: usize = 128 * 1024;
+/// bwrap refuses more arguments than this (`MAX_ARGS` in bubblewrap.c), from any source.
+const BWRAP_MAX_ARGS: usize = 9000;
 /// `/bin/sh -e -o pipefail -c <script>`: how a recipe runs a script (D-58).
 const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
 
@@ -1073,6 +1075,16 @@ fn check_total(args: &[OsString]) -> Result<()> {
     // SAFETY: sysconf has no preconditions.
     let max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap_or(2 * 1024 * 1024);
     let ours: usize = std::env::vars_os().map(|(k, v)| k.len() + v.len() + 2 + 8).sum();
+    // bwrap's own limit (MAX_ARGS in bubblewrap.c): each mounted object takes three.
+    if args.len() > BWRAP_MAX_ARGS {
+        let objects = args.iter().filter(|a| *a == "--ro-bind").count();
+        return Err(ExecError::Invalid(format!(
+            "the job's sandbox needs {} bwrap arguments ({objects} mounts: its inputs and everything they refer to), \
+             more than bwrap allows ({BWRAP_MAX_ARGS}); a job can use about {} objects",
+            args.len(),
+            BWRAP_MAX_ARGS / 3 - 50
+        )));
+    }
     let need: usize = args.iter().map(|a| a.len() + 1 + 8).sum::<usize>() + 16;
     if need + ours > max {
         return Err(ExecError::Invalid(format!(

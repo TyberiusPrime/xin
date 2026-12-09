@@ -770,3 +770,20 @@ fn big_lists_and_scripts() {
     let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else { panic!() };
     assert!(!m.contains_key("list_env"));
 }
+
+#[test]
+fn too_many_mounts_is_explained() {
+    // bwrap takes at most 9,000 arguments, three per mounted object: a job with more inputs
+    // fails before it starts, saying so (instead of bwrap's "Exceeded maximum number of
+    // arguments").
+    if !scoped("too_many_mounts_is_explained") {
+        return;
+    }
+    let e = env();
+    let objects: Vec<Ref> = (0..3_200).map(|i| e.store.put_bytes_object(format!("{i}\n").as_bytes()).unwrap().into()).collect();
+    let mut job = sh(&e, "true", &[], &["out"]);
+    job.inputs = [("many".to_string(), Input::List(objects))].into();
+    job.list_env = false;
+    let err = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err().to_string();
+    assert!(err.contains("more than bwrap allows"), "{err}");
+}
