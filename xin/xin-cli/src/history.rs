@@ -290,11 +290,21 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) {
 
 /// `xin history [job]`: a table, newest first.
 pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
-    let entries: Vec<HistoryEntry> = store.history()?.into_iter().rev().take(limit).collect();
+    let all = store.history()?;
+    let total = all.len();
+    let entries: Vec<HistoryEntry> = all.into_iter().rev().take(limit).collect();
     if entries.is_empty() {
         println!("no history yet (run `xin build`)");
         return Ok(());
     }
+    // There's more than the window shows: say how much, and how to see it.
+    let older = total - entries.len();
+    let more = || {
+        if older > 0 {
+            let job = job.map(|j| format!(" {j}")).unwrap_or_default();
+            println!("… {older} older snapshot(s) not looked at: `xin history{job} -n {total}`");
+        }
+    };
     let head = store.head()?;
     match job {
         None => {
@@ -327,6 +337,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 ]);
             }
             table(&["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "JOBS"], &rows);
+            more();
         }
         Some(job) => {
             // Oldest first internally, to mark changes; printed newest first.
@@ -362,12 +373,14 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 ]);
             }
             if rows.is_empty() {
-                println!("{job}: not in the last {limit} snapshots");
+                println!("{job}: not in the last {} snapshot(s)", entries.len());
+                more();
                 return Ok(());
             }
             rows.reverse();
             table(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows);
             println!("(CHANGED * = outputs differ from the previous entry)");
+            more();
         }
     }
     Ok(())
