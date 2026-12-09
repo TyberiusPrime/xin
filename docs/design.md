@@ -2098,8 +2098,13 @@ rebuild it or branch off from it, like `git worktree`:
   cloned snapshot. Bookmarks (`refs/bookmarks/`) are one namespace for all of them.
 - **GC keeps what every working directory needs:** each one's HEAD, history window and
   result links (`xin-results*` in its root). A clone whose directory is gone (or holds another
-  id) keeps its refs but its links can't be read; `xin gc` reports it. Deleting a clone is
-  `rm -rf` (after `chmod`: nothing in it is a store object, so plain `rm -rf` works).
+  id) keeps its refs but its links can't be read; `xin gc` reports it. A clone that is built
+  again records its new place. Deleting a clone is a plain `rm -rf`: nothing in it is a store
+  object. (Dropping a deleted clone's refs is a later `xin clone prune`.)
+- **Moving:** the store link is relative, so a repository holding project and clones moves as
+  one. A clone moved on its own fails to build with a message saying so; fix the link.
+- A hash names a snapshot of any working directory (`xin show`, `xin clone <hash>`);
+  `HEAD~n` is always our own history.
 - **Roots in attached stores** (D-42) are per working directory: a clone registers as
   `roots/<store id>-<worktree id>.json`, so it doesn't overwrite the original's.
 - Not refs in the clone's own `.xin/`: then GC would have to find every clone to know what
