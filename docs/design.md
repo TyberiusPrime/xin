@@ -2155,6 +2155,27 @@ nothing showed its script. Now:
 - The old commands are gone, without aliases. `xin failed list` and `xin failed gc` stay:
   they are store housekeeping, not about one job.
 
+**D-71. Big input lists: the script as a file, a clear error, `list_env=False`.** Linux limits
+what a process gets on its command line and in its environment: 128 KiB per string, about
+2 MB in all. A list input's `$in_<name>` is one string, about 75 bytes per path, so a list of
+about 1,500 inputs failed with "spawning bwrap: Argument list too long", whatever the
+script's language. The script itself was in the command line too (`sh -c <script>`, with a
+builder's script in a heredoc inside it).
+- **The script is a file:** for a recipe whose command is `/bin/sh -e -o pipefail -c <script>`,
+  the sandbox writes the script to `/etc/xin/script` and runs `/bin/sh -e -o pipefail
+  /etc/xin/script`. The recipe (and IH) is unchanged; only `$0` differs.
+- **A clear error, twice:** the generator estimates each list's variable and fails at the
+  `build(…)` line; the sandbox checks the exact sizes before it starts the job and fails it
+  naming the input and the limit. Both say what to do: `list_env=False`.
+- **`list_env=False`** (graph: the build's `drv.list_env`, recipe: `list_env: false`, written
+  only when false, so existing IHs stay): lists and dicts of inputs get no `$in_<name>` and
+  `$in_<name>_labels`; the script reads them from `$XIN_INPUTS` (`/etc/xin/inputs.json`), as
+  python, R and perl scripts do anyway. Single inputs keep their variable: one path can't
+  get big, and builders and `path=` use it. In a shell script, `{bams}` for a list with
+  `list_env=False` is an error.
+- Not a directory of symlinks per list: its order would be the directory's sort order,
+  not the list's.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
