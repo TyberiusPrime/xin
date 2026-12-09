@@ -348,3 +348,13 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         raise XinError(f"xin.use: the name {nm!r} is already used for {old}\n{where(stack, 'used')}")
     STATE.modules[nm] = loc
     return code
+
+
+# A builder has the rest of the module too, so a library can work with `sh = xin.with_base(…)`
+# alone. Static methods: the functions themselves, one signature, no extra frame.
+for _name in __all__:
+    _obj = globals()[_name]
+    if _name != "build" and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
+        setattr(Builder, _name, staticmethod(_obj))
+Builder.tree = tree  # pyright: ignore[reportAttributeAccessIssue]
+del _name, _obj

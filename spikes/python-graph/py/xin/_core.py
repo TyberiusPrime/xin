@@ -263,7 +263,10 @@ class Builder:
     """Runs scripts with a bound interpreter and base (D-63). `py = python.builder("bin/python3",
     base=b)`, then `py.build("stats", script=t"…")` runs Python; `sh = xin.with_base(b)`, then
     `sh.build(…)` runs shell scripts with `/bin/sh` of `b`. A library binds its base this way
-    once (D-16), and its calls are checked like `xin.build`'s."""
+    once (D-16), and its calls are checked like `xin.build`'s.
+
+    It has the rest of the module too (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …), so a
+    library can use the builder alone."""
 
     __slots__ = ("base", "lang", "program")
     program: SubPath | None

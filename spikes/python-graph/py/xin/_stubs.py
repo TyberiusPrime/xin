@@ -118,8 +118,12 @@ def _class(cls: type, name: str) -> str:
     for attr, val in cls.__dict__.items():
         if attr.startswith("_") and attr not in ("__getitem__", "__truediv__"):
             continue
-        if callable(val):
+        if isinstance(val, staticmethod):  # a module function forwarded on `Builder`
+            out.append("    @staticmethod\n" + _function(val.__func__, attr, "    "))
+        elif callable(val):
             out.append(_function(val, attr, "    ", method=True))
+        elif attr not in anns and not inspect.isdatadescriptor(val):  # a module value: `tree`
+            out.append(f"    {attr}: {type(val).__name__}\n")
     if len(out) == 2 and not anns and not out[1]:
         out.append("    ...\n")
     return "".join(out)
