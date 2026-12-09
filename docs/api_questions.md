@@ -359,3 +359,84 @@ Format per entry:
 - **Refs:** D-18, D-62; `docs/store_structure.md` (`ext/`, `cache/ingest/`,
   `cache/reference/`); `docs/graph_format.md` (`reference`); `xin-store/src/ingest.rs`,
   `xin-store/src/reference.rs`.
+
+## How do I run a script file of the project?
+
+- **Q:** How do I reference a file for a script? `script=xin.ingest(…)` does not work.
+- **A (current behaviour):** `script=` takes only the script text, as a t-string, so a node
+  there fails ("script must be a t-string …, not Node"). A script file is an input like any
+  data: ingest it, then run it from the script text.
+  ```python
+  qc_py = xin.ingest("scripts/qc", "scripts/qc.py")
+  xin.build("qc", script=t"python3 {qc_py} {reads} > report.txt", path=[python])
+  ```
+  Editing `qc.py` changes its OH, so `qc` rebuilds. A file that only the script uses doesn't
+  need `inputs=`: interpolating it declares it.
+  - `argv=` can't help: its items must be plain strings, and nothing expands `$in_<name>`
+    in them (no shell runs).
+- **Decided (D-63), implemented in the spike:** `script=` takes a file node directly, with
+  `args=` (a t-string in shell syntax) for its arguments.
+  ```python
+  xin.build("prep", script=xin.ingest("scripts/prep.sh"), args=t"{raw} out.tsv")
+  py.build("qc", script=xin.ingest("scripts/qc.py"), args=t"{reads} report.txt")
+  ```
+  `xin.build` runs the file with `/bin/sh -e -o pipefail`; a builder with its interpreter (next
+  entry). Nothing is substituted in the file, so it stays a normal script you can run and lint
+  outside xin. It gets inputs as arguments, or from `/etc/xin/inputs.json` (`inputs=`).
+  Shebang lines don't apply.
+- **Refs:** D-58, D-63; `spikes/python-graph/py/xin/_core.py` (`convert_fields`, `_script`).
+
+## Which shell runs a script, and how do I use another interpreter? Is busybox still a thing?
+
+- **Q:** How do we easily use an interpreter other than … what are we using? The busybox
+  sh? Whatever the base provides? Is the busybox even still a thing?
+- **A (current behaviour):** whatever the **base** provides. Every build has a base, and there
+  is no implicit one: `xin.defaults(base=…)` for all builds, or `base=` per build. Without it,
+  the graph is rejected (`drv.base: required`). The script runs as
+  `/bin/sh -e -o pipefail -c <script>` (D-58). `/bin/sh` is the base's `bin/sh`, and the
+  base's `bin/` comes last on `PATH`. The examples use a Nix `buildEnv` of `bashInteractive` and
+  `coreutils`, so `/bin/sh` is bash.
+  - **Another interpreter:** put it on `PATH` and call it from the script.
+    ```python
+    py = xin.nix("tools/python", flake=NIXPKGS, attr="python3")
+    xin.build("stats", script=t"python3 {stats_py} {table} > stats.txt", path=[py])
+    ```
+    Or inline, with a heredoc:
+    ```python
+    xin.build("stats", path=[py], script=t"""
+        python3 - {table} <<'EOF'
+        import sys; print(sum(1 for _ in open(sys.argv[1])))
+        EOF
+    """)
+    ```
+    Inputs reach the program as arguments, or through the environment: each input is
+    `$in_<name>` there (the name `{node}` renders to in the script text).
+  - **Busybox:** not for projects any more. A static busybox (`XIN_BOOTSTRAP`, ingested by
+    `ingest_busybox`) is the base of the Rust sandbox tests, which need one without Nix.
+    (D-16 said the graph library adds a "default busybox"; corrected.)
+- **Decided (D-63), implemented in the spike: builders.**
+  ```python
+  py = xin.nix("tools/python", flake=NIXPKGS, attr="python3").builder("bin/python3")
+  py.build("deep", script=t"""
+      import csv
+      for row in csv.DictReader(open({samples}), delimiter="\t"): ...
+  """)
+  ```
+  - The script is in the interpreter's language. The language comes from the program's name
+    (`python*`, `Rscript`, `perl*`, `sh`/`bash`); `lang=` overrides it.
+  - An interpolated node becomes an expression of that language for its path: a list becomes
+    a list, a dict a label → path mapping. `{x:labels}` and `{v:env}` work too, and other
+    values are inserted as text (`{name!r}` gives a Python string literal).
+  - Paths are read from `/etc/xin/inputs.json`, not the environment: one environment string is
+    capped at 128 KiB, so a list of some thousand inputs would stop the job from starting.
+    Python (`json`) and Perl (`JSON::PP`) read it with built-ins. R needs `jsonlite` in the
+    interpreter's environment
+    (`pkgs.rWrapper.override { packages = [ pkgs.rPackages.jsonlite ]; }`).
+  - The job writes the code to `/tmp/xin-script.<ext>` and runs it, so errors name a real file.
+    The interpreter's node goes on `PATH` first.
+  - Language braces are doubled as in every t-string. Inside a Python f-string, `f"{{{x}}}"`
+    gives `f"{<path expr>}"`.
+  - Example: `spikes/python-graph/examples/builders`.
+- **Refs:** D-16, D-35 (base may be a Nix path), D-58, D-63; `xin-sandbox/src/exec.rs`
+  (`bin_sh`), `xin-graph/src/format.rs` (base required), `spikes/python-graph/py/xin/_core.py`
+  (`Builder`, `LANGS`).

@@ -850,10 +850,13 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   overriding a flake's `nixpkgs` input with the project's (`--override-input`), opt-in; a
   warning when two `path` entries provide the same command.
 
-**D-16. The base environment is explicit.** Nothing is ambient in the sandbox. The "default
-busybox" is a named object that the graph library adds to the recipe by default. It is
-visible in the recipe, part of IH, and replaceable per job. Shell environments from the
-caller never leak in.
+**D-16. The base environment is explicit.** Nothing is ambient in the sandbox. Every build
+names its base (`drv.base`; the graph's `defaults.drv.base`, in Python `xin.defaults(base=…)`)
+and there is no implicit one: a graph without it is rejected. It is visible in the recipe,
+part of IH, and replaceable per job. It provides `/bin/sh` (which runs `script`, D-58) and
+the end of `PATH`. Usually it is a Nix node (D-35), e.g. a `buildEnv` of `bashInteractive`
+and `coreutils`. A static busybox, ingested as an object, serves the sandbox tests, which
+need a base without Nix. Shell environments from the caller never leak in.
 
 **D-15.** The ambient absolute paths allowlist (D-9.4) is part of the *sandbox profile*, and
 therefore part of IH.
@@ -1925,6 +1928,42 @@ outputs of each.
   hard-linking user files, D-18), and only changed files are copied from the source.
 - **Python (D-59):** `xin.ingest(id, path)` and `xin.reference(id, path)`; both are leaves with
   one output `out` and are used, exported and `.path()`-ed the same way.
+
+**D-63. Builders: scripts in other languages, and script files.** A build's `script` runs as
+`/bin/sh` (D-58). For anything else, the interpreter is a node, and the script is either text
+(a t-string) or a file (a node).
+- **Python (D-59):** `py = python.builder("bin/python3")` (on a node or an output) is a
+  `Builder`. `py.build(id, script=…, args=…, …)` takes everything `xin.build` takes. The
+  builder's node is an input and goes on `PATH` first. The language comes from the
+  interpreter's name: `python*` → python, `Rscript` → R, `perl*` → perl, `sh`/`bash`/`dash`/`zsh`
+  → sh; `lang=` names it when the name doesn't. `bin/R` is refused: use `bin/Rscript`.
+- **Inline script (a t-string)** in the builder's language. An interpolated node becomes an
+  *expression* of that language for its path, read from `/etc/xin/inputs.json` (no
+  environment variables: one is at most 128 KiB, all together about 2 MiB, which a list of
+  some thousand inputs exceeds). So `open({table})` works without quoting:
+
+  | | `{x}` | `{xs}` (a list) | `{d}` (labelled) | `{d:labels}` | `{v:env}` | `{x.path("a/b")}` |
+  |---|---|---|---|---|---|---|
+  | python | `J["x"]["path"]` | list of paths | dict label → path | list of labels | `os.environ["p_v"]` | `(… + "/a/b")` |
+  | R | `J[["x"]][["path"]]` | character vector | named character vector | `names(…)` | `Sys.getenv("p_v")` | `file.path(…, "a/b")` |
+  | perl | `J->{x}{path}` | list of paths | list label, path, … | sorted labels | `$ENV{p_v}` | `(… . "/a/b")` |
+
+  where `J` is the language's inline read of the file (python `json`, perl `JSON::PP`, both
+  built in; R `jsonlite`, which the interpreter's environment must have). Other values are
+  inserted as text (`{n}`, and `{name!r}` for a Python string literal). In shell, as before:
+  `$in_x`. Braces of the language itself are doubled (`{{`), as in every t-string; inside a
+  Python f-string, `f"{{{x}}}"` renders `f"{<expr>}"`.
+  The job writes the code to `/tmp/xin-script.<ext>` and runs `<interpreter>
+  /tmp/xin-script.<ext> <args>`, so error messages name a real file, and stdin stays free.
+- **Script file (a node, usually `xin.ingest("scripts/qc.py")`)**: run as `<interpreter>
+  <file> <args>`; with `xin.build`, `/bin/sh -e -o pipefail <file> <args>`. **Nothing is
+  substituted in a file**: it stays valid in its own language, so it can be run, linted and
+  tested outside xin. It gets its inputs as arguments (`args=`) or from
+  `/etc/xin/inputs.json` (`inputs=`). Shebang lines don't apply (there is no `/usr/bin/env`).
+- **`args=`**: a t-string in shell syntax (`t"{reads} report.txt"`), appended to the command.
+  For inline scripts and files, with `builder.build` and `xin.build`.
+- Generated code is ordinary `script` text in the graph (D-2, D-58): the graph format and the
+  executor don't change, and the recipe shows exactly what runs.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
