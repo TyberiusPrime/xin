@@ -188,10 +188,11 @@ Format per entry:
   prompt, as in a shell's `history`):
   ```
   $ xin history
-                                                                          ───────── JOBS ─────────
-  TIME (UTC)           SNAPSHOT           REFS  TARGETS  SOURCE                  CACHED  FAILED  RESOLVED
-  2026-12-08 16:33:11  snap_fc15c5dd9d31        env      git ad6baaa779 (dirty)       1                2
-  2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  env      git ad6baaa779 (dirty)               1        2
+                                                          ──── JOBS ────
+  TIME (UTC)           SNAPSHOT  REFS  TARGETS  INPUTS  BUILT  CACHED  FAILED
+  2026-12-08 16:33:11  fc15c5dd        env           2      1
+  2026-12-08 16:33:15  c318a0c4  HEAD  env                         1       1
+  (INPUTS = inputs whose content changed since the row above, or that are new)
 
   $ xin history env
   TIME (UTC)           SNAPSHOT           REFS  STATE   CHANGED  IH               OUTPUTS              NOTE
@@ -200,10 +201,13 @@ Format per entry:
   ```
   - Beyond the window (`-n`, default 20), a line on top says how many older snapshots
     aren't shown, and the command that shows them.
-  - REFS holds `HEAD` and bookmark names. TARGETS is `default` when the build named none
-    (D-61). SOURCE is the git commit (and dirty flag), or the jj change and commit (D-66).
-    JOBS counts jobs per state: a column per state that occurs in the rows shown, empty
-    for none.
+  - SNAPSHOT is the first 8 hex digits of the snapshot's hash; every command takes it
+    (`xin show fc15c5dd`). REFS holds `HEAD` and bookmark names. TARGETS is `default` when
+    the build named none (D-61). SOURCE is the git commit (and dirty flag), or the jj change
+    and commit (D-66). INPUTS counts the inputs that changed. JOBS counts the other jobs
+    per state, with a column per state that occurs in the rows shown.
+  - Columns that are empty in every row shown are left out (SOURCE outside a repository,
+    for example).
   - For a job: CHANGED `*` marks a change of outputs from the previous entry. OUTPUTS shows
     the OHs, or the store path for nix nodes. NOTE holds the failure reason, the store the
     job was placed in, or CONFLICT.

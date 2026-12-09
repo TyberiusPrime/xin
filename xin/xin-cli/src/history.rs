@@ -323,25 +323,48 @@ fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
     Ok(m.join(", "))
 }
 
-/// Job states, in the order of `xin history`'s columns: what ran, what didn't, the leaves.
-const STATES: [&str; 11] =
-    ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded", "ingested", "referenced", "fetched", "resolved"];
+/// Job states, in the order of `xin history`'s columns: what ran, then what didn't.
+const STATES: [&str; 7] = ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded"];
+
+/// The states of inputs (leaves): `xin history` counts those that changed, not all of them.
+const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched", "resolved"];
+
+/// Input (leaf) job id → its outputs, in a snapshot.
+fn inputs(jobs: &Jobs) -> BTreeMap<String, Value> {
+    jobs.iter()
+        .filter(|(_, j)| LEAVES.contains(&s(j, "state")))
+        .map(|(id, j)| (id.clone(), j.get("outputs").cloned().unwrap_or(Value::Null)))
+        .collect()
+}
+
+/// A snapshot as `xin history` shows it: 8 hex digits, which every command accepts.
+pub fn snap8(snap: &Id) -> String {
+    snap.digest.to_hex()[..8].to_owned()
+}
 
 /// Print rows under a header, columns padded to their widest cell (the last one isn't).
 pub fn table(header: &[&str], rows: &[Vec<String>]) {
-    table_with(header, rows, None);
+    table_with(header, rows, usize::MAX, None);
 }
 
-/// [`table`], with a sub-table: the columns from `group.0` on are right-aligned (counts) and
-/// have a line above them with the label `group.1`.
-fn table_with(header: &[&str], rows: &[Vec<String>], group: Option<(usize, &str)>) {
+/// [`table`], leaving out columns that are empty in every row; the columns from `right` on
+/// are right-aligned (counts), and those from `group.0` on have a line above them with the
+/// label `group.1`.
+fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option<(usize, &str)>) {
+    // Columns empty in every row go (with a header only, there's nothing to show).
+    let keep: Vec<usize> = (0..header.len()).filter(|&i| rows.is_empty() || rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()))).collect();
+    let header: Vec<&str> = keep.iter().map(|&i| header[i]).collect();
+    let rows: Vec<Vec<String>> = rows.iter().map(|r| keep.iter().map(|&i| r.get(i).cloned().unwrap_or_default()).collect()).collect();
+    let right = keep.iter().take_while(|&&i| i < right).count();
+    let group = group.map(|(g, label)| (keep.iter().take_while(|&&i| i < g).count(), label));
+    let (header, rows) = (&header[..], &rows[..]);
     let mut width: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
     for r in rows {
         for (w, c) in width.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
         }
     }
-    let right = |i: usize| group.is_some_and(|(g, _)| i >= g);
+    let right = |i: usize| i >= right;
     let line = |cells: &mut dyn Iterator<Item = &str>| {
         let mut out = String::new();
         for (i, c) in cells.enumerate() {
@@ -382,7 +405,9 @@ fn table_with(header: &[&str], rows: &[Vec<String>], group: Option<(usize, &str)
 pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let all = store.history()?;
     let total = all.len();
-    let entries: Vec<HistoryEntry> = all.into_iter().rev().take(limit).collect();
+    let entries: Vec<HistoryEntry> = all.iter().rev().take(limit).cloned().collect();
+    // The snapshot before the window: what the oldest row's inputs are compared with.
+    let before = all.len().checked_sub(entries.len() + 1).map(|i| all[i].snap);
     if entries.is_empty() {
         println!("no history yet (run `xin build`)");
         return Ok(());
@@ -400,13 +425,24 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
         None => {
             let mut rows = Vec::new();
             let mut counts: Vec<BTreeMap<String, usize>> = Vec::new();
+            let mut prev_inputs = match before {
+                Some(b) => inputs(&jobs(store, &b)?.1),
+                None => BTreeMap::new(),
+            };
             for e in entries.iter().rev() {
                 let (m, jobs) = jobs(store, &e.snap)?;
                 let mut c: BTreeMap<String, usize> = BTreeMap::new();
                 for j in jobs.values() {
-                    *c.entry(s(j, "state").to_owned()).or_default() += 1;
+                    let st = s(j, "state");
+                    if !LEAVES.contains(&st) {
+                        *c.entry(st.to_owned()).or_default() += 1;
+                    }
                 }
                 counts.push(c);
+                // Inputs whose content differs from the snapshot before (or that are new).
+                let now = inputs(&jobs);
+                let changed = now.iter().filter(|(id, o)| prev_inputs.get(*id) != Some(*o)).count();
+                prev_inputs = now;
                 let targets = match m.get("targets") {
                     Some(Value::Array(t)) if !t.is_empty() => t
                         .iter()
@@ -420,10 +456,11 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 };
                 rows.push(vec![
                     utc(e.time_ms),
-                    short(&e.snap.to_string()),
+                    snap8(&e.snap),
                     refs(store, &e.snap, head)?,
                     targets,
                     vcs_str(&m),
+                    if changed > 0 { changed.to_string() } else { String::new() },
                 ]);
             }
             // The job counts as a sub-table: a column per state that occurs, in a fixed order
@@ -438,13 +475,16 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             for (row, c) in rows.iter_mut().zip(&counts) {
                 row.extend(states.iter().map(|st| c.get(st).map_or_else(String::new, usize::to_string)));
             }
-            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE"];
+            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "INPUTS"];
             let first = header.len();
             let upper: Vec<String> = states.iter().map(|st| st.to_uppercase()).collect();
             header.extend(upper.iter().map(String::as_str));
             // Oldest first: the newest is next to the prompt, as in a shell's `history`.
             more();
-            table_with(&header, &rows, Some((first, "JOBS")));
+            table_with(&header, &rows, first - 1, Some((first, "JOBS")));
+            if rows.iter().any(|r| !r[first - 1].is_empty()) {
+                println!("(INPUTS = inputs whose content changed since the row above, or that are new)");
+            }
         }
         Some(job) => {
             // Oldest first, as printed: each row's CHANGED compares it with the one above.
@@ -470,7 +510,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 }
                 rows.push(vec![
                     utc(e.time_ms),
-                    short(&e.snap.to_string()),
+                    snap8(&e.snap),
                     refs(store, &e.snap, head)?,
                     s(j, "state").to_owned(),
                     if changed { "*" } else { "" }.to_owned(),
@@ -485,7 +525,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 return Ok(());
             }
             more();
-            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows);
+            table_with(&["TIME (UTC)", "SNAPSHOT", "REFS", "STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"], &rows, usize::MAX, None);
             println!("(CHANGED * = outputs differ from the row above)");
         }
     }

@@ -445,11 +445,10 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     let when = |ms: Option<i64>| ms.map_or_else(|| "?".to_owned(), log::utc);
                     let mut rows = Vec::new();
                     for (n, id) in b {
-                        let snap = id.to_string();
                         rows.push(vec![
                             n.clone(),
                             when(s.bookmark_time_ms(&n)?),
-                            snap[..snap.len().min(17)].to_owned(),
+                            history::snap8(&id),
                             when(built.get(&id).copied()),
                         ]);
                     }
