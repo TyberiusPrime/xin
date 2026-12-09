@@ -1,1 +1,0 @@
-{"base":"/nix/store/srlpns1j915wb5xjpx08np2yciwa065w-xin-base","builder":{"argv":["/bin/sh","-ec","tail -n +2 $in_samples | cut -f2 | sort -u > groups.txt\n"],"env":{}},"inputs":{"samples":"oh_4dc4035e70ffe19973596a3860a814013e64c13f61f10213a957e0b0a6d822f3"},"kind":"build","outputs":["out"],"path":[],"platform":"x86_64-linux","salt":"","sandbox":"xin-sandbox-1","v":1}
