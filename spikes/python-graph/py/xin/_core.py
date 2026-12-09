@@ -1116,6 +1116,21 @@ def _is_ref(v: object) -> bool:
     return False
 
 
+_XIN_VALUES = (Node, Output, Code, SubPath)
+
+# How a language writes a sequence of path expressions (a list of `.path()`s).
+_SEQ = {"sh": ("", " ", ""), "python": ("[", ", ", "]"), "R": ("c(", ", ", ")"), "perl": ("(", ", ", ")")}
+
+
+def _holds_xin(v: object) -> bool:
+    """Does a container hold xin values (which `format` would turn into their repr)?"""
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return any(isinstance(x, _XIN_VALUES) or _holds_xin(x) for x in v)  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(v, Mapping):
+        return any(isinstance(x, _XIN_VALUES) or _holds_xin(x) for x in v.values())  # pyright: ignore[reportUnknownVariableType]
+    return False
+
+
 def render(t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True) -> tuple[str, str]:
     """A script template → (script text, shape). Nodes and outputs become inputs (in shell
     `$in_<name>`, in other languages an expression for the path, D-63), `{v:env}` goes through
@@ -1132,6 +1147,34 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str =
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
         sub = None
+        if isinstance(v, (list, tuple)) and v and any(isinstance(x, SubPath) for x in v) and all(isinstance(x, _XIN_VALUES) for x in v):  # pyright: ignore[reportUnknownVariableType]
+            # A list of paths inside outputs (`[x.path("n.txt") for x in counts]`): each element
+            # is an input of its own, and the paths are written one by one.
+            if spec or item.conversion:
+                raise XinError(f"{{{item.expression}}}: a list of paths takes no format spec or conversion")
+            # Named after what is iterated (`… for x in counts` → counts_1, counts_2, …).
+            it = re.search(r"\bfor\b.+\bin\s+([A-Za-z_][A-Za-z0-9_]*)\s*\]?\s*$", item.expression)
+            base = it.group(1) if it else _name(item.expression)
+            texts: list[str] = []
+            for i, x in enumerate(v, 1):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+                el, esub = (x.of, x.sub) if isinstance(x, SubPath) else (x, None)
+                want = _ref(el)
+                name = f"{base}_{i}"
+                while name in inputs and inputs[name] != want:
+                    name += "_"
+                inputs[name] = want
+                text = lg.one.format(n=name)
+                texts.append(text if esub is None else lg.sub.format(e=text, s=esub))
+                shape.append(f"<in:{name}:/{esub or ''}>")
+            open_, sep, close = _SEQ.get(lang, _SEQ["python"])
+            parts.append(f"\x00{len(subst)}\x00")
+            subst.append(open_ + sep.join(texts) + close)
+            continue
+        if not _is_ref(v) and not isinstance(v, SubPath) and spec != "env" and _holds_xin(v):
+            raise XinError(
+                f"{{{item.expression}}}: holds nodes or paths mixed with other values, or nested; "
+                "a script takes a node, an output, a `.path()`, or a list or dict of nodes, or a list of `.path()`s"
+            )
         if isinstance(v, SubPath):
             if spec:
                 raise XinError(f"{{{item.expression}:{spec}}}: a path takes no format spec")
