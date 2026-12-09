@@ -323,23 +323,55 @@ fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
     Ok(m.join(", "))
 }
 
+/// Job states, in the order of `xin history`'s columns: what ran, what didn't, the leaves.
+const STATES: [&str; 11] =
+    ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded", "ingested", "referenced", "fetched", "resolved"];
+
 /// Print rows under a header, columns padded to their widest cell (the last one isn't).
 pub fn table(header: &[&str], rows: &[Vec<String>]) {
+    table_with(header, rows, None);
+}
+
+/// [`table`], with a sub-table: the columns from `group.0` on are right-aligned (counts) and
+/// have a line above them with the label `group.1`.
+fn table_with(header: &[&str], rows: &[Vec<String>], group: Option<(usize, &str)>) {
     let mut width: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
     for r in rows {
         for (w, c) in width.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
         }
     }
+    let right = |i: usize| group.is_some_and(|(g, _)| i >= g);
     let line = |cells: &mut dyn Iterator<Item = &str>| {
         let mut out = String::new();
         for (i, c) in cells.enumerate() {
-            out.push_str(c);
-            let pad = width[i].saturating_sub(c.chars().count()) + 2;
-            out.extend(std::iter::repeat_n(' ', pad));
+            let pad = width[i].saturating_sub(c.chars().count());
+            if right(i) {
+                out.extend(std::iter::repeat_n(' ', pad));
+                out.push_str(c);
+                out.push_str("  ");
+            } else {
+                out.push_str(c);
+                out.extend(std::iter::repeat_n(' ', pad + 2));
+            }
         }
         println!("{}", out.trim_end());
     };
+    if let Some((g, label)) = group
+        && g < width.len()
+    {
+        // `── JOBS ──` over the sub-table's columns.
+        let indent: usize = width[..g].iter().map(|w| w + 2).sum();
+        let span: usize = width[g..].iter().map(|w| w + 2).sum::<usize>() - 2;
+        let label = format!(" {label} ");
+        let fill = span.saturating_sub(label.chars().count());
+        println!(
+            "{}{}{label}{}",
+            " ".repeat(indent),
+            "─".repeat(fill / 2),
+            "─".repeat(fill - fill / 2)
+        );
+    }
     line(&mut header.iter().copied());
     for r in rows {
         line(&mut r.iter().map(String::as_str));
@@ -367,13 +399,14 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     match job {
         None => {
             let mut rows = Vec::new();
+            let mut counts: Vec<BTreeMap<String, usize>> = Vec::new();
             for e in entries.iter().rev() {
                 let (m, jobs) = jobs(store, &e.snap)?;
-                let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+                let mut c: BTreeMap<String, usize> = BTreeMap::new();
                 for j in jobs.values() {
-                    *counts.entry(s(j, "state")).or_default() += 1;
+                    *c.entry(s(j, "state").to_owned()).or_default() += 1;
                 }
-                let summary = counts.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
+                counts.push(c);
                 let targets = match m.get("targets") {
                     Some(Value::Array(t)) if !t.is_empty() => t
                         .iter()
@@ -391,12 +424,27 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     refs(store, &e.snap, head)?,
                     targets,
                     vcs_str(&m),
-                    summary,
                 ]);
             }
+            // The job counts as a sub-table: a column per state that occurs, in a fixed order
+            // (then any state this version doesn't know), counts right-aligned, zero blank.
+            let mut states: Vec<String> = STATES.iter().map(|&st| st.to_owned()).collect();
+            for k in counts.iter().flat_map(|c| c.keys()) {
+                if !states.contains(k) {
+                    states.push(k.clone());
+                }
+            }
+            states.retain(|st| counts.iter().any(|c| c.contains_key(st)));
+            for (row, c) in rows.iter_mut().zip(&counts) {
+                row.extend(states.iter().map(|st| c.get(st).map_or_else(String::new, usize::to_string)));
+            }
+            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE"];
+            let first = header.len();
+            let upper: Vec<String> = states.iter().map(|st| st.to_uppercase()).collect();
+            header.extend(upper.iter().map(String::as_str));
             // Oldest first: the newest is next to the prompt, as in a shell's `history`.
             more();
-            table(&["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "JOBS"], &rows);
+            table_with(&header, &rows, Some((first, "JOBS")));
         }
         Some(job) => {
             // Oldest first, as printed: each row's CHANGED compares it with the one above.
