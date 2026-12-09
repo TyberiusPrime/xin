@@ -1995,6 +1995,23 @@ bases.
 - Following trades a library's tested revision for sharing: a library may break on the
   project's revision. Only the project can make that choice, and it does so explicitly.
 
+**D-65. A library may take the caller's base: `xin.CALLER` and `under(base=)`** (Python API;
+refines D-16). Some libraries don't care which base they get, as long as it has `/bin/sh`.
+Their tools come through `path=` from a flake the project can follow (D-64), so this costs
+no extra packages. Such a library declares it once: `sh = xin.with_base(xin.CALLER)`. Its
+functions stay plain functions. The caller provides the base where it uses the library:
+`with xin.under("qc", base=b): qc.run(…)`.
+- **A job's base, in order:** its own `base=`; its builder's base; for a `CALLER` builder, the
+  innermost enclosing `under(base=)` when the job is declared; `tree[…].set(base=)`; else an
+  error. For a `CALLER` job, the error says that the library takes the caller's base.
+- **Only `CALLER` builders take it.** A plain `xin.build` without a base stays an error, even
+  inside `under(base=)`, and a library that bound its own base keeps it. So a library
+  can't get the caller's base by accident (forgetting to choose one); only by declaring it.
+  This is the difference from the rejected graph-wide default.
+- Builders made from a `CALLER` builder (`sh.builder(python, "bin/python3")`) are `CALLER`
+  builders too.
+- Every job's resolved base is in its recipe, as before (D-16): the graph doesn't change.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

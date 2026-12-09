@@ -477,8 +477,29 @@ Format per entry:
 
 - **Q:** With no project-wide base, how do I write a library that uses whatever base the
   project uses? Doesn't every library bringing its own base and tools duplicate everything?
-- **A:** A library doesn't take the caller's base. It owns its base (its scripts' tools are in
-  it by construction); the caller controls which nixpkgs revision it comes from:
+- **A:** Either way works. **Taking the caller's base:** the library declares it once, and the
+  caller gives the base where it calls the library:
+  ```python
+  # lib/qc.py
+  NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
+  sh = xin.with_base(xin.CALLER)
+
+  def qc(reads):
+      gawk = sh.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")
+      return sh.build("count", script=t"awk 'END {{print NR}}' {reads} > n", path=[gawk])
+
+  # main.py
+  with xin.under("qc", base=base):
+      qc.qc(reads)
+  ```
+  - Only `/bin/sh` comes from the caller's base. Other tools come through `path=`, from a flake
+    the project can follow (below), so they share the project's packages.
+  - Without a base from `under` (or `tree["qc/**"].set(base=…)`), the error says that the
+    library takes the caller's base. A plain `xin.build` without a base stays an error even
+    inside `under(base=)`: only libraries that declare `CALLER` take it.
+
+  **Owning its base:** the library's scripts' tools are in its base by construction. The
+  caller controls which nixpkgs revision it comes from:
   ```python
   # lib/qc.py
   NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<qc's rev>")
@@ -498,4 +519,5 @@ Format per entry:
     explicit choice, as with Nix flakes' `follows`.
   - Tools work the same way: `path=[xin.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")]`
     follows too.
-- **Refs:** D-16, D-64; `spikes/python-graph/py/xin/__init__.py` (`flake`, `follow`).
+- **Refs:** D-16, D-64, D-65; `spikes/python-graph/py/xin/__init__.py` (`flake`, `follow`,
+  `with_base`, `CALLER`).
