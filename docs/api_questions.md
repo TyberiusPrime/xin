@@ -575,3 +575,39 @@ Format per entry:
   - Snapshots from before D-66, and hand-written graphs, have no sources: use `--graph`.
 - **Refs:** D-38, D-53, D-66; `xin-graph/src/snapshot.rs` (`begin`), `xin-cli/src/history.rs`
   (`show`, `show_file`).
+
+## What glob syntax does `xin.tree[...]` take?
+
+- **Q:** speaking of `xin.tree`, can you document the glob syntax?
+- **A:** A pattern matches **whole job ids** (`align/sample_07`), segment by segment:
+
+  | Pattern | Matches | Example |
+  |---|---|---|
+  | `*` | any characters within one segment (not `/`) | `align/*` → `align/s1`, not `align/s1/bam` |
+  | `**` | any characters, `/` included | `qc/**` → `qc/a`, `qc/a/count` |
+  | `?` | one character, not `/` | `s?` → `s1`, not `s10` |
+  | anything else | itself | `.`, `+`, `-`, `_` are literal |
+
+  - **The whole id must match:** `align` matches only the node `align`, never `align/s1`.
+  - **No character classes or alternatives:** no `[ab]` or `{a,b}`. Job ids can't contain
+    those characters anyway. For alternatives, use one `tree[...]` per pattern.
+  - **`**` is plain "anything", unlike gitignore's:**
+    - `qc/**` doesn't match `qc` itself;
+    - `a/**/b` needs at least one segment in between, so it doesn't match `a/b`;
+    - `qc**` also matches `qc2/x`.
+  - **Relative to `under`:** inside `with xin.under("qc"):`, `tree["*/count"]` means
+    `qc/*/count`. A leading `/` makes a pattern absolute (`tree["/tools/*"]`).
+  - **Matched when the graph is written,** not when `tree[...]` is called, so nodes declared
+    later are included. A pattern that matches no node is an error, with where it was used.
+  - **Where patterns are used:**
+    - `xin.tree[pat].set(**fields)` changes every matching node (the fields of `build`);
+    - `xin.export(name, xin.tree[pat])` exports their `out`.
+  - **Two `set`s that match the same node** may not both set one field to different values
+    (rule 2): mark the one that should win with `override=True`.
+
+  ```python
+  xin.tree["align/*"].set(cpus=8, memory="32G")       # every sample's alignment
+  xin.tree["qc/**"].set(store=lab)                    # everything below qc/
+  xin.tree["**/report"].set(trace=True)               # every job named report, at any depth
+  xin.export("figures", xin.tree["plots/*"])
+  ```

@@ -997,8 +997,13 @@ class Tree:
     """All nodes, by job id: `tree["align/*"]`. Use the instance `xin.tree`."""
 
     def __getitem__(self, pattern: str) -> Selection:
-        """Select by job id: `*` matches within one segment, `**` across segments, `?` one
-        character. Relative to the current `under`."""
+        """Select nodes by job id, matched against the whole id: `*` any characters within one
+        segment, `**` any characters including `/`, `?` one character (not `/`); everything else
+        is literal (no `[...]` or `{a,b}`). `tree["align/*"]` matches `align/s1`, not
+        `align/s1/bam`; `qc/**` matches everything below `qc/` (not `qc` itself).
+
+        Relative to the current `under`; a leading `/` makes it absolute. Matched when the graph
+        is written, so nodes declared later are included; matching nothing is an error."""
         return Selection(absolute_id(pattern))
 
 
