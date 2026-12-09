@@ -420,7 +420,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 (None, Some(root)) => {
                     let name = match s.bookmark(&snapshot) {
                         Ok(Some(_)) => snapshot.clone(),
-                        _ => format!("snap_{}", &snap.digest.to_hex()[..12]),
+                        _ => history::snap8(&snap),
                     };
                     root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
                 }
@@ -475,13 +475,13 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         && old != id
                         && !force
                     {
-                        return Err(format!("bookmark {n} already exists (→ {old}); use -f/--force to move it").into());
+                        return Err(format!("bookmark {n} already exists (→ {}); use -f/--force to move it", history::snap8(&old)).into());
                     }
                     // Left alone when unchanged, so its time stays when it was set.
                     if old != Some(id) {
                         s.set_bookmark(&n, &id)?;
                     }
-                    println!("{n} → {id}");
+                    println!("{n} → {}", history::snap8(&id));
                     if let Some(root) = project_of(&store_path) {
                         let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
                         history::view(&s, &id, &dir, Some(&root), false)?;
@@ -872,7 +872,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                     [] => String::new(),
                     c => format!("; cancelled: {}", c.join(" ")),
                 };
-                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", watch::short(&snap));
+                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", history::snap8(&snap));
                 return Ok(());
             }
             refresh_roots(&store, &attached, &root, &version.graph);
@@ -892,7 +892,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                 }
             }
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
-            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, watch::short(&snap));
+            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, history::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
@@ -1342,7 +1342,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                     lock.as_deref(),
                     &eval,
                 )?;
-                println!("snapshot {}", &snap.to_string()[..17]);
+                println!("snapshot {}", history::snap8(&snap));
             } else if done.skipped.is_empty() {
                 println!("nothing to do: every job is where the graph wants it");
             }

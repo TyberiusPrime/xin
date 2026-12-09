@@ -44,7 +44,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         None => crate::history::latest_job(store, job)?,
         Some(snap) => match crate::history::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
-            None => return Err(format!("{job} is not a job of snapshot snap_{} (see `xin history {job}`)", short(snap)).into()),
+            None => return Err(format!("{job} is not a job of snapshot {} (see `xin history {job}`)", crate::history::snap8(snap)).into()),
         },
     };
     if let Some((snap, j)) = found {
@@ -193,7 +193,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)")?,
             }
             let new = if changed { ", newly pinned" } else { ", unchanged" };
-            writeln!(err, "  checked   by the build started {} UTC (snap_{}{new})", utc(time_ms), short(&snap))?;
+            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::history::snap8(&snap))?;
             return Ok(true);
         }
         Target::Ingested { oh, snap, time_ms, changed, .. } => {
@@ -210,7 +210,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 }
             }
             let new = if changed { ", new content" } else { ", unchanged" };
-            writeln!(err, "  ingested  by the build started {} UTC (snap_{}{new})", utc(time_ms), short(&snap))?;
+            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::history::snap8(&snap))?;
             return Ok(true);
         }
         Target::Object(oh) => {

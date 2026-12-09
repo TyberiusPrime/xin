@@ -1600,7 +1600,7 @@ collected the outputs of snapshots outside the kept window (D-41). Instead `xin 
 another store), and so are jobs without outputs in that snapshot (failed, skipped). Running it
 again updates the view: it removes links that are no longer part of it, and only ever symlinks
 and empty directories. The default directory is `<root>/xin-results@<bookmark>` (or
-`@snap_<12 hex>`). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
+`@<8 hex digits of the snapshot>`, as `xin history` shows it). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
 it links alive, D-41); a view elsewhere is not. `xin view` says which it is ("protected" /
 "not protected"). **A bookmark is such a
 view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark

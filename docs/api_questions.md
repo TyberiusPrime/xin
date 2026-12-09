@@ -172,7 +172,7 @@ Format per entry:
 - **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin log env --snap HEAD~1`
   looks the job up in that snapshot: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix,
   as for `xin show` / `xin view`. A job that isn't in that snapshot is an error:
-  `env is not a job of snapshot snap_d129c101a8e9 (see `xin history env`)`. It combines
+  `env is not a job of snapshot d129c101 (see `xin history env`)`. It combines
   with `--list`, `--all`, `--stdout`/`--stderr`.
   - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
     same IH (e.g. after its output was garbage-collected).

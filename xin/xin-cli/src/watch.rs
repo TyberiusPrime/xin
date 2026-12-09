@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use xin_graph::eval::{Version, Watch};
 use xin_graph::{Graph, Node};
-use xin_store::{Digest, Id, Store};
+use xin_store::{Digest, Store};
 
 /// How often `stop` is checked while nothing happens.
 const TICK: Duration = Duration::from_millis(100);
@@ -150,7 +150,7 @@ impl<'a> FileWatch<'a> {
             (true, false) => format!("{} and the sources of {} changed", self.file.display(), names(&changed)),
             (false, _) => format!("the sources of {} changed", names(&changed)),
         };
-        println!("--- {what}: new version, snapshot {}", short(&snapshot));
+        println!("--- {what}: new version, snapshot {}", crate::history::snap8(&snapshot));
         self.text = text;
         self.sources = sources;
         Some(Version {
@@ -178,10 +178,6 @@ impl Watch for FileWatch<'_> {
             }
         }
     }
-}
-
-pub fn short(id: &Id) -> String {
-    id.to_string()[..17].to_owned()
 }
 
 fn names(ids: &BTreeSet<String>) -> String {

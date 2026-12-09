@@ -82,11 +82,11 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
-        return Err(format!("snapshot {} has no result (interrupted, or still running)", short(&snap.to_string())).into());
+        return Err(format!("snapshot {} has no result (interrupted, or still running)", snap8(snap)).into());
     }
     let target = match per_job {
         true => None,
-        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`--jobs` lays it out per job)", short(&snap.to_string())))?),
+        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`--jobs` lays it out per job)", snap8(snap)))?),
     };
     match target {
         Some(t) => {
@@ -110,7 +110,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                 })
                 .collect();
             let out = xin_graph::results::assemble(dir, store, &t.leaves, &values)?;
-            println!("{}/: {} entr{} of snapshot {}", dir.display(), out.linked, if out.linked == 1 { "y" } else { "ies" }, short(&snap.to_string()));
+            println!("{}/: {} entr{} of snapshot {}", dir.display(), out.linked, if out.linked == 1 { "y" } else { "ies" }, snap8(snap));
             if !out.missing.is_empty() {
                 println!("left out:");
                 for (at, why) in &out.missing {
@@ -142,7 +142,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                 "{}/: {} link(s) to snapshot {}{}",
                 dir.display(),
                 upd.linked,
-                short(&snap.to_string()),
+                snap8(snap),
                 if upd.removed > 0 { format!(", {} old link(s) removed", upd.removed) } else { String::new() }
             );
             if !upd.missing.is_empty() {
@@ -293,7 +293,7 @@ pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
             if all.is_empty() {
                 return Err(format!(
                     "{}: no sources recorded (a hand-written graph has none, and snapshots before D-66 don't: see --graph)",
-                    short(&snap.to_string())
+                    snap8(snap)
                 )
                 .into());
             }
