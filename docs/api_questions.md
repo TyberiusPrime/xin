@@ -541,3 +541,26 @@ Format per entry:
     they're older than xin. Delete `.xin/py/xin/__init__.pyi` to force a rewrite.
 - **Refs:** D-59; `spikes/python-graph/src/main.rs` (the `.xin/py/` tree),
   `spikes/python-graph/py/xin/_stubs.py`.
+
+## How do I see the Python program behind a snapshot?
+
+- **Q:** How can I view the Python input (`main.py`, the libraries) that a snapshot was
+  built from?
+- **A (current behaviour):** Only through git. A snapshot records the git commit of the
+  project and whether the work tree was dirty, but not the Python files themselves:
+  ```
+  $ xin show HEAD~3
+  snapshot snap_332c…  
+    vcs     git 7b6e6b46ac (dirty)
+    graph   oh_e5e8e24d2d8d
+  ```
+  - Clean: `git show 7b6e6b46ac:main.py` shows the program as it was.
+  - Dirty: the commit is only an approximation, and the uncommitted changes are lost.
+  - What the program produced is kept: the graph (`xin.json`) is the `graph` object, in
+    `.xin/store/o/<first 2 hex digits>/<hash>`. `xin show` only prints a prefix of its hash,
+    so the file has to be found by prefix (`cat .xin/store/o/e5/e5e8e24d2d8d*`).
+- **Open:** record the files the graph was made from (the program, its `xin.use` modules,
+  files read with `xin.read_*`) in the snapshot, and print them and the graph with
+  `xin show`.
+- **Refs:** D-38, D-53 (snapshots); `xin-graph/src/snapshot.rs` (`begin`: `project_vcs`,
+  `graph`).
