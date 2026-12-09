@@ -160,6 +160,8 @@ pub struct BuildNode {
     pub path: Vec<String>,
     pub outputs: Vec<String>,
     pub salt: String,
+    /// `drv.list_env` (D-71): `false`: list inputs only in `$XIN_INPUTS`. Hashed.
+    pub list_env: bool,
     pub resources: Resources,
     /// The attached store the outputs go to (D-43); `None`: the project store. Not hashed.
     pub store: Option<String>,
@@ -208,8 +210,8 @@ impl BuildNode {
 
     /// The same recipe (`drv`), whatever the hints (`meta`) say (D-53).
     pub fn same_recipe(&self, other: &BuildNode) -> bool {
-        (&self.base, &self.argv, &self.env, &self.inputs, &self.path, &self.outputs, &self.salt)
-            == (&other.base, &other.argv, &other.env, &other.inputs, &other.path, &other.outputs, &other.salt)
+        (&self.base, &self.argv, &self.env, &self.inputs, &self.path, &self.outputs, &self.salt, self.list_env)
+            == (&other.base, &other.argv, &other.env, &other.inputs, &other.path, &other.outputs, &other.salt, other.list_env)
     }
 }
 
@@ -839,6 +841,11 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         }
     }
     let salt = f.str("salt")?.unwrap_or("").to_owned();
+    let list_env = match f.get("list_env") {
+        None => true,
+        Some(J::Bool(b)) => *b,
+        Some(_) => return invalid(f.at("list_env"), "expected true or false"),
+    };
     let resources = match meta.get("resources") {
         None => Resources::default(),
         Some(r) => parse_resources(meta.at("resources"), r)?,
@@ -862,6 +869,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         path,
         outputs,
         salt,
+        list_env,
         resources,
         store,
         group,
@@ -1087,6 +1095,8 @@ mod tests {
         // Hints are not part of the result: they go in `meta`, not `drv`.
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","resources":{}}}"#)).contains("a.drv: unknown field \"resources\""));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field \"salt\""));
+        // D-71: `list_env` is part of the recipe, a bool.
+        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","list_env":"no"}}"#)).contains("list_env: expected true or false"));
         assert!(err(&wrap(r#""a":{"kind":"build","script":"x"}"#)).contains("a.drv: required"));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));

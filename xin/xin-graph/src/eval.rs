@@ -1127,6 +1127,7 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
         path: b.path.clone(),
         outputs: b.outputs.clone(),
         salt: b.salt.clone(),
+        list_env: b.list_env,
     }
 }
 

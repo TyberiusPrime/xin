@@ -28,6 +28,12 @@ pub const PLATFORM: &str = "x86_64-linux";
 pub const INPUTS_FILE: &str = "/etc/xin/inputs.json";
 /// A shell script re-running the job's command (for `xin job enter`).
 pub const RERUN_FILE: &str = "/etc/xin/rerun";
+/// A `script`'s text, run as a file rather than `sh -c <script>` (D-71).
+pub const SCRIPT_FILE: &str = "/etc/xin/script";
+/// Linux's limit for one string of a command line or environment (MAX_ARG_STRLEN).
+const MAX_ARG_STRLEN: usize = 128 * 1024;
+/// `/bin/sh -e -o pipefail -c <script>`: how a recipe runs a script (D-58).
+const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
@@ -198,11 +204,23 @@ pub struct BuildJob {
     /// Output names. Exposed as `$out_<name>`; the job's cwd is the first output.
     pub outputs: Vec<String>,
     pub salt: String,
+    /// `$in_<name>` (and `_labels`) for list and labelled inputs; `false`: only in
+    /// `$XIN_INPUTS` (D-71: big lists don't fit into the environment).
+    pub list_env: bool,
 }
 
 impl BuildJob {
     /// The resolved recipe whose hash is the IH.
     pub fn recipe(&self) -> Value {
+        let Value::Object(mut m) = self.recipe_v1() else { unreachable!("an object") };
+        // Only when false, so recipes from before D-71 keep their hash.
+        if !self.list_env {
+            m.insert("list_env".into(), Value::Bool(false));
+        }
+        Value::Object(m)
+    }
+
+    fn recipe_v1(&self) -> Value {
         Value::object([
             ("v", Value::Int(1)),
             ("kind", Value::str("build")),
@@ -262,6 +280,11 @@ impl BuildJob {
             path: names(path, "path entry")?,
             outputs: names(outputs, "output name")?,
             salt: str_of("salt")?,
+            list_env: match m.get("list_env") {
+                None => true,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err(bad("list_env")),
+            },
         })
     }
 
@@ -430,6 +453,11 @@ fn prepare(
     let mut described = BTreeMap::new();
     for (name, input) in &job.inputs {
         let (val, json) = input.render();
+        let many = !matches!(input, Input::One(_));
+        if many && !job.list_env {
+            described.insert(name.clone(), json);
+            continue; // D-71: only in $XIN_INPUTS
+        }
         env.push((format!("in_{name}").into(), val));
         if let Input::Labelled(m) = input {
             let labels: Vec<&str> = m.keys().map(String::as_str).collect();
@@ -438,6 +466,15 @@ fn prepare(
         described.insert(name.clone(), json);
     }
     fs::write(xin_etc.join("inputs.json"), Value::Object(described).pretty())?;
+    // A script runs from a file, so its length doesn't count against the command line (D-71).
+    let argv = if argv.len() == SCRIPT_PREFIX.len() + 1 && argv.iter().zip(SCRIPT_PREFIX).all(|(a, p)| a.as_bytes() == p) {
+        fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes())?;
+        let mut a: Vec<OsString> = SCRIPT_PREFIX[..4].iter().map(|p| OsString::from_vec(p.to_vec())).collect();
+        a.push(SCRIPT_FILE.into());
+        a
+    } else {
+        argv
+    };
     fs::write(xin_etc.join("rerun"), shell_script(&job.argv))?;
     env.push(("XIN_INPUTS".into(), INPUTS_FILE.into()));
     env.push(("XIN_ROOT".into(), format!("/xin-{nonce}/o").into()));
@@ -453,6 +490,7 @@ fn prepare(
     for (k, v) in &job.env {
         env.push((k.into(), OsString::from_vec(v.clone())));
     }
+    check_sizes(&env, &argv)?;
 
     let objects = closure
         .iter()
@@ -526,8 +564,10 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
     let cg = sup.job(&nonce, &hints.limits)?;
     let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p)?.into_file()) };
+    let args = bwrap::args(&prep.spec);
+    check_total(&args)?;
     let mut cmd = Command::new("bwrap");
-    cmd.args(bwrap::args(&prep.spec))
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(open_log(&stdout_p)?)
         .stderr(open_log(&stderr_p)?);
@@ -803,7 +843,9 @@ fn enter(store: &Store, sup: &Supervisor, job: &BuildJob, outputs: Vec<(String, 
     prep.spec.env.push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
     let cg = sup.job(&nonce, &Limits::default())?;
     let mut cmd = Command::new("bwrap");
-    cmd.args(bwrap::args(&prep.spec));
+    let args = bwrap::args(&prep.spec);
+    check_total(&args)?;
+    cmd.args(args);
     let hook = cg.pre_exec_hook()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
@@ -995,6 +1037,56 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
 }
 
 /// Single-quote each argument for /bin/sh.
+/// Fail with an explanation where Linux would refuse to start the job (`E2BIG`, D-71).
+fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
+    let kib = |n: usize| n.div_ceil(1024);
+    for (k, v) in env {
+        let n = k.len() + 1 + v.len() + 1;
+        if n <= MAX_ARG_STRLEN {
+            continue;
+        }
+        let k = k.to_string_lossy();
+        let input = k.strip_prefix("in_").map(|i| i.strip_suffix("_labels").unwrap_or(i));
+        return Err(ExecError::Invalid(match input {
+            Some(i) => format!(
+                "input {i}: ${k} is {} KiB, more than Linux allows for one environment variable ({} KiB); \
+                 give the job list_env=False and read the paths from $XIN_INPUTS (D-71)",
+                kib(n),
+                kib(MAX_ARG_STRLEN)
+            ),
+            None => format!("env {k} is {} KiB, more than Linux allows for one environment variable ({} KiB)", kib(n), kib(MAX_ARG_STRLEN)),
+        }));
+    }
+    if let Some((i, a)) = argv.iter().enumerate().find(|(_, a)| a.len() + 1 > MAX_ARG_STRLEN) {
+        return Err(ExecError::Invalid(format!(
+            "argument {i} of the command is {} KiB, more than Linux allows for one argument ({} KiB): pass it in a file",
+            kib(a.len() + 1),
+            kib(MAX_ARG_STRLEN)
+        )));
+    }
+    Ok(())
+}
+
+/// Fail with an explanation if bwrap's command line (mounts, environment, command) is longer
+/// than Linux allows in all (`ARG_MAX`, less our own environment).
+fn check_total(args: &[OsString]) -> Result<()> {
+    // SAFETY: sysconf has no preconditions.
+    let max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap_or(2 * 1024 * 1024);
+    let ours: usize = std::env::vars_os().map(|(k, v)| k.len() + v.len() + 2 + 8).sum();
+    let need: usize = args.iter().map(|a| a.len() + 1 + 8).sum::<usize>() + 16;
+    if need + ours > max {
+        return Err(ExecError::Invalid(format!(
+            "the job's sandbox needs a {} KiB command line (its mounts, environment and command), \
+             more than Linux allows ({} KiB, less {} KiB of xin's own environment); \
+             with many list inputs, give the job list_env=False (D-71)",
+            need / 1024,
+            max / 1024,
+            ours / 1024
+        )));
+    }
+    Ok(())
+}
+
 fn shell_script(argv: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"#!/bin/sh\n# the command of this job\n".to_vec();
     for (i, a) in argv.iter().enumerate() {
@@ -1074,6 +1166,7 @@ mod tests {
             path: vec!["tool".into()],
             outputs: vec!["out".into(), "plots".into()],
             salt: "x".into(),
+            list_env: false,
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);

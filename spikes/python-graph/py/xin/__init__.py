@@ -236,6 +236,7 @@ def build(
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
+    list_env: bool | None = None,
     cpus: int | Literal["all", "exclusive"] | None = None,
     memory: int | str | None = None,
     pids: int | None = None,
@@ -268,7 +269,10 @@ def build(
     - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
       with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
       `xin.CALLER`: the base of the enclosing `xin.under(…, base=)` (D-65);
-    - `salt`: any text, to force a rebuild.
+    - `salt`: any text, to force a rebuild;
+    - `list_env`: `False` puts lists and dicts of inputs only into `$XIN_INPUTS`
+      (`/etc/xin/inputs.json`), not into `$in_<name>`: for lists too big for the environment
+      (about 1,500 paths, D-71). Python and R builders read them from there anyway.
 
     Hints (changing them never rebuilds):
     - `cpus`: a number (default 1), `"all"` or `"exclusive"`;

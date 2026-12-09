@@ -70,6 +70,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJo
         path: vec![],
         outputs: outputs.iter().map(|s| s.to_string()).collect(),
         salt: String::new(),
+        list_env: true,
     }
 }
 
@@ -737,4 +738,35 @@ fn traced_execution_records_what_was_used() {
     // The shell and its applets come from the base environment, by exec.
     assert!(used_how(&e.base).unwrap().0.contains(&"bin/busybox".to_string()), "{:?}", used_how(&e.base));
     assert!(matches!(acc["calls"], Value::Int(n) if n > 3));
+}
+
+#[test]
+fn big_lists_and_scripts() {
+    // D-71: a list too big for one environment variable is refused with a reason; with
+    // `list_env: false` it is only in $XIN_INPUTS. A script longer than a command line
+    // argument runs from /etc/xin/script.
+    if !scoped("big_lists_and_scripts") {
+        return;
+    }
+    let e = env();
+    let one = run_build(&e.store, &e.sup, &sh(&e, "echo 1 > n.txt", &[], &["out"]), &Hints::default()).unwrap();
+    let one = built(&one).0["out"];
+    let padding = format!("# {}\n", "x".repeat(200 * 1024)); // more than 128 KiB of script
+    let script = format!("{padding}grep -c '\"path\"' \"$XIN_INPUTS\" > count; test -z \"${{in_many+set}}\"; echo \"$0\" > zero\n");
+    let mut job = sh(&e, "", &[], &["out"]);
+    job.argv = [b"/bin/sh".as_slice(), b"-e", b"-o", b"pipefail", b"-c", script.as_bytes()].iter().map(|a| a.to_vec()).collect();
+    job.inputs = [("many".to_string(), Input::List(vec![one.into(); 2000]))].into();
+
+    let err = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err().to_string();
+    assert!(err.contains("input many") && err.contains("list_env=False"), "{err}");
+
+    job.list_env = false;
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let outs = built(&o).0;
+    assert_eq!(read_out(&e, &outs["out"], "count"), "2000\n");
+    assert_eq!(read_out(&e, &outs["out"], "zero"), "/etc/xin/script\n");
+    // The recipe says so, and only then: older recipes keep their IH.
+    assert_eq!(BuildJob::from_recipe(&e.store.recipe(&o.ih).unwrap().unwrap()).unwrap(), job);
+    let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else { panic!() };
+    assert!(!m.contains_key("list_env"));
 }

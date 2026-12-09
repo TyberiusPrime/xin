@@ -394,6 +394,7 @@ class Builder:
         env: Mapping[str, str] | None = None,
         base: Ref | Caller | None = None,
         salt: str | None = None,
+        list_env: bool | None = None,
         cpus: int | Literal["all", "exclusive"] | None = None,
         memory: int | str | None = None,
         pids: int | None = None,
@@ -490,6 +491,7 @@ class Fields(TypedDict, total=False):
     env: Mapping[str, str]
     base: Ref
     salt: str
+    list_env: bool
     cpus: int | Literal["all", "exclusive"]
     memory: int | str
     pids: int
@@ -499,7 +501,7 @@ class Fields(TypedDict, total=False):
     trace: bool
 
 
-DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt")
+DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env")
 RESOURCES = ("cpus", "memory", "pids", "walltime")
 META = ("store", "group", "trace")
 
@@ -1131,7 +1133,9 @@ def _holds_xin(v: object) -> bool:
     return False
 
 
-def render(t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True) -> tuple[str, str]:
+def render(
+    t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True, lists: bool = True
+) -> tuple[str, str]:
     """A script template → (script text, shape). Nodes and outputs become inputs (in shell
     `$in_<name>`, in other languages an expression for the path, D-63), `{v:env}` goes through
     the environment (`"$p_<name>"`), other values are inserted as text. `strip`: dedent."""
@@ -1192,6 +1196,11 @@ def render(t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str =
             while name in inputs and inputs[name] != want:
                 name, i = f"{base}_{i}", i + 1
             inputs[name] = want
+            if not lists and lang == "sh" and not isinstance(want, str):
+                raise XinError(
+                    f"{{{item.expression}}}: with list_env=False, a list of inputs has no $in_{name}: "
+                    f"read its paths from $XIN_INPUTS (`jq -r '.{name}[].path' $XIN_INPUTS`), or use a python/R builder (D-71)"
+                )
             if spec == "labels":
                 text = lg.labels.format(n=name)
             elif spec == "":
@@ -1256,23 +1265,24 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
     """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
     language, or a file; with `args`."""
     script, args = conv.get("script"), conv.pop("args", None)
+    lists = conv.get("list_env", True) is not False
     if script is None:
         if args is not None:
             raise XinError("args= needs script=")
         return None
     if builder is None and isinstance(script, Template) and args is None:
-        return render(script, inputs, env)
+        return render(script, inputs, env, lists=lists)
     texts: list[str] = []
     shapes: list[str] = []
 
     def sh(*items: str | Interpolation) -> None:
-        text, shape = render(Template(*items), inputs, env, strip=False)
+        text, shape = render(Template(*items), inputs, env, strip=False, lists=lists)
         texts.append(text)
         shapes.append(shape)
 
     if builder is None:
         if isinstance(script, Template):  # with args: a script that takes arguments
-            code, shape = render(script, inputs, env)
+            code, shape = render(script, inputs, env, lists=lists)
             delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
             texts.append(f"cat > /tmp/xin-script.sh <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
@@ -1284,7 +1294,7 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
         prog = Interpolation(builder.program, "builder")
         if isinstance(script, Template):
             ext = LANGS[builder.lang].ext
-            code, shape = render(script, inputs, env, builder.lang)
+            code, shape = render(script, inputs, env, builder.lang, lists=lists)
             delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
             texts.append(f"cat > /tmp/xin-script.{ext} <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
@@ -1292,7 +1302,7 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
         else:
             sh("exec ", prog, " ", Interpolation(script, "script"))
     if args is not None:
-        text, shape = render(args, inputs, env)
+        text, shape = render(args, inputs, env, lists=lists)
         texts.append(" " + " ".join(text.split("\n")).strip())
         shapes.append(shape)
     return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes)
@@ -1319,6 +1329,28 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
         else:
             vals.pop(k, None)
     return vals
+
+
+# Linux's limit for one environment variable (MAX_ARG_STRLEN), and what a path costs in
+# `$in_<name>`: an object is `../../<2 hex>/<64 hex>` (73 bytes), plus a space.
+_MAX_VAR = 128 * 1024
+_OBJECT_PATH = 74
+
+
+def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
+    """A list input whose `$in_<name>` won't fit into the environment fails here, with where it
+    was declared, rather than when the job starts (D-71). An estimate; the sandbox checks again."""
+    for name, v in inputs.items():
+        refs = v if isinstance(v, list) else list(v.values()) if isinstance(v, dict) else None
+        if refs is None:
+            continue
+        size = len(name) + 4 + sum(len(r) + 1 if r.startswith("/nix/store/") else _OBJECT_PATH for r in refs)
+        if size > _MAX_VAR:
+            raise XinError(
+                f"{id}: input {name!r} lists {len(refs)} paths, about {size // 1024} KiB in $in_{name}: more than "
+                f"Linux allows for one environment variable ({_MAX_VAR // 1024} KiB). Give the job list_env=False "
+                f"and read the paths from $XIN_INPUTS (D-71)\n{where(stack, 'declared')}"
+            )
 
 
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None) -> Node:
@@ -1359,8 +1391,12 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         derived -= set(names)  # `path=` needs them whatever the script
     if inputs:
         conv["inputs"] = inputs
+        if conv.get("list_env", True) is not False:
+            check_list_env(id, inputs, stack)
     if env:
         conv["env"] = env
+    if conv.get("list_env") is True:
+        del conv["list_env"]  # the default: not written, so the graph doesn't change
     node = STATE.declare(id, "build", conv, stack, group=group)
     nd = STATE.nodes[node.id]
     nd.builder, nd.derived = builder, derived

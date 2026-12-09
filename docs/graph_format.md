@@ -177,6 +177,7 @@ The fields in this section's tables are those of `drv`. These kinds have no `met
 | `script` *or* `argv` | required | `script` runs as `/bin/sh -e -o pipefail -c <script>` (D-58); `argv` is the command as a list |
 | `base` | required | the base environment: provides `/bin/sh` and the tail of `PATH` (D-16). Every build names its own: there is no graph-wide default, so a library's jobs can't get another base than the one they were written for |
 | `inputs` | optional | name → reference, list of references, or labelled object of references |
+| `list_env` | optional | `false`: lists and labelled objects of inputs only in `$XIN_INPUTS`, not in `$in_<name>` (for lists too big for the environment, D-71). Part of the recipe |
 | `path` | optional | input names whose `bin/` goes on `PATH`, in order |
 | `outputs` | optional | output names, default `["out"]` |
 | `env` | optional | extra environment variables (strings). It can't override the fixed profile or `PATH` |
@@ -211,7 +212,11 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
   gives space-separated paths, a labelled object gives paths in label order plus
   `$in_<name>_labels`.
 - `$out_<name>`: the output directories (`../<name>`). The working directory is the first output.
-- `$XIN_INPUTS` points to a JSON description of all inputs.
+- `$XIN_INPUTS` points to a JSON description of all inputs (`/etc/xin/inputs.json`); with
+  `list_env: false`, the only place lists are.
+- A `script` runs from a file, `/etc/xin/script` (D-71): its length doesn't count against
+  Linux's command-line limits. One environment variable is limited to 128 KiB, about 1,500
+  paths in a list; a job over it fails before it starts, saying so.
 
 ## Exports (D-61)
 ```json

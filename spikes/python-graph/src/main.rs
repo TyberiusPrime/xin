@@ -526,7 +526,7 @@ fn check_node(id: &str, n: &J) -> Result<(), String> {
     let kind = n["kind"].as_str().unwrap_or("");
     let drv = &n["drv"];
     let (d, m): (&[&str], &[&str]) = match kind {
-        "build" => (&["script", "argv", "base", "inputs", "path", "outputs", "env", "salt"], &["resources", "store", "group", "trace"]),
+        "build" => (&["script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env"], &["resources", "store", "group", "trace"]),
         "ingest" | "reference" => (&["path"], &[]),
         "nix" => (&["flake", "attr", "expr"], &[]),
         "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
