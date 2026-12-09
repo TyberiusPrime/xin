@@ -24,17 +24,17 @@ Format per entry:
   The execution record in `x/` points to them, and the snapshot records the failed job
   together with its IH.
   - `xin build` prints `FAILED <job>: <why>` followed by
-    `logs: xin log <job>    inspect: xin failed enter <ih>`.
-  - `xin log <job>` lists the runs on stderr and prints the latest run's stdout, then its
-    stderr, each under a header (see "no stdout in `xin log env`" below). `--stdout` or
+    `logs: xin job log <job>    script: xin job show <job>    inspect: xin job enter <job>`.
+  - `xin job log <job>` lists the runs on stderr and prints the latest run's stdout, then its
+    stderr, each under a header (see "no stdout in `xin job log env`" below). `--stdout` or
     `--stderr` prints just one, `--all` prints every run, `--list` only lists them.
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
-    `<store>/failed/<ih>/<ts>-<rand>/<output>`. `xin failed enter` reopens the sandbox on them.
+    `<store>/failed/<ih>/<ts>-<rand>/<output>`. `xin job enter` reopens the sandbox on them.
 - **Open:** print the tail of stderr directly under the `FAILED` line, so the common case
   needs no second command?
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,
-  §7.5 / `xin log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/main.rs` (FAILED line).
+  §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/main.rs` (FAILED line).
 
 ## Naming a file inside a tool's output (`perl = tools.path("bin/perl")`)
 
@@ -85,9 +85,9 @@ Format per entry:
 - **Refs:** D-35 (`nix` nodes); `xin-graph/src/eval.rs` (`several_outputs`),
   `xin-store/src/nix.rs` (`NixPath::name`).
 
-## `xin log tools/base` says "tools/base was resolved in its latest snapshot": what does that mean?
+## `xin job log tools/base` says "tools/base was resolved in its latest snapshot": what does that mean?
 
-- **Q:** `xin log tools/base` → `xin: tools/base was resolved in its latest snapshot`. What is it
+- **Q:** `xin job log tools/base` → `xin: tools/base was resolved in its latest snapshot`. What is it
   trying to tell me?
 - **A:** That `tools/base` is a **nix node**. "Resolved" is its state: Nix provided a store path,
   and xin ran nothing for it, so xin has no log. The old message just printed the state word.
@@ -115,16 +115,16 @@ Format per entry:
   - Every other job without a log now reads `<job> has no log: it was <state> in its latest
     snapshot: <why>` (skipped, blocked).
   - Logs exist for build jobs (built or failed) and for fetches (the stderr of curl/git/tar).
-- **Refs:** §7.5 (`xin log`), D-35 (nix nodes), D-38 (snapshot states);
+- **Refs:** §7.5 (`xin job log`), D-35 (nix nodes), D-38 (snapshot states);
   `xin-cli/src/log.rs` (`find`).
 
-## A job prints to stdout, but `xin log env` shows nothing
+## A job prints to stdout, but `xin job log env` shows nothing
 
 - **Q:** In catalog, the `env` job prints and also creates a file, but there's no stdout in
-  `xin log env`.
-- **A:** The stdout was recorded, but `xin log` printed only **stderr** by default (stdout only
+  `xin job log env`.
+- **A:** The stdout was recorded, but `xin job log` printed only **stderr** by default (stdout only
   with `--stdout`), and `env` writes nothing to stderr. So the user saw an empty
-  `── stderr ──` section. Fixed: by default `xin log` now prints both streams, stdout first
+  `── stderr ──` section. Fixed: by default `xin job log` now prints both streams, stdout first
   and stderr last, so errors end up at the bottom:
   ```
   run 1/1  2026-12-08 16:25:51 UTC  0.0s  ok  job env  ih_8388f482f970  x/83/…
@@ -135,50 +135,50 @@ Format per entry:
   ```
   - `--stdout` / `--stderr` print just that stream, bare, without a header (they conflict;
     with `--all` each run still gets a header to tell them apart). The run list goes to
-    stderr, so `xin log env --stdout > env.out` captures the log alone. `--list` only lists
+    stderr, so `xin job log env --stdout > env.out` captures the log alone. `--list` only lists
     the runs (omitting stdout / stderr).
   - An empty or unrecorded stream is only named: `(empty)` / `(none recorded)`.
   - The two streams are separate files, so how stdout and stderr lines interleaved during the
     run is lost. Keeping that would mean capturing both into one combined log as well.
-- **Refs:** §7.5 (`xin log`), D-37; `xin-cli/src/log.rs`, `xin-cli/src/main.rs` (`Cmd::Log`).
+- **Refs:** §7.5 (`xin job log`), D-37; `xin-cli/src/log.rs`, `xin-cli/src/main.rs` (`Cmd::Log`).
 
 ## A fuzzy job finder (fzf/skim) that shows logs and knows about snapshots
 
 - **Q (feature request):** We want an fzf/skim-enabled job searcher that shows the log output
   and is snapshot-aware.
 - **A:** *Open*: noted as Q-18 in `design.md` §11. The sketch: fuzzy search over the job ids of
-  HEAD (or a chosen snapshot), with a preview of state, outputs and `xin log`, and the job's
+  HEAD (or a chosen snapshot), with a preview of state, outputs and `xin job log`, and the job's
   changes across snapshots. To decide: built-in skim or `fzf` with xin as the preview
-  command, and what Enter does (print the id, open the log, `xin failed enter`).
-- **Refs:** Q-18; §7.5 (`xin log`), D-38 (snapshots, `xin history`/`show`/`diff`).
+  command, and what Enter does (print the id, open the log, `xin job enter`).
+- **Refs:** Q-18; §7.5 (`xin job log`), D-38 (snapshots, `xin history`/`show`/`diff`).
 
-## Does `xin log` show the last run? Can I look at another snapshot?
+## Does `xin job log` show the last run? Can I look at another snapshot?
 
-- **Q:** Does `xin log` show the last run? Can I query another snapshot?
-- **A (current behaviour):** `xin log <job>` looks the job up in the **latest snapshot that has
+- **Q:** Does `xin job log` show the last run? Can I query another snapshot?
+- **A (current behaviour):** `xin job log <job>` looks the job up in the **latest snapshot that has
   it**, takes the job's IH there, and shows the newest run *of that IH* that has logs. All runs of
   the IH are listed, failed ones included.
   - This is the log of the result you have now, not necessarily the job's last run. If the
     latest build was `cached`, the log comes from the run that built it, possibly days ago.
     Runs under an earlier recipe (another IH) aren't shown.
-  - Other snapshots work indirectly. `xin history <job>` lists the job's IH per snapshot, and
-    `xin log ih_<prefix>` shows that IH's runs:
+  - Other snapshots work indirectly. `xin job history <job>` lists the job's IH per snapshot, and
+    `xin job log ih_<prefix>` shows that IH's runs:
     ```
-    $ xin history env
+    $ xin job history env
     2026-12-08 16:30:47 UTC  snap_f9aca911a9d2  * built  ih_b900850f7685  …  [HEAD]
     2026-12-08 16:25:51 UTC  snap_322c7d62ce01  * built  ih_8388f482f970  …
-    $ xin log ih_8388f482f970
+    $ xin job log ih_8388f482f970
     ```
-- **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin log env --snap HEAD~1`
+- **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin job log env --snap HEAD~1`
   looks the job up in that snapshot: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix,
   as for `xin show` / `xin link`. A job that isn't in that snapshot is an error:
-  `env is not a job of snapshot d129c101 (see `xin history env`)`. It combines
+  `env is not a job of snapshot d129c101 (see `xin job history env`)`. It combines
   with `--list`, `--all`, `--stdout`/`--stderr`.
   - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
     same IH (e.g. after its output was garbage-collected).
 - **Open:** a flag that lists every run of the job id across IHs, newest first (the job's
   "last run" in the literal sense).
-- **Refs:** §7.5 (`xin log`), D-38 (`xin history`); `xin-cli/src/log.rs` (`find`),
+- **Refs:** §7.5 (`xin job log`), D-38 (`xin history`); `xin-cli/src/log.rs` (`find`),
   `xin-cli/src/history.rs` (`latest_job`).
 
 ## `xin history` as a table
@@ -194,7 +194,7 @@ Format per entry:
   2026-12-08 16:33:15  c318a0c4  HEAD  env                         1       1
   (INPUTS = inputs whose content changed since the row above, or that are new)
 
-  $ xin history env
+  $ xin job history env
   TIME (UTC)           SNAPSHOT           REFS  STATE   CHANGED  IH               OUTPUTS              NOTE
   2026-12-08 16:30:47  snap_f9aca911a9d2        built   *        ih_b900850f7685  out=oh_c7254e2345dd
   2026-12-08 16:33:15  snap_c318a0c4f84e  HEAD  failed           ih_5a124c426816                       exit code 127
@@ -289,7 +289,7 @@ Format per entry:
   fingerprint, re-hashed only when that changed: see the next-but-one entry). Its "pin" is the file
   itself (and the VCS that tracks it). Which content a build used is recorded per build in
   the snapshot (`outputs.out`, `changed`), and the path ↔ content history is in the store's
-  ingest records (`xin log <ingest node>` shows them).
+  ingest records (`xin job log <ingest node>` shows them).
 - **Open:** implement D-23's pruning as described above?
 - **Refs:** D-23 (lock file), D-18 (ingest), D-38 (snapshots carry the lock);
   `xin-store/src/lock.rs`, `xin-graph/src/eval.rs`.
@@ -365,7 +365,7 @@ Format per entry:
     skipped. A `touch` (stat changed, same content) is no error.
   - A job reading a reference re-checks it when it exits. If the data changed meanwhile,
     the job fails ("… changed while the job ran: …") before anything is committed.
-  - `xin log raw/run7` says where the data is, which content is pinned, and which build
+  - `xin job log raw/run7` says where the data is, which content is pinned, and which build
     checked it.
   - Ingest: a changed file is read and copied; unchanged files are neither read nor copied
     (they are hard links of the previous object's files). A `touch` is no new content.
@@ -628,6 +628,27 @@ Format per entry:
   them in a Python list where you declare them. That way a job's inputs are visible where it
   is declared.
   - The CLI takes the same globs, quoted so the shell leaves them alone: `xin build 'align/*'`
-    (every match, in `xin-results-adhoc/`), `xin history '**/report'` (with a JOB column),
+    (every match, in `xin-results-adhoc/`), `xin job history '**/report'` (with a JOB column),
     `xin push lab-server 'qc/**'`. They only pick what to build, show or push, never what
     the graph is. A pattern that matches nothing is an error.
+
+## How do I see a job's script?
+
+- **Q:** I don't see how I'd easily get the script: the log shows the output, and entering a
+  failed job has it, but that's a big gun.
+- **A:** `xin job show <job>` (D-70): the job's state, outputs, base, every input with the job
+  it comes from, env, its latest run, and the script as it ran. `--script` prints only the
+  script:
+  ```
+  $ xin job show total
+  job      total
+  state    built  (snapshot 2156e7e1)
+  inputs   counts_1  count/a/count  oh_bf16359d54d9
+           counts_2  count/b/count  oh_3ed8a743772b
+  ran      2026-12-09 15:13:18 UTC, 0.0s, ok  (1 run(s): `xin job log total --list`)
+  script   (/bin/sh -e -o pipefail; `xin job show total --script` prints only this)
+    awk '{s += $1} END {print s}' $in_counts_1/n.txt $in_counts_2/n.txt > total.txt
+  ```
+  - Everything about one job is under `xin job`: `show`, `log`, `enter`, `accessed`,
+    `history`. `xin job enter` works on built jobs too, with writable copies of their
+    outputs that are removed on exit.

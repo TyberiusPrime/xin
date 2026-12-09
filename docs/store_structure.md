@@ -142,7 +142,7 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
 
 **From an object to its logs:** `o/<sh>/<oh>` → `p/<sh>/<oh>/<ih>` → `x/<sh>/<ih>/*.json` (the runs
 whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<hex>`. Or simply
-`xin log <job id | oh prefix | ih prefix>`.
+`xin job log <job id | oh prefix | ih prefix>`.
 
 ## Nix — `n/`, `roots/nix/`
 
@@ -187,7 +187,7 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
 ```
 A snapshot without a result was interrupted (or is still running). Readers see both merged.
 Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `xin diff`,
-`xin bookmark`; `xin log <job id>` uses them to find failed jobs.
+`xin bookmark`; `xin job log <job id>` uses them to find failed jobs.
 
 ## Process state — `roots/tmp/`, `tmp/`, `failed/`
 

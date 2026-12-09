@@ -6,9 +6,10 @@
 xin build                       # prepare and independent are built, analyse fails,
                                 # plot is skipped; the view is xin-results-partial/
                                 # (no plot), xin-results/ keeps the last complete one
-xin log analyse                 # its stderr: "expected a sum of 100"
-xin history analyse
-xin failed enter <ih>           # a shell in the failed job's sandbox, outputs kept
+xin job log analyse             # its stderr: "expected a sum of 100"
+xin job show analyse            # its inputs and its script
+xin job history analyse
+xin job enter analyse           # a shell in the failed job's sandbox, outputs kept
 ```
 
 Fix the check (`grep -q 55`) and build again: only `analyse` and `plot` run.

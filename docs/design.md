@@ -499,7 +499,7 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   and what identifies its result: `ih`, `outputs`, `nix_path`, and for outputs the `store` they
   are in (D-43). Failures carry `why`, the exec
   record and the kept failed directory. **Failed jobs are recorded with their IH**, so
-  `xin log <job id>` finds them by name, which the result view can't (it has no failed links).
+  `xin job log <job id>` finds them by name, which the result view can't (it has no failed links).
 - The graph and the lock (before and after) are stored as single-file objects. A snapshot
   is the full state of a run; the history is when.
 - Commands: `xin history [job]` (a table, oldest first so the newest is next to the
@@ -914,7 +914,7 @@ snapshot) and a **selector**. The selector is a union of these atoms:
   - Implementation note: the forked child enters a new mount namespace for its own inputs,
     which needs the host to run inside a user namespace. This is not a format issue.
 - **Input reduction:** H-2. A traced sandbox records which input objects were used, and the
-  files that were opened: seccomp user notification, opt-in per job (D-57), reported by `xin accessed`.
+  files that were opened: seccomp user notification, opt-in per job (D-57), reported by `xin job accessed`.
 
 ### 7.1 Sandbox and resource control
 **Target platform for now:** Linux workstations with systemd. Distributed execution
@@ -1018,7 +1018,7 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   on each side), plus `captures_total`.
 - **`xin failed list`** shows each kept attempt with its status. **`xin failed gc [--keep N]`** deletes
   all but the newest N per IH (default: all of them). Failed attempts are disposable for the main GC as well.
-- **`xin failed enter <attempt|ih-prefix>`** rebuilds the attempt's sandbox from its stored recipe:
+- **`xin job enter <job | attempt | ih-prefix>`** rebuilds the attempt's sandbox from its stored recipe:
   - the same inputs at the same relative paths, the same environment and profile, and a new nonce;
   - the kept outputs mounted **writable** as the cwd, and the job's command in `/etc/xin/rerun`;
   - an interactive shell. The interactive profile keeps the controlling terminal, so it omits `--new-session`.
@@ -1077,7 +1077,7 @@ are well-tested tools, and the fetchers stay declarative (no user code).
   `xin lock list` shows the pins. An unpinned fetch has no IH before its first download, so a failed
   first download leaves no exec record. Its error is reported in the build output.
 - Every download that knows its IH writes an exec record (`kind: fetch`, source, the stderr of
-  the commands as a log), failed ones included, so `xin log <job>` works for fetches too.
+  the commands as a log), failed ones included, so `xin job log <job>` works for fetches too.
 - Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
   content-defined resumable downloads, fetching through a remote store first.
 
@@ -1105,7 +1105,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - Entries are written once, after the claim, so they only ever point at existing claims. A crash
   in between loses an entry; `xin fsck` will rebuild `p/` from `r/`. It is a real directory and not
   `cache/`, because remote stores must answer it as a lookup path (one listing).
-- **`xin log <job id[:output] | oh/ih prefix>`** (job ids via the latest snapshot that has them,
+- **`xin job log <job id[:output] | oh/ih prefix>`** (job ids via the latest snapshot that has them,
   failed runs included (D-38), then the result view): object → `p/` → IHs → `x/<sh>/<ih>/` →
   the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, status, job
   id) on stderr and prints the latest run's stdout and then its stderr to stdout, each under a header on
@@ -1228,7 +1228,7 @@ of IH (D-2).
 - **Only a build places.** A result that already exists (in the project store or an attached
   one) is used where it is; placement doesn't move it.
 - **The job runs as usual** against the project store: inputs, mounts, logs, execution
-  record and a failed attempt all live there (`xin log`, `xin failed enter` work unchanged;
+  record and a failed attempt all live there (`xin job log`, `xin job enter` work unchanged;
   a failed attempt is copied home if the target is on another filesystem).
 - **The outputs are staged in the target's `tmp/`**, so the commit is a rename on its
   filesystem. Before the closure check, the Nix paths the outputs may reference (the job's
@@ -1273,7 +1273,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   D-43), GC roots for the Nix paths it references, the recipe, and a claim there.
 - **Logged like everything else:** every copy writes an execution record (`kind: copy`,
   `from`, `to`, objects copied, times) in the project store and at the destination, and
-  `xin log` lists it with the job's runs. `makeitso` writes a **snapshot** whose job entries
+  `xin job log` lists it with the job's runs. `makeitso` writes a **snapshot** whose job entries
   have state `placed` (`ih`, `outputs`, `from`, `store`), so `xin history` shows the move.
 - **`xin store locations makeitso`** copies every misplaced job to its wanted store. The
   project then uses that copy: its stubs are pointed there; a copy down replaces stubs with
@@ -1585,7 +1585,7 @@ ingested, fetched), `xin-results/<job id>/<output>` is linked at once; when it f
 skipped or is blocked, its links are removed at once (no earlier result next to a failed
 rebuild, as before). When a version finishes, the full update runs as before and also removes
 the links of nodes no longer in the graph and of outputs no longer declared. Until a job
-settles, its link is the previous build's. `xin log <job id>` follows the link, so it shows a
+settles, its link is the previous build's. `xin job log <job id>` follows the link, so it shows a
 finished job's run right away. The progress lines of built and cached jobs show their output
 hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
@@ -1622,7 +1622,7 @@ polling fallback, D-53). What was built for them (`link` on `EEXIST` rechecked, 
 log files, `O_EXCL` lock files) stays while it costs nothing, and can be simplified when that
 code is touched anyway.
 
-**D-57. Traced execution: `meta.trace`, seccomp user notification, `xin accessed`.** H-2's
+**D-57. Traced execution: `meta.trace`, seccomp user notification, `xin job accessed`.** H-2's
 `accessed` field is filled when a build node sets `"trace": true` in its `meta`. Tracing is a hint
 (D-2): not hashed, and it changes nothing the job sees. **Input reduction works on objects**: the
 question is which inputs a job uses at all. The paths it opened are recorded as a bonus.
@@ -1665,7 +1665,7 @@ question is which inputs a job uses at all. The paths it opened are recorded as 
   inputs change. The rerun is an ordinary rebuild, so nondeterminism shows up as a conflict (D-4).
   `xin watch` doesn't keep a node whose `meta.trace` was switched on (D-53). Switching it off does
   nothing, and neither does switching it on again while a traced run exists.
-- **`xin accessed <job>`** shows the latest traced run per declared input (list items and labels
+- **`xin job accessed <job>`** shows the latest traced run per declared input (list items and labels
   separately, then the base): paths opened and paths looked up, and with `--paths`, the opened
   paths themselves. It also shows what was reached through the inputs' runtime dependencies, and
   lists the inputs that were not used at all as candidates to drop.
@@ -1830,7 +1830,7 @@ So the graph declares what a view shows, and where, and every build targets one 
   - A superseded version (`xin watch`) leaves it to the next version's `<view>-live/`; an
     interrupted build leaves `<view>-live/` until the next build of that view.
 - **GC:** every `xin-results*` directory in the project root is a root (D-41).
-- **`xin log`/`xin accessed <job id>`** look the job up in HEAD's snapshot, not in a view.
+- **`xin job log`/`xin job accessed <job id>`** look the job up in HEAD's snapshot, not in a view.
 - **`xin link <snapshot>`** (D-55) lays a snapshot out by its own graph and targets, like the
   build did; `--jobs` gives D-55's per-job layout, for browsing every job by id.
 - **Python (D-59):** `xin.results(id, entries)` declares a tree and returns it; `Results.add`,
@@ -2138,6 +2138,23 @@ writes them:
 - The project store itself (`.xin/store`) is not declared: where it lives is a matter of the
   machine, not of the analysis (it can be a symlink to a bigger disk, as a clone's is, D-68).
 
+**D-70. One job's commands are under `xin job`** (refines §7.5, D-37, D-57). What a job did
+was spread over `xin log`, `xin accessed`, `xin history <job>` and `xin failed enter`, and
+nothing showed its script. Now:
+- `xin job show <job> [--snap S] [--script]`: state, IH, outputs, store, base, `path`, every
+  input by name with the job (and output) it comes from, env, salt, the latest run (when,
+  how long, how it ended), and the script as it ran (`$in_…` names). `--script` prints only
+  the script, for piping.
+- `xin job log`, `xin job accessed`, `xin job history <job|glob>`: what `xin log`,
+  `xin accessed` and `xin history <job>` were. `xin history` (snapshots) stays top-level.
+- `xin job enter <job>`: a shell in the job's sandbox for any job with a recipe here. A
+  failed one: its newest kept attempt, outputs writable (what `xin failed enter` was). A
+  built one: writable copies of its outputs in a temporary directory, removed on exit, so
+  nothing done there changes its result. A job that never ran here has no recipe in the
+  store: build it first. `failed/<ih>/<attempt>` and ih prefixes (`xin failed list`) work too.
+- The old commands are gone, without aliases. `xin failed list` and `xin failed gc` stay:
+  they are store housekeeping, not about one job.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -2188,8 +2205,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
   SLURM integration.
 - **Q-18** (wanted) An interactive job finder: fuzzy search (fzf/skim) over job ids, with a
-  preview of the selected job's state and log (`xin log`), snapshot-aware. It searches the jobs
+  preview of the selected job's state and log (`xin job log`), snapshot-aware. It searches the jobs
   of HEAD by default, can switch to another snapshot (`xin history`), and shows how a job's state
   and outputs changed between snapshots. Open: embed skim as a library or shell out to `fzf`
-  with `xin log`/`xin show` as the preview command; what is selected (job, run, snapshot) and
-  what Enter does (print the id, open the log in a pager, `xin failed enter`).
+  with `xin job log`/`xin show` as the preview command; what is selected (job, run, snapshot) and
+  what Enter does (print the id, open the log in a pager, `xin job enter`).

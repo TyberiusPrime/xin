@@ -20,7 +20,7 @@ can take a minute; after that the result is pinned in `xin.lock`.
 | `01-pipeline` | ingest, builds, caching, early cutoff, `xin history`/`diff`/`log` |
 | `02-nix-tools` | tools from nixpkgs (python with numpy, jq) as inputs, `path`, the closure-only sandbox |
 | `03-fetch` | `fetch` nodes: a URL, a tarball, a git branch; pinning on first use (`xin lock`) |
-| `04-failure` | a failing job: what still runs, `xin log <job>`, `xin failed enter` |
+| `04-failure` | a failing job: what still runs, `xin job log <job>`, `xin job enter` |
 
 To start an example over: `xin store rm .xin/store` (or `chmod -R u+w .xin && rm -rf .xin`),
 `rm -rf xin-results* xin.lock`.

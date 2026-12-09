@@ -14,7 +14,7 @@ xin build
 cat xin-results/compare/verdict.txt
 xin lock list
 xin build                       # "in store": no network at all
-xin log dl/repo                 # the git commands that ran
+xin job log dl/repo             # the git commands that ran
 ```
 
 Note that `dl/tarball` and `dl/repo` have the same object hash: same content, however it got here.
