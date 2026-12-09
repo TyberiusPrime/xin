@@ -2175,6 +2175,12 @@ builder's script in a heredoc inside it).
   `list_env=False` is an error.
 - Not a directory of symlinks per list: its order would be the directory's sort order,
   not the list's.
+- **bwrap's own limit is lower:** it refuses more than 9,000 arguments (`MAX_ARGS`), from the
+  command line and from `--args` alike, and every object in a job's input closure is one
+  `--ro-bind` (three arguments). So a job can mount about 2,950 objects; passing the
+  arguments through a file (`--args`) doesn't help, and the 2 MB command-line limit is never
+  reached first. xin checks the count before starting and says so. Raising it is open (Q-n
+  below).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
