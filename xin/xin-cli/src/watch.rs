@@ -2,6 +2,8 @@
 //! nodes with a flake in the project) with inotify; each change is a new version of the
 //! graph, with its snapshot written at once. inotify only says *that* something may have
 //! changed: whether it did is decided by comparing the file and the sources' fingerprints.
+//! With a graph program (D-74), the program is run again when a file it was made from or a
+//! source changed (it may have read the source), and the graph file is what it wrote.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -25,8 +27,34 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// …but no longer than this.
 const SETTLE_MAX: Duration = Duration::from_secs(2);
 
+/// The graph program behind the graph file, and the files it was made from.
+pub struct Program {
+    path: PathBuf,
+    /// `--store`, for its IFD rounds.
+    store: Option<PathBuf>,
+    /// The files the last run was made from, with their fingerprints.
+    made_from: BTreeMap<PathBuf, Option<Digest>>,
+}
+
+impl Program {
+    pub fn new(path: PathBuf, store: Option<PathBuf>, made_from: &[PathBuf]) -> Self {
+        let mut p = Program { path, store, made_from: BTreeMap::new() };
+        p.remember(made_from);
+        p
+    }
+
+    fn remember(&mut self, files: &[PathBuf]) {
+        self.made_from = files.iter().map(|f| (f.clone(), xin_store::ingest::fingerprint(f).ok())).collect();
+    }
+
+    fn changed(&self) -> bool {
+        self.made_from.iter().any(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != *fp)
+    }
+}
+
 pub struct FileWatch<'a> {
     pub file: PathBuf,
+    program: Option<Program>,
     pub root: PathBuf,
     pub store: &'a Store,
     pub targets: Vec<String>,
@@ -43,10 +71,19 @@ pub struct FileWatch<'a> {
 
 impl<'a> FileWatch<'a> {
     /// Watch from this state on: `text` is what the first version was made from.
-    pub fn new(file: PathBuf, root: PathBuf, store: &'a Store, targets: Vec<String>, text: String, graph: &Graph) -> io::Result<Self> {
+    pub fn new(
+        file: PathBuf,
+        root: PathBuf,
+        store: &'a Store,
+        targets: Vec<String>,
+        text: String,
+        graph: &Graph,
+        program: Option<Program>,
+    ) -> io::Result<Self> {
         let sources = fingerprints(&root, graph);
         let mut w = FileWatch {
             file,
+            program,
             root,
             store,
             targets,
@@ -68,6 +105,9 @@ impl<'a> FileWatch<'a> {
     fn watch(&mut self, graph: &Graph) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
         dirs.insert(existing_dir(&self.file));
+        for f in self.program.iter().flat_map(|p| p.made_from.keys()) {
+            dirs.insert(existing_dir(f));
+        }
         for path in source_paths(&self.root, graph).into_values() {
             match fs::symlink_metadata(&path) {
                 Ok(m) if m.is_dir() => tree_dirs(&path, &mut dirs),
@@ -99,6 +139,7 @@ impl<'a> FileWatch<'a> {
 
     /// One look: a new version if something changed (and the graph is usable).
     fn poll(&mut self) -> Option<Version> {
+        self.rerun();
         let text = fs::read_to_string(&self.file).unwrap_or_default();
         let parsed = xin_graph::parse(&text).map_err(|e| e.to_string()).and_then(|g| {
             let t = g.target(&self.targets).map_err(|e| e.to_string())?;
@@ -146,8 +187,8 @@ impl<'a> FileWatch<'a> {
             }
         };
         let what = match (text != self.text, changed.is_empty()) {
-            (true, true) => format!("{} changed", self.file.display()),
-            (true, false) => format!("{} and the sources of {} changed", self.file.display(), names(&changed)),
+            (true, true) => format!("{} changed", self.what().display()),
+            (true, false) => format!("{} and the sources of {} changed", self.what().display(), names(&changed)),
             (false, _) => format!("the sources of {} changed", names(&changed)),
         };
         println!("--- {what}: new version, snapshot {}", crate::snapshot::snap8(&snapshot));
@@ -159,6 +200,38 @@ impl<'a> FileWatch<'a> {
             changed,
             targets: Some(target.jobs),
         })
+    }
+}
+
+impl FileWatch<'_> {
+    /// What the user edits: the program, or the graph file.
+    fn what(&self) -> &Path {
+        self.program.as_ref().map_or(&self.file, |p| &p.path)
+    }
+
+    /// Run the graph program again if a file it was made from, or a source, changed. It
+    /// writes the graph file only when the graph changed.
+    fn rerun(&mut self) {
+        let Some(p) = &self.program else { return };
+        let sources_changed = xin_graph::parse(&self.text).is_ok_and(|g| fingerprints(&self.root, &g) != self.sources);
+        if !p.changed() && !sources_changed {
+            return;
+        }
+        match crate::run_program(&p.path, p.store.as_deref()) {
+            Ok(ev) => {
+                if let Some(p) = &mut self.program {
+                    p.remember(&ev.made_from);
+                }
+            }
+            Err(e) => {
+                // Reported once: the next change of the same files tries again.
+                eprintln!("xin: {e} (still evaluating the previous version)");
+                if let Some(p) = &mut self.program {
+                    let files: Vec<PathBuf> = p.made_from.keys().cloned().collect();
+                    p.remember(&files);
+                }
+            }
+        }
     }
 }
 

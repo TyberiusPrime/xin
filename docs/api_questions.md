@@ -62,7 +62,7 @@ Format per entry:
   - It doesn't check that the file exists; a typo shows up when the job runs.
 - **Side note:** a nixpkgs attribute with several outputs (perl has `out` and `man`) has to pick
   one: `attr="perl^out"`. Otherwise the nix node fails and lists the outputs (next entry).
-- **Refs:** D-59 (Python graph spike); `spikes/python-graph/py/xin/_core.py` (`SubPath`,
+- **Refs:** D-59 (Python graph spike); `xin/xin-py/py/xin/_core.py` (`SubPath`,
   `render`); error cases `examples/errors/path-as-input`, `path-escapes`.
 
 ## A nix node that selects several outputs: which ones are there?
@@ -397,7 +397,7 @@ Format per entry:
   entry). Nothing is substituted in the file, so it stays a normal script you can run and lint
   outside xin. It gets inputs as arguments, or from `/etc/xin/inputs.json` (`inputs=`).
   Shebang lines don't apply.
-- **Refs:** D-58, D-63; `spikes/python-graph/py/xin/_core.py` (`convert_fields`, `_script`).
+- **Refs:** D-58, D-63; `xin/xin-py/py/xin/_core.py` (`convert_fields`, `_script`).
 
 ## Which shell runs a script, and how do I use another interpreter? Is busybox still a thing?
 
@@ -449,9 +449,9 @@ Format per entry:
     The interpreter's node goes on `PATH` first.
   - Language braces are doubled as in every t-string. Inside a Python f-string, `f"{{{x}}}"`
     gives `f"{<path expr>}"`.
-  - Example: `spikes/python-graph/examples/builders`.
+  - Example: `examples/08-py-builders`.
 - **Refs:** D-16, D-35 (base may be a Nix path), D-58, D-63; `xin-sandbox/src/exec.rs`
-  (`bin_sh`), `xin-graph/src/format.rs` (base required), `spikes/python-graph/py/xin/_core.py`
+  (`bin_sh`), `xin-graph/src/format.rs` (base required), `xin/xin-py/py/xin/_core.py`
   (`Builder`, `LANGS`).
 
 ## How do I avoid repeating `base=` on every build?
@@ -483,8 +483,8 @@ Format per entry:
     `functools.partial(sh.build, cpus=4)`. Pyright checks calls through `partial`, but ty
     doesn't yet. A misspelled argument is a run-time error either way ("Did you mean
     'script'?").
-- **Refs:** D-16, D-63; `spikes/python-graph/py/xin/__init__.py` (`with_base`),
-  `spikes/python-graph/py/xin/_core.py` (`Builder`).
+- **Refs:** D-16, D-63; `xin/xin-py/py/xin/__init__.py` (`with_base`),
+  `xin/xin-py/py/xin/_core.py` (`Builder`).
 
 ## How does a library run on the caller's base instead of its own?
 
@@ -532,7 +532,7 @@ Format per entry:
     explicit choice, as with Nix flakes' `follows`.
   - Tools work the same way: `path=[xin.nix("/qc/tools/gawk", flake=NIXPKGS, attr="gawk")]`
     follows too.
-- **Refs:** D-16, D-64, D-65; `spikes/python-graph/py/xin/__init__.py` (`flake`, `follow`,
+- **Refs:** D-16, D-64, D-65; `xin/xin-py/py/xin/__init__.py` (`flake`, `follow`,
   `with_base`, `CALLER`).
 
 ## What is `.xin/py/`?
@@ -549,8 +549,8 @@ Format per entry:
     ignored).
   - In a copy made with `cp`, the stubs may be outdated, because they're rewritten only when
     they're older than xin. Delete `.xin/py/xin/__init__.pyi` to force a rewrite.
-- **Refs:** D-59; `spikes/python-graph/src/main.rs` (the `.xin/py/` tree),
-  `spikes/python-graph/py/xin/_stubs.py`.
+- **Refs:** D-59; `xin/xin-py/src/lib.rs` (`py_tree`: the `.xin/py/` tree),
+  `xin/xin-py/py/xin/_stubs.py`.
 
 ## How do I see the Python program behind a snapshot?
 

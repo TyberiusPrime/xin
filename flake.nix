@@ -34,6 +34,9 @@
           rustc = rust;
         };
 
+        # The graph program's interpreter (D-59, D-74): xin-py links it and bakes in its prefix.
+        python314 = pkgs.python314;
+
         mypython = pkgs.python3.withPackages (
           ps: with ps; [
             blake3 # tools/xin_ref.py: independent check of the golden vectors
@@ -47,6 +50,7 @@
             root = ./xin;
             nativeBuildInputs = with pkgs; [ pkg-config ];
             buildInputs = with pkgs; [ hdf5 ];
+            PYO3_PYTHON = "${python314}/bin/python3";
             release = true;
             CARGO_PROFILE_RELEASE_debug = "0";
           }).overrideAttrs
@@ -66,6 +70,7 @@
               patchelf
             ];
             buildInputs = with pkgs; [ hdf5 ];
+            PYO3_PYTHON = "${python314}/bin/python3";
             release = true;
             CARGO_PROFILE_RELEASE_debug = "0";
           }).overrideAttrs
@@ -101,6 +106,7 @@
           name = "xin";
           nativeBuildInputs = with pkgs; [ pkg-config ];
           buildInputs = with pkgs; [ hdf5 ];
+          PYO3_PYTHON = "${python314}/bin/python3";
         };
 
         packages.test = naersk-lib.buildPackage {
@@ -109,6 +115,7 @@
           mode = "test";
           nativeBuildInputs = with pkgs; [ pkg-config ];
           buildInputs = with pkgs; [ hdf5 ];
+          PYO3_PYTHON = "${python314}/bin/python3";
         };
 
         # Cross-check every xin export against anndata itself.
@@ -137,6 +144,7 @@
           shellHook = ''
             #export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
             export XIN_BOOTSTRAP=${pkgs.pkgsStatic.busybox}/bin/busybox
+            export PYO3_PYTHON=${python314}/bin/python3
           '';
           nativeBuildInputs = [
             pkgs.bacon

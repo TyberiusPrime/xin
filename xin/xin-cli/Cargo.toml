@@ -11,6 +11,7 @@ fs-err = "3.3.2"
 jiff = "1.1.1"
 libc = "0.2.191"
 xin-graph = { version = "0.1.0", path = "../xin-graph" }
+xin-py = { version = "0.1.0", path = "../xin-py" }
 xin-remote = { version = "0.1.0", path = "../xin-remote" }
 xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
@@ -18,3 +19,6 @@ xin-store = { version = "0.1.0", path = "../xin-store" }
 [[bin]]
 name = "xin"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3.27.0"

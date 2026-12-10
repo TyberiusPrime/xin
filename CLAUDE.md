@@ -7,7 +7,9 @@ D-n, open questions Q-n. Record new decisions there and refer to them by number 
 Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
 `xin-sandbox` (bubblewrap + cgroups + the executors for `build` jobs, `nix` and `fetch` nodes),
 `xin-graph` (the JSON graph format and its evaluation, D-36), `xin-remote` (the xin server
-and its client, D-48), `xin-cli` (the `xin` binary).
+and its client, D-48), `xin-py` (the graph program `xinfile.py`: embedded Python 3.14 and the
+`xin` package, D-59, D-74), `xin-cli` (the `xin` binary).
+Building `xin-py` needs `PYO3_PYTHON` pointing at a Python 3.14 (the dev shell sets it).
 Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
 `examples/` has small projects for manual testing (each with a README).
 

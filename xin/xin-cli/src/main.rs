@@ -31,6 +31,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    // D-74
+    /// Set up a project: an example `xinfile.py`, editor settings, `.gitignore`.
+    ///
+    /// Writes an example graph program (`xinfile.py`) if there is none, adds what editors and
+    /// checkers need to `pyproject.toml` (the `xin` stubs in `.xin/py`, Python 3.14, ruff's
+    /// rules for the program), and ignores the generated files in `.gitignore`. Safe to run
+    /// again, e.g. in a fresh clone: it never overwrites the program.
+    Init {
+        /// The project directory (created if missing).
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    // D-74
+    /// Run the graph program and write its graph (`xin.json`), without building it.
+    ///
+    /// What the program reads with `await xin.read…` is built (IFD rounds), nothing else.
+    Eval {
+        /// The graph program [default: `xinfile.py`].
+        #[arg(short, long, default_value = xin_py::PROGRAM)]
+        file: PathBuf,
+    },
+    /// Internal: the graph program's sandboxed child (D-74).
+    #[command(name = "py-child", hide = true)]
+    PyChild {
+        project: PathBuf,
+        program: PathBuf,
+        #[arg(long)]
+        stubs: bool,
+    },
     // D-36, D-60, D-61
     /// Build a graph, and link the target export's results.
     ///
@@ -38,9 +67,11 @@ enum Cmd {
     /// export's view: live in `<view>-live/`, then `<view>/` if every entry is there, else
     /// `<view>-partial/`.
     Build {
-        /// The graph file; its directory is the project root.
-        #[arg(short, long, default_value = "xin.json")]
-        file: PathBuf,
+        /// The graph program (`.py`) or graph file (`.json`); its directory is the project
+        /// root [default: `xinfile.py` if there is one, else `xin.json`]. A program's graph is
+        /// written to `xin.json` next to it.
+        #[arg(short, long)]
+        file: Option<PathBuf>,
         /// Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to
         /// build, with what they need. Default: the `default` export (without one, every node
         /// nothing uses), in `xin-results/`. One export: `xin-results-<name>/`; else their
@@ -57,13 +88,14 @@ enum Cmd {
     // D-53
     /// Build, then rebuild whenever the graph or a source changes.
     ///
-    /// When the graph file or an ingest node's source changes, take the new version at once. Jobs
+    /// When the graph program (or a file it loaded), the graph file or an ingest node's source
+    /// changes, take the new version at once. Jobs
     /// whose recipe and inputs are unchanged keep running; running jobs that are no longer wanted
     /// are cancelled. Every version is a snapshot.
     Watch {
-        /// The graph file; its directory is the project root.
-        #[arg(short, long, default_value = "xin.json")]
-        file: PathBuf,
+        /// The graph program or graph file, as for `build`.
+        #[arg(short, long)]
+        file: Option<PathBuf>,
         /// Exports or job ids to build (with what they need), as for `build`.
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
@@ -477,11 +509,23 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Res<ExitCode> {
     if let Cmd::Build { file, targets, cores, memory } | Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file, targets, budget, matches!(cli.cmd, Cmd::Watch { .. }));
+        return build(cli.store.clone(), file.as_deref(), targets, budget, matches!(cli.cmd, Cmd::Watch { .. }));
+    }
+    if let Cmd::PyChild { project, program, stubs } = &cli.cmd {
+        xin_py::child(project, program, *stubs);
+    }
+    if let Cmd::Init { dir } = &cli.cmd {
+        return init(dir);
+    }
+    if let Cmd::Eval { file } = &cli.cmd {
+        let ev = run_program(file, cli.store.as_deref())?;
+        let graph = xin_graph::parse(&ev.text).map_err(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
+        println!("{}: {} node(s)", file.with_file_name("xin.json").display(), graph.nodes.len());
+        return Ok(ExitCode::SUCCESS);
     }
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
-        Cmd::Build { .. } | Cmd::Watch { .. } => unreachable!("handled above"),
+        Cmd::Build { .. } | Cmd::Watch { .. } | Cmd::PyChild { .. } | Cmd::Init { .. } | Cmd::Eval { .. } => unreachable!("handled above"),
         Cmd::Snapshot(SnapshotCmd::List { limit }) => {
             let s = Store::open(&store_path, None)?;
             snapshot::history(&s, None, limit)?;
@@ -805,14 +849,70 @@ fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], budget: xin_graph::Budget, watching: bool) -> Res<ExitCode> {
+/// The graph program's IFD rounds (D-74): `xin build -f <graph> xin-ifd`, a child of ours, in
+/// our cgroup scope.
+pub(crate) fn ifd_round(store: Option<PathBuf>) -> impl FnMut(&Path) -> Result<(), String> {
+    move |graph| {
+        let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
+        let mut cmd = Command::new(exe);
+        if let Some(s) = &store {
+            cmd.arg("--store").arg(s);
+        }
+        cmd.args(["build", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
+        match cmd.status() {
+            Ok(st) if st.success() => Ok(()),
+            Ok(_) => Err("xin build failed (see above)".into()),
+            Err(e) => Err(format!("can't run xin build: {e}")),
+        }
+    }
+}
+
+/// Run the graph program at `program`, writing its graph next to it (D-74).
+pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py::Evaluation, xin_py::PyError> {
+    let mut ifd = ifd_round(store.map(Path::to_owned));
+    xin_py::evaluate(program, &std::env::current_exe()?, &mut ifd)
+}
+
+fn init(dir: &Path) -> Res<ExitCode> {
+    let r = xin_py::init::init(dir)?;
+    for l in &r.done {
+        println!("{l}");
+    }
+    for w in &r.warnings {
+        eprintln!("xin: warning: {w}");
+    }
+    let cd = if dir == Path::new(".") { String::new() } else { format!("cd {} && ", dir.display()) };
+    println!("next: {cd}xin build");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool) -> Res<ExitCode> {
     use xin_graph::Status;
-    let text = fs::read_to_string(file)?;
+    // D-74: the program if there is one, else the graph file.
+    let file = match file {
+        Some(f) => f.to_owned(),
+        None if Path::new(xin_py::PROGRAM).exists() => PathBuf::from(xin_py::PROGRAM),
+        None => PathBuf::from("xin.json"),
+    };
+    let program = file.extension().is_some_and(|e| e == "py").then(|| file.clone());
+    // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
+    let sup = supervisor()?;
+    let (file, text, made_from) = match &program {
+        Some(p) => {
+            let ev = run_program(p, store.as_deref())?;
+            (fs::canonicalize(p)?.with_file_name("xin.json"), ev.text, ev.made_from)
+        }
+        None => {
+            let text = fs::read_to_string(&file)?;
+            (file, text, Vec::new())
+        }
+    };
+    let file = file.as_path();
     let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     // What this build targets (D-61): checked before anything runs.
     let target = graph.target(targets).map_err(|e| format!("{}: {e}", file.display()))?;
     let root = fs::canonicalize(file)?.parent().expect("file has a parent").to_owned();
-    let sup = supervisor()?;
+    let store_arg = store.clone();
     let store = match store {
         Some(p) => Store::open(&p, None)?,
         None => {
@@ -831,7 +931,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
             } else {
                 eprintln!("xin: creating the project store {}", p.display());
                 fs::create_dir_all(&p)?;
-                ignore_xin_dir(&root)?;
+                xin_py::ignore_xin_dir(&root)?;
                 Store::init(&p, InitOptions::default())?
             }
         }
@@ -875,11 +975,18 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
         },
     )?;
     let mut watcher = match watching {
-        true => Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph)?),
+        true => {
+            let program = program.as_ref().map(|p| watch::Program::new(p.clone(), store_arg.clone(), &made_from));
+            Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph, program)?)
+        }
         false => None,
     };
     if watching {
-        println!("--- watching {} and the sources of its ingest nodes (Ctrl-C to stop)", file.display());
+        let what = match &program {
+            Some(p) => format!("{}, the files it loaded", p.display()),
+            None => file.display().to_string(),
+        };
+        println!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)");
     }
     let first = xin_graph::eval::Version {
         graph: std::sync::Arc::new(graph.clone()),
@@ -1489,16 +1596,6 @@ fn parse_memory(s: &str) -> Result<u64, String> {
     xin_graph::format::parse_size(s).ok_or_else(|| format!("not a size: {s} (e.g. 512M, 16G)"))
 }
 
-/// `.xin/` holds the store and generated files: keep it out of git and jj, whose working-copy
-/// snapshots (D-66) would otherwise take the store's files in. Written once, if not there.
-fn ignore_xin_dir(root: &Path) -> std::io::Result<()> {
-    let p = root.join(".xin/.gitignore");
-    if !p.exists() {
-        fs::write(&p, "# Written by xin: everything here is generated.\n*\n")?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1507,5 +1604,10 @@ mod tests {
     #[test]
     fn cli_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn child_command_name() {
+        assert!(Cli::command().find_subcommand(xin_py::CHILD_COMMAND).is_some());
     }
 }

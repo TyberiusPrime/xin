@@ -1,0 +1,213 @@
+//! The graph program (D-59, D-74) through the `xin` binary: `xin init`, and `xin eval` on the
+//! programs in `tests/programs/`, each a mistake and the message it must give.
+//!
+//! `xin eval` runs the program in bwrap: set `XIN_SKIP_SANDBOX_TESTS=1` where that's not
+//! available. None of these programs needs a build, except `follow-after-read` (left out) and
+//! the example (`example_builds`, ignored: Nix, network and a delegated cgroup scope).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use fs_err as fs;
+
+const XIN: &str = env!("CARGO_BIN_EXE_xin");
+
+fn sandbox_tests() -> bool {
+    std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_none()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), &target).unwrap();
+        }
+    }
+}
+
+fn xin(dir: &Path, args: &[&str]) -> Output {
+    Command::new(XIN).args(args).current_dir(dir).output().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// Each case: the program's directory under `tests/programs/`, and what its output must
+/// contain (`ok`: it succeeds).
+const CASES: &[(&str, Option<&[&str]>)] = &[
+    ("args-without-script", Some(&["args= needs script=", "xinfile.py:4"])),
+    ("bad-label", Some(&[r#"label "bad/label": use [A-Za-z0-9._-]"#, "xinfile.py:4"])),
+    ("builder-language", Some(&["which language is 'run'? pass lang="])),
+    ("caller-without-base", Some(&["qc/count: no base: it takes the caller's"])),
+    ("changed-after-read", Some(&["raw/samples can't be changed: it was read before", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
+    ("conflict", Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"])),
+    ("dangling", Some(&["report: refers to 'align/s1', which is never declared"])),
+    ("export-collision", Some(&["'align/s1' lies inside 'align'"])),
+    ("export-without-out", Some(&["plot has no output 'out' (it has: pdf, png)"])),
+    ("flake-pins", None),
+    ("follow-conflict", Some(&["xin.follow('nixpkgs'): two urls"])),
+    ("follow-nothing", Some(&["xin.follow('nixpgks'): no flake has this name (declared: nixpkgs)"])),
+    ("f-string", Some(&["can't be formatted: an f-string? Use a t-string"])),
+    ("glob-after-read", Some(&["raw/samples was changed after it was read (rule 3)"])),
+    ("glob-double-star", Some(&["`**` only as a whole segment"])),
+    ("glob-matches-nothing", Some(&["'algin/*' matches no node"])),
+    ("implicit-concat", Some(&["xinfile.py:3: two string literals next to each other"])),
+    ("import-time", Some(&["'time' isn't available in the generator: no clock"])),
+    ("import-without-use", Some(&["'helpers' is a project file but wasn't loaded with xin.use"])),
+    ("ingest-without-id", Some(&["can't be its own job id"])),
+    ("list-directory", Some(&["the program can't list data: a directory comes in as a node"])),
+    ("listing", None),
+    ("list-too-big", Some(&["more than Linux allows for one environment variable", "list_env=False"])),
+    ("loop-closure", Some(&["xinfile.py:5: the function uses the loop variable 'name'"])),
+    ("no-base", Some(&["count: no base: give base="])),
+    ("open-data", Some(&["the program can't read samples.tsv: data comes in as a node"])),
+    ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
+    ("path-escapes", Some(&["want a relative path without '.', '..' or '//'"])),
+    ("plain-string", Some(&["script must be a t-string", "not str"])),
+    ("read-path", Some(&["'samples.tsv': reads take a node (D-67)"])),
+    ("redeclared-differently", Some(&["tools/samtools is declared twice, differently:", "vs 'samtools_0_1_19'"])),
+    ("script-mixed-list", Some(&["holds nodes or paths mixed with other values"])),
+    ("set-args-without-script", Some(&["x: args= can only be set together with script="])),
+    ("store-is-remote", Some(&["store='cache' is a remote"])),
+    ("store-twice", Some(&["'lab' is declared twice, differently"])),
+    ("store-two-defaults", Some(&["two default stores, 'lab' and 'scratch'"])),
+    ("store-undeclared", Some(&["store='labb' is not declared"])),
+    ("system", Some(&["os.system isn't allowed in the generator", "xinfile.py:5"])),
+    ("tool-under-prefix", None),
+    ("typo-in-build", Some(&["unexpected keyword argument 'scirpt'. Did you mean 'script'?", "xinfile.py:3"])),
+    ("typo-in-set", Some(&["a: unknown field 'scirpt' for a node of kind build", "xinfile.py:4"])),
+];
+
+#[test]
+fn every_program_case_is_listed() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.retain(|n| n != "follow-after-read");
+    names.sort();
+    let mut listed: Vec<String> = CASES.iter().map(|c| c.0.to_owned()).collect();
+    listed.sort();
+    assert_eq!(names, listed);
+}
+
+#[test]
+fn programs_and_their_messages() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut failures = Vec::new();
+    for (case, expected) in CASES {
+        let dir = tmp.path().join(case);
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs").join(case), &dir);
+        let o = xin(&dir, &["eval"]);
+        let out = text(&o);
+        match expected {
+            None if !o.status.success() => failures.push(format!("{case}: failed:\n{out}")),
+            None => {
+                let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+                assert!(graph.contains("\"sources\": [\n    \"xinfile.py\""), "{case}: {graph}");
+            }
+            Some(_) if o.status.success() => failures.push(format!("{case}: succeeded:\n{out}")),
+            Some(want) => {
+                for w in *want {
+                    if !out.contains(w) {
+                        failures.push(format!("{case}: no {w:?} in:\n{out}"));
+                    }
+                }
+                assert!(out.contains("the graph program failed"), "{case}: {out}");
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
+/// `.xin/py/` links them for editors, next to the stubs.
+#[test]
+fn use_and_py_tree() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(
+        dir.join("lib/tools.py"),
+        "import xin\n\ndef busybox() -> xin.Node:\n    return xin.nix(\"/tools/base\", flake=\"github:NixOS/nixpkgs/x\", attr=\"busybox\")\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\n\nxin.use(\"lib/tools.py\")\nimport tools\n\nsh = xin.with_base(tools.busybox())\nsh.build(\"hello\", script=t\"echo hi > hi.txt\", export=True)\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains("\"sources\": [\n    \"lib/tools.py\",\n    \"xinfile.py\"\n  ]"), "{graph}");
+    assert_eq!(fs::read_link(dir.join(".xin/py/tools.py")).unwrap(), dir.join("lib/tools.py"));
+    let stubs = fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap();
+    assert!(stubs.starts_with("# xin library "), "{stubs}");
+    assert!(stubs.contains("def build("), "{stubs}");
+    // Unchanged: not rewritten (`xin watch` would wake itself up).
+    let before = fs::metadata(dir.join("xin.json")).unwrap().modified().unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::metadata(dir.join("xin.json")).unwrap().modified().unwrap(), before);
+}
+
+/// `xin init` sets a project up, and running it again changes nothing (D-74).
+#[test]
+fn init_is_idempotent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir: PathBuf = tmp.path().join("project");
+    let o = xin(tmp.path(), &["init", "project"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("xinfile.py: an example"), "{out}");
+    assert!(out.contains("next: cd project && xin build"), "{out}");
+    let pyproject = fs::read_to_string(dir.join("pyproject.toml")).unwrap();
+    assert!(pyproject.contains("extra-paths = [\".xin/py\"]"), "{pyproject}");
+    assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains("xin.json\n"));
+    assert!(fs::read_to_string(dir.join(".xin/.gitignore")).unwrap().contains('*'));
+    assert!(fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap().contains("async def read("));
+
+    // Edited program, pyproject from another project: kept and merged.
+    fs::write(dir.join("xinfile.py"), "import xin\n").unwrap();
+    fs::write(dir.join("pyproject.toml"), "[project]\nname = \"x\"\nrequires-python = \">=3.10,<3.13\"\n").unwrap();
+    let o = xin(&dir, &["init"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("xinfile.py: kept"), "{out}");
+    assert!(out.contains("pyproject.toml: updated"), "{out}");
+    assert!(out.contains("warning: pyproject.toml: requires-python = \">=3.10,<3.13\" excludes Python 3.14"), "{out}");
+    assert!(!out.contains(".gitignore"), "unchanged: {out}");
+    assert!(!out.contains("stubs"), "up to date: {out}");
+    assert_eq!(fs::read_to_string(dir.join("xinfile.py")).unwrap(), "import xin\n");
+    let o = xin(&dir, &["init"]);
+    assert!(text(&o).contains("pyproject.toml: up to date"), "{}", text(&o));
+}
+
+/// The example `xin init` writes builds as written: fetch, Nix, IFD, a Python job (D-74).
+/// Needs Nix, the network and a delegated cgroup scope (`xin build` re-executes itself in one
+/// via systemd-run): `cargo test --test program example_builds -- --ignored`.
+#[test]
+#[ignore]
+fn example_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(xin(dir, &["init"]).status.success());
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let report = fs::read_to_string(dir.join("xin-results/report/report.md")).unwrap();
+    assert!(report.contains("| Gentoo | 119 |"), "{report}");
+    let o = xin(dir, &["build", "species"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(dir.join("xin-results-species/species/Adelie/stats/mass.tsv").exists());
+    Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
+}

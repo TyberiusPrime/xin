@@ -1,0 +1,638 @@
+//! The graph program, `xinfile.py` (D-59, D-74): Python 3.14, embedded with pyo3, run in a
+//! sandboxed child that produces the graph (`xin.json`).
+//!
+//! The parent ([`evaluate`]) starts the child in bwrap: the project and the Nix store
+//! read-only, no network, a cleared environment. The child is the `xin` binary itself
+//! ([`CHILD_COMMAND`], which calls [`child`]); it embeds Python with an isolated configuration
+//! (fixed hash seed, no site, no `PYTHON*` variables) and runs `xin._run.main`. Child and
+//! parent talk over the child's stdin and stdout: length-prefixed JSON messages.
+//! - `read`: data IFD. The parent builds the requested jobs (one IFD round: a child
+//!   `xin build`, given as `ifd` to [`evaluate`]) and answers with the files' contents.
+//! - `use`: code from a node's output. The same, for one job; the answer is the output's path.
+//! - `done`: the graph, the files that made it, the modules for `.xin/py/`, and the stubs if
+//!   asked for.
+//!
+//! The `xin` package (`py/xin/`) is embedded in the binary, compiled at build time (build.rs).
+
+mod check;
+pub mod init;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::FromRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+use fs_err as fs;
+use pyo3::prelude::*;
+use xin_store::Value;
+
+include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
+
+/// The graph program's file name, in the project root (D-74).
+pub const PROGRAM: &str = "xinfile.py";
+/// The hidden `xin` subcommand that runs the program's child: `xin py-child <root> <program>
+/// [--stubs]`. The CLI dispatches it to [`child`].
+pub const CHILD_COMMAND: &str = "py-child";
+/// The export an IFD round builds (D-61), and its view: a view of its own, so the user's views
+/// stay as they are.
+pub const IFD_EXPORT: &str = "xin-ifd";
+pub const IFD_VIEW: &str = "xin-results-xin-ifd";
+/// The graph an IFD round builds, in the project root (a graph's directory is its root, D-36).
+/// Removed when the evaluation ends.
+pub const IFD_GRAPH: &str = ".xin-ifd.json";
+/// A hash of the embedded library and the interpreter's version; marks the stubs.
+pub const LIBRARY_HASH: &str = env!("XIN_PY_LIBRARY_HASH");
+
+#[derive(Debug, thiserror::Error)]
+pub enum PyError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Canon(#[from] xin_store::CanonError),
+    /// The program raised an error; the child has printed it.
+    #[error("{0}: the graph program failed")]
+    Failed(String),
+    #[error("can't start the graph program's sandbox (bwrap): {0}")]
+    Bwrap(io::Error),
+    #[error("the graph program's child: {0}")]
+    Protocol(String),
+    #[error("{0}")]
+    Python(String),
+    #[error("{path}: {why}")]
+    Toml { path: PathBuf, why: String },
+}
+
+pub type Result<T, E = PyError> = std::result::Result<T, E>;
+
+/// What an evaluation produced.
+pub struct Evaluation {
+    /// The graph, as written to `<root>/xin.json`.
+    pub text: String,
+    /// The files the graph was made from (absolute): the program and what it loaded.
+    pub made_from: Vec<PathBuf>,
+}
+
+/// Run the program at `program` (its directory is the project root) and write the graph to
+/// `<root>/xin.json`, unless it is unchanged. `xin` is the binary whose [`CHILD_COMMAND`] runs
+/// the child. `ifd(graph)` builds the export [`IFD_EXPORT`] of the graph file `graph` into
+/// [`IFD_VIEW`] (an IFD round); `Err` is a message for the program.
+pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Evaluation> {
+    let program = fs::canonicalize(program)?;
+    let root = program.parent().expect("a file has a parent").to_owned();
+    let exe = fs::canonicalize(xin)?;
+    let stubs = stubs_stale(&root);
+    let s = |p: &Path| p.as_os_str().to_owned();
+    let mut cmd = Command::new("bwrap");
+    cmd.args(["--unshare-all", "--die-with-parent", "--clearenv"])
+        .args(["--ro-bind", "/nix/store", "/nix/store"])
+        .args([OsString::from("--ro-bind"), s(&root), s(&root)])
+        .args([OsString::from("--ro-bind"), s(&exe), s(&exe)]);
+    // A store elsewhere (a clone's `.xin/store` link, D-68): `xin.use` of a node imports from it.
+    if let Ok(store) = fs::canonicalize(root.join(".xin/store"))
+        && !store.starts_with(&root)
+    {
+        cmd.args([OsString::from("--ro-bind"), s(&store), s(&store)]);
+    }
+    cmd.args(["--proc", "/proc", "--dev", "/dev"])
+        .args([OsString::from("--chdir"), s(&root)])
+        .arg(&exe)
+        .arg(CHILD_COMMAND)
+        .args([&root, &program]);
+    if stubs {
+        cmd.arg("--stubs");
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
+    let mut to = ch.stdin.take().expect("piped");
+    let mut from = ch.stdout.take().expect("piped");
+    let mut parent = Parent { root: &root, ifd, rounds: 0 };
+    let served = parent.serve(&mut to, &mut from);
+    drop(to);
+    let status = ch.wait()?;
+    let _ = fs::remove_file(root.join(IFD_GRAPH));
+    let done = served?;
+    if !status.success() {
+        return Err(PyError::Failed(program.display().to_string()));
+    }
+    let Some(done) = done else {
+        return Err(PyError::Protocol("ended without a graph".into()));
+    };
+    finish(&root, &program, done)
+}
+
+/// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
+fn finish(root: &Path, program: &Path, done: Value) -> Result<Evaluation> {
+    let made_from: Vec<PathBuf> = strings(&done, "made_from")?.into_iter().map(PathBuf::from).collect();
+    let mut sources: Vec<Value> = made_from
+        .iter()
+        .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
+        .collect();
+    sources.dedup();
+    // What the graph was made from: `xin build` keeps these files in the snapshot (D-66).
+    let mut graph = field(&done, "graph")?.clone();
+    let Value::Object(g) = &mut graph else {
+        return Err(PyError::Protocol("the graph is not an object".into()));
+    };
+    g.insert("sources".into(), Value::Array(sources));
+    let text = String::from_utf8(graph.pretty()).expect("pretty JSON is UTF-8");
+    let file = root.join("xin.json");
+    // Unchanged: not written, so that `xin watch` doesn't wake itself up.
+    if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+        let tmp = root.join(".xin.json.tmp");
+        fs::write(&tmp, &text)?;
+        fs::rename(&tmp, &file)?;
+    }
+    let mut modules = BTreeMap::new();
+    if let Some(Value::Array(ms)) = obj(&done)?.get("modules") {
+        for m in ms {
+            modules.insert(str_field(m, "name")?.to_owned(), PathBuf::from(str_field(m, "path")?));
+        }
+    }
+    let stubs = match obj(&done)?.get("stubs") {
+        Some(Value::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    py_tree(root, &modules, stubs)?;
+    let mut made_from = made_from;
+    if !made_from.iter().any(|p| p == program) {
+        made_from.push(program.to_owned());
+    }
+    Ok(Evaluation { text, made_from })
+}
+
+/// Serves the child's requests.
+struct Parent<'a> {
+    root: &'a Path,
+    ifd: &'a mut dyn FnMut(&Path) -> Result<(), String>,
+    rounds: usize,
+}
+
+impl Parent<'_> {
+    /// Answer requests until the child is done (its `done` message) or gone (`None`).
+    fn serve(&mut self, to: &mut impl Write, from: &mut impl Read) -> Result<Option<Value>> {
+        loop {
+            let Some(msg) = recv(from)? else { return Ok(None) };
+            match str_field(&msg, "t")? {
+                "read" => {
+                    let reply = self.read(&msg)?;
+                    send(to, &reply)?;
+                }
+                "use" => {
+                    let reply = self.use_(&msg)?;
+                    send(to, &reply)?;
+                }
+                "done" => return Ok(Some(msg)),
+                other => return Err(PyError::Protocol(format!("unknown message {other:?}"))),
+            }
+        }
+    }
+
+    /// Where an ingest or reference node's data is: read where it is, no build needed. Its
+    /// content is the file at its path now, which is what the build then ingests (or checks
+    /// against the pin). `None` for other nodes.
+    fn leaf(&self, graph: &Value, job: &str) -> Option<PathBuf> {
+        let node = get(get(graph, "nodes")?, job)?;
+        match get(node, "kind") {
+            Some(Value::Str(k)) if k == "ingest" || k == "reference" => match get(get(node, "drv")?, "path") {
+                Some(Value::Str(p)) => Some(self.root.join(p)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn read(&mut self, msg: &Value) -> Result<Value> {
+        let graph = field(msg, "graph")?;
+        let Value::Array(reqs) = field(msg, "reqs")? else {
+            return Err(PyError::Protocol("reqs: expected an array".into()));
+        };
+        let mut wanted = Vec::new();
+        for r in reqs {
+            let (job, out) = (str_field(r, "job")?, str_field(r, "output")?);
+            if self.leaf(graph, job).is_none() {
+                wanted.push((job.to_owned(), out.to_owned()));
+            }
+        }
+        let built = if wanted.is_empty() { Ok(()) } else { self.build(graph, &wanted) };
+        let mut answers = Vec::new();
+        for r in reqs {
+            let (job, out, path) = (str_field(r, "job")?, str_field(r, "output")?, str_field(r, "path")?);
+            let listing = matches!(get(r, "ls"), Some(Value::Bool(true)));
+            let base = match (self.leaf(graph, job), &built) {
+                (Some(src), _) => src,
+                (None, Err(why)) => {
+                    answers.push(err(format!("building {job} for xin.read failed: {why}")));
+                    continue;
+                }
+                (None, Ok(())) => ifd_path(self.root, &wanted, job, out),
+            };
+            let p = if path.is_empty() { base } else { base.join(path) };
+            answers.push(if listing {
+                // A listing (D-67): the names, sorted.
+                match fs::read_dir(&p) {
+                    Ok(it) => {
+                        let mut names: Vec<String> = it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                        names.sort();
+                        ok(Value::Array(names.into_iter().map(Value::Str).collect()))
+                    }
+                    Err(e) => err(format!("xin.ls {job}:{out} {path:?}: {e}")),
+                }
+            } else {
+                match fs::read_to_string(&p) {
+                    Ok(s) => ok(Value::Str(s)),
+                    Err(e) => err(format!("xin.read {job}:{out} {path:?}: {e}")),
+                }
+            });
+        }
+        Ok(Value::object([("answers", Value::Array(answers))]))
+    }
+
+    fn use_(&mut self, msg: &Value) -> Result<Value> {
+        let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
+        let wanted = [(job.to_owned(), out.to_owned())];
+        Ok(match self.build(field(msg, "graph")?, &wanted) {
+            Ok(()) => {
+                let p = ifd_path(self.root, &wanted, job, out);
+                // The view links into the store: the child imports from where it leads.
+                let p = fs::canonicalize(&p).unwrap_or(p);
+                Value::object([("path", Value::str(p.to_string_lossy()))])
+            }
+            Err(why) => err(format!("building {job} for xin.use failed: {why}")),
+        })
+    }
+
+    /// One IFD round: the graph so far with an export of the wanted outputs, built.
+    fn build(&mut self, graph: &Value, wanted: &[(String, String)]) -> Result<(), String> {
+        self.rounds += 1;
+        let export = ifd_export(wanted);
+        let jobs: Vec<&str> = export.keys().copied().collect();
+        eprintln!("── IFD round {}: building {}", self.rounds, jobs.join(", "));
+        let mut graph = graph.clone();
+        if let Value::Object(g) = &mut graph {
+            let entries = export
+                .iter()
+                .map(|(j, outs)| (*j, Value::Array(outs.iter().map(|o| Value::str(*o)).collect())));
+            g.insert("exports".into(), Value::object([(IFD_EXPORT, Value::object(entries))]));
+        }
+        let file = self.root.join(IFD_GRAPH);
+        fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
+        (self.ifd)(&file)
+    }
+}
+
+fn ok(v: Value) -> Value {
+    Value::object([("ok", v)])
+}
+
+fn err(why: String) -> Value {
+    Value::object([("err", Value::Str(why))])
+}
+
+/// The outputs an IFD round exports, by job.
+fn ifd_export(wanted: &[(String, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut export: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (j, o) in wanted {
+        export.entry(j).or_default().insert(o);
+    }
+    export
+}
+
+/// Where `job:out` is in the IFD view: at the job id if the job exports only `out` (D-61).
+fn ifd_path(root: &Path, wanted: &[(String, String)], job: &str, out: &str) -> PathBuf {
+    let base = root.join(IFD_VIEW).join(job);
+    if ifd_export(wanted)[job].iter().eq(["out"].iter()) { base } else { base.join(out) }
+}
+
+// ---------------------------------------------------------------- messages
+
+fn send(w: &mut impl Write, v: &Value) -> io::Result<()> {
+    let b = v.encode();
+    let n = u32::try_from(b.len()).map_err(|_| io::Error::other("message too large"))?;
+    w.write_all(&n.to_le_bytes())?;
+    w.write_all(&b)?;
+    w.flush()
+}
+
+fn recv(r: &mut impl Read) -> Result<Option<Value>> {
+    let mut n = [0u8; 4];
+    match r.read_exact(&mut n) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let mut b = vec![0u8; u32::from_le_bytes(n) as usize];
+    r.read_exact(&mut b)?;
+    Ok(Some(Value::decode_lenient(&b)?))
+}
+
+fn obj(v: &Value) -> Result<&BTreeMap<String, Value>> {
+    match v {
+        Value::Object(o) => Ok(o),
+        _ => Err(PyError::Protocol("expected an object".into())),
+    }
+}
+
+fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(o) => o.get(key),
+        _ => None,
+    }
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
+    get(v, key).ok_or_else(|| PyError::Protocol(format!("missing {key:?}")))
+}
+
+fn str_field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    match field(v, key)? {
+        Value::Str(s) => Ok(s),
+        _ => Err(PyError::Protocol(format!("{key:?}: expected a string"))),
+    }
+}
+
+fn strings(v: &Value, key: &str) -> Result<Vec<String>> {
+    match field(v, key)? {
+        Value::Array(a) => a
+            .iter()
+            .map(|x| match x {
+                Value::Str(s) => Ok(s.clone()),
+                _ => Err(PyError::Protocol(format!("{key:?}: expected strings"))),
+            })
+            .collect(),
+        _ => Err(PyError::Protocol(format!("{key:?}: expected an array"))),
+    }
+}
+
+// ---------------------------------------------------------------- .xin/py
+
+/// `.xin/` holds the store and generated files: keep it out of git and jj, whose working-copy
+/// snapshots (D-66) would otherwise take the store's files in. Written once, if not there.
+pub fn ignore_xin_dir(root: &Path) -> io::Result<()> {
+    fs::create_dir_all(root.join(".xin"))?;
+    let p = root.join(".xin/.gitignore");
+    if !p.exists() {
+        fs::write(&p, "# Written by xin: everything here is generated.\n*\n")?;
+    }
+    Ok(())
+}
+
+/// The stubs' first line: which library they describe.
+fn stubs_mark() -> String {
+    format!("# xin library {LIBRARY_HASH}\n")
+}
+
+fn stubs_path(root: &Path) -> PathBuf {
+    root.join(".xin/py/xin/__init__.pyi")
+}
+
+/// Stubs are rewritten when they describe another library (or interpreter).
+fn stubs_stale(root: &Path) -> bool {
+    let mut first = [0u8; 128];
+    let mark = stubs_mark();
+    match File::open(stubs_path(root)) {
+        Ok(mut f) => {
+            let n = f.read(&mut first).unwrap_or(0);
+            !first[..n].starts_with(mark.as_bytes())
+        }
+        Err(_) => true,
+    }
+}
+
+/// Write the stubs (`.xin/py/xin/__init__.pyi` and `py.typed`).
+fn write_stubs(root: &Path, stubs: &str) -> io::Result<()> {
+    let path = stubs_path(root);
+    let dir = path.parent().expect("has a parent");
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join("__init__.pyi.tmp");
+    fs::write(&tmp, format!("{}{stubs}", stubs_mark()))?;
+    fs::rename(&tmp, &path)?;
+    fs::write(dir.join("py.typed"), "")
+}
+
+/// `.xin/py/`: what language servers need to resolve `import` after `xin.use` (D-59): stubs
+/// of the `xin` package (its public API, not its source) and every module the evaluation used,
+/// as symlinks.
+fn py_tree(root: &Path, modules: &BTreeMap<String, PathBuf>, stubs: Option<&str>) -> io::Result<()> {
+    ignore_xin_dir(root)?;
+    let tree = root.join(".xin/py");
+    fs::create_dir_all(&tree)?;
+    for e in fs::read_dir(&tree)? {
+        let e = e?;
+        let p = e.path();
+        if e.file_name() != "xin" || p.is_symlink() {
+            match fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if let Some(stubs) = stubs {
+        write_stubs(root, stubs)?;
+    }
+    for (name, path) in modules {
+        let link = if path.is_dir() { tree.join(name) } else { tree.join(format!("{name}.py")) };
+        fs_err::os::unix::fs::symlink(path, link)?;
+    }
+    Ok(())
+}
+
+/// Write the stubs for the project at `root` if they are missing or stale (`xin init`).
+/// Starts the interpreter in this process: call it at most once per process.
+pub fn ensure_stubs(root: &Path) -> Result<bool> {
+    if !stubs_stale(root) {
+        return Ok(false);
+    }
+    pyo3::append_to_inittab!(_xin);
+    init_python();
+    let stubs = Python::attach(|py| -> PyResult<String> {
+        install_library(py)?;
+        py.import("xin._stubs")?.call_method0("render")?.extract()
+    })
+    .map_err(|e| PyError::Python(Python::attach(|py| format_err(py, &e))))?;
+    ignore_xin_dir(root)?;
+    write_stubs(root, &stubs)?;
+    Ok(true)
+}
+
+fn format_err(py: Python<'_>, e: &PyErr) -> String {
+    let tb = e.traceback(py).and_then(|t| t.format().ok()).unwrap_or_default();
+    format!("{tb}{e}")
+}
+
+// ---------------------------------------------------------------- the child
+
+/// The protocol pipe: the child's original stdin and stdout. Python's own stdout goes to stderr.
+static PROTO: Mutex<Option<(File, File)>> = Mutex::new(None);
+
+/// The child: run the program at `program` in the project `project`, talking to the parent
+/// over stdin and stdout. `stubs`: also render the stubs.
+pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
+    // SAFETY: plain fd juggling before any other thread exists.
+    unsafe {
+        let pin = libc::dup(0);
+        let pout = libc::dup(1);
+        libc::dup2(2, 1);
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+        libc::dup2(null, 0);
+        *PROTO.lock().expect("not poisoned") = Some((File::from_raw_fd(pin), File::from_raw_fd(pout)));
+    }
+    pyo3::append_to_inittab!(_xin);
+    init_python();
+    let code = Python::attach(|py| -> PyResult<i32> {
+        install_library(py)?;
+        let run = py.import("xin._run")?;
+        let (project, program) = (project.to_string_lossy(), program.to_string_lossy());
+        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs))?.extract()
+    });
+    let code = code.unwrap_or_else(|e| {
+        Python::attach(|py| e.print(py));
+        1
+    });
+    std::process::exit(code);
+}
+
+/// Initialise CPython from an isolated configuration: nothing from the environment, a fixed hash
+/// seed, no site packages, no bytecode written (D-59, the determinism table).
+fn init_python() {
+    use pyo3::ffi;
+    // SAFETY: the documented initialisation sequence, once per process, before any other use.
+    unsafe {
+        let mut pre: ffi::PyPreConfig = std::mem::zeroed();
+        ffi::PyPreConfig_InitIsolatedConfig(&mut pre);
+        pre.utf8_mode = 1;
+        check(ffi::Py_PreInitialize(&pre));
+        let mut cfg: ffi::PyConfig = std::mem::zeroed();
+        ffi::PyConfig_InitIsolatedConfig(&mut cfg);
+        cfg.use_hash_seed = 1;
+        cfg.hash_seed = 0;
+        cfg.site_import = 0;
+        cfg.user_site_directory = 0;
+        cfg.write_bytecode = 0;
+        cfg.install_signal_handlers = 1;
+        let home = std::ffi::CString::new(env!("XIN_PY_HOME")).expect("no NUL");
+        check(ffi::PyConfig_SetBytesString(&mut cfg, &mut cfg.home, home.as_ptr()));
+        check(ffi::Py_InitializeFromConfig(&cfg));
+        ffi::PyConfig_Clear(&mut cfg);
+    }
+}
+
+unsafe fn check(st: pyo3::ffi::PyStatus) {
+    // SAFETY: `st` comes straight from a CPython initialisation call.
+    if unsafe { pyo3::ffi::PyStatus_Exception(st) } != 0 {
+        let msg = if st.err_msg.is_null() {
+            "?".into()
+        } else {
+            // SAFETY: CPython's error message, a static C string.
+            unsafe { std::ffi::CStr::from_ptr(st.err_msg) }.to_string_lossy().into_owned()
+        };
+        eprintln!("xin: can't initialise Python ({}): {msg}", env!("XIN_PY_HOME"));
+        std::process::exit(1);
+    }
+}
+
+/// Makes the embedded `xin` package importable: a finder and loader on `sys.meta_path` that
+/// serve its compiled code, and its source to tracebacks, `inspect` and the stubs.
+const LIBRARY_FINDER: &std::ffi::CStr = cr#"
+import marshal, sys, _xin
+from importlib.machinery import ModuleSpec
+
+class _Library:
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        info = _xin.lib_module(name)
+        if info is None:
+            return None
+        is_pkg, filename = info
+        spec = ModuleSpec(name, cls, origin=filename, is_package=is_pkg)
+        spec.has_location = True
+        return spec
+
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    @staticmethod
+    def exec_module(module):
+        exec(marshal.loads(_xin.lib_code(module.__spec__.name)), module.__dict__)
+
+    @staticmethod
+    def get_source(name):
+        return _xin.lib_source(name)
+
+sys.meta_path.insert(0, _Library)
+"#;
+
+fn install_library(py: Python<'_>) -> PyResult<()> {
+    py.run(LIBRARY_FINDER, None, None)
+}
+
+fn module(name: &str) -> Option<&'static (&'static str, bool, &'static str, &'static str, &'static [u8])> {
+    MODULES.iter().find(|m| m.0 == name)
+}
+
+/// The host functions (D-59). The graph logic that is easier in Python is in `py/xin/`.
+#[pymodule]
+mod _xin {
+    use super::*;
+    use pyo3::exceptions::{PyRuntimeError, PyValueError};
+    use pyo3::types::PyBytes;
+
+    fn parse(msg: &str) -> PyResult<Value> {
+        Value::decode_lenient(msg.as_bytes()).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Send a message to the parent and wait for its answer (JSON text both ways). Releases the
+    /// interpreter while waiting.
+    #[pyfunction]
+    fn request(py: Python<'_>, msg: &str) -> PyResult<String> {
+        let v = parse(msg)?;
+        py.detach(|| {
+            let mut g = PROTO.lock().expect("not poisoned");
+            let (r, w) = g.as_mut().ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
+            super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))?;
+            match recv(r) {
+                Ok(Some(a)) => Ok(String::from_utf8(a.encode()).expect("JSON is UTF-8")),
+                Ok(None) => Err(PyRuntimeError::new_err("the parent went away")),
+                Err(e) => Err(PyRuntimeError::new_err(format!("parent: {e}"))),
+            }
+        })
+    }
+
+    /// Send a message that has no answer.
+    #[pyfunction]
+    fn send(msg: &str) -> PyResult<()> {
+        let v = parse(msg)?;
+        let mut g = PROTO.lock().expect("not poisoned");
+        let (_, w) = g.as_mut().ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
+        super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
+    }
+
+    /// Validate one node of the graph format (`docs/graph_format.md`). Raises ValueError with
+    /// a message naming the field.
+    #[pyfunction]
+    fn check_node(id: &str, node: &str) -> PyResult<()> {
+        crate::check::node(id, &parse(node)?).map_err(PyValueError::new_err)
+    }
+
+    /// `(is a package, file name)` of a module of the embedded library, or None.
+    #[pyfunction]
+    fn lib_module(name: &str) -> Option<(bool, &'static str)> {
+        module(name).map(|m| (m.1, m.2))
+    }
+
+    #[pyfunction]
+    fn lib_code<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyBytes>> {
+        let m = module(name).ok_or_else(|| PyValueError::new_err(format!("no module {name}")))?;
+        Ok(PyBytes::new(py, m.4))
+    }
+
+    #[pyfunction]
+    fn lib_source(name: &str) -> Option<&'static str> {
+        module(name).map(|m| m.3)
+    }
+}
