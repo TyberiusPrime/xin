@@ -2258,6 +2258,35 @@ error cases become `xin-cli/tests/programs/`, its examples `examples/05-py-*` to
   exports; an ingest is shown commented out. Its nixpkgs is xin's own pin (a test keeps them
   in step), so it is a cache hit.
 
+**D-75. The program's sandbox holds the interpreter and nothing else; code comes over the
+pipe** (refines D-59, D-67, D-74). D-74's child saw the whole project read-only, and with it
+the project store, and all of `/nix/store`. The audit hook that enforces D-67 skipped `.xin/`
+and `xin-results*` (for the import machinery), so `open(".xin/store/o/…")` read a store
+object without an await, and without it being recorded. And `xin.use(node)` imported from the
+output's path, which failed for an output in an attached store outside the project. So:
+- **Code comes from the parent**, as data does (D-67): the program itself, the files and
+  packages of `xin.use("lib/qc.py")` and the outputs of `xin.use(node)`. The child asks for a
+  path (`code`), and the parent answers with the source: a file, or every `.py` file of a
+  package directory, by relative path. The child loads modules from memory (lint, compile,
+  and the source into `linecache` for tracebacks). A project path must lie inside the
+  project. Whether a file exists (the hint for an `import` without `xin.use`) is a request
+  too.
+- **What the graph was made from** (`sources`, D-66, and `xin watch`'s files) is what the
+  parent served from the project, not what the audit hook saw opened.
+- **The sandbox** holds the `xin` binary, the runtime closure of the interpreter
+  (`nix-store -qR` of its prefix, 23 store paths for 3.14.2, cached in `.xin/py-closure` under
+  the prefix's name) plus the Nix store paths of the libraries the parent has mapped, `/proc`,
+  `/dev`, and an empty directory at the project's path as the working directory. If
+  `nix-store` fails, all of `/nix/store` is bound, with a warning. No project files, no
+  stores.
+- **The audit hook** stays for its messages only: opening or listing anything under the
+  project's path is an error that names the node to declare (D-67), raised as a
+  `PermissionError`, so that stdlib code that tolerates `OSError` (`linecache`) still does.
+  Without the hook, the same calls would fail as missing files.
+- **Later:** binding the stdlib without the extension modules the restricted stdlib denies
+  (`_ssl`, `_sqlite3`, `_socket`, …), which would enforce the deny list in the filesystem
+  and decide D-59's allow-list question.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
