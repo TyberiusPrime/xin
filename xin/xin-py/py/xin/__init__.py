@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 import _xin
 
-from . import _core
+from . import _code, _core
 from ._core import (
     CALLER,
     STATE,
@@ -405,7 +405,11 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
     stack = user_stack()
     if isinstance(source, str):
         loc = os.path.normpath(os.path.join(_core.PROJECT, source))
-        if not os.path.exists(loc):
+        try:
+            kind = _code.load(loc)  # served by the parent (D-75)
+        except _code.CodeError as e:
+            raise XinError(f"xin.use: {source!r}: {e}\n{where(stack, 'used')}") from None
+        if kind is None:
             raise XinError(f"xin.use: {source!r} doesn't exist\n{where(stack, 'used')}")
         nm = name or os.path.basename(loc).removesuffix(".py")
         code = Code(nm, source)
@@ -417,9 +421,12 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         if "err" in reply:
             raise XinError(f"{reply['err']}\n{where(stack, 'used')}")
         loc = reply["path"]
+        kind = _code.take(loc, reply)  # the output's code, sent along (D-75)
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
-        if os.path.isdir(loc) and not os.path.exists(os.path.join(loc, "__init__.py")):
-            if os.path.exists(os.path.join(loc, f"{nm}.py")):
+        if kind is None:
+            raise XinError(f"xin.use: {job}:{out} is neither a .py file nor a directory\n{where(stack, 'used')}")
+        if kind == "dir" and os.path.join(loc, "__init__.py") not in _code.SOURCES:
+            if os.path.join(loc, f"{nm}.py") in _code.SOURCES:
                 loc = os.path.join(loc, f"{nm}.py")
             else:
                 raise XinError(f"xin.use: {job}:{out} has neither __init__.py nor {nm}.py\n{where(stack, 'used')}")

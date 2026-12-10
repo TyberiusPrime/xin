@@ -86,18 +86,16 @@ pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result
     let exe = fs::canonicalize(xin)?;
     let stubs = stubs_stale(&root);
     let s = |p: &Path| p.as_os_str().to_owned();
+    // D-75: the interpreter and nothing else. Code comes over the pipe, as data does; the
+    // project's path is an empty directory, the working directory.
     let mut cmd = Command::new("bwrap");
-    cmd.args(["--unshare-all", "--die-with-parent", "--clearenv"])
-        .args(["--ro-bind", "/nix/store", "/nix/store"])
-        .args([OsString::from("--ro-bind"), s(&root), s(&root)])
-        .args([OsString::from("--ro-bind"), s(&exe), s(&exe)]);
-    // A store elsewhere (a clone's `.xin/store` link, D-68): `xin.use` of a node imports from it.
-    if let Ok(store) = fs::canonicalize(root.join(".xin/store"))
-        && !store.starts_with(&root)
-    {
-        cmd.args([OsString::from("--ro-bind"), s(&store), s(&store)]);
+    cmd.args(["--unshare-all", "--die-with-parent", "--clearenv"]);
+    for p in sandbox_paths(&root) {
+        cmd.args([OsString::from("--ro-bind"), s(&p), s(&p)]);
     }
-    cmd.args(["--proc", "/proc", "--dev", "/dev"])
+    cmd.args([OsString::from("--dir"), s(&root)])
+        .args([OsString::from("--ro-bind"), s(&exe), s(&exe)])
+        .args(["--proc", "/proc", "--dev", "/dev"])
         .args([OsString::from("--chdir"), s(&root)])
         .arg(&exe)
         .arg(CHILD_COMMAND)
@@ -109,7 +107,7 @@ pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, ifd, rounds: 0 };
+    let mut parent = Parent { root: &root, ifd, rounds: 0, served: BTreeSet::new() };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     let status = ch.wait()?;
@@ -121,12 +119,13 @@ pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result
     let Some(done) = done else {
         return Err(PyError::Protocol("ended without a graph".into()));
     };
-    finish(&root, &program, done)
+    finish(&root, &program, parent.served, done)
 }
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
-fn finish(root: &Path, program: &Path, done: Value) -> Result<Evaluation> {
-    let made_from: Vec<PathBuf> = strings(&done, "made_from")?.into_iter().map(PathBuf::from).collect();
+/// `served`: the project files the program was given (D-75), what the graph was made from.
+fn finish(root: &Path, program: &Path, served: BTreeSet<PathBuf>, done: Value) -> Result<Evaluation> {
+    let made_from: Vec<PathBuf> = served.into_iter().collect();
     let mut sources: Vec<Value> = made_from
         .iter()
         .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
@@ -169,6 +168,8 @@ struct Parent<'a> {
     root: &'a Path,
     ifd: &'a mut dyn FnMut(&Path) -> Result<(), String>,
     rounds: usize,
+    /// The project files sent to the program (D-75).
+    served: BTreeSet<PathBuf>,
 }
 
 impl Parent<'_> {
@@ -184,6 +185,17 @@ impl Parent<'_> {
                 "use" => {
                     let reply = self.use_(&msg)?;
                     send(to, &reply)?;
+                }
+                "code" => {
+                    let reply = self.code(str_field(&msg, "path")?);
+                    send(to, &reply)?;
+                }
+                "exists" => {
+                    let exists = strings(&msg, "paths")?
+                        .iter()
+                        .map(|p| Value::Bool(self.in_project(p).is_some_and(|p| p.exists())))
+                        .collect();
+                    send(to, &Value::object([("exists", Value::Array(exists))]))?;
                 }
                 "done" => return Ok(Some(msg)),
                 other => return Err(PyError::Protocol(format!("unknown message {other:?}"))),
@@ -251,15 +263,46 @@ impl Parent<'_> {
         Ok(Value::object([("answers", Value::Array(answers))]))
     }
 
+    /// `p` if it is a path inside the project.
+    fn in_project(&self, p: &str) -> Option<PathBuf> {
+        let p = Path::new(p);
+        let inside = p.is_absolute()
+            && p.starts_with(self.root)
+            && p.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
+        inside.then(|| p.to_owned())
+    }
+
+    /// The program's code at `path`, a file or package directory of the project (D-75).
+    fn code(&mut self, path: &str) -> Value {
+        let Some(p) = self.in_project(path) else {
+            return err(format!("{path} is outside the project: code comes from the project or from nodes (D-75)"));
+        };
+        match code_at(&p) {
+            Ok((reply, files)) => {
+                self.served.extend(files);
+                reply
+            }
+            Err(why) => err(why),
+        }
+    }
+
     fn use_(&mut self, msg: &Value) -> Result<Value> {
         let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
         let wanted = [(job.to_owned(), out.to_owned())];
         Ok(match self.build(field(msg, "graph")?, &wanted) {
             Ok(()) => {
                 let p = ifd_path(self.root, &wanted, job, out);
-                // The view links into the store: the child imports from where it leads.
+                // The view links into a store: the code is sent along (D-75), under the path
+                // it has there (for tracebacks and `.xin/py/`).
                 let p = fs::canonicalize(&p).unwrap_or(p);
-                Value::object([("path", Value::str(p.to_string_lossy()))])
+                match code_at(&p) {
+                    Ok((Value::Object(mut reply), _)) => {
+                        reply.insert("path".into(), Value::str(p.to_string_lossy()));
+                        Value::Object(reply)
+                    }
+                    Ok(_) => unreachable!("code_at answers with an object"),
+                    Err(why) => err(why),
+                }
             }
             Err(why) => err(format!("building {job} for xin.use failed: {why}")),
         })
@@ -282,6 +325,91 @@ impl Parent<'_> {
         fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
         (self.ifd)(&file)
     }
+}
+
+/// The code at `p`: `{"file": text}`, `{"package": {relative path: text}}` (its `.py` files,
+/// without hidden ones and `__pycache__`), or `{"missing": true}`; and the files it holds.
+fn code_at(p: &Path) -> Result<(Value, Vec<PathBuf>), String> {
+    fn walk(dir: &Path, rel: &Path, out: &mut BTreeMap<String, Value>, files: &mut Vec<PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "__pycache__" {
+                continue;
+            }
+            let path = e.path();
+            let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                walk(&path, &rel.join(&name), out, files)?;
+            } else if name.ends_with(".py") {
+                let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                out.insert(rel.join(&name).to_string_lossy().into_owned(), Value::Str(text));
+                files.push(path);
+            }
+        }
+        Ok(())
+    }
+    match fs::metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Value::object([("missing", Value::Bool(true))]), Vec::new())),
+        Err(e) => Err(e.to_string()),
+        Ok(m) if m.is_dir() => {
+            let (mut out, mut files) = (BTreeMap::new(), Vec::new());
+            walk(p, Path::new(""), &mut out, &mut files)?;
+            Ok((Value::object([("package", Value::Object(out))]), files))
+        }
+        Ok(_) => {
+            let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
+            Ok((Value::object([("file", Value::Str(text))]), vec![p.to_owned()]))
+        }
+    }
+}
+
+/// What the program's sandbox binds besides the `xin` binary (D-75): the runtime closure of
+/// the interpreter, cached in `.xin/py-closure` under its prefix, and the Nix store paths of the
+/// libraries this process has mapped (the binary's own). All of `/nix/store` if `nix-store`
+/// can't tell.
+fn sandbox_paths(root: &Path) -> Vec<PathBuf> {
+    let home = env!("XIN_PY_HOME");
+    let cache = root.join(".xin/py-closure");
+    let cached = fs::read_to_string(&cache).ok().and_then(|t| {
+        let mut lines = t.lines();
+        (lines.next() == Some(home)).then(|| lines.map(PathBuf::from).collect::<Vec<_>>())
+    });
+    let mut paths: BTreeSet<PathBuf> = match cached.filter(|ps| ps.iter().all(|p| p.exists())) {
+        Some(ps) => ps.into_iter().collect(),
+        None => match Command::new("nix-store").args(["--query", "--requisites", home]).output() {
+            Ok(o) if o.status.success() => {
+                let ps: Vec<PathBuf> = String::from_utf8_lossy(&o.stdout).lines().map(PathBuf::from).collect();
+                let text: String = std::iter::once(home.to_owned())
+                    .chain(ps.iter().map(|p| p.to_string_lossy().into_owned()))
+                    .map(|l| l + "\n")
+                    .collect();
+                if ignore_xin_dir(root).is_ok() {
+                    let _ = fs::write(&cache, text);
+                }
+                ps.into_iter().collect()
+            }
+            o => {
+                let why = match o {
+                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+                    Err(e) => e.to_string(),
+                };
+                eprintln!("xin: can't list the Python's closure (nix-store: {why}): the program sees all of /nix/store");
+                return vec![PathBuf::from("/nix/store")];
+            }
+        },
+    };
+    if let Ok(maps) = fs::read_to_string("/proc/self/maps") {
+        for line in maps.lines() {
+            if let Some(i) = line.find("/nix/store/") {
+                let mut c = Path::new(&line[i..]).components();
+                let top: PathBuf = c.by_ref().take(4).collect();
+                paths.insert(top);
+            }
+        }
+    }
+    paths.into_iter().collect()
 }
 
 fn ok(v: Value) -> Value {
@@ -493,6 +621,8 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         Python::attach(|py| e.print(py));
         1
     });
+    // What the program printed: the process exits without finalizing Python.
+    let _ = Python::attach(|py| py.run(c"import sys; sys.stdout.flush(); sys.stderr.flush()", None, None));
     std::process::exit(code);
 }
 

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from types import ModuleType
 from typing import Any
 
+from . import _code
+
 # What the generator can't import (restricted stdlib). Our own modules may; user code may not.
 DENY: dict[str, str] = {
     **dict.fromkeys(
@@ -44,7 +46,6 @@ BLOCKED_EVENTS = (
 )
 
 PROJECT = ""
-made_from: set[str] = set()
 
 
 def _is_user(filename: object) -> bool:
@@ -53,40 +54,26 @@ def _is_user(filename: object) -> bool:
     return isinstance(filename, str) and _core.is_user(filename)
 
 
-def _importing() -> bool:
-    """Is this call Python's import machinery (which lists and opens what it imports), rather
-    than the program? Whichever is nearer the call wins: `xinfile.py` itself runs under it."""
-    f = sys._getframe(2)  # pyright: ignore[reportPrivateUsage]
-    while f is not None:
-        name = f.f_code.co_filename
-        if name.startswith("<frozen importlib"):
-            return True
-        if _is_user(name):
-            return False
-        f = f.f_back
-    return False
+def _in_project(p: str) -> str | None:
+    """`p` relative to the project (`.` for the project itself), or None if outside it."""
+    p = os.path.abspath(p)
+    if p == PROJECT:
+        return "."
+    return p[len(PROJECT) + 1 :] if p.startswith(PROJECT + "/") else None
 
 
 def _audit(event: str, args: tuple[Any, ...]) -> None:
-    if event == "open":
-        p = args[0]
-        if isinstance(p, str):
-            p = os.path.abspath(p)
-            rel = p[len(PROJECT) :]
-            if p.startswith(PROJECT + "/") and not rel.startswith(("/.xin/", "/xin-results", "/.xin-ifd")) and "/__pycache__/" not in rel:
-                # D-67: the program opens code only; data comes in as nodes.
-                if not p.endswith(".py"):
-                    r = rel[1:]
-                    raise RuntimeError(
-                        f"xin: the program can't read {r}: data comes in as a node, "
-                        f"`data = xin.ingest({r!r})` (or xin.reference), then `await xin.read_text(data)` (D-67)"
-                    )
-                made_from.add(p)
-    elif event in ("os.listdir", "os.scandir"):
-        p = os.path.abspath(args[0] if args and isinstance(args[0], str) else ".")
-        if (p == PROJECT or p.startswith(PROJECT + "/")) and not _importing():
-            r = p[len(PROJECT) + 1 :] or "."
-            raise RuntimeError(
+    # The sandbox has no project files (D-75): these calls would fail anyway; the hook says
+    # what to write instead (D-67). PermissionError: code that tolerates OSError still does.
+    if event == "open" and isinstance(args[0], str) and (r := _in_project(args[0])) is not None:
+        raise PermissionError(
+            f"xin: the program can't read {r}: data comes in as a node, "
+            f"`data = xin.ingest({r!r})` (or xin.reference), then `await xin.read_text(data)` (D-67)"
+        )
+    if event in ("os.listdir", "os.scandir"):
+        r = _in_project(args[0] if args and isinstance(args[0], str) else ".")
+        if r is not None:
+            raise PermissionError(
                 f"xin: the program can't list {r}: a directory comes in as a node, "
                 f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.ls(d)` (D-67)"
             )
@@ -154,31 +141,41 @@ class LintError(Exception):
     pass
 
 
-class UserLoader(importlib.machinery.SourceFileLoader):
-    """Loads a user module after the checks of `_lint` (D-59). Always from source: a cached
-    `.pyc` would skip the checks (and nothing is written: the project is read-only)."""
+class UserLoader(importlib.abc.Loader):
+    """Loads a user module from the source the parent served (D-75), after the checks of
+    `_lint` (D-59)."""
 
-    def get_code(self, fullname: str) -> Any:  # pyright: ignore
-        path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
+    def __init__(self, path: str) -> None:
+        self.path = path
 
-    def source_to_code(self, data: Any, path: Any, *args: Any, **kw: Any) -> Any:  # pyright: ignore
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None
+
+    def exec_module(self, module: ModuleType) -> None:
         from . import _lint
 
-        src = data.decode("utf-8") if isinstance(data, bytes) else str(data)
-        problems = _lint.check(src, os.path.relpath(path, PROJECT))
+        src = _code.SOURCES[self.path]
+        problems = _lint.check(src, os.path.relpath(self.path, PROJECT))
         if problems:
             raise LintError("\n".join(problems))
-        return super().source_to_code(data, path, *args, **kw)  # pyright: ignore
+        exec(compile(src, self.path, "exec", dont_inherit=True), module.__dict__)
+
+    def get_source(self, fullname: str) -> str:
+        return _code.SOURCES[self.path]
 
 
 def _spec(name: str, loc: str) -> importlib.machinery.ModuleSpec | None:
-    if os.path.isdir(loc):
+    """The spec of a loaded file or package directory `loc`."""
+    if loc in _code.DIRS:
         init = os.path.join(loc, "__init__.py")
-        return importlib.util.spec_from_file_location(
-            name, init, loader=UserLoader(name, init), submodule_search_locations=[loc]
-        )
-    return importlib.util.spec_from_file_location(name, loc, loader=UserLoader(name, loc))
+        if init not in _code.SOURCES:
+            return None
+        spec = importlib.machinery.ModuleSpec(name, UserLoader(init), origin=init, is_package=True)
+        spec.submodule_search_locations = [loc]
+    else:
+        spec = importlib.machinery.ModuleSpec(name, UserLoader(loc), origin=loc)
+    spec.has_location = True
+    return spec
 
 
 class UseFinder(importlib.abc.MetaPathFinder):
@@ -194,9 +191,10 @@ class UseFinder(importlib.abc.MetaPathFinder):
             return None
         last = name.rsplit(".", 1)[1]
         for d in path:
-            for cand in (os.path.join(d, last), os.path.join(d, last + ".py")):
-                if os.path.exists(cand) and (cand.endswith(".py") or os.path.isdir(cand)):
-                    return _spec(name, cand)
+            if os.path.join(d, last) in _code.DIRS:
+                return _spec(name, os.path.join(d, last))
+            if os.path.join(d, last + ".py") in _code.SOURCES:
+                return _spec(name, os.path.join(d, last + ".py"))
         return None
 
 
@@ -206,8 +204,9 @@ class HintFinder(importlib.abc.MetaPathFinder):
 
     def find_spec(self, name: str, path: Sequence[str] | None, target: ModuleType | None = None) -> Any:
         if path is None:
-            for cand in (f"{name}.py", f"{name}/__init__.py", f"lib/{name}.py"):
-                if os.path.exists(os.path.join(PROJECT, cand)):
+            cands = [f"{name}.py", f"{name}/__init__.py", f"lib/{name}.py"]
+            for cand, there in zip(cands, _code.exists([os.path.join(PROJECT, c) for c in cands]), strict=True):
+                if there:
                     raise ImportError(
                         f"{name!r} is a project file but wasn't loaded with xin.use: "
                         f"write `xin.use({cand.removesuffix('/__init__.py')!r})` before the import",
@@ -255,6 +254,8 @@ def main(project: str, program: str, stubs: bool) -> int:
     sys.meta_path.insert(0, UseFinder())
     sys.meta_path.append(HintFinder())
     try:
+        if _code.load(program) != "file":
+            raise _core.XinError(f"{os.path.relpath(program, project)}: not found")
         spec = _spec("xinfile", program)
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
@@ -281,7 +282,6 @@ def main(project: str, program: str, stubs: bool) -> int:
     msg: dict[str, Any] = {
         "t": "done",
         "graph": graph,
-        "made_from": sorted(made_from | {program}),
         "modules": modules,
     }
     if stubs:

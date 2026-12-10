@@ -161,6 +161,60 @@ fn use_and_py_tree() {
     assert_eq!(fs::metadata(dir.join("xin.json")).unwrap().modified().unwrap(), before);
 }
 
+/// The program's sandbox holds the interpreter and nothing else (D-75): no project files (its
+/// code comes over the pipe, packages with their submodules), no stores, a few Nix paths.
+#[test]
+fn the_sandbox_holds_the_interpreter_only() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("lib/pkg")).unwrap();
+    fs::write(dir.join("lib/pkg/__init__.py"), "from . import sub\n").unwrap();
+    fs::write(dir.join("lib/pkg/sub.py"), "ANSWER = 42\n").unwrap();
+    fs::write(dir.join("data.tsv"), "a\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import os
+
+import xin
+
+xin.use("lib/pkg")
+import pkg
+
+assert pkg.sub.ANSWER == 42
+assert os.getcwd() == xin._core.PROJECT  # pyright: ignore
+assert not os.path.exists("data.tsv"), "a project file"
+assert not os.path.exists(".xin"), "the project store"
+store = os.listdir("/nix/store")
+assert len(store) < 100, f"all of /nix/store: {len(store)} paths"
+try:
+    open("xinfile.py")
+except PermissionError as e:
+    print("refused:", e)
+"#,
+    )
+    .unwrap();
+    fs::create_dir(dir.join(".xin")).unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("refused: xin: the program can't read xinfile.py: data comes in as a node"), "{out}");
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(
+        graph.contains("\"sources\": [\n    \"lib/pkg/__init__.py\",\n    \"lib/pkg/sub.py\",\n    \"xinfile.py\"\n  ]"),
+        "{graph}"
+    );
+    assert!(fs::read_to_string(dir.join(".xin/py-closure")).unwrap().contains("python3-3.14"));
+
+    // Code outside the project is refused, with the reason.
+    fs::write(dir.join("xinfile.py"), "import xin\n\nxin.use(\"../elsewhere.py\")\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("is outside the project: code comes from the project or from nodes (D-75)"), "{}", text(&o));
+}
+
 /// `xin init` sets a project up, and running it again changes nothing (D-74).
 #[test]
 fn init_is_idempotent() {
