@@ -2354,12 +2354,16 @@ child's own errors and warnings (xin's, about the program) came the same way.
   their backticks: `` `xin job history 'align/s1'` ``.
 
 **D-79. A failed job says where its outputs are** (refines D-34, D-78).
-- **A build's `FAILED` line** names the kept attempt (D-34) on a line of its own, before the
-  commands: `outputs: .xin/store/failed/<ih>/<attempt>/` (relative to the current directory
-  when it is inside it, else absolute). What the job left there is what `xin job enter` mounts.
-- **`xin job show`** of a failed job has a `failed` line with the same directory, or says it
-  is gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run
-  ended.
+- **A kept attempt is named short:** `failed/<ih prefix>/<attempt>`, the IH cut to the
+  shortest prefix (at least 8 hex digits) no other IH under `failed/` shares, like git's
+  abbreviations; it may need more digits later. `xin job enter` and `xin failed list` take
+  and print this form (the full IH is still accepted); it is the store-relative directory
+  with the IH abbreviated.
+- **A build's `FAILED` line** names the attempt on a line of its own, before the commands:
+  `outputs: failed/a7a8fc30/1796913191-f46994aa`. What the job left there is what
+  `xin job enter` mounts.
+- **`xin job show`** of a failed job has a `failed` line with the same name, or says it is
+  gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run ended.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
