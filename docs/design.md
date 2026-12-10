@@ -598,7 +598,7 @@ A lock file has known problems, and each one is addressed:
 - **Open:**
   1. *Locate.* The project config maps store name → (`store_id`, path hint). Read the header.
      Refuse an unknown `xin_store` version, hash or encoding. If `store_id` doesn't match or the
-     path is gone, report "store moved, run `xin attach`". Never search silently.
+     path is gone, report "store moved, run `xin store attach`". Never search silently.
   2. *Capabilities.* Is the store writable (can we create a stage in `tmp/`)? Is it materialized
      or a blob store? Is it shared? Are there default ACLs (warn)?
   3. *Lease.* Create `roots/tmp/<rand>`, containing `{host, boot_id, pid, since}`, plus its
@@ -718,7 +718,7 @@ in S's `o/`, in one of two ways:
   closure-complete, so they make sense on their own and stay relocatable.
 - **a glue stub:** `o/<sh>/<oh> → <absolute path in another store>`. This is allowed only in
   *writable* stores and only for "upward" references, i.e. into stores of the same project's
-  store set. Stubs are recorded in `glue/` and are machine-local. `xin attach` regenerates them
+  store set. Stubs are recorded in `glue/` and are machine-local. `xin store attach` regenerates them
   after a store has moved. They are never copied, pushed or served.
 
 Inside the sandbox none of this matters: bubblewrap bind-mounts every object in the build closure
@@ -797,7 +797,7 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   is not subject to Nix GC.
 - **`rooted`:** this is the cheap mode and the default (D-35). Nothing is copied. xin registers an indirect Nix GC root
   at `roots/nix/<nix-basename>` in the xin store, one per *requested* path (Nix keeps the rest of
-  its closure alive). If the xin store moves, that root dangles, so `xin attach` has
+  its closure alive). If the xin store moves, that root dangles, so `xin store attach` has
   to re-register it.
 - **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
   with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
@@ -1204,10 +1204,10 @@ and the GC that goes with it.
 - **Stale roots** (not refreshed for `--stale-days`, default 90) are reported, never ignored.
   `xin store roots` lists the roots of a store; `xin store unroot <project id>` removes one
   explicitly. A store removed from the graph keeps the project's root until then.
-- **Moving** (`xin attach`): stubs and Nix GC roots hold absolute paths. Nix records where a
+- **Moving** (`xin store attach`): stubs and Nix GC roots hold absolute paths. Nix records where a
   root *link* is, so a moved store's `roots/nix/*` are no roots at all until registered again.
   After a store moved, its `path` in the graph is edited (its `id` stays). Then, as after the
-  project itself moved, `xin attach` re-registers every Nix root that Nix doesn't
+  project itself moved, `xin store attach` re-registers every Nix root that Nix doesn't
   know at its current path (in each store we can write), points each broken stub at the attached
   store that has its object (content addressing makes any such store a correct target) and
   refreshes the project roots. Nothing is searched for: the user names the new path.
@@ -2204,6 +2204,12 @@ like D-70 for jobs). Six top-level commands were about snapshots; now they are
 - The old commands are gone, without aliases (as in D-70). `xin gc` stays top-level: it is
   store housekeeping, even though it decides which snapshots to keep.
 - The CLI module is `xin-cli/src/snapshot.rs` (was `history.rs`).
+
+**D-73. `xin attach` is `xin store attach`** (refines D-42). It repairs the project's links
+into its stores after it or one of them moved: Nix GC roots, glue stubs, the project's roots
+in the stores. That is store housekeeping, next to `xin store roots` and `unroot`. Same
+behaviour; the old name is gone, without an alias. (Long ago `xin store attach <name> <path>`
+declared a store; the graph's `stores` replaced that, D-44.)
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

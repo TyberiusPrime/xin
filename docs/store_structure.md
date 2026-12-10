@@ -239,7 +239,7 @@ of its Nix closure. A shared store never holds stubs itself.
   `placed`) and with `--remove` drops the other copies (a GC of each other store limited to
   those objects).
 - **Moving:** stubs and Nix GC roots (`roots/nix/*`) hold absolute paths. After a shared store
-  moved, fix its `path` in the graph; then (as after the project moved) `xin attach`
+  moved, fix its `path` in the graph; then (as after the project moved) `xin store attach`
   re-registers the Nix roots and repoints broken stubs.
 
 ## How an object gets in (D-28)

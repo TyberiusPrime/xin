@@ -80,7 +80,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 **Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;
 `path` is relative to the project root or absolute; `id` (optional, recommended) is the store's
 `store_id`, as `xin store init` prints it: a different store at `path` is then an error instead
-of a silent switch. A missing store is an error; after a move, fix `path` and run `xin attach`.
+of a silent switch. A missing store is an error; after a move, fix `path` and run `xin store attach`.
 Removing a store from the graph leaves the project's root in it until it goes stale or
 `xin --store <path> store unroot <project id>` removes it.
 
