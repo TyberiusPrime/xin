@@ -36,7 +36,8 @@ design doc or the code, those win.
 ├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
 ├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
 │
-├── failed/<ih-hex>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
+├── failed/<ih-prefix>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
+├── failed/<ih-prefix>/ih                the full IH (the prefix: shortest unique, D-79)
 ├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is (D-62)
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)
 ├── cache/reference/<hash of path>.json  …and for referenced data (D-62)
@@ -195,8 +196,10 @@ Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookm
   store open for writing. On opening, leases of dead processes on the same host are removed.
 - **`tmp/<rand>/`**: that lease's staging areas. Builds write their outputs here (bind-mounted into
   the sandbox), so a commit is a same-filesystem `rename`. `tmp/` is always inside the store.
-- **`failed/<ih-hex>/<attempt>/<output>`**: the outputs of a failed attempt, made writable again.
-  `xin failed list | gc [--keep N] | enter <ih-prefix>` (D-34).
+- **`failed/<ih-prefix>/<attempt>/<output>`**: the outputs of a failed attempt, made writable
+  again. The directory is named by the IH's shortest prefix (8 hex digits or more) no other
+  job of the store shares, chosen at its first failure; `failed/<ih-prefix>/ih` holds the full
+  IH (D-79). `xin failed list | gc [--keep N]`, `xin job enter <job | attempt>` (D-34).
 
 - **`cache/ingest/`** maps an ingested path to its OH, with the stat data (size, mtime, ctime,
   inode, device, mode) and `blob_` hash of every file (D-62):

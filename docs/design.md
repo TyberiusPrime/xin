@@ -1011,7 +1011,7 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
 ### 7.3 Failed builds
 **D-34.**
 - **Every failure keeps its outputs** (non-zero exit, signal, OOM, timeout, failed commit) at
-  `failed/<ih-hex>/<unix-ts>-<rand>/<output>`. They are made owner-writable again. The execution record
+  `failed/<name>/<unix-ts>-<rand>/<output>` (`<name>`: the IH's shortest unique prefix, D-79). They are made owner-writable again. The execution record
   points to the attempt (`"failed"`).
 - **Captured absolute paths** are reported in the execution record: up to 100 occurrences
   (`path`, `offset`, `pattern` such as "sandbox root" or "store root", and an `excerpt` with 40 bytes of context
@@ -2354,16 +2354,20 @@ child's own errors and warnings (xin's, about the program) came the same way.
   their backticks: `` `xin job history 'align/s1'` ``.
 
 **D-79. A failed job says where its outputs are** (refines D-34, D-78).
-- **A kept attempt is named short:** `failed/<ih prefix>/<attempt>`, the IH cut to the
-  shortest prefix (at least 8 hex digits) no other IH under `failed/` shares, like git's
-  abbreviations; it may need more digits later. `xin job enter` and `xin failed list` take
-  and print this form (the full IH is still accepted); it is the store-relative directory
-  with the IH abbreviated.
-- **A build's `FAILED` line** names the attempt on a line of its own, before the commands:
-  `outputs: failed/a7a8fc30/1796913191-f46994aa`. What the job left there is what
-  `xin job enter` mounts.
-- **`xin job show`** of a failed job has a `failed` line with the same name, or says it is
+- **A kept attempt's directory is named short:** `failed/<name>/<attempt>/<output>`, where
+  `<name>` is the shortest prefix of the IH (at least 8 hex digits) that no other job of the
+  store shares (no other recipe in `d/`, no other directory in `failed/`), chosen when the IH
+  first fails and kept for its later attempts. `failed/<name>/ih` holds the full IH. The
+  directory is created complete (in the lease's `tmp/`, then renamed), so two processes
+  failing at once agree on it. A recipe added later may share the prefix: the name stays
+  what it is, and stays unique among the directories.
+- **A build's `FAILED` line** names the attempt's directory on a line of its own, before the
+  commands, as a path (relative to the current directory when it is inside it):
+  `outputs: .xin/store/failed/a7a8fc30/1796913191-f46994aa/`.
+- **`xin job show`** of a failed job has a `failed` line with the same path, or says it is
   gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run ended.
+- **`xin job enter`** takes a job id, that path (or the store-relative `failed/<name>/<attempt>`,
+  what `xin failed list` prints), `failed/<name>` (the newest attempt), or an IH prefix.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
