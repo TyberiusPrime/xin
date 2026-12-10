@@ -32,9 +32,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     // D-36, D-60, D-61
-    /// Build a graph: ingest and resolve its leaves, build what isn't in the
-    /// store yet, and assemble the target export's view: live in
-    /// `<view>-live/`, then `<view>/` if every entry is there, else `<view>-partial/`.
+    /// Build a graph, and link the target export's results.
+    ///
+    /// Ingest and resolve its leaves, build what isn't in the store yet, and assemble the target
+    /// export's view: live in `<view>-live/`, then `<view>/` if every entry is there, else
+    /// `<view>-partial/`.
     Build {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
@@ -53,10 +55,11 @@ enum Cmd {
         memory: Option<u64>,
     },
     // D-53
-    /// Build, then keep watching: when the graph file or an ingest node's source
-    /// changes, take the new version at once. Jobs whose recipe and inputs are unchanged keep
-    /// running; running jobs that are no longer wanted are cancelled. Every version is a
-    /// snapshot.
+    /// Build, then rebuild whenever the graph or a source changes.
+    ///
+    /// When the graph file or an ingest node's source changes, take the new version at once. Jobs
+    /// whose recipe and inputs are unchanged keep running; running jobs that are no longer wanted
+    /// are cancelled. Every version is a snapshot.
     Watch {
         /// The graph file; its directory is the project root.
         #[arg(short, long, default_value = "xin.json")]
@@ -75,8 +78,7 @@ enum Cmd {
     #[command(subcommand)]
     Job(JobCmd),
     // D-72
-    /// Snapshots (every build is one): list, show, compare, link their results, clone,
-    /// bookmark.
+    /// Snapshots (every build is one): list, show, diff, link, clone, bookmark.
     #[command(subcommand, visible_alias = "snap")]
     Snapshot(SnapshotCmd),
     // D-23
@@ -84,10 +86,10 @@ enum Cmd {
     #[command(subcommand)]
     Lock(LockCmd),
     // D-41
-    /// Collect garbage: delete objects no kept snapshot needs, release unused Nix roots,
-    /// and remove all failed attempts. Snapshots kept: HEAD, bookmarks, today, the
-    /// last earlier day with changes, and the earliest and median build of each earlier
-    /// day with changes (see --days).
+    /// Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
+    ///
+    /// Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest
+    /// and median build of each earlier day with changes (see --days).
     Gc {
         /// Only show what would be deleted.
         #[arg(short = 'n', long)]
@@ -110,9 +112,10 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
         sweep: bool,
     },
-    /// Repair the project after it or one of its stores moved: re-register Nix GC roots,
-    /// point glue stubs at the graph's `stores`, refresh the project's roots there. (A moved
-    /// store: fix its path in the graph first.)
+    /// Repair the project after it or one of its stores moved.
+    ///
+    /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the
+    /// project's roots there. (A moved store: fix its path in the graph first.)
     Attach,
     /// Create and remove stores.
     #[command(subcommand)]
@@ -126,8 +129,9 @@ enum Cmd {
     #[command(subcommand)]
     Nix(NixCmd),
     // D-48
-    /// Serve a store to other machines: signed lookups. Plain HTTP; put TLS and
-    /// access control in front of it.
+    /// Serve a store to other machines: signed lookups.
+    ///
+    /// Plain HTTP; put TLS and access control in front of it.
     Serve {
         /// The store to serve.
         store: PathBuf,
@@ -146,9 +150,11 @@ enum Cmd {
     #[command(subcommand)]
     Key(KeyCmd),
     // D-52
-    /// Copy jobs' latest results into a remote's store over ssh: their runtime
-    /// closure, the Nix paths it references (as copies), recipes and claims. The remote
-    /// needs `ssh` in the graph and `xin` on its PATH; `XIN_SSH` replaces the ssh command.
+    /// Copy jobs' latest results into a remote's store over ssh.
+    ///
+    /// Copies their runtime closure, the Nix paths it references (as copies), recipes and claims.
+    /// The remote needs `ssh` in the graph and `xin` on its PATH; `XIN_SSH` replaces the ssh
+    /// command.
     Push {
         /// One of the graph's `remotes`.
         remote: String,
@@ -160,15 +166,18 @@ enum Cmd {
 #[derive(Subcommand)]
 enum SnapshotCmd {
     // D-37
-    /// The dated history of builds (snapshots), newest last. A job's history:
-    /// `xin job history <job>`.
+    /// The dated history of builds (snapshots), newest last.
+    ///
+    /// A job's history: `xin job history <job>`.
     List {
         /// How many snapshots to look at.
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show a snapshot: every job's state and outputs, and the files it keeps: the graph
-    /// and the sources it was made from (D-66).
+    /// Show a snapshot: its jobs, their states and outputs, and the files it keeps.
+    ///
+    /// The files are the graph and the sources it was made from (D-66): print them with `--graph`
+    /// and `--source`.
     Show {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         #[arg(default_value = "HEAD")]
@@ -181,22 +190,24 @@ enum SnapshotCmd {
         graph: bool,
     },
     // D-68
-    /// Make a new working directory from a snapshot, to rebuild it or branch off from it: its
-    /// sources, `xin.json` and `xin.lock`, its ingested data and its results (links), over
-    /// the same project store, so everything it built is there. It has its own history,
-    /// starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be inside
-    /// the project. Delete it with `rm -rf`.
+    /// Make a new working directory from a snapshot, to rebuild or branch off from it.
+    ///
+    /// It gets the snapshot's sources, `xin.json` and `xin.lock`, its ingested data and its results
+    /// (links), over the same project store, so everything it built is there. It has its own
+    /// history, starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be
+    /// inside the project. Delete it with `rm -rf`.
     Clone {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         snapshot: String,
         dir: PathBuf,
     },
     // D-55, D-60
-    /// Link a snapshot's results: a directory of symlinks to its outputs, laid out like that
-    /// build's view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in
-    /// the project root; those keep their outputs alive in `xin gc`. Entries no longer in the
-    /// store are listed. Run again to update it: stale links are replaced, while files and
-    /// directories you added there are left alone.
+    /// Link a snapshot's results into a directory, laid out like that build's view.
+    ///
+    /// Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root;
+    /// those keep their outputs alive in `xin gc`. Entries no longer in the store are listed. Run
+    /// again to update it: stale links are replaced, while files and directories you added there
+    /// are left alone.
     Link {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
         snapshot: String,
@@ -206,16 +217,18 @@ enum SnapshotCmd {
         jobs: bool,
     },
     /// Compare two snapshots by job id.
+    ///
+    /// The header says when each was built and what names it has (HEAD, `HEAD~n`, bookmarks).
     Diff {
         from: String,
         #[arg(default_value = "HEAD")]
         to: String,
     },
     // D-55
-    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. An existing name
-    /// is only moved with `--force`. In a project, the
-    /// bookmark's outputs are linked in `xin-results@<name>/`; deleting the bookmark
-    /// removes that view.
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks.
+    ///
+    /// An existing name is only moved with `--force`. In a project, the bookmark's outputs are
+    /// linked in `xin-results@<name>/`; deleting the bookmark removes that view.
     Bookmark {
         name: Option<String>,
         snapshot: Option<String>,
@@ -230,8 +243,9 @@ enum SnapshotCmd {
 
 #[derive(Subcommand)]
 enum JobCmd {
-    /// What a job is and what happened to it: state, outputs, base, inputs (by job), env,
-    /// its latest run, and its script.
+    /// What a job is and what happened to it, and its script.
+    ///
+    /// State, outputs, base, inputs (by job), env, its latest run, and its script.
     Show {
         /// A job id.
         job: String,
@@ -242,8 +256,9 @@ enum JobCmd {
         #[arg(long)]
         script: bool,
     },
-    /// Show the runs behind an object or job, and their logs. Run list and
-    /// headers go to stderr, the log itself to stdout.
+    /// The runs behind an object or job, and their logs.
+    ///
+    /// The run list and headers go to stderr, the log itself to stdout.
     Log {
         /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
         /// job (`oh_…`, `ih_…`, or bare hex).
@@ -267,9 +282,10 @@ enum JobCmd {
         all: bool,
     },
     // D-57
-    /// What the latest traced run of a job used, per input: paths opened or
-    /// executed, and paths only looked up (stat, or missing). Unused inputs may be unneeded. Tracing is enabled with `"trace": true` in a
-    /// job's `meta`.
+    /// What the latest traced run of a job used, per input.
+    ///
+    /// Paths opened or executed, and paths only looked up (stat, or missing). Unused inputs may be
+    /// unneeded. Tracing is enabled with `"trace": true` in a job's `meta`.
     Accessed {
         /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
         what: String,
@@ -277,9 +293,10 @@ enum JobCmd {
         #[arg(long, short)]
         paths: bool,
     },
-    /// A shell in a job's sandbox, its command in /etc/xin/rerun. A failed job: its kept
-    /// attempt, outputs writable. A built one: writable copies of its outputs, removed on
-    /// exit; nothing done there changes its result.
+    /// A shell in a job's sandbox, its command in /etc/xin/rerun.
+    ///
+    /// A failed job: its kept attempt, outputs writable. A built one: writable copies of its
+    /// outputs, removed on exit; nothing done there changes its result.
     Enter {
         /// A job id, or what `xin failed list` prints (`failed/<ih>/<attempt>`, an ih prefix).
         job: String,
@@ -287,8 +304,9 @@ enum JobCmd {
         #[arg(long)]
         snap: Option<String>,
     },
-    /// The job's states and outputs over the snapshots; with a glob (quoted: `'align/*'`),
-    /// every matching job's.
+    /// A job's states and outputs over the snapshots.
+    ///
+    /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
         job: String,
         /// How many snapshots to look at.
@@ -313,9 +331,10 @@ enum KeyCmd {
 
 #[derive(Subcommand)]
 enum NixCmd {
-    /// Resolve a flake attribute or an expression to Nix store paths: answer from the
-    /// lock file if possible, otherwise evaluate, build and pin. Imports the result
-    /// into the store (rooted).
+    /// Resolve a flake attribute or an expression to Nix store paths.
+    ///
+    /// Answers from the lock file if possible, otherwise evaluates, builds and pins. Imports the
+    /// result into the store (rooted).
     Resolve {
         /// Flake reference, e.g. `github:NixOS/nixpkgs/<rev>` or `path:./tools/x`.
         flake: String,
@@ -339,7 +358,9 @@ enum LockCmd {
         #[arg(long, default_value = "xin.lock")]
         lock: PathBuf,
     },
-    /// Forget the pins used by these jobs; the next build fetches/evaluates and pins again.
+    /// Forget the pins used by these jobs, to refresh them.
+    ///
+    /// The next build fetches or evaluates and pins again.
     Update {
         jobs: Vec<String>,
         #[arg(long, default_value = "xin.lock")]
@@ -371,8 +392,10 @@ enum StoreCmd {
         #[arg(long, default_value_t = 90)]
         stale_days: i64,
     },
-    /// Remove a project's root from a store (at --store): what only it kept alive becomes
-    /// collectable. For projects that are gone; a live project re-registers on its next build.
+    /// Remove a project's root from a store (at --store).
+    ///
+    /// What only it kept alive becomes collectable. For projects that are gone; a live project
+    /// re-registers on its next build.
     Unroot {
         /// The project id (as `xin store roots` shows it), or a unique prefix.
         project: String,
@@ -394,16 +417,19 @@ enum StoreCmd {
 
 #[derive(Subcommand)]
 enum LocationsCmd {
-    /// List the jobs whose latest result is not in the store their `meta.store` names (or
-    /// the project store), and where it is instead. Exit status 1 if there are any.
+    /// List the jobs whose result is not in the store the graph wants it in.
+    ///
+    /// That is the store their `meta.store` names, or the project store; shows where it is
+    /// instead. Exit status 1 if there are any.
     Verify {
         /// List every job, not only the misplaced ones.
         #[arg(short, long)]
         all: bool,
     },
-    /// Copy every misplaced job's result into the store the graph wants it in (up into a
-    /// shared store, down into the project store, or across) and claim it there. Logged
-    /// like a build: execution records and a snapshot.
+    /// Copy every misplaced job's result into the store the graph wants it in.
+    ///
+    /// Up into a shared store, down into the project store, or across, and claims it there.
+    /// Logged like a build: execution records and a snapshot.
     #[command(name = "makeitso")]
     MakeItSo {
         /// Also drop the other copies: the project's own copy of a result placed elsewhere
