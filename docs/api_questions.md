@@ -24,7 +24,7 @@ Format per entry:
   The execution record in `x/` points to them, and the snapshot records the failed job
   together with its IH.
   - `xin build` prints `FAILED <job>: <why>` followed by
-    `logs: "xin job log '<job>'"    script: "xin job show '<job>'"    inspect: "xin job enter '<job>'"` (quoted since D-78).
+    `outputs: .xin/store/failed/<ih>/<attempt>/` (D-79), then `logs: "xin job log '<job>'"    script: "xin job show '<job>'"    inspect: "xin job enter '<job>'"` (quoted since D-78).
   - `xin job log <job>` lists the runs on stderr and prints the latest run's stdout, then its
     stderr, each under a header (see "no stdout in `xin job log env`" below). `--stdout` or
     `--stderr` prints just one, `--all` prints every run, `--list` only lists them.

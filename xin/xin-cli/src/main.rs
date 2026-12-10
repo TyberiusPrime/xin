@@ -1097,7 +1097,12 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 // D-78: each command in double quotes, the job id shell-quoted in it.
                 let q = xin_graph::shell_word(id);
                 let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
-                format!("FAILED    {id}: {why}\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}")
+                // D-79: where its outputs are.
+                let outputs = match kept {
+                    Some(rel) => format!("\n          outputs: {}", job::kept_dir(&store, rel)),
+                    None => String::new(),
+                };
+                format!("FAILED    {id}: {why}{outputs}\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),

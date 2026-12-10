@@ -69,6 +69,16 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
     Ok((ih, BuildJob::from_recipe(&recipe)?))
 }
 
+/// Where a kept failed attempt is (`failed/<ih>/<attempt>`, store-relative), for a person
+/// to look at: relative to the current directory when it is inside it, else absolute (D-79).
+pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
+    let p = store.root().join(rel);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let abs = if p.is_absolute() { p } else { cwd.join(p) };
+    let shown = abs.strip_prefix(&cwd).map(std::path::Path::to_path_buf).unwrap_or(abs);
+    format!("{}/", shown.display())
+}
+
 /// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one.
 fn script_of(argv: &[Vec<u8>]) -> Option<String> {
     let prefix = xin_graph::format::SCRIPT_PREFIX;
@@ -168,6 +178,15 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
         );
     } else {
         println!("ran      never here (its result came from elsewhere: a cache hit from another store or a remote)");
+    }
+    // D-79: what the failed run left.
+    let kept = s(&j, "kept");
+    if !kept.is_empty() {
+        let q = xin_graph::shell_word(job);
+        match store.root().join(kept).exists() {
+            true => println!("failed   {}  (its outputs; `xin job enter {q}` opens a shell there)", kept_dir(store, kept)),
+            false => println!("failed   {kept}: deleted (`xin failed gc`)"),
+        }
     }
     match script_of(&recipe.argv) {
         Some(_) => println!("script   (/bin/sh -e -o pipefail; `xin job show {} --script` prints only this)", xin_graph::shell_word(job)),
