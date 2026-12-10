@@ -2341,6 +2341,18 @@ child's own errors and warnings (xin's, about the program) came the same way.
   `--color auto|always|never` (global) decides over both. An IFD round's `xin build` gets the
   parent's decision. Text never changes with colour, only its escapes.
 
+**D-78. An IFD round shows what it did; commands in hints are quoted** (refines D-74, D-77).
+- **`xin build -q` (`--quiet`)** shows only the jobs that did something or went wrong: built,
+  downloaded, copied, evaluated by Nix, placed, failed, blocked, skipped. Cache hits, leaves
+  that were already there, and the summary and view lines are left out, unless something
+  failed. An IFD round's `xin build` is quiet, so an IFD round whose jobs are all cached is
+  one line, its header.
+- **A command in a hint** names job ids shell-quoted (`'a/b'`, a `'` inside as `'\''`), so it
+  can be pasted as it is, also once ids may hold characters a shell treats specially. In a
+  build's `FAILED` lines, each command is in double quotes as a whole:
+  `logs: "xin job log 'align/s1'"    script: "xin job show 'align/s1'"`. Hints in prose keep
+  their backticks: `` `xin job history 'align/s1'` ``.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
