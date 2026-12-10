@@ -2392,11 +2392,14 @@ edit that didn't change the graph (a `print`) ended in silence.
 
 **D-81. Paths are links on a terminal** (refines D-77, D-79). A path xin prints for a person
 to open (for now: a kept attempt's directory, in a build's `FAILED` line and `xin job show`) is
-an OSC 8 hyperlink, `file://<hostname><absolute path>` (percent-encoded), whenever stdout has
+an OSC 8 hyperlink, `file://<absolute path>` (no host; percent-encoded), whenever stdout has
 colour (`--color`, `NO_COLOR`, D-77): the terminal opens it on a click (kitty: per
-`open-actions.conf`). The text is unchanged; terminals without OSC 8 show it plain. The
-hostname keeps a link printed over ssh from opening a local path of the same name.
-Clickable commands (a `xin://` scheme with a restricted `xin open-link`) are possible later.
+`open-actions.conf`). The text is unchanged; terminals without OSC 8 show it plain.
+- **No hostname:** xin on another machine is assumed to have its project where the terminal's
+  machine sees it too (a shared mount, the same path). With a hostname, kitty fetches a
+  remote file over ssh instead, which fails behind a jump host and is not what is wanted for
+  a mounted directory. Where the path isn't mounted, the click finds nothing.
+- Clickable commands (a `xin://` scheme with a restricted `xin open-link`) are possible later.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
