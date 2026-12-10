@@ -25,7 +25,7 @@ fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
     match snap {
         Some(snap) => match jobs(store, snap)?.1.remove(job) {
             Some(j) => Ok((*snap, j)),
-            None => Err(format!("{job} is not a job of snapshot {} (see `xin job history {job}`)", snap8(snap)).into()),
+            None => Err(format!("{job} is not a job of snapshot {} (see `xin job history {}`)", snap8(snap), xin_graph::shell_word(job)).into()),
         },
         None => latest_job(store, job)?.ok_or_else(|| format!("{job}: not a job of any snapshot in the history (built yet?)").into()),
     }
@@ -61,7 +61,7 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
     let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| {
         let state = s(j, "state");
         match state {
-            "resolved" | "fetched" | "ingested" | "referenced" => format!("{job} is a leaf ({state}): no script; `xin job log {job}` says where it came from"),
+            "resolved" | "fetched" | "ingested" | "referenced" => format!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
             _ => format!("{job}: no recipe in its snapshot entry (state {state})"),
         }
     })?;
@@ -159,18 +159,19 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
             _ => String::new(),
         };
         println!(
-            "ran      {} UTC, {:.1}s, {}{detail}  ({} run(s): `xin job log {job} --list`)",
+            "ran      {} UTC, {:.1}s, {}{detail}  ({} run(s): `xin job log {q} --list`)",
             crate::log::utc(int("start_ms")),
             int("wall_ms") as f64 / 1000.0,
             s(r, "status"),
-            runs.len()
+            runs.len(),
+            q = xin_graph::shell_word(job),
         );
     } else {
         println!("ran      never here (its result came from elsewhere: a cache hit from another store or a remote)");
     }
     match script_of(&recipe.argv) {
-        Some(_) => println!("script   (/bin/sh -e -o pipefail; `xin job show {job} --script` prints only this)"),
-        None => println!("command  (`xin job show {job} --script` prints only this)"),
+        Some(_) => println!("script   (/bin/sh -e -o pipefail; `xin job show {} --script` prints only this)", xin_graph::shell_word(job)),
+        None => println!("command  (`xin job show {} --script` prints only this)", xin_graph::shell_word(job)),
     }
     for line in command.lines() {
         println!("  {line}");

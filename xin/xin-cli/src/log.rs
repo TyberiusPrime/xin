@@ -44,7 +44,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         None => crate::snapshot::latest_job(store, job)?,
         Some(snap) => match crate::snapshot::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
-            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {job}`)", crate::snapshot::snap8(snap)).into()),
+            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)).into()),
         },
     };
     if let Some((snap, j)) = found {

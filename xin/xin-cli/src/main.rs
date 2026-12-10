@@ -88,6 +88,10 @@ enum Cmd {
         /// is available now).
         #[arg(long, value_parser = parse_memory)]
         memory: Option<u64>,
+        /// Show only the jobs that did something or went wrong: no cache hits, no leaves
+        /// that were already there, and no summary unless something failed (D-78).
+        #[arg(short, long)]
+        quiet: bool,
     },
     // D-53
     /// Build, then rebuild whenever the graph or a source changes.
@@ -513,9 +517,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Res<ExitCode> {
-    if let Cmd::Build { file, targets, cores, memory } | Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
+    if let Cmd::Build { file, targets, cores, memory, quiet } = &cli.cmd {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file.as_deref(), targets, budget, matches!(cli.cmd, Cmd::Watch { .. }));
+        return build(cli.store.clone(), file.as_deref(), targets, budget, false, *quiet);
+    }
+    if let Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
+        let budget = xin_graph::Budget::detect().limited(*cores, *memory);
+        return build(cli.store.clone(), file.as_deref(), targets, budget, true, false);
     }
     if let Cmd::PyChild { project, program, stubs } = &cli.cmd {
         xin_py::child(project, program, *stubs);
@@ -855,6 +863,20 @@ fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// A job state `xin build -q` leaves out (D-78): a cache hit, or a leaf that was already
+/// there (unchanged, pinned, in the store).
+fn unremarkable(st: &xin_graph::Status) -> bool {
+    use xin_graph::Status;
+    match st {
+        Status::Cached { from, .. } => from.is_none(),
+        Status::Ingested { how, .. } => matches!(how, xin_store::Ingested::Cached),
+        Status::Referenced { how, .. } => matches!(how, xin_store::Referenced::Unchanged),
+        Status::Resolved { how, .. } => matches!(how, xin_sandbox::nix::How::Pinned | xin_sandbox::nix::How::Unchanged),
+        Status::Fetched { how, from, .. } => from.is_none() && matches!(how, xin_sandbox::fetch::How::Cached),
+        _ => false,
+    }
+}
+
 /// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, each a
 /// `xin build -f <graph> xin-ifd`, a child of ours, in our cgroup scope; its output, marked;
 /// xin's messages about it, coloured.
@@ -870,7 +892,8 @@ impl xin_py::Host for ProgramHost {
         if let Some(s) = &self.store {
             cmd.arg("--store").arg(s);
         }
-        cmd.args(["--color", style::child_arg(), "build", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
+        // Quiet (D-78): a round whose jobs are all cached is its header alone.
+        cmd.args(["--color", style::child_arg(), "build", "--quiet", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
         match cmd.status() {
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
@@ -906,7 +929,8 @@ fn init(dir: &Path) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool) -> Res<ExitCode> {
+/// `quiet`: `xin build -q` (D-78).
+fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool, quiet: bool) -> Res<ExitCode> {
     use xin_graph::Status;
     // D-74: the program if there is one, else the graph file.
     let file = match file {
@@ -1070,14 +1094,18 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             Status::Failed { why, kept, .. } => {
                 // Detail lines (indented by two) line up under the job id.
                 let why = why.replace('\n', "\n        ");
-                let enter = if kept.is_some() { format!("    inspect: xin job enter {id}") } else { String::new() };
-                format!("FAILED    {id}: {why}\n          logs: xin job log {id}    script: xin job show {id}{enter}")
+                // D-78: each command in double quotes, the job id shell-quoted in it.
+                let q = xin_graph::shell_word(id);
+                let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
+                format!("FAILED    {id}: {why}\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
             Status::Superseded { .. } => return,
         };
-        println!("{}", style::status(&line));
+        if !(quiet && unremarkable(st)) {
+            println!("{}", style::status(&line));
+        }
         // Its results can be looked at now, not only when the whole graph is done.
         if let Some(l) = live.borrow().as_ref()
             && let Err(e) = l.settled(&store, id, st)
@@ -1132,6 +1160,9 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
             let failed = format!("{failed_nodes} failed");
             let failed = if failed_nodes > 0 { style::paint(style::Stream::Out, style::RED, &failed) } else { failed };
+            if quiet && failed_nodes == 0 {
+                return Ok(());
+            }
             println!("{} node(s), {failed}; snapshot {}", eval.nodes.len(), snapshot::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -1626,6 +1657,19 @@ mod tests {
     #[test]
     fn cli_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// `xin build -q` leaves out what was already there, never what did something (D-78).
+    #[test]
+    fn quiet_leaves_out() {
+        use xin_graph::Status;
+        let ih = xin_store::Id::new(xin_store::HashKind::Ih, xin_store::Digest::of(b"x"));
+        let cached = |from: Option<&str>| Status::Cached { ih, outputs: Default::default(), from: from.map(str::to_owned) };
+        assert!(unremarkable(&cached(None)));
+        assert!(!unremarkable(&cached(Some("shared"))));
+        assert!(!unremarkable(&Status::Failed { why: "x".into(), ih: None, record: None, kept: None }));
+        assert!(!unremarkable(&Status::Skipped { because: "x".into() }));
+        assert!(!unremarkable(&Status::Blocked { ih }));
     }
 
     #[test]

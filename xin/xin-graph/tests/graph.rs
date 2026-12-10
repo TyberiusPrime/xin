@@ -260,7 +260,7 @@ fn references_are_pinned_and_checked() {
     fs::write(data.join("x"), "2").unwrap();
     let e = p.eval(REFERENCE, &[]);
     let Status::Failed { why, .. } = status(&e, "raw") else { panic!("{:?}", status(&e, "raw")) };
-    assert!(why.contains("1 file (changed: x)") && why.contains("xin lock update raw"), "{why}");
+    assert!(why.contains("1 file (changed: x)") && why.contains("xin lock update 'raw'"), "{why}");
     assert_eq!(kind(status(&e, "count")), "skipped");
 
     // Unpinned (`xin lock update raw`): the new content is pinned and used.
