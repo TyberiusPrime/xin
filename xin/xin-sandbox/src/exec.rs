@@ -22,6 +22,7 @@ use xin_store::{
 };
 
 use crate::bwrap::{self, SandboxSpec};
+use crate::deadlock;
 use crate::cgroup::{CgroupError, Limits, Supervisor, Usage};
 use crate::trace::{self, Seen, Tracer};
 
@@ -352,6 +353,9 @@ pub struct Hints {
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Trace which files the job opens and executes (D-57): `accessed` in the record.
     pub trace: bool,
+    /// How long a process must be provably deadlocked before the job is killed (D-82);
+    /// `None` is [`deadlock::AFTER`].
+    pub deadlock_after: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,6 +367,8 @@ pub enum Failure {
     Timeout,
     /// Cancelled: it is no longer wanted (D-53).
     Cancelled,
+    /// A process of the job waited on a lock nothing can release (D-82): which one.
+    Deadlock(String),
     /// The outputs could not be committed (capture, closure violation, …).
     Commit(String),
     /// A reference it read (D-62) changed while it ran: its result can't be trusted.
@@ -593,13 +599,20 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     }
     let mut child = spawned.map_err(io_ctx("spawning bwrap"))?;
     let mut stopped = None;
+    let mut watchdog = deadlock::Watchdog::new(hints.deadlock_after.unwrap_or(deadlock::AFTER));
     let exit = loop {
         if let Some(st) = child.try_wait().map_err(io_ctx("waiting for bwrap"))? {
             break st;
         }
         let cancelled = hints.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
-        if cancelled || hints.walltime.is_some_and(|w| start.elapsed() > w) {
-            stopped = Some(if cancelled { Failure::Cancelled } else { Failure::Timeout });
+        if cancelled {
+            stopped = Some(Failure::Cancelled);
+        } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
+            stopped = Some(Failure::Timeout);
+        } else if let Some(s) = watchdog.poll(|| cg.procs())? {
+            stopped = Some(Failure::Deadlock(s.describe()));
+        }
+        if stopped.is_some() {
             cg.kill_and_wait(Duration::from_secs(10))?;
             break child.wait().map_err(io_ctx("waiting for bwrap"))?;
         }
@@ -886,6 +899,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::OutOfMemory) => ("oom", Value::Null),
         Some(Failure::Timeout) => ("timeout", Value::Null),
         Some(Failure::Cancelled) => ("cancelled", Value::Null),
+        Some(Failure::Deadlock(d)) => ("deadlock", Value::str(d)),
         Some(Failure::Commit(e)) => ("commit", Value::str(e)),
         Some(Failure::InputChanged(e)) => ("input_changed", Value::str(e)),
     };

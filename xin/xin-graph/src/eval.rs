@@ -1263,6 +1263,7 @@ fn run_build_node(
         snapshot,
         cancel: Some(cancel),
         trace: b.trace,
+        deadlock_after: None,
     };
     let result = run_build_inner(cx, r, b, hints, &oom, &used);
     (result, oom.get(), used.get())
@@ -1486,6 +1487,7 @@ fn describe_failure(f: &xin_sandbox::Failure) -> String {
         OutOfMemory => "out of memory (raise resources.memory)".into(),
         Timeout => "walltime exceeded".into(),
         Cancelled => "cancelled".into(),
+        Deadlock(d) => format!("deadlocked: {d}"),
         Commit(e) | InputChanged(e) => e.clone(),
     }
 }

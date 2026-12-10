@@ -2442,8 +2442,8 @@ prevention cheap.
     processes of the job's cgroup once a second, in the loop that enforces walltime.
   - **Then the job is killed** (`cgroup.kill`), whether it is forked or cold, even if the stuck
     process is a child whose parent might give up on it later. It is its own failure class,
-    `deadlock` in the execution record ("deadlocked: python3 (pid 7): its 1 thread(s) wait on a
-    lock nothing can release"), like an OOM kill (D-32). The pid is the one the job sees.
+    `deadlock` in the execution record ("deadlocked: python3 (pid 7): its thread waits on a lock
+    nothing can release"), like an OOM kill (D-32). The pid is the one the job sees.
   - **A forked job** that deadlocks is run cold instead, and its host is marked unsafe. If the
     cold run deadlocks too, the deadlock is the job's own and it fails.
   - **Not seen:** a wait with a timeout (a retry loop around a timed wait), a process-shared

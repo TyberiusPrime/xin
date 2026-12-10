@@ -208,6 +208,11 @@ impl JobCgroup {
         }
     }
 
+    /// The processes in the cgroup (pids as xin sees them).
+    pub fn procs(&self) -> Result<Vec<i32>> {
+        Ok(read(&self.dir.join("cgroup.procs"))?.lines().filter_map(|l| l.parse().ok()).collect())
+    }
+
     /// An open handle on `cgroup.procs`, for the child to move itself in before exec.
     pub fn procs_fd(&self) -> Result<OwnedFd> {
         let p = self.dir.join("cgroup.procs");

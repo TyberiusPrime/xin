@@ -405,6 +405,81 @@ fn walltime_kills_the_whole_tree() {
     assert!(o.wall < Duration::from_secs(5));
 }
 
+/// Run by `deadlock_is_killed` inside the sandbox, a no-op otherwise: a thread holds a lock
+/// when the process forks, and the child takes it (D-82).
+#[test]
+fn deadlock_helper() {
+    use std::sync::{Arc, Barrier, Mutex};
+    if std::env::var_os("XIN_DEADLOCK_HELPER").is_none() {
+        return;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    let held = Arc::new(Barrier::new(2));
+    let (l, h) = (lock.clone(), held.clone());
+    std::thread::spawn(move || {
+        let _g = l.lock().unwrap();
+        h.wait();
+        std::thread::park();
+    });
+    held.wait();
+    // SAFETY: the child only takes the lock (and never gets it).
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        drop(lock.lock());
+        unsafe { libc::_exit(0) };
+    }
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+#[test]
+fn deadlock_is_killed() {
+    if !scoped("deadlock_is_killed") {
+        return;
+    }
+    let e = env();
+    // This test binary and the shared libraries it has loaded, as an input.
+    let dir = e._tmp.path().join("helper");
+    fs::create_dir(&dir).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), dir.join("exe")).unwrap();
+    let mut ld = None;
+    for line in fs::read_to_string("/proc/self/maps").unwrap().lines() {
+        let Some(path) = line.split_whitespace().nth(5).filter(|p| p.starts_with('/') && p.contains(".so")) else {
+            continue;
+        };
+        let name = Path::new(path).file_name().unwrap().to_str().unwrap().to_owned();
+        if name.starts_with("ld-linux") {
+            ld = Some(name.clone());
+        }
+        if !dir.join(&name).exists() {
+            fs::copy(path, dir.join(&name)).unwrap();
+        }
+    }
+    let ld = ld.expect("the dynamic loader is mapped");
+    let (helper, _) = e.store.ingest(&dir).unwrap();
+    let script = format!("$in_h/{ld} --library-path $in_h $in_h/exe deadlock_helper --exact --nocapture");
+    let mut job = sh(&e, &script, &[("h", helper)], &["out"]);
+    job.env.insert("XIN_DEADLOCK_HELPER".into(), b"1".to_vec());
+    let hints = Hints {
+        walltime: Some(Duration::from_secs(60)),
+        deadlock_after: Some(Duration::from_secs(1)),
+        ..Hints::default()
+    };
+    let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
+    match &o.status {
+        Status::Failed(Failure::Deadlock(d)) => {
+            assert!(d.starts_with("deadlock_helper (pid ") && d.ends_with("): its thread waits on a lock nothing can release"), "{d}");
+        }
+        s => panic!("expected a deadlock, got {s:?}\n{}", log(&e, &o.stderr)),
+    }
+    assert!(o.wall < Duration::from_secs(20), "killed long before its walltime: {:?}", o.wall);
+    let rec = fs::read_to_string(e.store.root().join(&o.record)).unwrap();
+    assert!(rec.contains("\"deadlock\""), "{rec}");
+
+    // A job that only sleeps is left alone.
+    let o = run_build(&e.store, &e.sup, &sh(&e, "sleep 3", &[], &["out"]), &hints).unwrap();
+    built(&o);
+}
+
 #[test]
 fn background_processes_do_not_survive() {
     if !scoped("background_processes_do_not_survive") {
