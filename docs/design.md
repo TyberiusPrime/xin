@@ -2380,7 +2380,10 @@ edit that didn't change the graph (a `print`) ended in silence.
   of <ids> changed`), local time, so that scrolling back shows when each run started. The IFD
   rounds and the program's lines follow it.
 - **After it:** `--- new version, snapshot <snap>` and the build, or `--- the same graph:
-  nothing to do; watching for changes`. A failed run is its error, ending in "still
+  nothing to do`.
+- **A build ends in `graph done: <n> node(s), <k> failed; snapshot <snap>`** (the label
+  bold), and in `xin watch` then `watching for changes`, dim: it says what xin is doing,
+  not what happened. A failed run is its error, ending in "still
   evaluating the previous version".
 - Without a program (a graph file), a change is one line, also with the time:
   `--- 16:07:04 xin.json changed: new version, snapshot <snap>`.
