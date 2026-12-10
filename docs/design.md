@@ -2211,6 +2211,52 @@ in the stores. That is store housekeeping, next to `xin store roots` and `unroot
 behaviour; the old name is gone, without an alias. (Long ago `xin store attach <name> <path>`
 declared a store; the graph's `stores` replaced that, D-44.)
 
+**D-74. The graph program is `xinfile.py`; `xin init` sets a project up** (refines D-36, D-59;
+the spike `spikes/python-graph/` becomes the crate `xin-py`: its library moves there, its
+error cases become `xin-cli/tests/programs/`, its examples `examples/05-py-*` to `09-py-*`).
+- **The name is `xinfile.py`**, in the project root. One fixed name, like a Snakefile, with
+  `.py` so that editors and checkers treat it as Python. Rejected:
+  - `default.xin.py`: `default` is already the default export (D-61), and `*.xin.py` suggests
+    several entry files per root, but a root has one `xin.json`, one `xin.lock` and one
+    store;
+  - `xin.py`: it shadows the `xin` package (`python xin.py` imports itself, and a checker that
+    puts the root first resolves `import xin` to it);
+  - `main.py` (the spike's): too generic to mark a xin project.
+- **`xin build` and `xin watch`** take `xinfile.py` if it is there, else `xin.json`; `-f` names
+  either (`.py`: a program). The project root is the file's directory (D-36); nothing is
+  searched upwards (for now). A program's graph is written to `<root>/xin.json`, with its
+  `sources` (D-66), and only when it changed, so `xin watch` doesn't wake itself.
+  `xin watch` re-runs the program when one of the files it was made from, or the source of an
+  ingest or reference node, changed.
+- **`xin eval [-f xinfile.py]`** runs the program and writes `xin.json` without building it
+  (what the program reads is still built). For checking a program, and for the tests
+  (`xin-cli/tests/program.rs`: every mistake in `tests/programs/` and its message).
+- **IFD rounds** (D-59's `await xin.read`) are, for now, a child `xin build -f .xin/ifd.json
+  xin-ifd`, as in the spike, in the same cgroup scope (job cgroups are named by nonce). Its
+  view is `xin-results-xin-ifd/`. Under `xin watch` its jobs don't count against the
+  parent's budget. Moving reads into the evaluator's waves stays open (D-59).
+- **The interpreter and the library.** `xin-py` links the Python 3.14 named by `PYO3_PYTHON`
+  at build time (the dev shell sets it) and bakes in its prefix. The `xin` package (`py/xin/`) is
+  embedded in the binary, compiled at build time, with its source (for tracebacks and stubs).
+  The program's child is `xin` itself (a hidden subcommand) in bwrap, as in the spike.
+- **Stubs:** `.xin/py/xin/__init__.pyi`, rewritten when the library's hash in its first line
+  differs, by `xin init` and by every evaluation.
+- **`xin init [dir]`** sets up a project and is safe to run again, e.g. in a fresh clone:
+  1. writes an example `xinfile.py` if there is none (never overwritten);
+  2. creates or updates `pyproject.toml`, keeping its formatting (`toml_edit`): `.xin/py` is
+     added to ty's `extra-paths` and pyright's `extraPaths`, both get Python 3.14, and ruff
+     gets `ISC001`, `ISC002`, `B023` (`extend-select`) and, for `xinfile.py` only, the target
+     `py314` and the ignores `E402` and `E501`. Another Python version, or a
+     `requires-python` that excludes 3.14, is replaced or kept with a warning, not refused:
+     the graph program needs 3.14;
+  3. adds `xin-results*` and `xin.json` (generated) to `.gitignore`; `xin.lock` is committed
+     (D-23);
+  4. writes `.xin/.gitignore` and the stubs. The store is still created by the first build.
+- **The example** builds as written and shows a fetch (pinned in `xin.lock`), Nix tools, a
+  raw t-string shell script, a Python builder, data IFD, `under` with a glob mutation, and
+  exports; an ingest is shown commented out. Its nixpkgs is xin's own pin (a test keeps them
+  in step), so it is a cache hit.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
