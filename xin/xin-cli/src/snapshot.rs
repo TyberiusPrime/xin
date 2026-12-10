@@ -1,4 +1,4 @@
-//! `xin history`, `xin show`, `xin link`, `xin diff`, `xin bookmark` (§4.7, D-38, D-55).
+//! `xin snapshot list|show|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -87,7 +87,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
     }
     let target = match per_job {
         true => None,
-        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`xin link --jobs` lays it out per job)", snap8(snap)))?),
+        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`xin snapshot link --jobs` lays it out per job)", snap8(snap)))?),
     };
     match target {
         Some(t) => {
@@ -261,7 +261,7 @@ fn vcs_str(m: &BTreeMap<String, Value>) -> String {
     }
 }
 
-/// The jj operation of a snapshot (D-66), for `xin show`.
+/// The jj operation of a snapshot (D-66), for `xin snapshot show`.
 fn jj_op(m: &BTreeMap<String, Value>) -> Option<String> {
     let j = m.get("project_vcs").and_then(obj)?.get("jj").and_then(obj)?;
     Some(s(j, "op").chars().take(12).collect())
@@ -283,7 +283,7 @@ fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
         .collect()
 }
 
-/// `xin clone <snapshot> <dir>` (D-68): the snapshot's run directory, as a new working
+/// `xin snapshot clone <snapshot> <dir>` (D-68): the snapshot's run directory, as a new working
 /// directory over the same project store: sources (copies), `xin.json`, `xin.lock`, ingested
 /// data (links to the snapshot's objects), its result view (links), and a history that
 /// starts at the snapshot.
@@ -291,7 +291,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     let m = store.snapshot(snap)?;
     let m = obj(&m).ok_or("bad snapshot record")?;
     if fs::symlink_metadata(dir).is_ok() {
-        return Err(format!("{}: exists; `xin clone` only makes a new directory", dir.display()).into());
+        return Err(format!("{}: exists; `xin snapshot clone` only makes a new directory", dir.display()).into());
     }
     let inside = |p: &str| {
         let rel = Path::new(p);
@@ -385,11 +385,11 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     if let Err(e) = view(&ours, snap, &dir.join(view_dir), Some(&dir), false) {
         println!("no results linked: {e}");
     }
-    println!("its own history: `xin history` there starts at {}; the store is the project's (D-68)", snap8(snap));
+    println!("its own history: `xin snapshot list` there starts at {}; the store is the project's (D-68)", snap8(snap));
     Ok(())
 }
 
-/// `xin show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
+/// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
 pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
     let m = store.snapshot(snap)?;
     let m = obj(&m).ok_or("bad snapshot record")?;
@@ -433,10 +433,10 @@ fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
     Ok(m.join(", "))
 }
 
-/// Job states, in the order of `xin history`'s columns: what ran, then what didn't.
+/// Job states, in the order of `xin snapshot list`'s columns: what ran, then what didn't.
 const STATES: [&str; 7] = ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded"];
 
-/// The states of inputs (leaves): `xin history` counts those that changed, not all of them.
+/// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.
 const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched", "resolved"];
 
 /// Input (leaf) job id → its outputs, in a snapshot.
@@ -452,7 +452,7 @@ pub fn tty() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
-/// A snapshot as `xin history` shows it: 8 hex digits, which every command accepts.
+/// A snapshot as `xin snapshot list` shows it: 8 hex digits, which every command accepts.
 pub fn snap8(snap: &Id) -> String {
     snap.digest.to_hex()[..8].to_owned()
 }
@@ -530,7 +530,7 @@ fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option
     }
 }
 
-/// `xin history [job]`: a table, newest last (next to the prompt).
+/// `xin snapshot list` / `xin job history <job>`: a table, newest last (next to the prompt).
 pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let all = store.history()?;
     let total = all.len();
@@ -545,8 +545,8 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let older = total - entries.len();
     let more = || {
         if older > 0 {
-            let job = job.map(|j| format!(" {j}")).unwrap_or_default();
-            let hint = format!("… {older} older snapshot(s) not shown: `xin history{job} -n {total}`");
+            let cmd = job.map_or_else(|| "snapshot list".to_owned(), |j| format!("job history {j}"));
+            let hint = format!("… {older} older snapshot(s) not shown: `xin {cmd} -n {total}`");
             if tty() {
                 println!("{hint}");
             } else {
@@ -686,7 +686,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     Ok(())
 }
 
-/// `xin show [snap]`.
+/// `xin snapshot show [snap]`.
 pub fn show(store: &Store, snap: &Id) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     let time = match m.get("time_ms") {
@@ -737,11 +737,18 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
     Ok(())
 }
 
-/// `xin diff a b`: by job id (§4.7).
-pub fn diff(store: &Store, a: &Id, b: &Id) -> Res<()> {
+/// `xin snapshot diff a b`: by job id (§4.7).
+/// `given` is how each was named on the command line.
+pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str)) -> Res<()> {
     let (ma, ja) = jobs(store, a)?;
     let (mb, jb) = jobs(store, b)?;
-    println!("--- {}\n+++ {}", short(&a.to_string()), short(&b.to_string()));
+    let (la, lb) = (diff_header(store, a, a_given)?, diff_header(store, b, b_given)?);
+    // The times line up, then the refs.
+    let w = la.0.len().max(lb.0.len());
+    for (sign, snap, (when, names)) in [("---", a, la), ("+++", b, lb)] {
+        let names = if names.is_empty() { String::new() } else { format!("  {names}") };
+        println!("{sign} {}{when:<w$}{names}", snap8(snap));
+    }
     if s(&ma, "graph") != s(&mb, "graph") {
         println!("~ the graph changed");
     }
@@ -779,6 +786,32 @@ pub fn diff(store: &Store, a: &Id, b: &Id) -> Res<()> {
     }
     println!("({same} job(s) unchanged)");
     Ok(())
+}
+
+/// A side of `xin snapshot diff`'s header (D-72): when the snapshot was built (first and
+/// latest appearance in any working directory's history, D-68), and its names: `HEAD`, the
+/// `HEAD~n` it was given as, and its bookmarks with when each was set.
+fn diff_header(store: &Store, snap: &Id, given: &str) -> Res<(String, String)> {
+    let times: Vec<i64> = store.all_history()?.iter().filter(|e| e.snap == *snap).map(|e| e.time_ms).collect();
+    let when = match (times.first(), times.last()) {
+        (Some(&f), Some(&l)) if times.len() > 1 => format!(" built {} UTC (also {} UTC, {} builds)", utc(f), utc(l), times.len()),
+        (Some(&f), _) => format!(" built {} UTC", utc(f)),
+        _ => " (not in any history)".to_owned(),
+    };
+    let mut names = Vec::new();
+    if store.head()? == Some(*snap) {
+        names.push("HEAD".to_owned());
+    }
+    if given.starts_with("HEAD~") {
+        names.push(given.to_owned());
+    }
+    for (name, id) in store.bookmarks()? {
+        if id == *snap {
+            let set = store.bookmark_time_ms(&name)?.map_or_else(|| "?".to_owned(), |ms| format!("{} UTC", utc(ms)));
+            names.push(format!("{name} (set {set})"));
+        }
+    }
+    Ok((when, names.join(", ")))
 }
 
 fn is_ok(j: &BTreeMap<String, Value>) -> bool {

@@ -1,6 +1,6 @@
 //! `xin job show` and `xin job enter`: what a job is and what happened to it, and a shell in its
 //! sandbox. (`xin job log`, `accessed` and `history` are in `log.rs`, `accessed.rs` and
-//! `history.rs`.)
+//! `snapshot.rs`.)
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -9,7 +9,7 @@ use xin_sandbox::{BuildJob, Input, Ref};
 use xin_store::{HashKind, Id, Store, Value};
 
 use crate::Res;
-use crate::history::{jobs, latest_job, parse_id, snap8};
+use crate::snapshot::{jobs, latest_job, parse_id, snap8};
 
 type Entry = BTreeMap<String, Value>;
 

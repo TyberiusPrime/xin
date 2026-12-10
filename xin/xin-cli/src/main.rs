@@ -1,6 +1,6 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
-mod history;
+mod snapshot;
 mod accessed;
 mod job;
 mod log;
@@ -71,76 +71,14 @@ enum Cmd {
         #[arg(long, value_parser = parse_memory)]
         memory: Option<u64>,
     },
-    // D-37
-    /// The dated history of builds (snapshots), newest last. A job's history:
-    /// `xin job history <job>`.
-    History {
-        /// How many snapshots to look at.
-        #[arg(short = 'n', long, default_value_t = 20)]
-        limit: usize,
-    },
     /// One job: what it is, its logs, a shell in its sandbox, what it used, its history.
     #[command(subcommand)]
     Job(JobCmd),
-    /// Show a snapshot: every job's state and outputs, and the files it keeps: the graph
-    /// and the sources it was made from (D-66).
-    Show {
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        #[arg(default_value = "HEAD")]
-        snapshot: String,
-        /// Print this source file as it was (e.g. `main.py`).
-        #[arg(long, value_name = "PATH", conflicts_with = "graph")]
-        source: Option<String>,
-        /// Print the graph.
-        #[arg(long)]
-        graph: bool,
-    },
-    // D-68
-    /// Make a new working directory from a snapshot, to rebuild it or branch off from it: its
-    /// sources, `xin.json` and `xin.lock`, its ingested data and its results (links), over
-    /// the same project store, so everything it built is there. It has its own history,
-    /// starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be inside
-    /// the project. Delete it with `rm -rf`.
-    Clone {
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        snapshot: String,
-        dir: PathBuf,
-    },
-    // D-55, D-60
-    /// Link a snapshot's results: a directory of symlinks to its outputs, laid out like that
-    /// build's view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in
-    /// the project root; those keep their outputs alive in `xin gc`. Entries no longer in the
-    /// store are listed. Run again to update it: stale links are replaced, while files and
-    /// directories you added there are left alone.
-    Link {
-        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        snapshot: String,
-        dir: Option<PathBuf>,
-        /// Every job's outputs at `<job id>/<output>` instead.
-        #[arg(long)]
-        jobs: bool,
-    },
-    /// Compare two snapshots by job id.
-    Diff {
-        from: String,
-        #[arg(default_value = "HEAD")]
-        to: String,
-    },
-    // D-55
-    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. An existing name
-    /// is only moved with `--force`. In a project, the
-    /// bookmark's outputs are linked in `xin-results@<name>/`; deleting the bookmark
-    /// removes that view.
-    Bookmark {
-        name: Option<String>,
-        snapshot: Option<String>,
-        /// Delete the bookmark instead.
-        #[arg(short, long)]
-        delete: bool,
-        /// Move an existing bookmark to this snapshot (otherwise that is an error).
-        #[arg(short, long, conflicts_with = "delete")]
-        force: bool,
-    },
+    // D-72
+    /// Snapshots (every build is one): list, show, compare, link their results, clone,
+    /// bookmark.
+    #[command(subcommand, visible_alias = "snap")]
+    Snapshot(SnapshotCmd),
     // D-23
     /// Inspect and update the lock file (TOFU pins).
     #[command(subcommand)]
@@ -216,6 +154,77 @@ enum Cmd {
         remote: String,
         /// Job ids or globs, quoted (`'align/*'`; default: every job with a result).
         jobs: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SnapshotCmd {
+    // D-37
+    /// The dated history of builds (snapshots), newest last. A job's history:
+    /// `xin job history <job>`.
+    List {
+        /// How many snapshots to look at.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show a snapshot: every job's state and outputs, and the files it keeps: the graph
+    /// and the sources it was made from (D-66).
+    Show {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(default_value = "HEAD")]
+        snapshot: String,
+        /// Print this source file as it was (e.g. `main.py`).
+        #[arg(long, value_name = "PATH", conflicts_with = "graph")]
+        source: Option<String>,
+        /// Print the graph.
+        #[arg(long)]
+        graph: bool,
+    },
+    // D-68
+    /// Make a new working directory from a snapshot, to rebuild it or branch off from it: its
+    /// sources, `xin.json` and `xin.lock`, its ingested data and its results (links), over
+    /// the same project store, so everything it built is there. It has its own history,
+    /// starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be inside
+    /// the project. Delete it with `rm -rf`.
+    Clone {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        snapshot: String,
+        dir: PathBuf,
+    },
+    // D-55, D-60
+    /// Link a snapshot's results: a directory of symlinks to its outputs, laid out like that
+    /// build's view. Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in
+    /// the project root; those keep their outputs alive in `xin gc`. Entries no longer in the
+    /// store are listed. Run again to update it: stale links are replaced, while files and
+    /// directories you added there are left alone.
+    Link {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        snapshot: String,
+        dir: Option<PathBuf>,
+        /// Every job's outputs at `<job id>/<output>` instead.
+        #[arg(long)]
+        jobs: bool,
+    },
+    /// Compare two snapshots by job id.
+    Diff {
+        from: String,
+        #[arg(default_value = "HEAD")]
+        to: String,
+    },
+    // D-55
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks. An existing name
+    /// is only moved with `--force`. In a project, the
+    /// bookmark's outputs are linked in `xin-results@<name>/`; deleting the bookmark
+    /// removes that view.
+    Bookmark {
+        name: Option<String>,
+        snapshot: Option<String>,
+        /// Delete the bookmark instead.
+        #[arg(short, long)]
+        delete: bool,
+        /// Move an existing bookmark to this snapshot (otherwise that is an error).
+        #[arg(short, long, conflicts_with = "delete")]
+        force: bool,
     },
 }
 
@@ -420,7 +429,7 @@ enum FailedCmd {
 pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
-    // `xin history | head`: die quietly on a closed pipe like other command line tools,
+    // `xin snapshot list | head`: die quietly on a closed pipe like other command line tools,
     // instead of Rust's default of ignoring SIGPIPE and panicking in println!.
     // SAFETY: called before any threads are started; SIG_DFL is always a valid handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
@@ -441,65 +450,65 @@ fn run(cli: Cli) -> Res<ExitCode> {
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
         Cmd::Build { .. } | Cmd::Watch { .. } => unreachable!("handled above"),
-        Cmd::History { limit } => {
+        Cmd::Snapshot(SnapshotCmd::List { limit }) => {
             let s = Store::open(&store_path, None)?;
-            history::history(&s, None, limit)?;
+            snapshot::history(&s, None, limit)?;
         }
         Cmd::Job(JobCmd::History { job, limit }) => {
             let s = Store::open(&store_path, None)?;
-            history::history(&s, Some(&job), limit)?;
+            snapshot::history(&s, Some(&job), limit)?;
         }
         Cmd::Job(JobCmd::Show { job, snap, script }) => {
             let s = Store::open(&store_path, None)?;
-            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             job::show(&s, &job, snap.as_ref(), script)?;
         }
         Cmd::Job(JobCmd::Enter { job, snap }) => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
             let sup = supervisor()?;
             let s = Store::open(&store_path, None)?;
-            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             return job::enter(&s, &sup, &job, snap.as_ref());
         }
-        Cmd::Show { snapshot, source, graph } => {
+        Cmd::Snapshot(SnapshotCmd::Show { snapshot, source, graph }) => {
             let s = Store::open(&store_path, None)?;
-            let snap = history::resolve_snap(&s, &snapshot)?;
+            let snap = snapshot::resolve_snap(&s, &snapshot)?;
             if graph || source.is_some() {
-                history::show_file(&s, &snap, source.as_deref())?;
+                snapshot::show_file(&s, &snap, source.as_deref())?;
             } else {
-                history::show(&s, &snap)?;
+                snapshot::show(&s, &snap)?;
             }
         }
-        Cmd::Clone { snapshot, dir } => {
+        Cmd::Snapshot(SnapshotCmd::Clone { snapshot, dir }) => {
             let s = Store::open(&store_path, None)?;
-            let snap = history::resolve_snap(&s, &snapshot)?;
+            let snap = snapshot::resolve_snap(&s, &snapshot)?;
             if project_of(&store_path).is_none() || s.header().shared {
-                return Err("not a project store (<project>/.xin/store): `xin clone` clones a project".into());
+                return Err("not a project store (<project>/.xin/store): `xin snapshot clone` clones a project".into());
             }
-            history::clone(&s, &snap, &dir)?;
+            snapshot::clone(&s, &snap, &dir)?;
         }
-        Cmd::Link { snapshot, dir, jobs } => {
+        Cmd::Snapshot(SnapshotCmd::Link { snapshot, dir, jobs }) => {
             let s = Store::open(&store_path, None)?;
-            let snap = history::resolve_snap(&s, &snapshot)?;
+            let snap = snapshot::resolve_snap(&s, &snapshot)?;
             let project = project_of(&store_path);
             let dir = match (dir, &project) {
                 (Some(d), _) => d,
                 (None, Some(root)) => {
                     let name = match s.bookmark(&snapshot) {
                         Ok(Some(_)) => snapshot.clone(),
-                        _ => history::snap8(&snap),
+                        _ => snapshot::snap8(&snap),
                     };
                     root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
                 }
                 (None, None) => return Err("not a project store (<project>/.xin/store): name the directory".into()),
             };
-            history::view(&s, &snap, &dir, project.as_deref(), jobs)?;
+            snapshot::view(&s, &snap, &dir, project.as_deref(), jobs)?;
         }
-        Cmd::Diff { from, to } => {
+        Cmd::Snapshot(SnapshotCmd::Diff { from, to }) => {
             let s = Store::open(&store_path, None)?;
-            history::diff(&s, &history::resolve_snap(&s, &from)?, &history::resolve_snap(&s, &to)?)?;
+            snapshot::diff(&s, (&snapshot::resolve_snap(&s, &from)?, &from), (&snapshot::resolve_snap(&s, &to)?, &to))?;
         }
-        Cmd::Bookmark { name, snapshot, delete, force } => {
+        Cmd::Snapshot(SnapshotCmd::Bookmark { name, snapshot, delete, force }) => {
             let s = Store::open(&store_path, None)?;
             match (name, delete) {
                 (None, _) => {
@@ -519,11 +528,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         rows.push(vec![
                             n.clone(),
                             when(s.bookmark_time_ms(&n)?),
-                            history::snap8(&id),
+                            snapshot::snap8(&id),
                             when(built.get(&id).copied()),
                         ]);
                     }
-                    history::table(&["NAME", "SET (UTC)", "SNAPSHOT", "BUILT (UTC)"], &rows);
+                    snapshot::table(&["NAME", "SET (UTC)", "SNAPSHOT", "BUILT (UTC)"], &rows);
                 }
                 (Some(n), true) => {
                     if !s.delete_bookmark(&n)? {
@@ -539,23 +548,23 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     }
                 }
                 (Some(n), false) => {
-                    let id = history::resolve_snap(&s, snapshot.as_deref().unwrap_or("HEAD"))?;
+                    let id = snapshot::resolve_snap(&s, snapshot.as_deref().unwrap_or("HEAD"))?;
                     // Setting it to where it already points is a no-op, not a clash.
                     let old = s.bookmark(&n)?;
                     if let Some(old) = old
                         && old != id
                         && !force
                     {
-                        return Err(format!("bookmark {n} already exists (→ {}); use -f/--force to move it", history::snap8(&old)).into());
+                        return Err(format!("bookmark {n} already exists (→ {}); use -f/--force to move it", snapshot::snap8(&old)).into());
                     }
                     // Left alone when unchanged, so its time stays when it was set.
                     if old != Some(id) {
                         s.set_bookmark(&n, &id)?;
                     }
-                    println!("{n} → {}", history::snap8(&id));
+                    println!("{n} → {}", snapshot::snap8(&id));
                     if let Some(root) = project_of(&store_path) {
                         let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
-                        history::view(&s, &id, &dir, Some(&root), false)?;
+                        snapshot::view(&s, &id, &dir, Some(&root), false)?;
                     }
                 }
             }
@@ -604,7 +613,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
         }
         Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all }) => {
             let s = Store::open(&store_path, None)?;
-            let snap = snap.map(|r| history::resolve_snap(&s, &r)).transpose()?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             let streams: &[&str] = match (stdout, stderr) {
                 (true, _) => &["stdout"],
                 (_, true) => &["stderr"],
@@ -942,7 +951,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                     [] => String::new(),
                     c => format!("; cancelled: {}", c.join(" ")),
                 };
-                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", history::snap8(&snap));
+                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", snapshot::snap8(&snap));
                 return Ok(());
             }
             refresh_roots(&store, &attached, &root, &version.graph);
@@ -962,7 +971,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                 }
             }
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
-            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, history::snap8(&snap));
+            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, snapshot::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
@@ -974,7 +983,7 @@ fn build(store: Option<PathBuf>, file: &std::path::Path, targets: &[String], bud
                         println!("  {at}: {why}");
                     }
                     if v.missing.len() > SHOWN {
-                        println!("  … and {} more (xin show)", v.missing.len() - SHOWN);
+                        println!("  … and {} more (xin snapshot show)", v.missing.len() - SHOWN);
                     }
                 }
             }
@@ -1435,7 +1444,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                     lock.as_deref(),
                     &eval,
                 )?;
-                println!("snapshot {}", history::snap8(&snap));
+                println!("snapshot {}", snapshot::snap8(&snap));
             } else if done.skipped.is_empty() {
                 println!("nothing to do: every job is where the graph wants it");
             }

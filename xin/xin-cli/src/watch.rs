@@ -150,7 +150,7 @@ impl<'a> FileWatch<'a> {
             (true, false) => format!("{} and the sources of {} changed", self.file.display(), names(&changed)),
             (false, _) => format!("the sources of {} changed", names(&changed)),
         };
-        println!("--- {what}: new version, snapshot {}", crate::history::snap8(&snapshot));
+        println!("--- {what}: new version, snapshot {}", crate::snapshot::snap8(&snapshot));
         self.text = text;
         self.sources = sources;
         Some(Version {

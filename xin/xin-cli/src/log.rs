@@ -41,10 +41,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     // A job id: its latest appearance in the history (failed runs included), or its entry in
     // the snapshot asked for.
     let found = match snap {
-        None => crate::history::latest_job(store, job)?,
-        Some(snap) => match crate::history::jobs(store, snap)?.1.remove(job) {
+        None => crate::snapshot::latest_job(store, job)?,
+        Some(snap) => match crate::snapshot::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
-            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {job}`)", crate::history::snap8(snap)).into()),
+            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {job}`)", crate::snapshot::snap8(snap)).into()),
         },
     };
     if let Some((snap, j)) = found {
@@ -78,7 +78,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             _ => {}
         }
         if !what.contains(':')
-            && let Some(ih) = get("ih").and_then(|s| crate::history::parse_id(HashKind::Ih, &s))
+            && let Some(ih) = get("ih").and_then(|s| crate::snapshot::parse_id(HashKind::Ih, &s))
         {
             return Ok(Target::Job(ih));
         }
@@ -193,7 +193,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)")?,
             }
             let new = if changed { ", newly pinned" } else { ", unchanged" };
-            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::history::snap8(&snap))?;
+            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap))?;
             return Ok(true);
         }
         Target::Ingested { oh, snap, time_ms, changed, .. } => {
@@ -210,7 +210,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 }
             }
             let new = if changed { ", new content" } else { ", unchanged" };
-            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::history::snap8(&snap))?;
+            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap))?;
             return Ok(true);
         }
         Target::Object(oh) => {

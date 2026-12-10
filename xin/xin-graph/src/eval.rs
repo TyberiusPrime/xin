@@ -80,7 +80,7 @@ impl Status {
         }
     }
 
-    /// The word recorded in snapshots and shown by `xin history`.
+    /// The word recorded in snapshots and shown by `xin snapshot list`.
     pub fn state(&self) -> &'static str {
         match self {
             Status::Ingested { .. } => "ingested",
