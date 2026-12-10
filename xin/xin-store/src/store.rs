@@ -622,6 +622,18 @@ impl Store {
         Ok(rel)
     }
 
+    /// Put an attempt's logs into its directory (`rel`, from [`Store::keep_failed`]):
+    /// `stdout.log` and `stderr.log`, relative symlinks to the logs in `l/` (D-79). Output names
+    /// are `[A-Za-z0-9_]+`, so these never clash with one.
+    pub fn link_failed_logs(&self, rel: &str, stdout: &Id, stderr: &Id) -> Result<()> {
+        let up = "../".repeat(Path::new(rel).components().count());
+        for (name, log) in [("stdout.log", stdout), ("stderr.log", stderr)] {
+            let target = format!("{up}l/{}", log.digest.sharded_path());
+            fs_err::os::unix::fs::symlink(&target, self.root.join(rel).join(name))?;
+        }
+        Ok(())
+    }
+
     /// The directory of `ih` in `failed/` (D-79): the one whose `ih` file names it, else a new
     /// one, named by the shortest prefix of the IH, at least 8 hex digits, that no other recipe
     /// in `d/` and no other directory in `failed/` shares. Created complete (its `ih` file in a

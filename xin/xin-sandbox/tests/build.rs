@@ -294,9 +294,12 @@ fn enter_failed_attempt_and_gc() {
     let e = env();
     let a = run_build(&e.store, &e.sup, &sh(&e, "echo input > x", &[], &["out"]), &Hints::default()).unwrap();
     let data = built(&a).0["out"];
-    let job = sh(&e, "cat $in_data/x > partial; exit 1", &[("data", data)], &["out"]);
+    let job = sh(&e, "cat $in_data/x > partial; echo to-stderr >&2; exit 1", &[("data", data)], &["out"]);
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let failed = o.failed.clone().unwrap();
+    // Its logs next to its outputs (D-79).
+    assert_eq!(fs::read_to_string(e.store.root().join(&failed).join("stderr.log")).unwrap(), "to-stderr\n");
+    assert_eq!(fs::read_to_string(e.store.root().join(&failed).join("stdout.log")).unwrap(), "");
 
     // Same sandbox again: inputs at the same relative paths, outputs writable from the
     // kept failure, the job's command in /etc/xin/rerun.

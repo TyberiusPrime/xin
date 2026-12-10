@@ -977,7 +977,16 @@ fn failed_dirs_are_short() {
     assert_eq!(listed.len(), 3);
     assert!(listed.contains(&(a, "failed/a7a8fc3010/2-y".into())));
 
+    // Its logs: links into l/, readable from the attempt, left alone when it goes.
+    let log_file = tmp.path().join("stderr");
+    fs::write(&log_file, "oops\n").unwrap();
+    let log = s.put_log_file(&log_file).unwrap();
+    s.link_failed_logs(&first, &log, &log).unwrap();
+    assert_eq!(fs::read_to_string(s.root().join(&first).join("stderr.log")).unwrap(), "oops\n");
+    assert_eq!(s.list_failed().unwrap().len(), 3, "logs are not attempts");
+
     assert_eq!(s.gc_failed(1).unwrap(), 1);
     assert_eq!(s.gc_failed(0).unwrap(), 2);
+    assert!(s.root().join("l").join(log.digest.sharded_path()).exists(), "the log stays");
     assert!(fs::read_dir(s.root().join("failed")).unwrap().next().is_none(), "directories and ih files are gone");
 }

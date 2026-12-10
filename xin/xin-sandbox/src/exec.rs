@@ -686,6 +686,9 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         for (name, st) in out_stages {
             failed = Some(store.keep_failed(st, &ih, &attempt, &name)?);
         }
+        if let Some(rel) = &failed {
+            store.link_failed_logs(rel, &stdout, &stderr)?;
+        }
     }
 
     let record = exec_record(&ExecInfo {

@@ -30,7 +30,7 @@ Format per entry:
     `--stderr` prints just one, `--all` prints every run, `--list` only lists them.
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
-    `<store>/failed/<ih-prefix>/<ts>-<rand>/<output>` (D-79). `xin job enter` reopens the sandbox on them.
+    `<store>/failed/<ih-prefix>/<ts>-<rand>/<output>`, with `stdout.log` and `stderr.log` beside them (D-79). `xin job enter` reopens the sandbox on them.
 - **Open:** print the tail of stderr directly under the `FAILED` line, so the common case
   needs no second command?
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,
