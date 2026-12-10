@@ -48,6 +48,8 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
   `xin.lock`, files for jobs, CLI output. Only files whose name is the hash of their bytes
   (`d/` recipes, `s/` snapshots) use `Value::encode()`. Read pretty files with
   `decode_lenient`. No `serde_json::to_string*` and no hand-built JSON.
+- **Terminal colour goes through `xin-cli/src/style.rs`** (D-77): no escape codes elsewhere,
+  and the text is the same with and without colour (tests see it without).
 - **Before finishing**: `cargo test` and `cargo clippy --all-targets` in `xin/`, with
   zero warnings.
 - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user

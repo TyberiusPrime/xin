@@ -2324,6 +2324,23 @@ question). Measured on Python 3.14.2:
   Python with openpyxl from Nix) into a TSV that the program reads: cached, and with pinned
   tools. A `xin.read_xlsx(node)` that declares that job is possible later.
 
+**D-77. What the program prints is marked; xin's output has colour** (refines D-59, D-74).
+The program's `print` went to the terminal unmarked, between xin's build lines, and the
+child's own errors and warnings (xin's, about the program) came the same way.
+- **Two kinds of events from the child**, over the protocol pipe, in order with its
+  requests: `print` (a line the program wrote to `sys.stdout` or `sys.stderr`, which the
+  child replaces) and `message` (an error or warning from xin about the program, with its
+  locations). Only what bypasses Python's streams (a crash of the interpreter) still reaches
+  the terminal directly.
+- **The program's lines** are printed on stderr behind a gutter, `│ `, dim on a terminal:
+  marked in text, so that logs keep the difference too.
+- **Colour** is for xin's own output, in one place (`xin-cli/src/style.rs`): `error:` red,
+  `warning:` yellow, locations (`file:line`) cyan, a build line's state (`built` green,
+  `cached` dim, `FAILED`/`BLOCKED` red, `skipped` yellow, leaves blue), `---` headers bold.
+  On when the stream is a terminal; `NO_COLOR` turns it off, `CLICOLOR_FORCE` on, and
+  `--color auto|always|never` (global) decides over both. An IFD round's `xin build` gets the
+  parent's decision. Text never changes with colour, only its escapes.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
