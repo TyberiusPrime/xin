@@ -1769,7 +1769,8 @@ still work, so this decision can be reversed without touching the format.
   - Typing is strict, checked by a fast type checker that runs beside the evaluation.
   - The loader checks the AST itself, before running a module.
 - **Errors** carry the stack where the node was created, rendered like rich tracebacks.
-- **Spike results** (`spikes/python-graph/README.md`, 2026-12-07):
+- **Spike results** (`spikes/python-graph/README.md`, 2026-12-07; the spike is folded into
+  `xin-py` and removed by D-74, so its README is in git history):
   - A cold evaluation takes about 25 ms, with no fork server.
   - `{node}` inserts `$in_<name>`: a literal path would need placeholder substitution in xin
     (a format change), because OHs aren't known when the graph is generated.
