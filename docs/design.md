@@ -2399,6 +2399,10 @@ colour (`--color`, `NO_COLOR`, D-77): the terminal opens it on a click (kitty: p
   machine sees it too (a shared mount, the same path). With a hostname, kitty fetches a
   remote file over ssh instead, which fails behind a jump host and is not what is wanted for
   a mounted directory. Where the path isn't mounted, the click finds nothing.
+- **`XIN_LINK_PREFIX=<from>=<to>[:<from>=<to>…]`** rewrites a link's path where the terminal's
+  machine mounts it elsewhere: the longest `<from>` the path starts with (whole components)
+  becomes `<to>`. Only the link changes, not the text. An entry without `=` is reported and
+  ignored.
 - Clickable commands (a `xin://` scheme with a restricted `xin open-link`) are possible later.
 
 ## 9. Parked topics
