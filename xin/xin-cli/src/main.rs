@@ -2,6 +2,7 @@
 
 mod snapshot;
 mod accessed;
+mod style;
 mod job;
 mod log;
 mod watch;
@@ -25,6 +26,9 @@ struct Cli {
     /// `build`) or in the current directory].
     #[arg(long, global = true)]
     store: Option<PathBuf>,
+    /// Colour in the output (D-77): `auto` on a terminal, unless `NO_COLOR` is set.
+    #[arg(long, global = true, value_enum, default_value_t = style::When::Auto)]
+    color: style::When,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -497,10 +501,12 @@ fn main() -> ExitCode {
     // instead of Rust's default of ignoring SIGPIPE and panicking in println!.
     // SAFETY: called before any threads are started; SIG_DFL is always a valid handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    style::init(cli.color);
+    match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("xin: {e}");
+            eprintln!("{} {e}", style::xin_error());
             ExitCode::FAILURE
         }
     }
@@ -849,28 +855,42 @@ fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The graph program's IFD rounds (D-74): `xin build -f <graph> xin-ifd`, a child of ours, in
-/// our cgroup scope.
-pub(crate) fn ifd_round(store: Option<PathBuf>) -> impl FnMut(&Path) -> Result<(), String> {
-    move |graph| {
+/// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, each a
+/// `xin build -f <graph> xin-ifd`, a child of ours, in our cgroup scope; its output, marked;
+/// xin's messages about it, coloured.
+struct ProgramHost {
+    store: Option<PathBuf>,
+}
+
+impl xin_py::Host for ProgramHost {
+    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
+        println!("{}", style::header(&format!("--- IFD round {round}: building {}", jobs.join(", "))));
         let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
         let mut cmd = Command::new(exe);
-        if let Some(s) = &store {
+        if let Some(s) = &self.store {
             cmd.arg("--store").arg(s);
         }
-        cmd.args(["build", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
+        cmd.args(["--color", style::child_arg(), "build", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
         match cmd.status() {
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
             Err(e) => Err(format!("can't run xin build: {e}")),
         }
     }
+
+    fn output(&mut self, line: &str, _stderr: bool) {
+        eprintln!("{}", style::program_line(line));
+    }
+
+    fn message(&mut self, level: xin_py::Level, text: &str) {
+        eprintln!("{}", style::message(level, text));
+    }
 }
 
 /// Run the graph program at `program`, writing its graph next to it (D-74).
 pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py::Evaluation, xin_py::PyError> {
-    let mut ifd = ifd_round(store.map(Path::to_owned));
-    xin_py::evaluate(program, &std::env::current_exe()?, &mut ifd)
+    let mut host = ProgramHost { store: store.map(Path::to_owned) };
+    xin_py::evaluate(program, &std::env::current_exe()?, &mut host)
 }
 
 fn init(dir: &Path) -> Res<ExitCode> {
@@ -879,7 +899,7 @@ fn init(dir: &Path) -> Res<ExitCode> {
         println!("{l}");
     }
     for w in &r.warnings {
-        eprintln!("xin: warning: {w}");
+        eprintln!("xin: {} {w}", style::warning());
     }
     let cd = if dir == Path::new(".") { String::new() } else { format!("cd {} && ", dir.display()) };
     println!("next: {cd}xin build");
@@ -986,7 +1006,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             Some(p) => format!("{}, the files it loaded", p.display()),
             None => file.display().to_string(),
         };
-        println!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)");
+        println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)")));
     }
     let first = xin_graph::eval::Version {
         graph: std::sync::Arc::new(graph.clone()),
@@ -1057,7 +1077,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
             Status::Superseded { .. } => return,
         };
-        println!("{line}");
+        println!("{}", style::status(&line));
         // Its results can be looked at now, not only when the whole graph is done.
         if let Some(l) = live.borrow().as_ref()
             && let Err(e) = l.settled(&store, id, st)
@@ -1090,7 +1110,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                     [] => String::new(),
                     c => format!("; cancelled: {}", c.join(" ")),
                 };
-                println!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", snapshot::snap8(&snap));
+                println!("{}", style::header(&format!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", snapshot::snap8(&snap))));
                 return Ok(());
             }
             refresh_roots(&store, &attached, &root, &version.graph);
@@ -1110,7 +1130,9 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 }
             }
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
-            println!("{} node(s), {} failed; snapshot {}", eval.nodes.len(), failed_nodes, snapshot::snap8(&snap));
+            let failed = format!("{failed_nodes} failed");
+            let failed = if failed_nodes > 0 { style::paint(style::Stream::Out, style::RED, &failed) } else { failed };
+            println!("{} node(s), {failed}; snapshot {}", eval.nodes.len(), snapshot::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
@@ -1127,7 +1149,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 }
             }
             if watching {
-                println!("--- watching for changes");
+                println!("{}", style::header("--- watching for changes"));
             }
             Ok(())
         },

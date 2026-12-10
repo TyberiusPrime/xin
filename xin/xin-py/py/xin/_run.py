@@ -6,6 +6,7 @@ import builtins
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -228,26 +229,65 @@ class HintFinder(importlib.abc.MetaPathFinder):
 # ---------------------------------------------------------------- running
 
 
+class _Lines(io.TextIOBase):
+    """`sys.stdout` and `sys.stderr` of the program (D-77): each line goes to the parent as a
+    `print` event, so that xin can mark it as the program's, in order with its requests."""
+
+    def __init__(self, stream: str) -> None:
+        self.stream = stream
+        self.buf = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, s: str) -> int:
+        self.buf += s
+        *lines, self.buf = self.buf.split("\n")
+        for line in lines:
+            self._send(line)
+        return len(s)
+
+    def flush(self) -> None:
+        if self.buf:
+            line, self.buf = self.buf, ""
+            self._send(line)
+
+    def _send(self, line: str) -> None:
+        import _xin
+
+        _xin.send(json.dumps({"t": "print", "stream": self.stream, "text": line}))
+
+
+def _message(level: str, text: str) -> None:
+    """An error or warning from xin about the program (D-77)."""
+    import _xin
+
+    for s in (sys.stdout, sys.stderr):
+        s.flush()  # what the program printed before comes first
+    _xin.send(json.dumps({"t": "message", "level": level, "text": text}))
+
+
 def _report(e: BaseException) -> None:
     from ._core import XinError
 
     if isinstance(e, XinError) and "\n  " in str(e):  # already says where
-        print(f"error: {e}", file=sys.stderr)
+        _message("error", str(e))
         return
     if isinstance(e, LintError):
-        print(f"error: the program breaks a rule of the loader:\n{e}", file=sys.stderr)
+        _message("error", f"the program breaks a rule of the loader:\n{e}")
         return
     import linecache
 
     kind = "" if isinstance(e, XinError) else f"{type(e).__name__}: "
-    print(f"error: {kind}{e}", file=sys.stderr)
+    lines = [f"{kind}{e}"]
     tb = e.__traceback__
     while tb is not None:
         fn = tb.tb_frame.f_code.co_filename
         if _is_user(fn):
             line = linecache.getline(fn, tb.tb_lineno).strip()
-            print(f"    {os.path.relpath(fn, PROJECT)}:{tb.tb_lineno}   {line}", file=sys.stderr)
+            lines.append(f"    {os.path.relpath(fn, PROJECT)}:{tb.tb_lineno}   {line}")
         tb = tb.tb_next
+    _message("error", "\n".join(lines))
 
 
 def main(project: str, program: str, stubs: bool) -> int:
@@ -260,6 +300,7 @@ def main(project: str, program: str, stubs: bool) -> int:
     from . import _core
 
     _core.PROJECT = project
+    sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
     _install_policy()
     sys.meta_path.insert(0, UseFinder())
     sys.meta_path.append(HintFinder())
@@ -284,7 +325,7 @@ def main(project: str, program: str, stubs: bool) -> int:
             fn()
         graph = _core.STATE.resolve()
         for w in _core.STATE.flake_warnings() + _core.STATE.same_leaves():
-            print(w, file=sys.stderr)
+            _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
         _report(e)
         return 1
@@ -298,5 +339,7 @@ def main(project: str, program: str, stubs: bool) -> int:
         from . import _stubs
 
         msg["stubs"] = _stubs.render()
+    for s in (sys.stdout, sys.stderr):
+        s.flush()
     _xin.send(json.dumps(msg))
     return 0

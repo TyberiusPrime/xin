@@ -6,11 +6,13 @@
 //! ([`CHILD_COMMAND`], which calls [`child`]); it embeds Python with an isolated configuration
 //! (fixed hash seed, no site, no `PYTHON*` variables) and runs `xin._run.main`. Child and
 //! parent talk over the child's stdin and stdout: length-prefixed JSON messages.
-//! - `read`: data IFD. The parent builds the requested jobs (one IFD round: a child
-//!   `xin build`, given as `ifd` to [`evaluate`]) and answers with the files' contents.
+//! - `read`: data IFD. The parent builds the requested jobs (one IFD round, which the
+//!   [`Host`] runs) and answers with the files' contents.
 //! - `use`: code from a node's output. The same, for one job; the answer is the output's path.
-//! - `done`: the graph, the files that made it, the modules for `.xin/py/`, and the stubs if
-//!   asked for.
+//! - `code`, `exists`: the program's code, served from the project (D-75).
+//! - `print`, `message`: a line the program printed, an error or warning from xin about the
+//!   program (D-77); no answer. The [`Host`] shows them.
+//! - `done`: the graph, the modules for `.xin/py/`, and the stubs if asked for.
 //!
 //! The `xin` package (`py/xin/`) is embedded in the binary, compiled at build time (build.rs).
 
@@ -77,11 +79,28 @@ pub struct Evaluation {
     pub made_from: Vec<PathBuf>,
 }
 
+/// Whether a message is an error or a warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Error,
+    Warning,
+}
+
+/// What an evaluation needs from its caller (the CLI).
+pub trait Host {
+    /// Run IFD round `round`: build the export [`IFD_EXPORT`] of the graph file `graph` (the
+    /// jobs `jobs`) into [`IFD_VIEW`]. `Err` is a message for the program.
+    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String>;
+    /// A line the program printed (to its stdout, or its stderr).
+    fn output(&mut self, line: &str, stderr: bool);
+    /// An error or warning from xin about the program; it names the program's lines.
+    fn message(&mut self, level: Level, text: &str);
+}
+
 /// Run the program at `program` (its directory is the project root) and write the graph to
 /// `<root>/xin.json`, unless it is unchanged. `xin` is the binary whose [`CHILD_COMMAND`] runs
-/// the child. `ifd(graph)` builds the export [`IFD_EXPORT`] of the graph file `graph` into
-/// [`IFD_VIEW`] (an IFD round); `Err` is a message for the program.
-pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Evaluation> {
+/// the child.
+pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evaluation> {
     let program = fs::canonicalize(program)?;
     let root = program.parent().expect("a file has a parent").to_owned();
     let exe = fs::canonicalize(xin)?;
@@ -106,7 +125,7 @@ pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, ifd, rounds: 0, served: BTreeSet::new() };
+    let mut parent = Parent { root: &root, host, rounds: 0, served: BTreeSet::new() };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     let status = ch.wait()?;
@@ -165,7 +184,7 @@ fn finish(root: &Path, program: &Path, served: BTreeSet<PathBuf>, done: Value) -
 /// Serves the child's requests.
 struct Parent<'a> {
     root: &'a Path,
-    ifd: &'a mut dyn FnMut(&Path) -> Result<(), String>,
+    host: &'a mut dyn Host,
     rounds: usize,
     /// The project files sent to the program (D-75).
     served: BTreeSet<PathBuf>,
@@ -184,6 +203,17 @@ impl Parent<'_> {
                 "use" => {
                     let reply = self.use_(&msg)?;
                     send(to, &reply)?;
+                }
+                "print" => {
+                    let stderr = matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
+                    self.host.output(str_field(&msg, "text")?, stderr);
+                }
+                "message" => {
+                    let level = match str_field(&msg, "level")? {
+                        "warning" => Level::Warning,
+                        _ => Level::Error,
+                    };
+                    self.host.message(level, str_field(&msg, "text")?);
                 }
                 "code" => {
                     let reply = self.code(str_field(&msg, "path")?);
@@ -312,7 +342,6 @@ impl Parent<'_> {
         self.rounds += 1;
         let export = ifd_export(wanted);
         let jobs: Vec<&str> = export.keys().copied().collect();
-        eprintln!("── IFD round {}: building {}", self.rounds, jobs.join(", "));
         let mut graph = graph.clone();
         if let Value::Object(g) = &mut graph {
             let entries = export
@@ -322,7 +351,7 @@ impl Parent<'_> {
         }
         let file = self.root.join(IFD_GRAPH);
         fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
-        (self.ifd)(&file)
+        self.host.ifd(self.rounds, &jobs, &file)
     }
 }
 
@@ -637,7 +666,15 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         run.call_method1("main", (project.as_ref(), program.as_ref(), stubs))?.extract()
     });
     let code = code.unwrap_or_else(|e| {
-        Python::attach(|py| e.print(py));
+        // A bug of xin's, not the program's output (D-77): to the real stderr.
+        Python::attach(|py| {
+            if let Ok(sys) = py.import("sys")
+                && let Ok(real) = sys.getattr("__stderr__")
+            {
+                let _ = sys.setattr("stderr", real);
+            }
+            e.print(py)
+        });
         1
     });
     // What the program printed: the process exits without finalizing Python.

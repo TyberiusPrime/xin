@@ -227,6 +227,34 @@ except PermissionError as e:
     assert!(text(&o).contains("is outside the project: code comes from the project or from nodes (D-75)"), "{}", text(&o));
 }
 
+/// What the program prints is marked (`│ `), xin's messages are not, and they come in the
+/// order they happened; colour only with a terminal or `--color always` (D-77).
+#[test]
+fn program_output_is_marked() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import sys\n\nimport xin\n\nprint(\"hello\")\nprint(\"to stderr\", file=sys.stderr)\nprint(\"no newline\", end=\"\")\nxin.tree[\"nothing/*\"].set(cpus=2)\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains('\x1b'), "no colour in a pipe: {err:?}");
+    let want = "│ hello\n│ to stderr\n│ no newline\nerror: 'nothing/*' matches no node\n  set:\n    xinfile.py:8   ";
+    assert!(err.starts_with(want), "{err}");
+
+    let o = xin(dir, &["--color", "always", "eval"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("\x1b[2m│ \x1b[0mhello\n"), "{err:?}");
+    assert!(err.contains("\x1b[1;31merror:\x1b[0m 'nothing/*' matches no node"), "{err:?}");
+    assert!(err.contains("\x1b[36mxinfile.py:8\x1b[0m"), "{err:?}");
+}
+
 /// `xin init` sets a project up, and running it again changes nothing (D-74).
 #[test]
 fn init_is_idempotent() {
