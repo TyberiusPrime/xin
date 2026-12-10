@@ -36,7 +36,7 @@ pub enum StoreError {
     NotEmpty(PathBuf),
     #[error("{path}: unsupported store header: {why}")]
     BadHeader { path: PathBuf, why: String },
-    #[error("{path}: expected store {expected}, found {found}: store moved? run `xin attach`")]
+    #[error("{path}: expected store {expected}, found {found}: store moved? run `xin store attach`")]
     WrongStore {
         path: PathBuf,
         expected: String,
@@ -574,7 +574,7 @@ impl Store {
     }
 
     /// Create a glue stub for an object committed in `other` (D-10). Stubs are
-    /// machine-local; `xin attach` rewrites them when a store moves.
+    /// machine-local; `xin store attach` rewrites them when a store moves.
     pub fn add_glue(&self, oh: &Id, other: &Store) -> Result<()> {
         if self.header.shared {
             return Err(StoreError::Invalid(format!(

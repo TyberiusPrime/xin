@@ -112,11 +112,6 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
         sweep: bool,
     },
-    /// Repair the project after it or one of its stores moved.
-    ///
-    /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the
-    /// project's roots there. (A moved store: fix its path in the graph first.)
-    Attach,
     /// Create and remove stores.
     #[command(subcommand)]
     Store(StoreCmd),
@@ -408,6 +403,12 @@ enum StoreCmd {
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
     Locations(LocationsCmd),
+    // D-73
+    /// Repair the project after it or one of its stores moved.
+    ///
+    /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the
+    /// project's roots there. (A moved store: fix its path in the graph first.)
+    Attach,
     /// Remove a store and everything in it (at PATH, or at --store).
     Rm {
         path: Option<PathBuf>,
@@ -677,7 +678,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 print!("for a project's graph (`stores`):\n{}", String::from_utf8_lossy(&decl.pretty()));
             }
         }
-        Cmd::Attach => reattach(&store_path)?,
+        Cmd::Store(StoreCmd::Attach) => reattach(&store_path)?,
         Cmd::Push { remote, jobs } => return push(&store_path, &remote, &jobs),
         Cmd::Store(StoreCmd::Receive) => {
             let s = Store::open(&store_path, None)?;
@@ -1213,7 +1214,7 @@ fn project_graph(store_path: &std::path::Path) -> Res<(PathBuf, xin_graph::Graph
 
 /// Rewrite this project's root in each attached store (D-42). Failures are reported,
 /// not fatal: the next build or gc tries again.
-/// `xin attach` (D-42): after the project or an attached store moved, re-register the Nix
+/// `xin store attach` (D-42, D-73): after the project or an attached store moved, re-register the Nix
 /// GC roots of every store we can write, point broken glue stubs at the attached stores
 /// that have their objects, and refresh the project's roots.
 fn reattach(store_path: &std::path::Path) -> Res<()> {

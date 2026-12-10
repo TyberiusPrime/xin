@@ -640,7 +640,7 @@ fn placed_build_brings_its_runtime_closure() {
     assert_eq!(read_out(&e, &out, "said"), "placed\n");
 }
 
-/// Nix records where a root link *is*: after the store moves, `xin attach` registers it again.
+/// Nix records where a root link *is*: after the store moves, `xin store attach` registers it again.
 #[test]
 fn nix_roots_are_reregistered_after_a_move() {
     if !nix_ok("nix_roots_are_reregistered_after_a_move") {

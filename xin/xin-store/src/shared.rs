@@ -50,7 +50,7 @@ pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String
         let s = Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e {
             StoreError::NotAStore(p) => StoreError::Invalid(format!(
                 "store {:?}: {} is not a xin store (moved or not mounted?); \
-                 after a move, fix its path in the graph and run `xin attach`",
+                 after a move, fix its path in the graph and run `xin store attach`",
                 a.name,
                 p.display()
             )),
@@ -453,7 +453,7 @@ impl Store {
     }
 
     /// Point the broken glue stubs of this store at `other`, where it has their object:
-    /// after `other` moved (`xin attach`, D-42). Objects are content-addressed, so any
+    /// after `other` moved (`xin store attach`, D-42). Objects are content-addressed, so any
     /// store that has the object is a correct target. Each stub is replaced atomically.
     /// Returns how many stubs were repointed.
     pub fn repoint_glue(&self, other: &Store) -> Result<usize> {

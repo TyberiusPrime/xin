@@ -721,7 +721,7 @@ fn opening_declared_stores() {
     assert!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string().contains("project store itself"));
     // Missing: says what to do.
     let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
-    assert!(gone.to_string().contains("xin attach"), "{gone}");
+    assert!(gone.to_string().contains("xin store attach"), "{gone}");
 }
 
 #[test]
@@ -886,7 +886,7 @@ fn a_moved_store_gets_its_glue_back() {
     let at = |p: &Path| Attachment { name: "lab".into(), store_id: Some(id.clone()), path: p.to_owned() };
     assert!(open_attached(&project, &[at(&tmp.path().join("shared"))]).is_err());
 
-    // With the new path (in the graph), the stubs are repointed (`xin attach`).
+    // With the new path (in the graph), the stubs are repointed (`xin store attach`).
     let moved = open_attached(&project, &[at(&tmp.path().join("moved"))]).unwrap().remove(0).1;
     assert_eq!(project.repoint_glue(&moved).unwrap(), 2);
     assert!(project.available(&used) && project.available(&dep));

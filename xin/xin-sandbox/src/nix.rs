@@ -222,7 +222,7 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
 const AUTO_ROOTS: &str = "/nix/var/nix/gcroots/auto";
 
 /// Re-register the indirect Nix GC roots of `store` (`roots/nix/*`) that Nix doesn't
-/// know at their current location, e.g. after the store moved (D-14, `xin attach`).
+/// know at their current location, e.g. after the store moved (D-14, `xin store attach`).
 /// Nix records the *path* of each root link, so a moved link is no root at all.
 /// Returns the paths re-registered.
 pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
