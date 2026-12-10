@@ -358,11 +358,16 @@ enum LockCmd {
         #[arg(long, default_value = "xin.lock")]
         lock: PathBuf,
     },
-    /// Forget the pins used by these jobs, to refresh them.
+    /// Forget the pins used by these jobs (or `--all`), to refresh them.
     ///
     /// The next build fetches or evaluates and pins again.
+    #[command(group(clap::ArgGroup::new("which").required(true).args(["jobs", "all"])))]
     Update {
+        /// Job ids whose pins to forget.
         jobs: Vec<String>,
+        /// Forget every pin instead.
+        #[arg(long)]
+        all: bool,
         #[arg(long, default_value = "xin.lock")]
         lock: PathBuf,
     },
@@ -624,9 +629,9 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 print!("{}", String::from_utf8_lossy(&entry.pretty()));
             }
         }
-        Cmd::Lock(LockCmd::Update { jobs, lock }) => {
+        Cmd::Lock(LockCmd::Update { jobs, all, lock }) => {
             let mut l = LockFile::load(&lock)?;
-            let mut n = 0;
+            let mut n = if all { l.unpin_all() } else { 0 };
             for j in &jobs {
                 let k = l.unpin_job(j);
                 if k == 0 {

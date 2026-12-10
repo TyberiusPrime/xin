@@ -168,6 +168,13 @@ impl LockFile {
         before - self.entries.len()
     }
 
+    /// Drop every entry (`xin lock update --all`). Returns how many were removed.
+    pub fn unpin_all(&mut self) -> usize {
+        let n = self.entries.len();
+        self.entries.clear();
+        n
+    }
+
     /// The deterministic serialization: entries sorted by key, pretty-printed (D-40).
     pub fn render(&self) -> Vec<u8> {
         let mut entries = Vec::new();
@@ -228,5 +235,21 @@ mod tests {
         let bad = String::from_utf8(text).unwrap().replacen("lock_", "lock_0", 1);
         fs::write(&path, bad).unwrap();
         assert!(LockFile::load(&path).is_err());
+    }
+
+    #[test]
+    fn unpin_by_job_and_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = LockFile::load(&dir.path().join("xin.lock")).unwrap();
+        let spec = |f: &str| Value::object([("kind", Value::str("nix")), ("flake", Value::str(f))]);
+        l.pin(&spec("a"), Value::str("pin-a"), Some("job1"));
+        l.pin(&spec("b"), Value::str("pin-b"), Some("job2"));
+        l.pin(&spec("c"), Value::str("pin-c"), Some("job2"));
+        assert_eq!(l.unpin_job("job3"), 0);
+        assert_eq!(l.unpin_job("job2"), 2);
+        assert!(l.get(&spec("a")).is_some());
+        l.pin(&spec("b"), Value::str("pin-b"), None);
+        assert_eq!(l.unpin_all(), 2);
+        assert_eq!(l.entries().count(), 0);
     }
 }

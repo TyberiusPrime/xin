@@ -1072,8 +1072,9 @@ are well-tested tools, and the fetchers stay declarative (no user code).
 - **TOFU (D-23):** without `sha256` or a commit, the lock key is `{kind: fetch|fetch-git, url,
   unpack | rev, submodules}` and the pin is `{sha256}` or `{commit}`. **A pinned or explicit
   fetch whose IH is realised never touches the network.** A download that doesn't match is a hard
-  error (it names the lock, if the pin came from there). `xin lock update <job>` drops the pins a
-  job used, and the next build re-pins (a branch moves to its current commit).
+  error (it names the lock, if the pin came from there). `xin lock update <job>…` drops the pins those
+  jobs used, `--all` every pin (one of the two is required), and the next build re-pins (a
+  branch moves to its current commit).
   `xin lock list` shows the pins. An unpinned fetch has no IH before its first download, so a failed
   first download leaves no exec record. Its error is reported in the build output.
 - Every download that knows its IH writes an exec record (`kind: fetch`, source, the stderr of
