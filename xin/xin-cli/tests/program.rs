@@ -162,7 +162,8 @@ fn use_and_py_tree() {
 }
 
 /// The program's sandbox holds the interpreter and nothing else (D-75): no project files (its
-/// code comes over the pipe, packages with their submodules), no stores, a few Nix paths.
+/// code comes over the pipe, packages with their submodules), no stores, a few Nix paths; of
+/// the extension modules only the allowed ones, `random` seeded, no `os.urandom` (D-76).
 #[test]
 fn the_sandbox_holds_the_interpreter_only() {
     if !sandbox_tests() {
@@ -188,7 +189,18 @@ assert os.getcwd() == xin._core.PROJECT  # pyright: ignore
 assert not os.path.exists("data.tsv"), "a project file"
 assert not os.path.exists(".xin"), "the project store"
 store = os.listdir("/nix/store")
-assert len(store) < 100, f"all of /nix/store: {len(store)} paths"
+assert len(store) < 10, f"more than the interpreter's libraries: {store}"
+# D-76: only the allowed extension modules, random seeded, no os.urandom
+import random
+import sys
+
+dynload = sorted(n.split(".")[0] for n in os.listdir(f"{sys.prefix}/lib/python3.14/lib-dynload"))
+assert "_asyncio" in dynload and "_ctypes" not in dynload and "_ssl" not in dynload, dynload
+assert random.random() == 0.8444218515250481
+try:
+    os.urandom(4)
+except RuntimeError as e:
+    print("refused:", e)
 try:
     open("xinfile.py")
 except PermissionError as e:
@@ -206,7 +218,7 @@ except PermissionError as e:
         graph.contains("\"sources\": [\n    \"lib/pkg/__init__.py\",\n    \"lib/pkg/sub.py\",\n    \"xinfile.py\"\n  ]"),
         "{graph}"
     );
-    assert!(fs::read_to_string(dir.join(".xin/py-closure")).unwrap().contains("python3-3.14"));
+    assert!(out.contains("refused: xin: os.urandom isn't available in the generator"), "{out}");
 
     // Code outside the project is refused, with the reason.
     fs::write(dir.join("xinfile.py"), "import xin\n\nxin.use(\"../elsewhere.py\")\n").unwrap();

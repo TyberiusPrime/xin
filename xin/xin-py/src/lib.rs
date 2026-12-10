@@ -15,6 +15,7 @@
 //! The `xin` package (`py/xin/`) is embedded in the binary, compiled at build time (build.rs).
 
 mod check;
+mod elf;
 pub mod init;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,9 +91,7 @@ pub fn evaluate(program: &Path, xin: &Path, ifd: &mut dyn FnMut(&Path) -> Result
     // project's path is an empty directory, the working directory.
     let mut cmd = Command::new("bwrap");
     cmd.args(["--unshare-all", "--die-with-parent", "--clearenv"]);
-    for p in sandbox_paths(&root) {
-        cmd.args([OsString::from("--ro-bind"), s(&p), s(&p)]);
-    }
+    cmd.args(sandbox_binds(&exe));
     cmd.args([OsString::from("--dir"), s(&root)])
         .args([OsString::from("--ro-bind"), s(&exe), s(&exe)])
         .args(["--proc", "/proc", "--dev", "/dev"])
@@ -365,51 +364,71 @@ fn code_at(p: &Path) -> Result<(Value, Vec<PathBuf>), String> {
     }
 }
 
-/// What the program's sandbox binds besides the `xin` binary (D-75): the runtime closure of
-/// the interpreter, cached in `.xin/py-closure` under its prefix, and the Nix store paths of the
-/// libraries this process has mapped (the binary's own). All of `/nix/store` if `nix-store`
-/// can't tell.
-fn sandbox_paths(root: &Path) -> Vec<PathBuf> {
-    let home = env!("XIN_PY_HOME");
-    let cache = root.join(".xin/py-closure");
-    let cached = fs::read_to_string(&cache).ok().and_then(|t| {
-        let mut lines = t.lines();
-        (lines.next() == Some(home)).then(|| lines.map(PathBuf::from).collect::<Vec<_>>())
-    });
-    let mut paths: BTreeSet<PathBuf> = match cached.filter(|ps| ps.iter().all(|p| p.exists())) {
-        Some(ps) => ps.into_iter().collect(),
-        None => match Command::new("nix-store").args(["--query", "--requisites", home]).output() {
-            Ok(o) if o.status.success() => {
-                let ps: Vec<PathBuf> = String::from_utf8_lossy(&o.stdout).lines().map(PathBuf::from).collect();
-                let text: String = std::iter::once(home.to_owned())
-                    .chain(ps.iter().map(|p| p.to_string_lossy().into_owned()))
-                    .map(|l| l + "\n")
-                    .collect();
-                if ignore_xin_dir(root).is_ok() {
-                    let _ = fs::write(&cache, text);
-                }
-                ps.into_iter().collect()
-            }
-            o => {
-                let why = match o {
-                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
-                    Err(e) => e.to_string(),
-                };
-                eprintln!("xin: can't list the Python's closure (nix-store: {why}): the program sees all of /nix/store");
-                return vec![PathBuf::from("/nix/store")];
-            }
-        },
+/// The extension modules the program may load (D-76); the rest of `lib-dynload` is missing.
+const EXTENSIONS: &[&str] = &[
+    // asyncio doesn't import without these
+    "_asyncio", "_socket", "select", "_posixsubprocess",
+    // the xin library, its readers, struct, base64
+    "_json", "_csv", "_struct", "binascii", "_heapq", "math",
+    // hashlib without openssl
+    "_sha2", "_blake2", "_md5", "_sha1", "_sha3", "_hmac",
+    // harmless and plausible in a program; random is seeded
+    "_bisect", "unicodedata", "array", "cmath", "_statistics", "_random",
+];
+
+/// The program's sandbox, besides the `xin` binary (D-75, D-76): bwrap arguments that bind
+/// the store paths of the binary's and the allowed modules' libraries (from their ELF
+/// headers), the interpreter's prefix, and over its `lib-dynload` only the allowed modules.
+/// All of `/nix/store` if the headers can't be read.
+fn sandbox_binds(exe: &Path) -> Vec<OsString> {
+    let home = Path::new(env!("XIN_PY_HOME"));
+    let dynload = home.join("lib/python3.14/lib-dynload");
+    let allowed: Vec<PathBuf> = match fs::read_dir(&dynload) {
+        Ok(it) => {
+            let mut v: Vec<PathBuf> = it
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    EXTENSIONS.contains(&name.split('.').next().unwrap_or(""))
+                })
+                .collect();
+            v.sort();
+            v
+        }
+        Err(e) => {
+            eprintln!("xin: the program's sandbox: {e}");
+            Vec::new()
+        }
     };
-    if let Ok(maps) = fs::read_to_string("/proc/self/maps") {
-        for line in maps.lines() {
-            if let Some(i) = line.find("/nix/store/") {
-                let mut c = Path::new(&line[i..]).components();
-                let top: PathBuf = c.by_ref().take(4).collect();
-                paths.insert(top);
-            }
+    let mut roots = vec![exe.to_owned()];
+    roots.extend(allowed.iter().cloned());
+    let mut binds: BTreeSet<PathBuf> = BTreeSet::from([top(home)]);
+    match elf::closure(&roots) {
+        Ok(files) => binds.extend(files.iter().filter(|f| *f != exe).map(|f| top(f))),
+        Err(e) => {
+            eprintln!("xin: the program's sandbox: {e}: it sees all of /nix/store");
+            binds = BTreeSet::from([PathBuf::from("/nix/store")]);
         }
     }
-    paths.into_iter().collect()
+    let mut args: Vec<OsString> = Vec::new();
+    for b in &binds {
+        args.extend([OsString::from("--ro-bind"), b.as_os_str().to_owned(), b.as_os_str().to_owned()]);
+    }
+    args.extend([OsString::from("--tmpfs"), dynload.as_os_str().to_owned()]);
+    for m in &allowed {
+        args.extend([OsString::from("--ro-bind"), m.as_os_str().to_owned(), m.as_os_str().to_owned()]);
+    }
+    args
+}
+
+/// What to bind for a file: its store path (`/nix/store/<name>`), or the file itself.
+fn top(f: &Path) -> PathBuf {
+    if f.starts_with("/nix/store") {
+        f.components().take(4).collect()
+    } else {
+        f.to_owned()
+    }
 }
 
 fn ok(v: Value) -> Value {

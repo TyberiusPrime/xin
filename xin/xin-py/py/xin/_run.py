@@ -28,7 +28,7 @@ DENY: dict[str, str] = {
     **dict.fromkeys(
         ["time", "datetime", "zoneinfo", "calendar"], "no clock: the graph must not depend on when it was made"
     ),
-    **dict.fromkeys(["random", "secrets", "uuid"], "no randomness: the graph must be reproducible"),
+    **dict.fromkeys(["secrets", "uuid"], "no randomness: the graph must be reproducible (`random` is seeded)"),
     **dict.fromkeys(["tempfile", "shutil"], "the generator doesn't write files"),
     **dict.fromkeys(["importlib", "runpy", "pkgutil", "zipimport"], "code comes in through xin.use"),
 }
@@ -118,7 +118,17 @@ class _SortedScandir:
         pass
 
 
+def _no_urandom(size: int) -> bytes:
+    raise RuntimeError("xin: os.urandom isn't available in the generator: the graph must be reproducible (`random` is seeded)")
+
+
 def _install_policy() -> None:
+    # D-76: `random` is seeded, so a program may use it (and `statistics`); `os.urandom`, built
+    # into the interpreter and not audited, is replaced.
+    import random
+
+    random.seed(0)
+    os.urandom = _no_urandom
     sys.addaudithook(_audit)
     builtins.__import__ = _guarded_import
     real_listdir, real_scandir = os.listdir, os.scandir
