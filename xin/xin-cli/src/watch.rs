@@ -47,8 +47,9 @@ impl Program {
         self.made_from = files.iter().map(|f| (f.clone(), xin_store::ingest::fingerprint(f).ok())).collect();
     }
 
-    fn changed(&self) -> bool {
-        self.made_from.iter().any(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != *fp)
+    /// The first file the last run was made from that changed since.
+    fn changed(&self) -> Option<&Path> {
+        self.made_from.iter().find(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != **fp).map(|(f, _)| f.as_path())
     }
 }
 
@@ -139,7 +140,9 @@ impl<'a> FileWatch<'a> {
 
     /// One look: a new version if something changed (and the graph is usable).
     fn poll(&mut self) -> Option<Version> {
-        self.rerun();
+        let ran = self.rerun();
+        let failed = ran == Rerun::Failed;
+        let ran = ran != Rerun::No;
         let text = fs::read_to_string(&self.file).unwrap_or_default();
         let parsed = xin_graph::parse(&text).map_err(|e| e.to_string()).and_then(|g| {
             let t = g.target(&self.targets).map_err(|e| e.to_string())?;
@@ -162,6 +165,9 @@ impl<'a> FileWatch<'a> {
         }
         let sources = fingerprints(&self.root, &graph);
         if text == self.text && sources == self.sources {
+            if ran && !failed {
+                println!("{}", crate::style::header("--- the same graph: nothing to do; watching for changes"));
+            }
             return None;
         }
         let changed: BTreeSet<String> = sources
@@ -186,12 +192,14 @@ impl<'a> FileWatch<'a> {
                 return None;
             }
         };
-        let what = match (text != self.text, changed.is_empty()) {
-            (true, true) => format!("{} changed", self.what().display()),
-            (true, false) => format!("{} and the sources of {} changed", self.what().display(), names(&changed)),
-            (false, _) => format!("the sources of {} changed", names(&changed)),
+        // After a run of the program, what changed (and when) was said before it (D-80).
+        let what = match (ran, text != self.text, changed.is_empty()) {
+            (true, ..) => String::new(),
+            (false, true, true) => format!("{} {} changed: ", now(), self.what().display()),
+            (false, true, false) => format!("{} {} and the sources of {} changed: ", now(), self.what().display(), names(&changed)),
+            (false, false, _) => format!("{} the sources of {} changed: ", now(), names(&changed)),
         };
-        println!("{}", crate::style::header(&format!("--- {what}: new version, snapshot {}", crate::snapshot::snap8(&snapshot))));
+        println!("{}", crate::style::header(&format!("--- {what}new version, snapshot {}", crate::snapshot::snap8(&snapshot))));
         self.text = text;
         self.sources = sources;
         Some(Version {
@@ -209,14 +217,24 @@ impl FileWatch<'_> {
         self.program.as_ref().map_or(&self.file, |p| &p.path)
     }
 
-    /// Run the graph program again if a file it was made from, or a source, changed. It
-    /// writes the graph file only when the graph changed.
-    fn rerun(&mut self) {
-        let Some(p) = &self.program else { return };
-        let sources_changed = xin_graph::parse(&self.text).is_ok_and(|g| fingerprints(&self.root, &g) != self.sources);
-        if !p.changed() && !sources_changed {
-            return;
-        }
+    /// Run the graph program again if a file it was made from, or a source, changed, saying
+    /// so first, so that its output comes under that line (D-80). It writes the graph file
+    /// only when the graph changed.
+    fn rerun(&mut self) -> Rerun {
+        let Some(p) = &self.program else { return Rerun::No };
+        let graph = xin_graph::parse(&self.text).ok();
+        let sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
+        let changed_sources: Vec<String> = match &sources {
+            Some(now) => now.iter().filter(|(id, fp)| self.sources.get(*id) != Some(*fp)).map(|(id, _)| id.clone()).collect(),
+            None => Vec::new(),
+        };
+        let what = match (p.changed(), changed_sources.is_empty()) {
+            (Some(f), _) => format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()),
+            (None, false) => format!("the sources of {} changed", changed_sources.join(", ")),
+            (None, true) => return Rerun::No,
+        };
+        let program = p.path.file_name().map_or_else(|| p.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        println!("{}", crate::style::header(&format!("--- {} {what}: running {program}", now())));
         match crate::run_program(&p.path, p.store.as_deref()) {
             Ok(ev) => {
                 if let Some(p) = &mut self.program {
@@ -230,9 +248,19 @@ impl FileWatch<'_> {
                     let files: Vec<PathBuf> = p.made_from.keys().cloned().collect();
                     p.remember(&files);
                 }
+                return Rerun::Failed;
             }
         }
+        Rerun::Ran
     }
+}
+
+/// Whether [`FileWatch::rerun`] ran the program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rerun {
+    No,
+    Ran,
+    Failed,
 }
 
 impl Watch for FileWatch<'_> {
@@ -251,6 +279,12 @@ impl Watch for FileWatch<'_> {
             }
         }
     }
+}
+
+/// The local time, for the line that starts a rerun or a new version (D-80): where it
+/// began, when scrolling back.
+fn now() -> String {
+    jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%H:%M:%S").to_string()
 }
 
 fn names(ids: &BTreeSet<String>) -> String {
