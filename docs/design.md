@@ -913,6 +913,8 @@ snapshot) and a **selector**. The selector is a union of these atoms:
     broken. It is reported like nondeterminism (§3.5).
   - Implementation note: the forked child enters a new mount namespace for its own inputs,
     which needs the host to run inside a user namespace. This is not a format issue.
+  - A host with other threads alive at the fork isn't used, and a forked job that deadlocks is
+    run cold (D-82).
 - **Input reduction:** H-2. A traced sandbox records which input objects were used, and the
   files that were opened: seccomp user notification, opt-in per job (D-57), reported by `xin job accessed`.
 
@@ -966,6 +968,8 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   `"used": {"method": "cgroup2", …}`, so that other methods can be added later and still be distinguished.
 - **An OOM kill is its own failure class** ("killed: memory limit 32 GB"). The scheduler can retry with
   more memory instead of reporting a build error.
+- **So is a provable deadlock** (D-82): every thread of a process waits on a lock nothing can
+  release, for 10 s. The job is killed then, not at its walltime.
 - Thread-count variables (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, …) are set from the allocated cores and
   are **not** in IH (D-2). If they change results, D-4 catches it.
 - **Fork hosts:** each forked job gets its own child cgroup. Copy-on-write pages are charged to
@@ -2404,6 +2408,55 @@ colour (`--color`, `NO_COLOR`, D-77): the terminal opens it on a click (kitty: p
   becomes `<to>`. Only the link changes, not the text. An entry without `=` is reported and
   ignored.
 - Clickable commands (a `xin://` scheme with a restricted `xin open-link`) are possible later.
+
+**D-82. Hung jobs: fork hosts refuse to fork with threads alive, and a provable deadlock
+is killed** (refines D-20, D-32). The classic failure of a fork host: `fork()` copies only
+the calling thread, so a lock that another thread held at that moment stays held in the
+child, with nobody left to release it, and the child waits forever, using no CPU. Because a fork host is an
+unhashed hint (D-20), xin doesn't have to fail the job when it suspects this: it can kill the
+forked child and run the job cold, which means the same thing. That makes strict
+prevention cheap.
+- **Prevent (fork hosts): no thread but the forking one may be alive when the host forks.**
+  The host stub (xin's binary) calls `pthread_atfork` at startup, before libpython or the
+  prelude load. Prepare handlers run in reverse order of registration, so xin's runs *last*, after
+  every library's own handler (OpenBLAS, for example, shuts its thread pool down in its prepare handler,
+  so `import numpy` in a prelude is fine). It counts `/proc/self/task`, briefly retrying for a
+  thread that was just joined. More than one: it sets a flag the child inherits, the child exits at once
+  with "fork-unsafe", the host is marked unsafe and the job runs cold. The warning names the
+  threads (`/proc/self/task/*/comm`, e.g. `openblas_thread`), so the prelude can be fixed.
+  This rules out the classic case, not just makes it unlikely.
+- **An unsafe verdict is stored**, keyed by the host identity H(prelude, prelude deps): later
+  runs don't fork from that prelude and don't pay for finding out again. A changed prelude is a
+  new identity, so nothing needs clearing.
+- **Detect (every build job): a deadlock that can be proven.** A process all of whose threads
+  wait on a *private* futex (`FUTEX_PRIVATE_FLAG`) *without a timeout* can never run again: only
+  threads sharing its memory can wake it, and all of them are waiting. `pthread_mutex` and
+  `pthread_cond` waits, Rust's `std::sync` and CPython's locks are private.
+  - `/proc/<pid>/task/<tid>/syscall` shows it: the syscall (`futex`), the operation word with
+    the private flag (`FUTEX_WAIT`, `WAIT_BITSET`, `WAIT_REQUEUE_PI`, `LOCK_PI`, `LOCK_PI2`), and
+    whether the timeout pointer is null. Not counted as stuck: a pending signal (`SigPnd`,
+    `ShdPnd` in `/proc/<pid>/status`) or a POSIX timer (`/proc/<pid>/timers`), either of which
+    could wake it; `futex_waitv` (its private flag is in memory); a file that can't be read.
+  - **Stuck for 10 s, with no CPU time used** (`utime + stime` in `/proc/<pid>/stat`,
+    unchanged), so that the thread-by-thread reads can't be a race. xin scans the
+    processes of the job's cgroup once a second, in the loop that enforces walltime.
+  - **Then the job is killed** (`cgroup.kill`), whether it is forked or cold, even if the stuck
+    process is a child whose parent might give up on it later. It is its own failure class,
+    `deadlock` in the execution record ("deadlocked: python3 (pid 7): its 1 thread(s) wait on a
+    lock nothing can release"), like an OOM kill (D-32). The pid is the one the job sees.
+  - **A forked job** that deadlocks is run cold instead, and its host is marked unsafe. If the
+    cold run deadlocks too, the deadlock is the job's own and it fails.
+  - **Not seen:** a wait with a timeout (a retry loop around a timed wait), a process-shared
+    futex whose owner is gone, a spin lock (it uses CPU), a thread waiting in
+    `pthread_join` (glibc waits on the thread id with a *shared* futex, so a process with a
+    deadlocked thread and a joining main thread isn't proven stuck), and a `CLONE_VM` sibling
+    process that could wake a private futex (`vfork` children; short-lived). `alarm` and
+    `setitimer` aren't visible in `/proc`: such a process is killed as deadlocked before its
+    alarm fires. Walltime stays the backstop for all of these.
+- **Implemented:** the detection, for every build job (`xin-sandbox` `deadlock.rs`). The
+  prevention, the stored verdict and the cold rerun come with the fork hosts.
+- The evaluation fork server D-59 mentions isn't covered: its parent is xin's own code, single-threaded
+  by construction, and it isn't planned.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
