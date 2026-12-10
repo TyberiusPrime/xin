@@ -333,7 +333,7 @@ enum JobCmd {
     /// A failed job: its kept attempt, outputs writable. A built one: writable copies of its
     /// outputs, removed on exit; nothing done there changes its result.
     Enter {
-        /// A job id, or what `xin failed list` prints (`failed/<ih>/<attempt>`, an ih prefix).
+        /// A job id, or what `xin failed list` prints (`failed/<ih prefix>/<attempt>`, or an ih prefix).
         job: String,
         /// Look the job up in this snapshot instead of the latest one that has it.
         #[arg(long)]
@@ -852,7 +852,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
             for (ih, _attempt, rel) in all {
                 let why = failure_reason(&s, &ih, &rel).unwrap_or_else(|| "?".into());
-                println!("{rel}  {why}");
+                println!("{}  {why}", short_attempt(&s, &rel));
             }
         }
         Cmd::Failed(FailedCmd::Gc { keep }) => {
@@ -1099,7 +1099,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
                 // D-79: where its outputs are.
                 let outputs = match kept {
-                    Some(rel) => format!("\n          outputs: {}", job::kept_dir(&store, rel)),
+                    Some(rel) => format!("\n          outputs: {}", short_attempt(&store, rel)),
                     None => String::new(),
                 };
                 format!("FAILED    {id}: {why}{outputs}\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}")
@@ -1225,20 +1225,46 @@ fn confirm(question: &str) -> Res<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
-/// `failed/<ih>/<attempt>` as given, or the newest attempt of the ih with this prefix.
+/// What `xin failed list`, `xin job enter` and a build's `FAILED` line name an attempt by
+/// (D-79): `failed/<ih>/<attempt>` with the IH cut to the shortest prefix, at least 8 hex
+/// digits, that no other IH under `failed/` shares. `rel` is the store-relative directory.
+pub(crate) fn short_attempt(s: &Store, rel: &str) -> String {
+    let mut parts = rel.splitn(3, '/');
+    let (Some("failed"), Some(ih), Some(attempt)) = (parts.next(), parts.next(), parts.next()) else { return rel.to_owned() };
+    let others: std::collections::BTreeSet<String> =
+        s.list_failed().unwrap_or_default().into_iter().map(|(i, _, _)| i.digest.to_hex()).filter(|h| h != ih).collect();
+    format!("failed/{}/{attempt}", &ih[..unique_prefix(ih, &others)])
+}
+
+/// The length of the shortest prefix of `hex`, at least 8, that none of `others` starts with.
+fn unique_prefix(hex: &str, others: &std::collections::BTreeSet<String>) -> usize {
+    (8..hex.len()).find(|&n| !others.iter().any(|o| o.starts_with(&hex[..n]))).unwrap_or(hex.len())
+}
+
+/// The store-relative directory of an attempt: `failed/<ih or ih prefix>/<attempt>` (D-79),
+/// or the newest attempt of the IH with this prefix (`ih_`, `failed/` optional).
 pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
-    if which.starts_with("failed/") {
-        return Ok(which.trim_end_matches('/').to_owned());
+    let all = s.list_failed()?;
+    let pick = |prefix: &str| -> Res<Vec<&(Id, String, String)>> {
+        let matching: Vec<_> = all.iter().filter(|(ih, _, _)| ih.digest.to_hex().starts_with(prefix)).collect();
+        let ihs: std::collections::BTreeSet<_> = matching.iter().map(|(ih, _, _)| ih).collect();
+        match ihs.len() {
+            0 => Err(format!("no failed attempt matches {which:?} (see `xin failed list`)").into()),
+            1 => Ok(matching),
+            n => Err(format!("{which:?} is ambiguous ({n} jobs' attempts): give more of the ih").into()),
+        }
+    };
+    if let Some(rest) = which.trim_end_matches('/').strip_prefix("failed/") {
+        let Some((prefix, attempt)) = rest.split_once('/') else {
+            return Ok(pick(rest)?.last().expect("non-empty").2.clone());
+        };
+        return match pick(prefix)?.into_iter().find(|(_, a, _)| a == attempt) {
+            Some((_, _, rel)) => Ok(rel.clone()),
+            None => Err(format!("{which:?}: no such attempt (deleted by `xin failed gc`?)").into()),
+        };
     }
     let prefix = which.strip_prefix("ih_").unwrap_or(which);
-    let all = s.list_failed()?;
-    let matching: Vec<_> = all.iter().filter(|(ih, _, _)| ih.digest.to_hex().starts_with(prefix)).collect();
-    let ihs: std::collections::BTreeSet<_> = matching.iter().map(|(ih, _, _)| ih).collect();
-    match ihs.len() {
-        0 => Err(format!("no failed attempt matches {which:?}").into()),
-        1 => Ok(matching.last().expect("non-empty").2.clone()),
-        n => Err(format!("{which:?} is ambiguous ({n} jobs)").into()),
-    }
+    Ok(pick(prefix)?.last().expect("non-empty").2.clone())
 }
 
 /// Status and detail from the execution record that kept this failure.
@@ -1675,6 +1701,15 @@ mod tests {
         assert!(!unremarkable(&Status::Failed { why: "x".into(), ih: None, record: None, kept: None }));
         assert!(!unremarkable(&Status::Skipped { because: "x".into() }));
         assert!(!unremarkable(&Status::Blocked { ih }));
+    }
+
+    #[test]
+    fn unique_prefixes() {
+        let others: std::collections::BTreeSet<String> = ["a7a8fc30ff".into(), "a7a8fc3111".into(), "b0".into()].into();
+        assert_eq!(unique_prefix("a7a8fc30aa", &others), 9);
+        assert_eq!(unique_prefix("a7a8fc3200", &others), 8);
+        assert_eq!(unique_prefix("c000000000", &others), 8);
+        assert_eq!(unique_prefix("a7a8fc30ff", &["a7a8fc30ff".into()].into()), 10);
     }
 
     #[test]
