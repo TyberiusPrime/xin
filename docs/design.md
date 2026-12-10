@@ -2353,6 +2353,14 @@ child's own errors and warnings (xin's, about the program) came the same way.
   `logs: "xin job log 'align/s1'"    script: "xin job show 'align/s1'"`. Hints in prose keep
   their backticks: `` `xin job history 'align/s1'` ``.
 
+**D-79. A failed job says where its outputs are** (refines D-34, D-78).
+- **A build's `FAILED` line** names the kept attempt (D-34) on a line of its own, before the
+  commands: `outputs: .xin/store/failed/<ih>/<attempt>/` (relative to the current directory
+  when it is inside it, else absolute). What the job left there is what `xin job enter` mounts.
+- **`xin job show`** of a failed job has a `failed` line with the same directory, or says it
+  is gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run
+  ended.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
