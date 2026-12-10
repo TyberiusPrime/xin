@@ -1777,8 +1777,8 @@ still work, so this decision can be reversed without touching the format.
   - The generator sets `meta.group` from the template's shape.
   - Rule 3 freezes `drv` only.
   - ty works through `.xin/py`; pyrefly can't parse t-strings yet.
-- **Open:** the exact restricted stdlib (deny list or allow list); the packaging format; which
-  type checker.
+- **Open:** ~~the exact restricted stdlib (deny list or allow list)~~ (both, D-76); the
+  packaging format; which type checker.
 
 **D-60. Result views are trees: declared nodes, assembled live** (the tree nodes, `default`
 and `xin.results` are replaced by D-61's exports; the live assembly, the view names, roots, GC
@@ -2285,7 +2285,44 @@ output's path, which failed for an output in an attached store outside the proje
   Without the hook, the same calls would fail as missing files.
 - **Later:** binding the stdlib without the extension modules the restricted stdlib denies
   (`_ssl`, `_sqlite3`, `_socket`, …), which would enforce the deny list in the filesystem
-  and decide D-59's allow-list question.
+  and decide D-59's allow-list question (done: D-76).
+
+**D-76. The restricted stdlib: an allow list of extension modules in the filesystem, the deny
+list for the rest; `random` seeded** (refines D-59, D-75; decides D-59's allow-list
+question). Measured on Python 3.14.2:
+- **What the filesystem can enforce:** extension modules (`lib-dynload/*.so`). The sandbox
+  binds the interpreter's prefix with an empty `lib-dynload`, and into it only these:
+  - `_asyncio`, `_socket`, `select`, `_posixsubprocess`: `asyncio` (D-59's `await`) doesn't
+    import without them. Harmless here: the child has no network (its own namespace) and
+    nothing worth executing;
+  - `_json`, `_csv`, `_struct`, `binascii`, `_heapq`, `math`: the `xin` library, its readers,
+    `struct` and `base64`;
+  - `_sha2`, `_blake2`, `_md5`, `_sha1`, `_sha3`, `_hmac`: `hashlib` without openssl (it falls
+    back to these);
+  - `_bisect`, `unicodedata`, `array`, `cmath`, `_statistics`, `_random`: harmless, and
+    plausible in a program.
+
+  Everything else is missing, for the program and for the stdlib alike: `_ctypes` (which
+  could call libc past the audit hook), `_ssl` and `_hashlib`, `_sqlite3`, `_decimal`
+  (`decimal` falls back to `_pydecimal`), `_pickle`, `pyexpat`, `zlib` and the other
+  compression modules, `_zoneinfo`, `_uuid`, the codecs, the terminal modules, the
+  `_interpreters` family, `_multiprocessing`, `mmap`, `resource`, `syslog`, the `_test*`.
+- **The libraries** come from the binaries: the dynamic dependencies (`DT_NEEDED`, resolved
+  through `RUNPATH`) of the `xin` binary, its ELF interpreter, libpython and the allowed
+  modules, read from their ELF headers. The sandbox binds their store paths: glibc, gcc-lib,
+  zlib (for `binascii`) and the Python, about 5 instead of D-75's 23; no `nix-store` call, no
+  cache. If the headers can't be read, all of `/nix/store` is bound, with a warning.
+- **What it can't:** modules built into libpython (`time`, `_datetime`, `_thread`,
+  `_signal`, `posix` with `fork`, `exec`, `system` and `urandom`). The import guard and the
+  audit hook stay for these, and the deny list for its messages. `os.urandom` (not audited)
+  is replaced with a function that raises.
+- **`random` is seeded** with 0 before the program runs, so it may be imported:
+  deterministic, and `statistics` works. `secrets` and `uuid` stay denied (they draw from
+  `os.urandom`).
+- **Binary data isn't decoded in the program.** Reads return text (D-67), and the modules
+  for zip, xml or xlsx aren't there. A sample sheet in xlsx is converted by a job (e.g.
+  Python with openpyxl from Nix) into a TSV that the program reads: cached, and with pinned
+  tools. A `xin.read_xlsx(node)` that declares that job is possible later.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
