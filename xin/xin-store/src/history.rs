@@ -6,7 +6,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use fs_err as fs;
 
@@ -189,7 +188,7 @@ impl Store {
     /// Record `snap` as the newest state of our working directory: a history entry, then
     /// HEAD.
     pub fn advance_head(&self, snap: &Id) -> Result<HistoryEntry> {
-        let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let time_ms = jiff::Timestamp::now().as_millisecond();
         let refs = Self::wt_refs(self.worktree());
         let entry = self.root().join("refs").join(&refs).join("history").join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
         self.put_immutable(&entry, b"")?;
@@ -262,11 +261,7 @@ impl Store {
     pub fn bookmark_time_ms(&self, name: &str) -> Result<Option<i64>> {
         check_bookmark(name)?;
         match fs::metadata(self.root().join("refs/bookmarks").join(name)) {
-            Ok(m) => Ok(m
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_millis() as i64)),
+            Ok(m) => Ok(jiff::Timestamp::try_from(m.modified()?).ok().map(|t| t.as_millisecond())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -319,21 +314,13 @@ impl Store {
     }
 }
 
-/// `YYYY-MM-DD HH:MM:SS` (UTC) from Unix milliseconds.
+/// `YYYY-MM-DD HH:MM:SS` (UTC) from Unix milliseconds; the raw number if it is out of
+/// jiff's range.
 pub fn utc(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    match jiff::Timestamp::from_millisecond(ms) {
+        Ok(t) => t.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+        Err(_) => format!("@{ms}ms"),
+    }
 }
 
 fn check_bookmark(name: &str) -> Result<()> {

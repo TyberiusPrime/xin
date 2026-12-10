@@ -26,6 +26,14 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
     `e.kind()` (`AlreadyExists`, `DirectoryNotEmpty`, `NotFound`, …).
   - Raw syscalls via `libc` (utimensat, syncfs, …) must put the path into their error
     message themselves.
+- **Dates and wall-clock time go through `jiff`, exclusively.** `jiff::Timestamp::now()`
+  for "now" (`.as_millisecond()` / `.as_second()` for stored Unix times),
+  `Timestamp::from_millisecond` + `strftime` for display, `TimeZone::system()` for local
+  calendar days, `SignedDuration` for day/hour arithmetic on timestamps. No hand-rolled
+  calendar math, no `SystemTime::now().duration_since(UNIX_EPOCH)`, no `libc::localtime_r`,
+  no `chrono`/`time`. `std::time::{Instant, Duration}` stay for timeouts and elapsed time,
+  and `SystemTime` only where a std API demands it (`set_modified`, `Metadata::modified`:
+  convert with `Timestamp::try_from`).
 - **Errors**: one `thiserror` enum per crate/module. `#[error(transparent)]` for I/O,
   with context variants only where they add meaning beyond the path.
 - **The store format is frozen by `xin-store/tests/vectors/`.** Any change to

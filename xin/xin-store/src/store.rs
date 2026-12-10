@@ -10,7 +10,6 @@ use fs_err as fs;
 use fs_err::os::unix::fs::OpenOptionsExt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::canon::{CanonError, Value};
 use crate::hash::{Digest, HashKind, Id, IdError, SHARD_CHARS};
@@ -1376,7 +1375,7 @@ pub(crate) fn lease_info() -> Value {
 }
 
 pub(crate) fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    jiff::Timestamp::now().as_second()
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {

@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use fs_err as fs;
 
@@ -126,7 +125,7 @@ impl LockFile {
 
     /// Record `pin` for `spec`. Keeps `first_pinned` if the pin is unchanged.
     pub fn pin(&mut self, spec: &Value, pin: Value, used_by: Option<&str>) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = jiff::Timestamp::now().as_second();
         let e = self.entries.entry(Self::key(spec)).or_insert_with(|| LockEntry {
             spec: spec.clone(),
             pin: pin.clone(),

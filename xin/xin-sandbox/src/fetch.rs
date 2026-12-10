@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+
+use jiff::Timestamp;
 
 use base64::Engine;
 use fs_err as fs;
@@ -232,7 +234,7 @@ pub fn fetch_from(
     }
 
     // Download. The record and stderr log are kept for failures too (`xin job log`).
-    let start = SystemTime::now();
+    let start = Timestamp::now();
     let t0 = Instant::now();
     let st = store.stage()?;
     let mut log = Vec::new();
@@ -293,7 +295,7 @@ fn record(
     ih: &Id,
     job_id: Option<&str>,
     spec: &FetchSpec,
-    start: SystemTime,
+    start: Timestamp,
     t0: Instant,
     stderr: Id,
     result: std::result::Result<&Id, &FetchError>,
@@ -309,7 +311,7 @@ fn record(
         ("kind", Value::str("fetch")),
         ("job_id", job_id.map_or(Value::Null, Value::str)),
         ("source", Value::str(spec.source())),
-        ("start_ms", ms(start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()))),
+        ("start_ms", Value::Int(start.as_millisecond())),
         ("wall_ms", ms(t0.elapsed().as_millis())),
         ("status", Value::str(status)),
         ("detail", detail),

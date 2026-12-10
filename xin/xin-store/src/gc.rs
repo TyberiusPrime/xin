@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use fs_err as fs;
 
@@ -160,13 +160,13 @@ pub fn select_window(
 
 /// The local calendar day of a unix ms time, as a number that sorts by date.
 pub fn local_day(ms: i64) -> i64 {
-    let t = ms.div_euclid(1000) as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: valid pointers to a local time_t and tm.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return ms.div_euclid(86_400_000);
+    match jiff::Timestamp::from_millisecond(ms) {
+        Ok(t) => {
+            let d = jiff::tz::TimeZone::system().to_datetime(t).date();
+            i64::from(d.year()) * 1000 + i64::from(d.day_of_year())
+        }
+        Err(_) => ms.div_euclid(86_400_000),
     }
-    i64::from(tm.tm_year) * 1000 + i64::from(tm.tm_yday)
 }
 
 fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
@@ -242,7 +242,8 @@ impl Store {
         // history and HEAD.
         let wts: Vec<Option<String>> = std::iter::once(None).chain(self.worktrees()?.into_iter().map(|w| Some(w.id))).collect();
         let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let now = jiff::Timestamp::now();
+        let now_ms = now.as_millisecond();
         let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
         let mut all: Vec<(i64, Id)> = Vec::new();
         for wt in &wts {
@@ -295,10 +296,10 @@ impl Store {
         // Roots: the result view, the projects that use this store, running processes.
         let mut objects: BTreeSet<Id> = opts.extra_roots.iter().copied().collect();
         let mut nix: BTreeSet<NixPath> = BTreeSet::new();
-        let now_s = now_ms / 1000;
+        let stale_before = (now - jiff::SignedDuration::from_hours(24 * opts.stale_days)).as_second();
         for root in self.project_roots()? {
             objects.extend(root.objects.iter().copied());
-            let stale = now_s - root.updated > opts.stale_days * 86_400;
+            let stale = root.updated < stale_before;
             report.project_roots.push(RootStatus { root, stale });
         }
         let (temp, temp_nix) = self.temp_roots()?;

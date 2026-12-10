@@ -48,7 +48,7 @@ fn lookups_are_signed_trusted_and_survive_a_dead_server() {
 
     // A mark that hasn't expired: a soft miss without asking, although the server is up.
     let mark = |until: i64| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = jiff::Timestamp::now().as_second();
         fs::create_dir_all(&marks).unwrap();
         let v = Value::object([("v", Value::Int(1)), ("until", Value::Int(now + until)), ("why", Value::str("test"))]);
         fs::write(remote.mark_path(), v.pretty()).unwrap();

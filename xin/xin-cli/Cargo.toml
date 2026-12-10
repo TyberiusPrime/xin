@@ -8,6 +8,7 @@ autobins = false
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 fs-err = "3.3.2"
+jiff = "1.1.1"
 libc = "0.2.191"
 xin-graph = { version = "0.1.0", path = "../xin-graph" }
 xin-remote = { version = "0.1.0", path = "../xin-remote" }

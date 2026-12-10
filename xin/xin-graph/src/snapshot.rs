@@ -10,7 +10,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use fs_err as fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Store, StoreError, Value};
 
@@ -31,7 +30,7 @@ pub struct SnapshotInput<'a> {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    jiff::Timestamp::now().as_millisecond()
 }
 
 fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, StoreError> {

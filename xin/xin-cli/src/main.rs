@@ -683,9 +683,9 @@ fn run(cli: Cli) -> Res<ExitCode> {
             if roots.is_empty() {
                 println!("no project roots");
             }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            let cutoff = jiff::Timestamp::now().as_second() - jiff::SignedDuration::from_hours(24 * stale_days).as_secs();
             for r in roots {
-                let stale = now - r.updated > stale_days * 86_400;
+                let stale = r.updated < cutoff;
                 println!(
                     "{}  {:>6} object(s)  updated {} UTC{}  uid {} on {}  {}",
                     r.project,

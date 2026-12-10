@@ -6,7 +6,9 @@
 //! like builds and fetches.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+
+use jiff::Timestamp;
 
 use xin_store::{ClaimOutcome, Id, NixPath, Store, Value};
 
@@ -47,7 +49,7 @@ pub fn copy_result(
     from: Option<&str>,
     to_name: Option<&str>,
 ) -> Result<Copied> {
-    let start = SystemTime::now();
+    let start = Timestamp::now();
     let t0 = Instant::now();
     let outs: Vec<Id> = outputs.values().copied().collect();
     for oh in &outs {
@@ -83,7 +85,7 @@ pub fn copy_result(
         ("to", name(to_name)),
         ("to_store_id", Value::str(&to.header().store_id)),
         ("objects", Value::Int(objects as i64)),
-        ("start_ms", ms(start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()))),
+        ("start_ms", Value::Int(start.as_millisecond())),
         ("wall_ms", ms(t0.elapsed().as_millis())),
         ("status", Value::str("ok")),
         ("detail", Value::Null),

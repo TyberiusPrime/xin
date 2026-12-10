@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
 use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, ScanSpec, Store, StoreError, Value};
@@ -143,7 +143,7 @@ fn path_list<'a>(v: impl IntoIterator<Item = &'a NixPath>) -> Value {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// Push `jobs` from `project` to the receiver at the other end of `r`/`w`, which `to`

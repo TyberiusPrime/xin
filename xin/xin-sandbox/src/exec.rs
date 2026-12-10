@@ -11,7 +11,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
 
 use fs_err as fs;
 
@@ -583,7 +585,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         unsafe { cmd.pre_exec(t.pre_exec_hook()) };
     }
 
-    let start_wall = SystemTime::now();
+    let start_wall = Timestamp::now();
     let start = Instant::now();
     let spawned = cmd.spawn();
     if let Some(t) = &mut tracer {
@@ -862,7 +864,7 @@ struct ExecInfo<'a> {
     sup: &'a Supervisor,
     usage: &'a Usage,
     wall: Duration,
-    start: SystemTime,
+    start: Timestamp,
     failure: &'a Option<Failure>,
     outputs: &'a BTreeMap<String, Id>,
     stdout: Id,
@@ -885,7 +887,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Commit(e)) => ("commit", Value::str(e)),
         Some(Failure::InputChanged(e)) => ("input_changed", Value::str(e)),
     };
-    let start_ms = i.start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let start_ms = i.start.as_millisecond();
     let (l, u) = (&i.hints.limits, i.usage);
     Value::object([
         ("v", Value::Int(1)),
@@ -893,7 +895,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         ("job_id", i.hints.job_id.as_deref().map_or(Value::Null, Value::str)),
         ("group", i.hints.group.as_deref().map_or(Value::Null, Value::str)),
         ("snapshot", i.hints.snapshot.map_or(Value::Null, Value::id)),
-        ("start_ms", int(start_ms)),
+        ("start_ms", Value::Int(start_ms)),
         ("wall_ms", int(i.wall.as_millis() as u64)),
         ("status", Value::str(status)),
         ("detail", detail),
@@ -1125,8 +1127,8 @@ fn dir_stage(store: &Store) -> Result<Stage> {
     Ok(st)
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+fn unix_now() -> i64 {
+    Timestamp::now().as_second()
 }
 
 fn random_hex(n: usize) -> String {
