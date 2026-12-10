@@ -37,6 +37,27 @@
         # The graph program's interpreter (D-59, D-74): xin-py links it and bakes in its prefix.
         python314 = pkgs.python314;
 
+        # `cargo` for the dev shell: outside any Cargo project (in examples/, a scratch
+        # directory, …) it works on xin's workspace, so `cargo run -- build` builds xin and
+        # runs it here. Inside a Cargo project, and with --manifest-path, it is plain cargo.
+        cargo-anywhere = pkgs.writeShellScriptBin "cargo" ''
+          real=${rust}/bin/cargo
+          case "''${1-}" in
+            "" | -* | +*) exec "$real" "$@" ;;
+          esac
+          if [ -n "''${XIN_REPO-}" ] && ! "$real" locate-project >/dev/null 2>&1; then
+            case " $* " in
+              *" --manifest-path"*) ;;
+              *)
+                sub=$1
+                shift
+                exec "$real" "$sub" --manifest-path "$XIN_REPO/xin/Cargo.toml" "$@"
+                ;;
+            esac
+          fi
+          exec "$real" "$@"
+        '';
+
         mypython = pkgs.python3.withPackages (
           ps: with ps; [
             blake3 # tools/xin_ref.py: independent check of the golden vectors
@@ -60,45 +81,6 @@
               #     $out/share/fish/vendor_completions.d/xin.fish
               # '';
             };
-
-        packages.xin_other_linux =
-          (naersk-lib.buildPackage {
-            pname = "xin";
-            root = ./xin;
-            nativeBuildInputs = with pkgs; [
-              pkg-config
-              patchelf
-            ];
-            buildInputs = with pkgs; [ hdf5 ];
-            PYO3_PYTHON = "${python314}/bin/python3";
-            release = true;
-            CARGO_PROFILE_RELEASE_debug = "0";
-          }).overrideAttrs
-            {
-              postInstall = ''
-                patchelf $out/bin/xin --set-interpreter "/lib64/ld-linux-x86-64.so.2"
-              '';
-            };
-
-        packages.xin-docker =
-          let
-            binary = packages.xin_other_linux;
-          in
-          pkgs.dockerTools.buildLayeredImage {
-            name = "xin";
-            tag = "latest";
-            contents = [
-              pkgs.pkgsStatic.busybox
-              pkgs.glibc
-              pkgs.hdf5
-              binary
-            ];
-            config = {
-              Env = [ "PATH=/usr/local/bin:/bin" ];
-              Entrypoint = [ "/bin/xin" ];
-              WorkingDir = "/work";
-            };
-          };
 
         packages.check = naersk-lib.buildPackage {
           src = ./xin;
@@ -145,8 +127,10 @@
             #export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
             export XIN_BOOTSTRAP=${pkgs.pkgsStatic.busybox}/bin/busybox
             export PYO3_PYTHON=${python314}/bin/python3
+            export XIN_REPO=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
           '';
           nativeBuildInputs = [
+            cargo-anywhere # first: shadows rust's cargo
             pkgs.bacon
             pkgs.bubblewrap
             pkgs.cargo-nextest
