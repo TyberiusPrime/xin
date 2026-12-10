@@ -2373,6 +2373,20 @@ child's own errors and warnings (xin's, about the program) came the same way.
 - **`xin job enter`** takes a job id, that path (or the store-relative `failed/<name>/<attempt>`,
   what `xin failed list` prints), `failed/<name>` (the newest attempt), or an IH prefix.
 
+**D-80. `xin watch` says when and why it runs the program, before it does** (refines D-53,
+D-74, D-77). The program's output came before the line saying the program had changed, and an
+edit that didn't change the graph (a `print`) ended in silence.
+- **Before a rerun:** `--- 16:07:04 xinfile.py changed: running xinfile.py` (or `the sources
+  of <ids> changed`), local time, so that scrolling back shows when each run started. The IFD
+  rounds and the program's lines follow it.
+- **After it:** `--- new version, snapshot <snap>` and the build, or `--- the same graph:
+  nothing to do; watching for changes`. A failed run is its error, ending in "still
+  evaluating the previous version".
+- Without a program (a graph file), a change is one line, also with the time:
+  `--- 16:07:04 xin.json changed: new version, snapshot <snap>`.
+- The program runs on the watcher's thread: when it is changed while a build runs, its lines
+  come between that build's; they are marked (D-77).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
