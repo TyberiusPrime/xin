@@ -76,7 +76,34 @@ pub fn file_link(path: &std::path::Path, text: &str) -> String {
     if !on(Stream::Out) {
         return text.to_owned();
     }
-    osc8(&file_url(path), text)
+    let spec = std::env::var_os("XIN_LINK_PREFIX").unwrap_or_default().to_string_lossy().into_owned();
+    let (path, bad) = rewrite(path, &spec);
+    for b in bad {
+        eprintln!("{} XIN_LINK_PREFIX: {b:?} is not <from>=<to>; ignored", warning());
+    }
+    osc8(&file_url(&path), text)
+}
+
+/// `path` with the longest `<from>` of `spec` (`<from>=<to>[:…]`, D-81) it starts with
+/// replaced by its `<to>`; and the entries that aren't `<from>=<to>`.
+fn rewrite<'s>(path: &std::path::Path, spec: &'s str) -> (std::path::PathBuf, Vec<&'s str>) {
+    let mut bad = Vec::new();
+    let mut best: Option<(&std::path::Path, &str)> = None;
+    for entry in spec.split(':').filter(|e| !e.is_empty()) {
+        let Some((from, to)) = entry.split_once('=') else {
+            bad.push(entry);
+            continue;
+        };
+        let from = std::path::Path::new(from);
+        if path.starts_with(from) && best.is_none_or(|(b, _)| from.components().count() > b.components().count()) {
+            best = Some((from, to));
+        }
+    }
+    let path = match best {
+        Some((from, to)) => std::path::Path::new(to).join(path.strip_prefix(from).expect("starts with it")),
+        None => path.to_owned(),
+    };
+    (path, bad)
 }
 
 fn osc8(url: &str, text: &str) -> String {
@@ -188,6 +215,11 @@ mod tests {
         let p = std::path::Path::new("/home/a b/.xin/store/failed/a7a8fc30/1-x");
         assert_eq!(file_url(p), "file:///home/a%20b/.xin/store/failed/a7a8fc30/1-x");
         assert_eq!(osc8("file://box/x", "x"), "\x1b]8;;file://box/x\x1b\\x\x1b]8;;\x1b\\");
+        let p = std::path::Path::new("/data/proj/.xin/store");
+        let spec = "/data=/mnt/a:/data/proj=/mnt/b:oops:/dat=/never";
+        assert_eq!(rewrite(p, spec), (std::path::PathBuf::from("/mnt/b/.xin/store"), vec!["oops"]));
+        assert_eq!(rewrite(std::path::Path::new("/database/x"), spec).0, std::path::PathBuf::from("/database/x"));
+        assert_eq!(rewrite(p, "").0, p);
         // Without colour (tests, pipes): the text alone.
         assert_eq!(file_link(p, "here"), "here");
     }
