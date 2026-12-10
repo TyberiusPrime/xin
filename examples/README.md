@@ -7,7 +7,7 @@ from inside one:
 cd examples/01-pipeline
 xin build                # creates .xin/store, xin.lock and xin-results/ here
 ls -l xin-results/       # the default export, or the final jobs (D-61)
-xin history              # every build is a dated snapshot
+xin snapshot list        # every build is a dated snapshot
 ```
 
 Builds run in the sandbox: you need bubblewrap and a systemd user session (as for the
@@ -17,7 +17,7 @@ can take a minute; after that the result is pinned in `xin.lock`.
 
 | | shows |
 |---|---|
-| `01-pipeline` | ingest, builds, caching, early cutoff, `xin history`/`diff`/`log` |
+| `01-pipeline` | ingest, builds, caching, early cutoff, `xin snapshot list`/`diff`, `xin job log` |
 | `02-nix-tools` | tools from nixpkgs (python with numpy, jq) as inputs, `path`, the closure-only sandbox |
 | `03-fetch` | `fetch` nodes: a URL, a tarball, a git branch; pinning on first use (`xin lock`) |
 | `04-failure` | a failing job: what still runs, `xin job log <job>`, `xin job enter` |

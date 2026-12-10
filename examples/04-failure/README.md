@@ -13,4 +13,4 @@ xin job enter analyse           # a shell in the failed job's sandbox, outputs k
 ```
 
 Fix the check (`grep -q 55`) and build again: only `analyse` and `plot` run.
-`xin diff HEAD~1` shows them going from failed/skipped to built.
+`xin snapshot diff HEAD~1` shows them going from failed/skipped to built.

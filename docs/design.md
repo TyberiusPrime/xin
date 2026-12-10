@@ -502,14 +502,14 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   `xin job log <job id>` finds them by name, which the result view can't (it has no failed links).
 - The graph and the lock (before and after) are stored as single-file objects. A snapshot
   is the full state of a run; the history is when.
-- Commands: `xin history [job]` (a table, oldest first so the newest is next to the
+- Commands: `xin snapshot list` and `xin job history <job>` (a table, oldest first so the newest is next to the
   prompt, as in a shell's `history`; a line on top says when older snapshots aren't shown;
-  for a job, `*` marks a change of its outputs); `xin show [snap]`; `xin diff <a> [b]` (by job id: state changes, output changes,
-  "recipe changed, same outputs" = early cutoff); `xin bookmark [name [snap]] [-d | -f]` (an existing name is
+  for a job, `*` marks a change of its outputs); `xin snapshot show [snap]`; `xin snapshot diff <a> [b]` (headed by each snapshot's build time and names, D-72; by job id: state changes, output changes,
+  "recipe changed, same outputs" = early cutoff); `xin snapshot bookmark [name [snap]] [-d | -f]` (an existing name is
   moved only with `-f`). A snapshot is
   named by `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a hash prefix.
-- `xin link <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
-- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin link`
+- `xin snapshot link <snapshot> [dir]` links any snapshot's outputs like the result view (D-55).
+- Not yet: rollback (`HEAD` → old snapshot plus restoring the result view, i.e. `xin snapshot link`
   into `xin-results/`) and
   collapsing TOFU-only steps in the history display. Which snapshots keep their outputs alive:
   D-41.
@@ -1274,7 +1274,7 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **Logged like everything else:** every copy writes an execution record (`kind: copy`,
   `from`, `to`, objects copied, times) in the project store and at the destination, and
   `xin job log` lists it with the job's runs. `makeitso` writes a **snapshot** whose job entries
-  have state `placed` (`ih`, `outputs`, `from`, `store`), so `xin history` shows the move.
+  have state `placed` (`ih`, `outputs`, `from`, `store`), so `xin snapshot list` shows the move.
 - **`xin store locations makeitso`** copies every misplaced job to its wanted store. The
   project then uses that copy: its stubs are pointed there; a copy down replaces stubs with
   real objects. Without `--remove` the project keeps its own copy of a result placed elsewhere,
@@ -1591,26 +1591,26 @@ hashes (`name=hash` when a job has more outputs than `out`). Implemented:
 `results::job_settled`, called from the CLI's progress callback.
 
 **D-55. Browsable snapshots are views made on demand, not trees kept in the store** (with
-D-60, laid out by the snapshot's target tree; the per-job layout is `xin link --jobs`). A
+D-60, laid out by the snapshot's target tree; the per-job layout is `xin snapshot link --jobs`). A
 snapshot's result already maps each job to its outputs; a stored symlink tree per snapshot
 would duplicate that, pile up (`xin watch` makes a snapshot per change) and dangle once GC has
-collected the outputs of snapshots outside the kept window (D-41). Instead `xin link <snapshot>
+collected the outputs of snapshots outside the kept window (D-41). Instead `xin snapshot link <snapshot>
 [dir]` makes the tree when asked: `<dir>/<job id>/<output>`, relative symlinks, laid out like
 `xin-results/`. Outputs no longer in the store are listed (collected, or only on a remote or
 another store), and so are jobs without outputs in that snapshot (failed, skipped). Running it
 again updates the view: it removes links that are no longer part of it, and only ever symlinks
 and empty directories. The default directory is `<root>/xin-results@<bookmark>` (or
-`@<8 hex digits of the snapshot>`, as `xin history` shows it). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
-it links alive, D-41); a view elsewhere is not. `xin link` says which it is ("protected" /
+`@<8 hex digits of the snapshot>`, as `xin snapshot list` shows it). Every `<root>/xin-results@*/` is a GC root like `xin-results/` (it keeps what
+it links alive, D-41); a view elsewhere is not. `xin snapshot link` says which it is ("protected" /
 "not protected"). **A bookmark is such a
-view:** `xin bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
+view:** `xin snapshot bookmark <name> [snapshot]` also writes `xin-results@<name>/`, moving the bookmark
 rewrites it (`--force`), and deleting the bookmark removes it (its links; other files stay). A view of a
 snapshot without a result (interrupted, or still running) is refused. Outputs in an attached
 store are linked through the project store's stubs. A view keeps those stubs alive, and through
 them the project root keeps the objects in the attached store (D-42). Not yet: when an old
 snapshot's stub was already collected, the view lists the output as missing even if the
 attached store still has it (it could make the stub again). Implemented: `results::{view, remove_view,
-view_dirs}`, `xin-cli/src/history.rs`.
+view_dirs}`, `xin-cli/src/snapshot.rs`.
 
 **D-56. Network file shares are out of scope.** A store on NFS, SMB or another file share is
 slow (many small files, metadata round trips) and fragile (locking, `O_APPEND`, `link` retries,
@@ -1780,7 +1780,7 @@ still work, so this decision can be reversed without touching the format.
 
 **D-60. Result views are trees: declared nodes, assembled live** (the tree nodes, `default`
 and `xin.results` are replaced by D-61's exports; the live assembly, the view names, roots, GC
-and `xin link` stand, implemented in `xin-graph` `results.rs` (`Live`, `assemble`) and the
+and `xin snapshot link` stand, implemented in `xin-graph` `results.rs` (`Live`, `assemble`) and the
 CLI's `build`, `watch`, `view` and `show`; replaces D-54's forest, changes D-55 and §3.7).
 D-54 linked every job at `xin-results/<job id>/<output>`, which uses the job namespace as a file
 layout:
@@ -1831,7 +1831,7 @@ So the graph declares what a view shows, and where, and every build targets one 
     interrupted build leaves `<view>-live/` until the next build of that view.
 - **GC:** every `xin-results*` directory in the project root is a root (D-41).
 - **`xin job log`/`xin job accessed <job id>`** look the job up in HEAD's snapshot, not in a view.
-- **`xin link <snapshot>`** (D-55) lays a snapshot out by its own graph and targets, like the
+- **`xin snapshot link <snapshot>`** (D-55) lays a snapshot out by its own graph and targets, like the
   build did; `--jobs` gives D-55's per-job layout, for browsing every job by id.
 - **Python (D-59):** `xin.results(id, entries)` declares a tree and returns it; `Results.add`,
   `add_jobs` (the `<job id>/<output>` layout for a selection) and `rename` (move an entry or a
@@ -2040,9 +2040,9 @@ time, so the program behind an old snapshot was usually lost.
 - The files are read when the snapshot is written. In the spike, the evaluation and
   `xin build` are separate steps, so an edit in between is recorded as it is at build time.
   Once xin runs the program itself (D-59), it reads them at evaluation.
-- **`xin show [snap]`** lists the sources; `xin show [snap] --source <path>` prints one, and
-  `--graph` prints the graph. `xin link <snap> [dir]` links a snapshot's results (D-55;
-  formerly `xin link`). A copy of the whole run, to rebuild or branch off from, is `xin clone`
+- **`xin snapshot show [snap]`** lists the sources; `xin snapshot show [snap] --source <path>` prints one, and
+  `--graph` prints the graph. `xin snapshot link <snap> [dir]` links a snapshot's results (D-55;
+  formerly `xin link`). A copy of the whole run, to rebuild or branch off from, is `xin snapshot clone`
   (planned; it replaces the short-lived `xin view sources`).
 - **No sources outside the project:** the program runs in bwrap with only the project,
   `/nix/store` and xin's own Python visible (D-59), so it can't read anything else. Data from
@@ -2082,14 +2082,14 @@ in snapshots, and a materialized snapshot lacked them.
   reference still fails there). The evaluator answers them directly, without an IFD round.
   Only reads of `fetch`, `nix` and build outputs wait for a round.
 - A snapshot is then fully described by its code, graph and lock, plus the store objects of
-  its ingested nodes: enough for `xin clone` (planned) to recreate the run directory.
+  its ingested nodes: enough for `xin snapshot clone` (planned) to recreate the run directory.
 
-**D-68. `xin clone`: another working directory over the same project store** (refines D-38,
-D-41, D-55, D-66). `xin clone <snapshot> <dir>` recreates a snapshot's run directory, to
+**D-68. `xin snapshot clone`: another working directory over the same project store** (refines D-38,
+D-41, D-55, D-66). `xin snapshot clone <snapshot> <dir>` recreates a snapshot's run directory, to
 rebuild it or branch off from it, like `git worktree`:
 - **What it writes:** the snapshot's sources (copies, editable), `xin.json` (its graph) and
   `xin.lock` (the lock after that run); each ingested node's path as a symlink to that
-  snapshot's ingested object; `xin-results/` linked as `xin link` would. Reference nodes
+  snapshot's ingested object; `xin-results/` linked as `xin snapshot link` would. Reference nodes
   stay at their absolute paths (the lock says whether they changed since). `dir` must not
   exist. It may be inside the project: branching an analysis off and keeping both in one
   repository is a use case, so there is no default name.
@@ -2108,10 +2108,10 @@ rebuild it or branch off from it, like `git worktree`:
   result links (`xin-results*` in its root). A clone whose directory is gone (or holds another
   id) keeps its refs but its links can't be read; `xin gc` reports it. A clone that is built
   again records its new place. Deleting a clone is a plain `rm -rf`: nothing in it is a store
-  object. (Dropping a deleted clone's refs is a later `xin clone prune`.)
+  object. (Dropping a deleted clone's refs is for a later command.)
 - **Moving:** the store link is relative, so a repository holding project and clones moves as
   one. A clone moved on its own fails to build with a message saying so; fix the link.
-- A hash names a snapshot of any working directory (`xin show`, `xin clone <hash>`);
+- A hash names a snapshot of any working directory (`xin snapshot show`, `xin snapshot clone <hash>`);
   `HEAD~n` is always our own history.
 - **Roots in attached stores** (D-42) are per working directory: a clone registers as
   `roots/<store id>-<worktree id>.json`, so it doesn't overwrite the original's.
@@ -2146,7 +2146,7 @@ nothing showed its script. Now:
   how long, how it ended), and the script as it ran (`$in_…` names). `--script` prints only
   the script, for piping.
 - `xin job log`, `xin job accessed`, `xin job history <job|glob>`: what `xin log`,
-  `xin accessed` and `xin history <job>` were. `xin history` (snapshots) stays top-level.
+  `xin accessed` and `xin history <job>` were. `xin history` (snapshots) stays top-level (until D-72).
 - `xin job enter <job>`: a shell in the job's sandbox for any job with a recipe here. A
   failed one: its newest kept attempt, outputs writable (what `xin failed enter` was). A
   built one: writable copies of its outputs in a temporary directory, removed on exit, so
@@ -2181,6 +2181,28 @@ builder's script in a heredoc inside it).
   arguments through a file (`--args`) doesn't help, and the 2 MB command-line limit is never
   reached first. xin checks the count before starting and says so. Raising it is open (Q-n
   below).
+
+**D-72. The snapshot commands are under `xin snapshot`** (refines §4.7, D-38, D-55, D-68,
+like D-70 for jobs). Six top-level commands were about snapshots; now they are
+`xin snapshot <cmd>` (or `xin snap <cmd>`, a visible alias, matching the `--snap` flags of
+`xin job`), with the same arguments as before:
+- `xin snapshot list [-n N]`: what `xin history` was (the dated table, newest last). A job's
+  history stays `xin job history <job|glob>` (D-70).
+- `xin snapshot show [snap] [--source P | --graph]`, `xin snapshot diff <a> [b]`,
+  `xin snapshot link <snap> [dir] [--jobs]`, `xin snapshot clone <snap> <dir>` and
+  `xin snapshot bookmark [name [snap]] [-d | -f]`: what `xin show`, `diff`, `link`, `clone`
+  and `bookmark` were.
+- **`xin snapshot diff`'s header says which snapshots these are**, not just their hashes: per
+  side, when it was built (its first appearance in any working directory's history, D-68; and
+  the latest, if it was recorded more than once), `HEAD`, the `HEAD~n` it was given as, and
+  its bookmarks with when each was set:
+  ```
+  --- 5459e336 built 2026-12-10 06:56:58 UTC  HEAD~1, first (set 2026-12-10 07:02:11 UTC)
+  +++ 1245d0b1 built 2026-12-10 06:58:40 UTC  HEAD
+  ```
+- The old commands are gone, without aliases (as in D-70). `xin gc` stays top-level: it is
+  store housekeeping, even though it decides which snapshots to keep.
+- The CLI module is `xin-cli/src/snapshot.rs` (was `history.rs`).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
@@ -2233,7 +2255,7 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   SLURM integration.
 - **Q-18** (wanted) An interactive job finder: fuzzy search (fzf/skim) over job ids, with a
   preview of the selected job's state and log (`xin job log`), snapshot-aware. It searches the jobs
-  of HEAD by default, can switch to another snapshot (`xin history`), and shows how a job's state
+  of HEAD by default, can switch to another snapshot (`xin snapshot list`), and shows how a job's state
   and outputs changed between snapshots. Open: embed skim as a library or shell out to `fzf`
-  with `xin job log`/`xin show` as the preview command; what is selected (job, run, snapshot) and
+  with `xin job log`/`xin snapshot show` as the preview command; what is selected (job, run, snapshot) and
   what Enter does (print the id, open the log in a pager, `xin job enter`).

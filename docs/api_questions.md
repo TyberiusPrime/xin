@@ -150,7 +150,7 @@ Format per entry:
   HEAD (or a chosen snapshot), with a preview of state, outputs and `xin job log`, and the job's
   changes across snapshots. To decide: built-in skim or `fzf` with xin as the preview
   command, and what Enter does (print the id, open the log, `xin job enter`).
-- **Refs:** Q-18; §7.5 (`xin job log`), D-38 (snapshots, `xin history`/`show`/`diff`).
+- **Refs:** Q-18; §7.5 (`xin job log`), D-38 (snapshots, `xin snapshot list`/`show`/`diff`).
 
 ## Does `xin job log` show the last run? Can I look at another snapshot?
 
@@ -171,23 +171,23 @@ Format per entry:
     ```
 - **Follow-up, decided:** `--snap` (for now, over `env@HEAD~1`). `xin job log env --snap HEAD~1`
   looks the job up in that snapshot: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix,
-  as for `xin show` / `xin link`. A job that isn't in that snapshot is an error:
+  as for `xin snapshot show` / `xin snapshot link`. A job that isn't in that snapshot is an error:
   `env is not a job of snapshot d129c101 (see `xin job history env`)`. It combines
   with `--list`, `--all`, `--stdout`/`--stderr`.
   - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
     same IH (e.g. after its output was garbage-collected).
 - **Open:** a flag that lists every run of the job id across IHs, newest first (the job's
   "last run" in the literal sense).
-- **Refs:** §7.5 (`xin job log`), D-38 (`xin history`); `xin-cli/src/log.rs` (`find`),
-  `xin-cli/src/history.rs` (`latest_job`).
+- **Refs:** §7.5 (`xin job log`), D-38 (`xin snapshot list`); `xin-cli/src/log.rs` (`find`),
+  `xin-cli/src/snapshot.rs` (`latest_job`).
 
-## `xin history` as a table
+## `xin snapshot list` as a table
 
-- **Q (request):** `xin history` should output a table.
+- **Q (request):** `xin snapshot list` should output a table.
 - **A:** Done. Both forms print a header and aligned columns, newest last (next to the
   prompt, as in a shell's `history`):
   ```
-  $ xin history
+  $ xin snapshot list
                                                           ──── JOBS ────
   TIME (UTC)           SNAPSHOT  REFS  TARGETS  INPUTS  BUILT  CACHED  FAILED
   2026-12-08 16:33:11  fc15c5dd        env           2      1
@@ -202,7 +202,7 @@ Format per entry:
   - Beyond the window (`-n`, default 20), a line on top says how many older snapshots
     aren't shown, and the command that shows them.
   - SNAPSHOT is the first 8 hex digits of the snapshot's hash; every command takes it
-    (`xin show fc15c5dd`). REFS holds `HEAD` and bookmark names. TARGETS is `default` when
+    (`xin snapshot show fc15c5dd`). REFS holds `HEAD` and bookmark names. TARGETS is `default` when
     the build named none (D-61). SOURCE is the git commit (and dirty flag), or the jj change
     and commit (D-66). INPUTS counts the inputs that changed. JOBS counts the other jobs
     per state, with a column per state that occurs in the rows shown.
@@ -210,21 +210,21 @@ Format per entry:
     for example).
   - Piped (not a terminal), all three tables are tab-separated with every column, counts as
     numbers, and no decoration; the "older snapshots" hint goes to stderr:
-    `xin history | awk -F'\t' 'NR>1 {print $2, $7}'`.
+    `xin snapshot list | awk -F'\t' 'NR>1 {print $2, $7}'`.
   - For a job: CHANGED `*` marks a change of outputs from the previous entry. OUTPUTS shows
     the OHs, or the store path for nix nodes. NOTE holds the failure reason, the store the
     job was placed in, or CONFLICT.
-- **Refs:** D-38 (`xin history`); `xin-cli/src/history.rs` (`history`, `table`).
+- **Refs:** D-38 (`xin snapshot list`); `xin-cli/src/snapshot.rs` (`history`, `table`).
 
-## `xin bookmark` with an existing name
+## `xin snapshot bookmark` with an existing name
 
-- **Q (request):** `xin bookmark <existing-name>` should fail on duplication and need
+- **Q (request):** `xin snapshot bookmark <existing-name>` should fail on duplication and need
   `-f`/`--force` to overwrite.
 - **A:** Done. Moving an existing bookmark to another snapshot is an error without `-f`:
   ```
-  $ xin bookmark v1
+  $ xin snapshot bookmark v1
   xin: bookmark v1 already exists (→ snap_e971…); use -f/--force to move it
-  $ xin bookmark v1 -f
+  $ xin snapshot bookmark v1 -f
   v1 → snap_2e57…
   ```
   - Setting a bookmark to the snapshot it already points to is a no-op, not an error, so
@@ -233,12 +233,12 @@ Format per entry:
   - `-f` and `-d` together are rejected.
 - **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/main.rs` (`Cmd::Bookmark`).
 
-## `xin bookmark` (list) as a table, with when it was made
+## `xin snapshot bookmark` (list) as a table, with when it was made
 
-- **Q (request):** `xin bookmark` should also be a table, and list when each bookmark was made.
+- **Q (request):** `xin snapshot bookmark` should also be a table, and list when each bookmark was made.
 - **A:** Done:
   ```
-  $ xin bookmark
+  $ xin snapshot bookmark
   NAME    SET (UTC)            SNAPSHOT           BUILT (UTC)
   latest  2026-12-08 16:42:35  snap_49c333e9c53c  2026-12-08 16:42:33
   v1      2026-12-08 16:42:33  snap_73801ffcfe19  2026-12-08 16:42:30
@@ -257,11 +257,11 @@ Format per entry:
   CLAUDE.md asks) but users don't see it.
 - **Refs:** `xin-cli/src/main.rs` (the `Cmd`, `*Cmd` enums).
 
-## `xin link` help: "only symlinks are ever removed", as opposed to what?
+## `xin snapshot link` help: "only symlinks are ever removed", as opposed to what?
 
 - **Q:** The `view` help ends with "Run again to update; only symlinks are ever removed". As
   opposed to what else that would be removed?
-- **A:** As opposed to anything *you* put into the view directory. Re-running `xin link` (or
+- **A:** As opposed to anything *you* put into the view directory. Re-running `xin snapshot link` (or
   moving a bookmark) replaces the links xin made, but it never deletes regular files or
   directories you added there; it only removes directories its own links leave empty
   (`results::remove_view`). The help now says so: "Run again to update it: stale links are
@@ -559,12 +559,12 @@ Format per entry:
 - **A:** Every snapshot keeps the files the graph was made from (D-66): the program, its
   `xin.use` modules, and the files read with `xin.read_*`.
   ```
-  $ xin show HEAD~1
+  $ xin snapshot show HEAD~1
     vcs     jj rqpppuwp 5a25a7afa6  (op dbcb3ee7bbd0)
     graph   oh_61dc3e183720  (--graph prints it)
     sources main.py, stats.py  (--source <path> prints one)
-  $ xin show HEAD~1 --source main.py      # main.py as it was
-  $ xin show HEAD~1 --graph               # the graph it produced
+  $ xin snapshot show HEAD~1 --source main.py      # main.py as it was
+  $ xin snapshot show HEAD~1 --graph               # the graph it produced
   ```
   - The files are stored as content-addressed objects: an unchanged file costs nothing
     extra. They are kept as long as the snapshot is in the history.
@@ -573,7 +573,7 @@ Format per entry:
     jj operation (`jj --at-op dbcb3ee7bbd0 …`). In git it is the commit, with `(dirty)` if
     there were uncommitted changes.
   - Snapshots from before D-66, and hand-written graphs, have no sources: use `--graph`.
-- **Refs:** D-38, D-53, D-66; `xin-graph/src/snapshot.rs` (`begin`), `xin-cli/src/history.rs`
+- **Refs:** D-38, D-53, D-66; `xin-graph/src/snapshot.rs` (`begin`), `xin-cli/src/snapshot.rs`
   (`show`, `show_file`).
 
 ## What glob syntax does `xin.tree[...]` take?

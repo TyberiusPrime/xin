@@ -186,8 +186,8 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
 A snapshot without a result was interrupted (or is still running). Readers see both merged.
-Bookmarks are files like HEAD. Read them with `xin history [job]`, `xin show`, `xin diff`,
-`xin bookmark`; `xin job log <job id>` uses them to find failed jobs.
+Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookmark` and
+`xin job history <job>`; `xin job log <job id>` uses them to find failed jobs.
 
 ## Process state — `roots/tmp/`, `tmp/`, `failed/`
 
