@@ -388,7 +388,7 @@ pub struct Outcome {
     pub record: String,
     pub stdout: Id,
     pub stderr: Id,
-    /// Store-relative path of the kept failed outputs (`failed/<ih>/<attempt>`).
+    /// Store-relative path of the kept failed outputs (`failed/<ih-prefix>/<attempt>`, D-79).
     pub failed: Option<String>,
     /// Captured absolute paths (at most [`xin_store::MAX_CAPTURES`]) and their total.
     pub captures: Vec<Capture>,
@@ -758,17 +758,16 @@ fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTre
     crate::nix::import_rooted(target, &missing)
 }
 
-/// Re-create the sandbox of a failed attempt (`failed/<ih>/<attempt>`), with its
+/// Re-create the sandbox of a failed attempt (`failed/<ih-prefix>/<attempt>`, D-79), with its
 /// outputs mounted **writable** from the kept failure, and run `argv` in it
 /// (default: an interactive shell). The job's own command is in `/etc/xin/rerun`.
 pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
-    let bad = || ExecError::Invalid(format!("not a failed attempt: {failed:?} (expected failed/<ih>/<attempt>)"));
+    let bad = || ExecError::Invalid(format!("not a failed attempt: {failed:?} (expected failed/<ih-prefix>/<attempt>)"));
     let mut parts = failed.trim_end_matches('/').split('/');
-    let (Some("failed"), Some(ih_hex), Some(_attempt), None) = (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let (Some("failed"), Some(name), Some(_attempt), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
         return Err(bad());
     };
-    let ih = Id::new(HashKind::Ih, Digest::from_hex(ih_hex).map_err(|_| bad())?);
+    let ih = store.failed_ih(name)?.ok_or_else(bad)?;
     let job = stored_job(store, &ih)?;
     let dir = store.root().join(failed);
     let mut outputs = Vec::new();
@@ -784,7 +783,7 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
             "xin: entering failed attempt {failed}\n     outputs are writable; the job's command is in {RERUN_FILE} (`sh {RERUN_FILE}`)"
         );
     }
-    enter(store, sup, &job, outputs, &format!("failed {}", &ih.digest.to_hex()[..12]), argv)
+    enter(store, sup, &job, outputs, &format!("failed {name}"), argv)
 }
 
 /// The job a recipe in `d/` describes.

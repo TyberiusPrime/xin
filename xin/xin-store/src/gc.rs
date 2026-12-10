@@ -444,7 +444,7 @@ impl Store {
                 crate::store::force_remove(&self.root().join(rel))?;
                 // The ih directory, once it is empty.
                 if let Some(dir) = Path::new(rel).parent() {
-                    let _ = fs::remove_dir(self.root().join(dir));
+                    self.remove_failed_dir_if_empty(dir);
                 }
             }
         } else {

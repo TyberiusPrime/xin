@@ -262,6 +262,9 @@ pub struct Store {
     pub(crate) protected: std::sync::Mutex<BTreeSet<String>>,
 }
 
+/// The file in a `failed/` directory that holds its full IH (D-79).
+const FAILED_IH: &str = "ih";
+
 #[derive(Debug)]
 struct Lease {
     file: PathBuf,
@@ -595,15 +598,13 @@ impl Store {
         }
     }
 
-    /// Keep a failed output for inspection: `failed/<ih-hex>/<attempt>/<name>`.
-    /// It is made owner-writable again, so it can be entered and modified (`xin failed
-    /// enter`). Returns the store-relative path of the attempt directory.
+    /// Keep a failed output for inspection: `failed/<ih-prefix>/<attempt>/<name>` (D-34, D-79).
+    /// It is made owner-writable again, so it can be entered and modified (`xin job enter`).
+    /// Returns the store-relative path of the attempt directory.
     pub fn keep_failed(&self, stage: Stage, ih: &Id, attempt: &str, name: &str) -> Result<String> {
-        let rel = format!("failed/{}/{attempt}", ih.digest.to_hex());
+        let rel = format!("failed/{}/{attempt}", self.failed_name(ih)?);
         let dir = self.root.join(&rel);
-        for d in [self.root.join("failed"), dir.parent().expect("attempt dir").to_owned(), dir.clone()] {
-            self.ensure_dir(&d)?;
-        }
+        self.ensure_dir(&dir)?;
         let payload = stage.payload();
         if fs::symlink_metadata(&payload).is_ok() {
             make_writable(&payload)?;
@@ -621,26 +622,88 @@ impl Store {
         Ok(rel)
     }
 
+    /// The directory of `ih` in `failed/` (D-79): the one whose `ih` file names it, else a new
+    /// one, named by the shortest prefix of the IH, at least 8 hex digits, that no other recipe
+    /// in `d/` and no other directory in `failed/` shares. Created complete (its `ih` file in a
+    /// stage, then renamed), so concurrent failures of one IH agree on it.
+    fn failed_name(&self, ih: &Id) -> Result<String> {
+        let base = self.root.join("failed");
+        self.ensure_dir(&base)?;
+        let hex = ih.digest.to_hex();
+        loop {
+            let existing = self.failed_dirs()?;
+            if let Some((name, _)) = existing.iter().find(|(_, i)| i == ih) {
+                return Ok(name.clone());
+            }
+            let mut others: BTreeSet<String> = existing.into_iter().map(|(n, _)| n).collect();
+            if let Ok(shard) = fs::read_dir(self.root.join("d").join(&hex[..2])) {
+                for e in shard.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    let n = n.strip_suffix(".json").unwrap_or(&n);
+                    if n != hex {
+                        others.insert(n.to_owned());
+                    }
+                }
+            }
+            let len = (8..hex.len()).find(|&n| !others.iter().any(|o| o.starts_with(&hex[..n]))).unwrap_or(hex.len());
+            let name = &hex[..len];
+            let stage = self.stage()?;
+            let tmp = stage.dir.join("failed");
+            fs::create_dir(&tmp)?;
+            set_mode(&tmp, meta_dir_mode(&self.header))?;
+            write_file(&tmp.join(FAILED_IH), format!("{ih}\n").as_bytes(), self.header.read.file_mode())?;
+            match fs::rename(&tmp, base.join(name)) {
+                Ok(()) => return Ok(name.to_owned()),
+                // Another process was first: look again.
+                Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// The directories in `failed/` and the IHs they hold (D-79); without an `ih` file, none.
+    fn failed_dirs(&self) -> Result<Vec<(String, Id)>> {
+        let mut out = Vec::new();
+        let Ok(dirs) = fs::read_dir(self.root.join("failed")) else { return Ok(out) };
+        for d in dirs {
+            let d = d?;
+            let Ok(text) = fs::read_to_string(d.path().join(FAILED_IH)) else { continue };
+            let Ok(ih) = Id::parse_as(HashKind::Ih, text.trim()) else { continue };
+            out.push((d.file_name().to_string_lossy().into_owned(), ih));
+        }
+        Ok(out)
+    }
+
+    /// The IH of a directory in `failed/` (`<name>`, D-79).
+    pub fn failed_ih(&self, name: &str) -> Result<Option<Id>> {
+        Ok(self.failed_dirs()?.into_iter().find(|(n, _)| n == name).map(|(_, ih)| ih))
+    }
+
     /// Kept failures: (ih, attempt, store-relative path), oldest attempt first per ih.
     pub fn list_failed(&self) -> Result<Vec<(Id, String, String)>> {
         let mut out = Vec::new();
-        let base = self.root.join("failed");
-        let Ok(ihs) = fs::read_dir(&base) else { return Ok(out) };
-        for ih_dir in ihs {
-            let ih_dir = ih_dir?;
-            let Ok(d) = Digest::from_hex(&ih_dir.file_name().to_string_lossy()) else { continue };
-            let ih = Id::new(HashKind::Ih, d);
-            let mut attempts: Vec<String> = fs::read_dir(ih_dir.path())
-                ?
+        for (name, ih) in self.failed_dirs()? {
+            let mut attempts: Vec<String> = fs::read_dir(self.root.join("failed").join(&name))?
                 .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .filter(|a| a != FAILED_IH)
                 .collect();
             attempts.sort(); // "<unix-ts>-<rand>": chronological
             for a in attempts {
-                out.push((ih, a.clone(), format!("failed/{}/{a}", d.to_hex())));
+                out.push((ih, a.clone(), format!("failed/{name}/{a}")));
             }
         }
         out.sort();
         Ok(out)
+    }
+
+    /// Remove a directory of `failed/` (its store-relative path) once it holds no attempt.
+    pub(crate) fn remove_failed_dir_if_empty(&self, rel: &Path) {
+        let dir = self.root.join(rel);
+        let empty = fs::read_dir(&dir).is_ok_and(|mut it| it.all(|e| e.is_ok_and(|e| e.file_name() == FAILED_IH)));
+        if empty {
+            let _ = fs::remove_file(dir.join(FAILED_IH));
+            let _ = fs::remove_dir(&dir);
+        }
     }
 
     /// `xin failed gc`: delete all but the newest `keep` attempts per IH.
@@ -654,12 +717,11 @@ impl Store {
             let group: Vec<_> = all[i..].iter().take_while(|(x, _, _)| *x == ih).collect();
             let n = group.len();
             for (_, _, rel) in group.iter().take(n.saturating_sub(keep)) {
-                let p = self.root.join(rel);
-                force_remove(&p)?;
+                force_remove(&self.root.join(rel))?;
                 removed += 1;
             }
-            if keep == 0 {
-                let _ = fs::remove_dir(self.root.join("failed").join(ih.digest.to_hex()));
+            if let Some(dir) = Path::new(&group[0].2).parent() {
+                self.remove_failed_dir_if_empty(dir);
             }
             i += n;
         }

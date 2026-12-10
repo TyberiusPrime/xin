@@ -69,6 +69,17 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
     Ok((ih, BuildJob::from_recipe(&recipe)?))
 }
 
+/// Where a kept failed attempt is (`failed/<ih-prefix>/<attempt>`, store-relative), for a
+/// person to look at: relative to the current directory when it is inside it, else absolute
+/// (D-79). `xin job enter` takes it.
+pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
+    let p = store.root().join(rel);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let abs = if p.is_absolute() { p } else { cwd.join(p) };
+    let shown = abs.strip_prefix(&cwd).map(std::path::Path::to_path_buf).unwrap_or(abs);
+    format!("{}/", shown.display())
+}
+
 /// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one.
 fn script_of(argv: &[Vec<u8>]) -> Option<String> {
     let prefix = xin_graph::format::SCRIPT_PREFIX;
@@ -174,8 +185,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     if !kept.is_empty() {
         let q = xin_graph::shell_word(job);
         match store.root().join(kept).exists() {
-            true => println!("failed   {}  (its outputs; `xin job enter {q}` opens a shell there)", crate::short_attempt(store, kept)),
-            false => println!("failed   {}: deleted (`xin failed gc`)", crate::short_attempt(store, kept)),
+            true => println!("failed   {}  (its outputs; `xin job enter {q}` opens a shell there)", kept_dir(store, kept)),
+            false => println!("failed   {kept}: deleted (`xin failed gc`)"),
         }
     }
     match script_of(&recipe.argv) {
@@ -190,8 +201,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
 
 /// `xin job enter <job>`: a shell in the job's sandbox. A failed job: its newest kept
 /// attempt, outputs writable. A built one: writable copies of its outputs, removed on exit.
-/// Also takes what `xin failed list` prints (`failed/<ih prefix>/<attempt>`, D-79), or an ih
-/// prefix.
+/// Also takes a kept attempt: the path a build prints, what `xin failed list` prints
+/// (`failed/<ih-prefix>/<attempt>`, D-79), or an ih prefix.
 pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Option<&Id>) -> Res<ExitCode> {
     let found = match snap {
         Some(_) => Some(entry(store, what, snap)?),

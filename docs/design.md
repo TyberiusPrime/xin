@@ -2153,7 +2153,7 @@ nothing showed its script. Now:
   failed one: its newest kept attempt, outputs writable (what `xin failed enter` was). A
   built one: writable copies of its outputs in a temporary directory, removed on exit, so
   nothing done there changes its result. A job that never ran here has no recipe in the
-  store: build it first. `failed/<ih>/<attempt>` and ih prefixes (`xin failed list`) work too.
+  store: build it first. Kept attempts (`failed/<ih-prefix>/<attempt>`, as `xin failed list` and a build print them, D-79) and ih prefixes work too.
 - The old commands are gone, without aliases. `xin failed list` and `xin failed gc` stay:
   they are store housekeeping, not about one job.
 

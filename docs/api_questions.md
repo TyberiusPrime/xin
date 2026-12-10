@@ -24,13 +24,13 @@ Format per entry:
   The execution record in `x/` points to them, and the snapshot records the failed job
   together with its IH.
   - `xin build` prints `FAILED <job>: <why>` followed by
-    `outputs: failed/<ih prefix>/<attempt>` (D-79: the kept attempt in the store, IH abbreviated; `xin job enter` takes it), then `logs: "xin job log '<job>'"    script: "xin job show '<job>'"    inspect: "xin job enter '<job>'"` (quoted since D-78).
+    `outputs: .xin/store/failed/<ih-prefix>/<attempt>/` (D-79: the kept attempt, a real path; `xin job enter` takes it too), then `logs: "xin job log '<job>'"    script: "xin job show '<job>'"    inspect: "xin job enter '<job>'"` (quoted since D-78).
   - `xin job log <job>` lists the runs on stderr and prints the latest run's stdout, then its
     stderr, each under a header (see "no stdout in `xin job log env`" below). `--stdout` or
     `--stderr` prints just one, `--all` prints every run, `--list` only lists them.
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
-    `<store>/failed/<ih>/<ts>-<rand>/<output>`. `xin job enter` reopens the sandbox on them.
+    `<store>/failed/<ih-prefix>/<ts>-<rand>/<output>` (D-79). `xin job enter` reopens the sandbox on them.
 - **Open:** print the tail of stderr directly under the `FAILED` line, so the common case
   needs no second command?
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,

@@ -625,7 +625,7 @@ fn gc_keeps_what_snapshots_need() {
         .unwrap();
     s.advance_head(&snap).unwrap();
     // A kept failure and an unused Nix root.
-    fs::create_dir_all(s.root().join(format!("failed/{}/1-x/out", ih_old.digest.to_hex()))).unwrap();
+    s.keep_failed(s.stage().unwrap(), &ih_old, "1-x", "out").unwrap();
     let nix_root = s.root().join("roots/nix/0123456789abcdfghijklmnpqrsvwxyz-unused");
     fs::create_dir_all(nix_root.parent().unwrap()).unwrap();
     symlink("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-unused", &nix_root).unwrap();
@@ -952,4 +952,32 @@ fn clones_have_their_own_history() {
     // A bad id is refused, not ignored.
     fs::write(clone.join(".xin/worktree"), "../x\n").unwrap();
     assert!(Store::open(&clone.join(".xin/store"), None).is_err());
+}
+
+/// A failed IH's directory is its shortest prefix (8 hex digits or more) no other job of the
+/// store shares, the same for all its attempts; `ih` in it names the IH (D-79).
+#[test]
+fn failed_dirs_are_short() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
+    let ih = |hex: &str| Id::parse_as(HashKind::Ih, &format!("ih_{hex}{}", "0".repeat(64 - hex.len()))).unwrap();
+    // A recipe sharing 9 digits with the first IH.
+    let (a, b, c) = (ih("a7a8fc301"), ih("a7a8fc3012"), ih("b0"));
+    let shard = s.root().join("d/a7");
+    fs::create_dir_all(&shard).unwrap();
+    fs::write(shard.join(format!("{}.json", b.digest.to_hex())), "{}").unwrap();
+
+    let first = s.keep_failed(s.stage().unwrap(), &a, "1-x", "out").unwrap();
+    assert_eq!(first, "failed/a7a8fc3010/1-x");
+    assert_eq!(s.keep_failed(s.stage().unwrap(), &a, "2-y", "out").unwrap(), "failed/a7a8fc3010/2-y");
+    assert_eq!(s.keep_failed(s.stage().unwrap(), &c, "1-z", "out").unwrap(), "failed/b0000000/1-z");
+    assert_eq!(s.failed_ih("a7a8fc3010").unwrap(), Some(a));
+    assert_eq!(s.failed_ih("a7a8fc30").unwrap(), None);
+    let listed: Vec<_> = s.list_failed().unwrap().into_iter().map(|(i, _, rel)| (i, rel)).collect();
+    assert_eq!(listed.len(), 3);
+    assert!(listed.contains(&(a, "failed/a7a8fc3010/2-y".into())));
+
+    assert_eq!(s.gc_failed(1).unwrap(), 1);
+    assert_eq!(s.gc_failed(0).unwrap(), 2);
+    assert!(fs::read_dir(s.root().join("failed")).unwrap().next().is_none(), "directories and ih files are gone");
 }
