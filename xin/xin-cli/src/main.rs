@@ -1168,7 +1168,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             if quiet && failed_nodes == 0 {
                 return Ok(());
             }
-            println!("{} node(s), {failed}; snapshot {}", eval.nodes.len(), snapshot::snap8(&snap));
+            println!("{} {} node(s), {failed}; snapshot {}", style::header("graph done:"), eval.nodes.len(), snapshot::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
@@ -1185,7 +1185,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 }
             }
             if watching {
-                println!("{}", style::header("--- watching for changes"));
+                println!("{}", style::quiet("watching for changes"));
             }
             Ok(())
         },

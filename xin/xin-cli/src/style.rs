@@ -69,6 +69,11 @@ pub fn header(text: &str) -> String {
     paint(Stream::Out, BOLD, text)
 }
 
+/// A line that only says what xin is doing now (stdout), like `watching for changes`: dim.
+pub fn quiet(text: &str) -> String {
+    paint(Stream::Out, DIM, text)
+}
+
 /// A build line (stdout): its first word, the job's state, in the state's colour.
 pub fn status(line: &str) -> String {
     let (word, rest) = line.split_at(line.find(' ').unwrap_or(line.len()));

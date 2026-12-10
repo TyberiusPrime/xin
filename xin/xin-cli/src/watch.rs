@@ -166,7 +166,8 @@ impl<'a> FileWatch<'a> {
         let sources = fingerprints(&self.root, &graph);
         if text == self.text && sources == self.sources {
             if ran && !failed {
-                println!("{}", crate::style::header("--- the same graph: nothing to do; watching for changes"));
+                println!("{}", crate::style::header("--- the same graph: nothing to do"));
+                println!("{}", crate::style::quiet("watching for changes"));
             }
             return None;
         }
