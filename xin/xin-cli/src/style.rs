@@ -70,24 +70,24 @@ pub fn header(text: &str) -> String {
 }
 
 /// `text` as a link to the file or directory `path` (absolute), if stdout has colour (D-81):
-/// an OSC 8 hyperlink, `file://<hostname><path>`.
+/// an OSC 8 hyperlink, `file://<path>`. No hostname: the path is assumed to be where the
+/// terminal's machine sees it too (with one, kitty fetches it over ssh).
 pub fn file_link(path: &std::path::Path, text: &str) -> String {
     if !on(Stream::Out) {
         return text.to_owned();
     }
-    let host = fs_err::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_owned()).unwrap_or_default();
-    osc8(&file_url(&host, path), text)
+    osc8(&file_url(path), text)
 }
 
 fn osc8(url: &str, text: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
 }
 
-/// `file://<host><path>`, the path percent-encoded but for unreserved characters and `/`.
-fn file_url(host: &str, path: &std::path::Path) -> String {
+/// `file://<path>`, the path percent-encoded but for unreserved characters and `/`.
+fn file_url(path: &std::path::Path) -> String {
     use std::fmt::Write;
     use std::os::unix::ffi::OsStrExt;
-    let mut url = format!("file://{host}");
+    let mut url = "file://".to_owned();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             url.push(b as char);
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn links() {
         let p = std::path::Path::new("/home/a b/.xin/store/failed/a7a8fc30/1-x");
-        assert_eq!(file_url("box", p), "file://box/home/a%20b/.xin/store/failed/a7a8fc30/1-x");
+        assert_eq!(file_url(p), "file:///home/a%20b/.xin/store/failed/a7a8fc30/1-x");
         assert_eq!(osc8("file://box/x", "x"), "\x1b]8;;file://box/x\x1b\\x\x1b]8;;\x1b\\");
         // Without colour (tests, pipes): the text alone.
         assert_eq!(file_link(p, "here"), "here");
