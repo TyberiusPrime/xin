@@ -37,6 +37,7 @@ design doc or the code, those win.
 ├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
 │
 ├── failed/<ih-prefix>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
+├── failed/<ih-prefix>/<ts>-<rand>/stdout.log, stderr.log   its logs: symlinks into l/ (D-79)
 ├── failed/<ih-prefix>/ih                the full IH (the prefix: shortest unique, D-79)
 ├── ext/<sh>/<oh>.json                   references: where the data of a reference stub is (D-62)
 ├── cache/ingest/<hash of path>.json     per-file stat cache for ingested data (rebuildable)

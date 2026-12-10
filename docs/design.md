@@ -2361,6 +2361,10 @@ child's own errors and warnings (xin's, about the program) came the same way.
   directory is created complete (in the lease's `tmp/`, then renamed), so two processes
   failing at once agree on it. A recipe added later may share the prefix: the name stays
   what it is, and stays unique among the directories.
+- **The attempt's logs are in its directory:** `stdout.log` and `stderr.log`, relative
+  symlinks to the logs in `l/` (content-addressed, never collected): no copy, and removing
+  the attempt removes only the links. Output names are `[A-Za-z0-9_]+`, so they can't clash
+  and no name is reserved. `xin job enter` mounts only the outputs.
 - **A build's `FAILED` line** names the attempt's directory on a line of its own, before the
   commands, as a path (relative to the current directory when it is inside it):
   `outputs: .xin/store/failed/a7a8fc30/1796913191-f46994aa/`.
