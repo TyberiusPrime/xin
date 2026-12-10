@@ -69,6 +69,35 @@ pub fn header(text: &str) -> String {
     paint(Stream::Out, BOLD, text)
 }
 
+/// `text` as a link to the file or directory `path` (absolute), if stdout has colour (D-81):
+/// an OSC 8 hyperlink, `file://<hostname><path>`.
+pub fn file_link(path: &std::path::Path, text: &str) -> String {
+    if !on(Stream::Out) {
+        return text.to_owned();
+    }
+    let host = fs_err::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_owned()).unwrap_or_default();
+    osc8(&file_url(&host, path), text)
+}
+
+fn osc8(url: &str, text: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+}
+
+/// `file://<host><path>`, the path percent-encoded but for unreserved characters and `/`.
+fn file_url(host: &str, path: &std::path::Path) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = format!("file://{host}");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            url.push(b as char);
+        } else {
+            let _ = write!(url, "%{b:02X}");
+        }
+    }
+    url
+}
+
 /// A line that only says what xin is doing now (stdout), like `watching for changes`: dim.
 pub fn quiet(text: &str) -> String {
     paint(Stream::Out, DIM, text)
@@ -152,6 +181,15 @@ mod tests {
         assert_eq!(program_line("hello"), "│ hello");
         let m = "conflict\n  declared:\n    xinfile.py:3   x = 1\nxinfile.py:5: two literals";
         assert_eq!(message(xin_py::Level::Error, m), format!("error: {m}"));
+    }
+
+    #[test]
+    fn links() {
+        let p = std::path::Path::new("/home/a b/.xin/store/failed/a7a8fc30/1-x");
+        assert_eq!(file_url("box", p), "file://box/home/a%20b/.xin/store/failed/a7a8fc30/1-x");
+        assert_eq!(osc8("file://box/x", "x"), "\x1b]8;;file://box/x\x1b\\x\x1b]8;;\x1b\\");
+        // Without colour (tests, pipes): the text alone.
+        assert_eq!(file_link(p, "here"), "here");
     }
 
     #[test]

@@ -71,13 +71,14 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
 
 /// Where a kept failed attempt is (`failed/<ih-prefix>/<attempt>`, store-relative), for a
 /// person to look at: relative to the current directory when it is inside it, else absolute
-/// (D-79). `xin job enter` takes it.
+/// (D-79); a link on a terminal (D-81). `xin job enter` takes it.
 pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
     let p = store.root().join(rel);
     let cwd = std::env::current_dir().unwrap_or_default();
     let abs = if p.is_absolute() { p } else { cwd.join(p) };
-    let shown = abs.strip_prefix(&cwd).map(std::path::Path::to_path_buf).unwrap_or(abs);
-    format!("{}/", shown.display())
+    let shown = abs.strip_prefix(&cwd).map(std::path::Path::to_path_buf).unwrap_or_else(|_| abs.clone());
+    // A link to it, on a terminal (D-81).
+    crate::style::file_link(&abs, &format!("{}/", shown.display()))
 }
 
 /// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one.
