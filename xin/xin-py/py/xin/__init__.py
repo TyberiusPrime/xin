@@ -32,9 +32,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from string.templatelib import Template
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     import asyncio
@@ -54,6 +54,7 @@ from ._core import (
     NixValue,
     Node,
     Output,
+    Read,
     Ref,
     Remote,
     Selection,
@@ -81,6 +82,7 @@ __all__ = [
     "NixValue",
     "Node",
     "Output",
+    "Read",
     "Ref",
     "Remote",
     "Selection",
@@ -468,36 +470,22 @@ def _target(target: Node | Output) -> tuple[str, str]:
 # ---------------------------------------------------------------- data IFD
 
 
-async def read(target: Node | Output, path: str = "") -> str:
+def read(target: Node | Output, path: str = "") -> Read[str]:
     """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
 
-    Any node: an ingested sample sheet as well as a build's output. Always awaited:
-    reads that happen together (e.g. in `asyncio.gather`) are answered together, and one that
-    needs no build waits for nothing. After a read, the node and what it depends on can't
-    have their recipe changed: the graph would no longer match what was read.
+    Any node: an ingested sample sheet as well as a build's output. Awaited: `await
+    xin.read(data)`. The read is asked when it is made, and all reads made before the program
+    waits are answered in one round: `a, b = xin.read(x), xin.read(y)` then `await a, await b`,
+    or `asyncio.gather`. One that needs no build waits for nothing. A read never awaited is
+    reported. After a read, the node and what it depends on can't have their recipe changed: the
+    graph would no longer match what was read.
     """
-    text = await _request(target, path, "read", user_stack())
-    assert isinstance(text, str)
-    return text
+    return _read(target, path, "read", "xin.read", str)
 
 
-async def _request(target: Node | Output, path: str, mode: str, stack: _core.Stack) -> str | list[str]:
-    """Ask the parent about a node's output: `mode` `read` (a file's text), `ls` (a directory's
-    names) or `real` (where the output really is: a Nix node's store path)."""
-    job, out = _target(target)
-    STATE.freeze(job, stack)
-    import asyncio
-
-    loop = asyncio.get_running_loop()
-    fut: asyncio.Future[str | list[str]] = loop.create_future()
-    STATE.pending.append((job, out, path, mode, fut))
-    if not STATE.flush_scheduled:
-        STATE.flush_scheduled = True
-        loop.call_soon(_check, loop)
-    try:
-        return await fut
-    except XinError as e:
-        raise XinError(f"{e}\n{where(stack, 'read')}") from None
+def _read[T](target: Node | Output, path: str, mode: str, fn: str, post: Callable[[Any], T]) -> Read[T]:
+    what = f"{fn}({target!r}" + (f", {path!r})" if path else ")")
+    return _core.start_read(target, path, mode, user_stack(), what, post)
 
 
 def _check(loop: asyncio.AbstractEventLoop) -> None:

@@ -2574,6 +2574,20 @@ script is de-indented) and invisible to editors. As a node it is data like any o
   substituted and no de-indenting (inputs come in through `inputs=`). A node in an f-string is
   still an error (`Node.__format__`), so the old reason to refuse strings doesn't hold.
 
+**D-86. Reads are asked when made, and a forgotten `await` is caught** (refines D-67). A read
+(`xin.read`, `read_text`/`tsv`/`csv`/`json`/`toml`, `ls`, a nix node's `.version`) returns a
+`xin.Read[T]`, not a coroutine: the request is queued when the read is made, so reads made
+before the program waits share one IFD round (`a, b = x.version, y.version` then
+`await a, await b`), as `asyncio.gather` already did. Rounds stay sequential: one starts when
+every task waits for a read, and builds all of its jobs in parallel.
+- **A read or other awaitable put into the graph is an error:** in a field (`env=`, …), a
+  script's t-string, a literal's or a Nix expression's. Its text would be `<coroutine object …>`.
+  `str()`, f-strings and `bool()` of a `Read` raise too.
+- **A read never awaited is a warning when the program ends**, naming the line it was asked at.
+  Python's own "coroutine … was never awaited" (the program's `async def`s) is shown as xin's
+  warning too, at the line the coroutine was made (origin tracking), not where it was collected.
+- A `Read` isn't a coroutine: `asyncio.gather` takes it, `asyncio.create_task` doesn't.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

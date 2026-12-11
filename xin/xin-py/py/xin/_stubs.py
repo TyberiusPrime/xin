@@ -17,7 +17,7 @@ import xin
 from xin import _core
 
 HEADER = '''\
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from string.templatelib import Template
 from typing import Any, Literal
@@ -109,7 +109,8 @@ def _function(fn: Callable[..., Any], name: str, indent: str = "", method: bool 
 def _class(cls: type, name: str) -> str:
     out = []
     bases = "TypedDict, total=False" if cls is _core.Fields else ("Exception" if issubclass(cls, Exception) else "")
-    out.append(f"class {name}({bases}):\n" if bases else f"class {name}:\n")
+    params = "".join(f"[{', '.join(t.__name__ for t in cls.__type_params__)}]" if cls.__type_params__ else "")
+    out.append(f"class {name}{params}({bases}):\n" if bases else f"class {name}{params}:\n")
     out.append(_doc(cls, "    "))
     anns = annotationlib.get_annotations(cls, format=Format.STRING)
     docs = _attr_docs(cls) if anns else {}
@@ -118,9 +119,11 @@ def _class(cls: type, name: str) -> str:
         if a in docs:
             out.append(_quote(docs[a], "    "))
     for attr, val in cls.__dict__.items():
-        if attr.startswith("_") and attr not in ("__getitem__", "__truediv__"):
+        if attr.startswith("_") and attr not in ("__getitem__", "__truediv__", "__await__"):
             continue
-        if isinstance(val, staticmethod):  # a module function forwarded on `Builder`
+        if isinstance(val, property) and val.fget is not None:  # `node.version`
+            out.append("    @property\n" + _function(val.fget, attr, "    ", method=True))
+        elif isinstance(val, staticmethod):  # a module function forwarded on `Builder`
             out.append("    @staticmethod\n" + _function(val.__func__, attr, "    "))
         elif callable(val):
             out.append(_function(val, attr, "    ", method=True))

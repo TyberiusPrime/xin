@@ -290,6 +290,34 @@ def _message(level: str, text: str) -> None:
     _xin.send(json.dumps({"t": "message", "level": level, "text": text}))
 
 
+def _unawaited_reads() -> None:
+    """Report the reads the program made but never awaited: their answers are lost."""
+    from . import _core
+
+    for r in _core.STATE.reads:
+        if r.fut.done() and not r.fut.cancelled():
+            r.fut.exception()  # retrieved: asyncio would log it as never retrieved
+        if not r.awaited:
+            _message("warning", f"{r.what} was never awaited: its answer is lost (`await` it)\n{_core.where(r.stack, 'asked')}")
+
+
+def _showwarning(message: Warning | str, category: type[Warning], filename: str, lineno: int, file: Any = None, line: str | None = None) -> None:
+    """Python's warnings, as xin's: a coroutine never awaited names the user's line it was
+    made at (its origin), not where it was collected."""
+    from . import _core
+
+    text = str(message)
+    if category is RuntimeWarning and "was never awaited" in text:
+        first, _, origin = text.partition("\n")
+        stack = tuple(
+            _core.Frame(f, int(n)) for f, n in re.findall(r'File "([^"]+)", line (\d+)', origin) if _is_user(f)
+        )
+        _message("warning", f"{first}: write `await …`, or drop the call\n{_core.where(stack, 'made')}")
+        return
+    where = f"{_core_show_path(filename)}:{lineno}" if _is_user(filename) else f"{filename}:{lineno}"
+    _message("warning", f"{category.__name__}: {text}\n  at: {where}")
+
+
 def _report(e: BaseException) -> None:
     from ._core import XinError
 
@@ -470,6 +498,11 @@ def main(project: str, program: str, stubs: bool) -> int:
     _core.PROJECT = project
     sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
     _install_policy()
+    # A coroutine never awaited is reported where it was made (see `_showwarning`).
+    sys.set_coroutine_origin_tracking_depth(64)
+    import warnings
+
+    warnings.showwarning = _showwarning
     sys.meta_path.insert(0, UseFinder())
     sys.meta_path.append(HintFinder())
     try:
@@ -489,6 +522,7 @@ def main(project: str, program: str, stubs: bool) -> int:
                 loop.run_until_complete(fn())
             finally:
                 loop.close()
+            _unawaited_reads()
         elif callable(fn):
             fn()
         graph = _core.STATE.resolve()

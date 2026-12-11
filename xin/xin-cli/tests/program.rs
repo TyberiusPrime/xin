@@ -376,6 +376,59 @@ async def main() -> None:
     assert!(!o.status.success() && out.contains("has no version in its name ('plain-tool')"), "{out}");
 }
 
+/// Reads are asked when made (reads made together share a round), and a forgotten `await` is
+/// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
+/// warning naming the line it was made at.
+#[test]
+fn unawaited_reads() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+a = xin.literal("a.txt", "A")
+b = xin.literal("b.txt", "B")
+
+
+async def helper() -> None:
+    pass
+
+
+async def main() -> None:
+    xin.read_text(a, "a.txt")
+    helper()
+    ra, rb = xin.read_text(a, "a.txt"), xin.read_text(b, "b.txt")
+    print("got", await ra, await rb)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"), "{out}");
+    assert!(out.contains("got A B"), "{out}");
+    assert!(out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited") && out.contains("xinfile.py:12"), "{out}");
+    assert!(out.contains("coroutine 'helper' was never awaited") && out.contains("xinfile.py:13"), "{out}");
+
+    let head = "import xin\na = xin.literal(\"a.txt\", \"A\")\nsh = xin.with_base(a)\nasync def h():\n    pass\nasync def main():\n";
+    for (body, want) in [
+        ("    sh.build(\"x\", script=t\"cat {xin.read_text(a)}\")", "x: script {xin.read_text(a)} is xin.read_text(Node('a.txt')), a read that wasn't awaited"),
+        ("    sh.build(\"x\", script=t\"cat\", env={\"V\": xin.read_text(a)})", "x: env is xin.read_text(Node('a.txt')), a read"),
+        ("    xin.literal(\"t\", t\"{xin.read_text(a)}\")", "t: t: {xin.read_text(a)} is xin.read_text"),
+        ("    sh.build(\"x\", script=t\"echo {h()}\")", "x: script {h()} is h(…), which wasn't awaited"),
+        ("    sh.build(\"x\", script=f\"cat {xin.read_text(a)}\")", "a read that wasn't awaited: write `await xin.read_text(Node('a.txt'))`"),
+        ("    pass\nxin.read_text(a)", "reads are awaited, in `async def main()`"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("{head}{body}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{body}: {}", text(&o));
+    }
+}
+
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
 /// `.xin/py/` links them for editors, next to the stubs.
 #[test]
@@ -519,7 +572,7 @@ fn init_is_idempotent() {
     assert!(pyproject.contains("extra-paths = [\".xin/py\"]"), "{pyproject}");
     assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains("xin.json\n"));
     assert!(fs::read_to_string(dir.join(".xin/.gitignore")).unwrap().contains('*'));
-    assert!(fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap().contains("async def read("));
+    assert!(fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap().contains("def read("));
 
     // Edited program, pyproject from another project: kept and merged.
     fs::write(dir.join("xinfile.py"), "import xin\n").unwrap();

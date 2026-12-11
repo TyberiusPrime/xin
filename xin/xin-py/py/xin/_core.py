@@ -5,12 +5,13 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import hashlib
+import inspect
 import json
 import linecache
 import os
 import re
 import sys
-from collections.abc import Awaitable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from string.templatelib import Interpolation, Template
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, Unpack
 
@@ -61,21 +62,106 @@ def parse_drv_name(name: str) -> tuple[str, str]:
     return name, ""
 
 
-async def _nix_version(node: Node, stack: Stack) -> str:
+def _nix_version(node: Node, stack: Stack) -> Read[str]:
     n = STATE.nodes.get(node.id)
+    what = f"{node!r}.version"
     if n is None or n.kind != "nix":
         kind = n.kind if n is not None else "undeclared"
-        raise XinError(f"{node!r}.version: only a nix node has one (its store path's name); this is {kind}\n{where(stack, 'asked')}")
-    from . import _request  # pyright: ignore[reportPrivateUsage]
+        raise XinError(f"{what}: only a nix node has one (its store path's name); this is {kind}\n{where(stack, 'asked')}")
 
-    real = await _request(node, "", "real", stack)
-    assert isinstance(real, str)
-    base = os.path.basename(real)
-    name = base.split("-", 1)[1] if "-" in base else base  # without the hash
-    pname, version = parse_drv_name(name)
-    if not version:
-        raise XinError(f"{node!r}.version: {real} has no version in its name ({pname!r})\n{where(stack, 'asked')}")
-    return version
+    def version(real: Any) -> str:
+        base = os.path.basename(real)
+        name = base.split("-", 1)[1] if "-" in base else base  # without the hash
+        pname, v = parse_drv_name(name)
+        if not v:
+            raise XinError(f"{what}: {real} has no version in its name ({pname!r})")
+        return v
+
+    return start_read(node, "", "real", stack, what, version)
+
+
+class Read[T]:
+    """A question to xin about a node's output (`xin.read_text`, `xin.ls`, `node.version`, …),
+    asked when it is made, so reads made before any is awaited share an IFD round. Awaited for
+    its answer; one never awaited is reported when the program ends, one put into a script or
+    field is an error."""
+
+    __slots__ = ("awaited", "fut", "post", "stack", "what")
+
+    def __init__(self, fut: asyncio.Future[Any], stack: Stack, what: str, post: Callable[[Any], T]) -> None:
+        self.fut, self.stack, self.what, self.post, self.awaited = fut, stack, what, post, False
+
+    def __await__(self) -> Generator[Any, None, T]:
+        self.awaited = True
+        return self._answer().__await__()
+
+    async def _answer(self) -> T:
+        try:
+            return self.post(await self.fut)
+        except XinError as e:
+            raise XinError(f"{e}\n{where(self.stack, 'read')}") from None
+
+    def __repr__(self) -> str:
+        return self.what
+
+    def __str__(self) -> str:
+        raise XinError(f"{self.what} is a read that wasn't awaited: write `await {self.what}`\n{where(self.stack, 'asked')}")
+
+    def __format__(self, spec: str) -> str:
+        return self.__str__()
+
+    def __bool__(self) -> bool:
+        raise XinError(f"{self.what} is a read that wasn't awaited (always true): write `await {self.what}`\n{where(self.stack, 'asked')}")
+
+
+def start_read[T](target: Node | Output, path: str, mode: str, stack: Stack, what: str, post: Callable[[Any], T]) -> Read[T]:
+    """Ask the parent about a node's output now (`mode`: `read`, `ls`, or `real`: where it
+    really is); the answer comes in the next IFD round (D-67)."""
+    import asyncio
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        raise XinError(f"{what}: reads are awaited, in `async def main()` (or code it calls)\n{where(stack, 'asked')}") from None
+    if isinstance(target, Node):
+        job, out = target.id, "out"
+    elif isinstance(target, Output):  # pyright: ignore[reportUnnecessaryIsInstance]
+        job, out = target.id, target.name
+    else:
+        raise XinError(f"{what}: expected a node or an output, not {target!r}\n{where(stack, 'asked')}")
+    STATE.freeze(job, stack)
+    fut: asyncio.Future[Any] = loop.create_future()
+    STATE.pending.append((job, out, path, mode, fut))
+    if not STATE.flush_scheduled:
+        STATE.flush_scheduled = True
+        from . import _check  # pyright: ignore[reportPrivateUsage]
+
+        loop.call_soon(_check, loop)
+    r = Read(fut, stack, what, post)
+    STATE.reads.append(r)
+    return r
+
+
+def unawaited(v: object, at: str) -> None:
+    """Raise if `v` (or a list, dict or t-string in it) holds something to await: a forgotten
+    `await` would put `<coroutine object …>` into the graph."""
+    if isinstance(v, Read):
+        r: Read[Any] = v  # pyright: ignore[reportUnknownVariableType]
+        raise XinError(f"{at} is {r.what}, a read that wasn't awaited: write `await {r.what}`\n{where(r.stack, 'asked')}")
+    if isinstance(v, (str, bytes, int, float, Node, Output, SubPath)):
+        return
+    if inspect.isawaitable(v):
+        name = getattr(v, "__qualname__", type(v).__name__)
+        raise XinError(f"{at} is {name}(…), which wasn't awaited: write `await {name}(…)`")
+    if isinstance(v, Template):
+        for item in v.interpolations:
+            unawaited(item.value, f"{at} {{{item.expression}}}")
+    elif isinstance(v, (list, tuple, set, frozenset)):
+        for x in v:  # pyright: ignore[reportUnknownVariableType]
+            unawaited(x, at)
+    elif isinstance(v, Mapping):
+        for x in v.values():  # pyright: ignore[reportUnknownVariableType]
+            unawaited(x, at)
 
 
 def is_user(filename: str) -> bool:
@@ -140,7 +226,7 @@ class Node:
         return Output(self.id, name)
 
     @property
-    def version(self) -> Awaitable[str]:
+    def version(self) -> Read[str]:
         """The version of a `nix` node's package, from its store path's name as Nix splits it
         (`builtins.parseDrvName`): `"3.13.11"` for `/nix/store/…-python3-3.13.11`. Awaited, as a
         read is (the node is resolved first): `v = await python.version`."""
@@ -691,6 +777,7 @@ class State:
         self.sets: list[SetOp] = []
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
+        self.reads: list[Read[Any]] = []  # every read, to report those never awaited
         self.flush_scheduled = False
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
@@ -708,6 +795,11 @@ class State:
         as changed by `set` since) returns the same node; with other fields it is an error."""
         prefixed = not absolute and not id.startswith("/") and _prefix.get() != ""
         id = id if absolute else absolute_id(id)
+        for k, v in fields.items():
+            try:
+                unawaited(v, f"{id}: {k}")
+            except XinError as e:
+                raise XinError(f"{e}\n{where(stack, 'declared')}") from None
         n = NodeDef(id, kind, {k: v for k, v in fields.items() if v is not None}, stack, group)
         n.prefixed = prefixed
         if old := self.nodes.get(id):
@@ -837,6 +929,11 @@ class State:
         ]
 
     def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
+        for k, v in fields.items():
+            try:
+                unawaited(v, f"{pattern}: {k}")
+            except XinError as e:
+                raise XinError(f"{e}\n{where(stack, 'set')}") from None
         conv = convert_fields(fields, f"{pattern}: ")
         op = SetOp(pattern, conv, override, stack)
         recipe = [k for k in conv if k in DRV + ("oh",) or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
@@ -1294,6 +1391,7 @@ def render_text(t: Template, at: str) -> str:
             parts.append(item)
             continue
         v = item.value
+        unawaited(v, f"{at}: {{{item.expression}}}")
         if isinstance(v, _XIN_VALUES) or _is_ref(v) or _holds_xin(v):
             raise XinError(
                 f"{at}: {{{item.expression}}} is a node: a literal is plain text, and a node's path differs "
@@ -1335,6 +1433,7 @@ def render_nix(t: Template) -> str:
             continue
         if item.format_spec not in ("", "nix"):
             raise XinError(f"{{{item.expression}:{item.format_spec}}}: in a Nix expression a value becomes a Nix value; no format spec")
+        unawaited(item.value, f"{{{item.expression}}}")
         conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
         parts.append(nix_value(conv(item.value), f"{{{item.expression}}}"))
     return "".join(parts)
@@ -1594,6 +1693,11 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
 
 
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None, kind: str = "build") -> Node:
+    for k, v in fields.items():
+        try:
+            unawaited(v, f"{id}: {k}")
+        except XinError as e:
+            raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     conv = convert_fields(fields, f"{id}: ")
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
