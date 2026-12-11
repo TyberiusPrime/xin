@@ -81,7 +81,6 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ),
     ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
     ("path-escapes", Some(&["want a relative path without '.', '..' or '//'"])),
-    ("plain-string", Some(&["script must be a t-string", "not str"])),
     ("read-path", Some(&["'samples.tsv': reads take a node"])),
     ("redeclared-differently", Some(&["tools/samtools is declared twice, differently:", "vs 'samtools_0_1_19'"])),
     ("script-mixed-list", Some(&["holds nodes or paths mixed with other values"])),
@@ -311,6 +310,42 @@ sh.build("explicit", script=t"ls $in_p", inputs={"p": pyproject})
         let o = xin(dir, &["eval"]);
         assert!(!o.status.success() && text(&o).contains(want), "{program}: {}", text(&o));
     }
+}
+
+/// A plain-string script is used as written: no substitution, no de-indenting; in a builder's
+/// language too. A node in an f-string is still caught.
+#[test]
+fn plain_string_scripts() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("base")
+sh.build("awk", script="  awk '{ print $1 }' $in_d > out.txt", inputs={"d": data})
+py = sh.builder(xin.ingest("base"), "bin/python3")
+py.build("py", script="print({1: 2})")
+sh.build("later", script=t"echo {data}")
+xin.tree["later"].set(script="echo set", override=True)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""script": "  awk '{ print $1 }' $in_d > out.txt""#), "{graph}");
+    assert!(graph.contains(r"print({1: 2})\nXIN_"), "{graph}");
+    assert!(graph.contains(r#""script": "echo set""#), "{graph}");
+
+    fs::write(dir.join("xinfile.py"), "import xin\nd = xin.ingest(\"base\")\nxin.build(\"x\", base=d, script=f\"cat {d}\")\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success() && text(&o).contains("can't be formatted: an f-string? Use a t-string"), "{}", text(&o));
 }
 
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);

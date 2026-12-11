@@ -2565,6 +2565,9 @@ script is de-indented) and invisible to editors. As a node it is data like any o
 - **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
   shape drives D-53's groups), nor taking t-strings as inputs directly. `script=` accepts a
   literal like any node.
+- **`script=` takes a plain `str` too, as `xin.literal` does:** used as written, nothing
+  substituted and no de-indenting (inputs come in through `inputs=`). A node in an f-string is
+  still an error (`Node.__format__`), so the old reason to refuse strings doesn't hold.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

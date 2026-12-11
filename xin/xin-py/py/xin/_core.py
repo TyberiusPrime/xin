@@ -410,7 +410,7 @@ class Builder:
         self,
         id: str,
         *,
-        script: Template | Node | Output | None = None,
+        script: Template | str | Node | Output | None = None,
         args: Template | None = None,
         argv: Sequence[str] | None = None,
         inputs: Mapping[str, InputValue] | None = None,
@@ -454,7 +454,7 @@ class Builder:
         self,
         id: str,
         *,
-        script: Template | Node | Output | None = None,
+        script: Template | str | Node | Output | None = None,
         args: Template | None = None,
         argv: Sequence[str] | None = None,
         inputs: Mapping[str, InputValue] | None = None,
@@ -842,7 +842,7 @@ class State:
                         f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
                         f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
                     )
-        if n.kind in BUILDS and (isinstance(vals.get("script"), (Template, Node, Output, Code)) or "args" in vals):
+        if n.kind in BUILDS and (isinstance(vals.get("script"), (Template, Plain, Node, Output, Code)) or "args" in vals):
             vals = rerender(n, vals, [op.stack for op in ops])
         if ops:
             self.check(n, vals, ops)
@@ -1406,6 +1406,25 @@ def render(
     return script, "\x00".join(shape)
 
 
+class Plain:
+    """A script given as a plain string: used as written (no substitution, no de-indenting), as
+    `xin.literal` takes one. Kept apart from the rendered script, which is a `str` too."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Plain) and other.text == self.text
+
+    def __hash__(self) -> int:
+        return hash(self.text)
+
+    def __repr__(self) -> str:
+        return repr(self.text)
+
+
 def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
     """User values → graph values (references to strings). Templates are rendered by `build`.
     `who` (`"<job id>: "`) starts errors about a value."""
@@ -1414,10 +1433,13 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
         if v is None:
             continue
         if k == "script":
+            if isinstance(v, str):
+                out[k] = Plain(v)  # as written: nothing substituted, indentation kept
+                continue
             if not isinstance(v, (Template, Node, Output, Code)):
                 raise XinError(
-                    "script must be a t-string (t\"…\", rt\"\"\"…\"\"\") or a file (a node: "
-                    "xin.ingest(\"scripts/x.sh\")), not "
+                    "script must be a t-string (t\"…\", rt\"\"\"…\"\"\"), a plain string (used as written) or a file "
+                    "(a node: xin.ingest(\"scripts/x.sh\")), not "
                     + type(v).__name__  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
                 )
             out[k] = v
@@ -1443,12 +1465,16 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
     language, or a file; with `args`."""
     script, args = conv.get("script"), conv.pop("args", None)
     lists = conv.get("list_env", True) is not False
+    # A plain string is a template without values, rendered without de-indenting.
+    strip = not isinstance(script, Plain)
+    if isinstance(script, Plain):
+        script = Template(script.text)
     if script is None:
         if args is not None:
             raise XinError("args= needs script=")
         return None
     if builder is None and isinstance(script, Template) and args is None:
-        return render(script, inputs, env, lists=lists)
+        return render(script, inputs, env, strip=strip, lists=lists)
     texts: list[str] = []
     shapes: list[str] = []
 
@@ -1459,7 +1485,9 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
 
     if builder is None:
         if isinstance(script, Template):  # with args: a script that takes arguments
-            code, shape = render(script, inputs, env, lists=lists)
+            code, shape = render(script, inputs, env, strip=strip, lists=lists)
+            if not code.endswith("\n"):
+                code += "\n"
             delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
             texts.append(f"cat > /tmp/xin-script.sh <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
@@ -1471,7 +1499,9 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
         prog = Interpolation(builder.program, "builder")
         if isinstance(script, Template):
             ext = LANGS[builder.lang].ext
-            code, shape = render(script, inputs, env, builder.lang, lists=lists)
+            code, shape = render(script, inputs, env, builder.lang, strip=strip, lists=lists)
+            if not code.endswith("\n"):
+                code += "\n"
             delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
             texts.append(f"cat > /tmp/xin-script.{ext} <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
@@ -1489,7 +1519,7 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
     """`set(script=…)` on a build: render the new script (in the node's language, D-63) in place
     of the declared one, whose inputs and environment go."""
     vals = dict(vals)
-    if not isinstance(vals.get("script"), (Template, Node, Output, Code)):
+    if not isinstance(vals.get("script"), (Template, Plain, Node, Output, Code)):
         changed = "\n".join(where(st, "changed") for st in stacks)
         raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
     inputs = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.derived}

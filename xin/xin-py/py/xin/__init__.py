@@ -317,7 +317,7 @@ def fetch(
 def build(
     id: str,
     *,
-    script: Template | Node | Output | None = None,
+    script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
@@ -345,7 +345,8 @@ def build(
     - `{value:env}` is passed through the environment: inserted as `"$p_<name>"`;
     - `{value}` is inserted as text.
     The job runs in its first output's directory; awk's braces are written `{{ }}`.
-    `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
+    A plain string is used as written: nothing substituted, indentation kept (inputs then come
+    in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
     `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
     in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
     `python.builder("bin/python3").build(…)` (`Builder`).
@@ -382,7 +383,7 @@ def build(
 def netbuild(
     id: str,
     *,
-    script: Template | Node | Output | None = None,
+    script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
