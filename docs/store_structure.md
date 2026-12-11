@@ -134,10 +134,11 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   the prelude's output:
   ```json
   {"v":1,"kind":"fork-host","platform":"x86_64-linux","sandbox":"xin-sandbox-1",
-   "base":"oh_…","lang":"python",
-   "prelude":["import pandas\n…","oh_…"],            // text, or a file input
-   "inputs":{"index":"oh_…","builder":"/nix/store/…-python3-env"},
-   "env":{},"cpus":4}
+   "base":"oh_…",
+   "builder":{"argv":["/bin/sh","-e","-o","pipefail","-c","…"],  // the job's script without the body
+              "env":{"p_n":"4"}},                     // the prelude's variables only
+   "inputs":{"index":"oh_…","builder":"/nix/store/…-python3-env"},  // the prelude's
+   "path":["builder"],"cpus":4}
   ```
 - **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
   The first writer wins (`link(2)`). A later build with *different* outputs goes to

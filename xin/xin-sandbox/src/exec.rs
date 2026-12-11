@@ -83,7 +83,7 @@ impl From<NixPath> for Ref {
 
 impl Ref {
     /// In the recipe: `"oh_…"` or `"/nix/store/…"` (the store path is the identity, D-14).
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         match self {
             Ref::Object(id) => Value::id(*id),
             Ref::Nix(p) => Value::str(p.as_str()),
@@ -160,7 +160,7 @@ impl Input {
         }
     }
 
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         match self {
             Input::One(r) => r.to_value(),
             Input::List(v) => Value::Array(v.iter().map(Ref::to_value).collect()),

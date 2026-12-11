@@ -2703,9 +2703,11 @@ for each job.
   whose rendering isn't byte-identical to `drv.script` is an error when the graph is read: a
   wrong hint can't change a result. A netbuild has no prelude.
 - **The host identity** is the hash of a `fork-host` record in `d/` (a new recipe kind) of
-  what the prelude can see: `{v, kind:"fork-host", platform, sandbox, base, lang, prelude:[text
-  or oh_], inputs:{name:oh_}, env, cpus}`. The inputs are the prelude's (the interpreter and
-  `path` entries among them); `env` is the job's without the body's variables. `cpus` is there
+  what the prelude can see, shaped like a build's recipe: `{v, kind:"fork-host", platform,
+  sandbox, base, builder:{argv, env}, inputs, path, cpus}`. The script in `argv` is the job's
+  without the body and its arguments (it starts the runner with the prelude parts only); the
+  inputs are the prelude's (the interpreter and `path` entries among them); `env` holds the
+  prelude's variables only. `cpus` is there
   because thread pools are sized when the prelude imports them (`OMP_NUM_THREADS`, …, D-32):
   a job forks only from a host started with its own allocation. Jobs made from one `prelude`
   call differ in body and body inputs only, so they share a host; nothing is named or
