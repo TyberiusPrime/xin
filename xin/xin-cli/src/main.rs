@@ -1185,19 +1185,19 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             if quiet && failed_nodes == 0 {
                 return Ok(());
             }
-            println!("{} {} node(s), {failed}; snapshot {}", style::header("graph done:"), eval.nodes.len(), snapshot::snap8(&snap));
+            println!("{} {} node(s), {failed}; snapshot {}", style::header("--- graph done:"), eval.nodes.len(), snapshot::snap8(&snap));
             if let Some(v) = &view {
                 let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
-                    println!("{name}/: {} entr{}", v.linked, if v.linked == 1 { "y" } else { "ies" });
+                    println!("    {name}/: {} entr{}", v.linked, if v.linked == 1 { "y" } else { "ies" });
                 } else {
-                    println!("{name}/: {} of {} entries; left out:", v.linked, v.linked + v.missing.len());
+                    println!("    {name}/: {} of {} entries; left out:", v.linked, v.linked + v.missing.len());
                     const SHOWN: usize = 20;
                     for (at, why) in v.missing.iter().take(SHOWN) {
-                        println!("  {at}: {why}");
+                        println!("      {at}: {why}");
                     }
                     if v.missing.len() > SHOWN {
-                        println!("  … and {} more (xin snapshot show)", v.missing.len() - SHOWN);
+                        println!("      … and {} more (xin snapshot show)", v.missing.len() - SHOWN);
                     }
                 }
             }

@@ -2392,8 +2392,9 @@ edit that didn't change the graph (a `print`) ended in silence.
   rounds and the program's lines follow it.
 - **After it:** `--- new version, snapshot <snap>` and the build, or `--- the same graph:
   nothing to do`.
-- **A build ends in `graph done: <n> node(s), <k> failed; snapshot <snap>`** (the label
-  bold), and in `xin watch` then `watching for changes`, dim: it says what xin is doing,
+- **A build ends in `--- graph done: <n> node(s), <k> failed; snapshot <snap>`** (the label
+  bold, marked like the `--- IFD round` lines; the result tree's line and what it left out
+  follow, indented), and in `xin watch` then `watching for changes`, dim: it says what xin is doing,
   not what happened. A failed run is its error, ending in "still
   evaluating the previous version".
 - Without a program (a graph file), a change is one line, also with the time:
