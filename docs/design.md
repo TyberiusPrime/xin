@@ -236,6 +236,7 @@ declaration, with its own record schema, identity rule and execution path:
 | `ingest` | n/a | a local path | its OH | nothing runs: hash and reflink/copy (D-18) |
 | `nix` | Nix's | a flake (+ attr or expr), or an expr over store objects (D-84) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
 | `netbuild` | yes | store objects | its output's OH (D-83) | user code in the sandbox, with network |
+| `literal` | n/a | text in the graph | its OH | nothing runs: the files are written and committed (D-85) |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
@@ -2534,6 +2535,30 @@ temporary directory, and Nix's VCS handling of it), and a plain expression needs
 - **Dependencies:** its inputs are edges of the graph. The node runs once they are done, and it
   fails or is skipped like a build when they fail.
 - The flake form (`xin.nix(flake=…)`) stays as it is.
+
+**D-85. `literal` nodes: files whose text is in the graph** (refines D-30). Jobs often need a
+small generated file: a `pyproject.toml` built from a package list, a config, a sample sheet.
+Written by a heredoc in the script, it is fragile (the terminator must stand alone after the
+script is de-indented) and invisible to editors. As a node it is data like any other input.
+- **Form:** `{"kind": "literal", "drv": {"files": {"<path>": "<text>"}, "executable": ["<path>"]}}`.
+  The output, `out`, is a directory holding the files: a store object's own name is its hash, so
+  a lone file would lose its name, and one literal can hold several files (`src/env/__init__.py`
+  creates `src/env/`).
+- **Paths** are relative, `/`-separated, without empty, `.` or `..` segments or NUL; nothing else
+  is restricted (spaces are fine). A path can't be both a file and a directory. `executable`
+  (optional) names files that get the executable bit.
+- **Identity is the content (OH)**, as for an ingest: no IH, no lock. Each evaluation writes the
+  files and commits them; an object already in the store is `unchanged`. Two literals with the
+  same files are one object.
+- **The text lives in `xin.json`**: for small files. Big data is ingested from the project.
+- **Python:** `xin.literal(id, {"pyproject.toml": text})`, or `xin.literal(id, "pyproject.toml",
+  text)` for one file. A plain `str` is written as it is. A t-string gets the treatment of a
+  script: values inserted as text (with format spec and conversion), indentation stripped. A
+  node in it is an error: its path in the sandbox differs per run. The call keeps the file name
+  next to the text, so an editor's injection query can pick the language from the extension.
+- **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
+  shape drives D-53's groups), nor taking t-strings as inputs directly. `script=` accepts a
+  literal like any node.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
