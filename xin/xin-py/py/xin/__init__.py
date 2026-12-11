@@ -201,29 +201,43 @@ def nix(
 
 def literal(
     id: str,
-    files: str | Mapping[str, str | Template],
-    text: str | Template | None = None,
+    text: str | Template | Mapping[str, str | Template],
     *,
-    executable: Sequence[str] = (),
+    filename: str | None = None,
+    executable: bool | Sequence[str] = False,
 ) -> Node:
     """Files whose text is part of the graph: a `pyproject.toml` made from a package list, a
-    config, a sample sheet. Its output is a directory holding them, an input like any other
-    (`$in_spec/pyproject.toml`; in a Nix expression `"${spec}/pyproject.toml"`).
+    config, a sample sheet. Its output is a directory holding them.
 
-    `xin.literal("py/spec", {"pyproject.toml": text, "src/env/__init__.py": ""})`, or for one
-    file `xin.literal("py/spec", "pyproject.toml", text)`. A plain string is written as it is;
-    a t-string has its values inserted as text and its indentation stripped, as a script does
-    (no nodes: give them to the job that reads the file). Paths are relative (`/` makes
-    directories). `executable` names files that get the executable bit. The text goes into the
-    graph: for small files; data is ingested.
+    One file: `pyproject = xin.literal("pyproject.toml", text)`; the file is named after the
+    job id's last segment, or `filename=` (for a name that isn't a valid job id, or another
+    id). Several: `xin.literal("py/spec", {"pyproject.toml": text, "src/env/__init__.py": ""})`.
+
+    A plain string is written as it is; a t-string has its values inserted as text and its
+    indentation stripped, as a script does (no nodes: give them to the job that reads the file).
+    `executable`: `True` for the one file, or the paths of the files that get the executable bit.
+
+    In a script, a literal with one file is that file: `cp {pyproject} .` copies
+    `pyproject.toml`. A literal with several files is the directory (`{spec.path("a.txt")}`).
+    In `inputs=` and Nix expressions it is always the directory. The text goes into the graph:
+    for small files; data is ingested.
     """
     stack = user_stack()
-    if isinstance(files, str):
-        if text is None:
-            raise XinError(f"xin.literal({id!r}, {files!r}): the file's text is missing\n{where(stack, 'declared')}")
-        files = {files: text}
-    elif text is not None:
-        raise XinError(f"xin.literal({id!r}, …): with a dict of files, no separate text\n{where(stack, 'declared')}")
+    if isinstance(text, Mapping):
+        if filename is not None:
+            raise XinError(f"xin.literal({id!r}, {{…}}): filename= is for one file; a dict names its files\n{where(stack, 'declared')}")
+        files: Mapping[str, str | Template] = text
+    else:
+        if filename is None:
+            last = id.rstrip("/").rsplit("/", 1)[-1]
+            if not _ID_SEGMENT.fullmatch(last) or last in (".", ".."):
+                raise XinError(
+                    f"xin.literal({id!r}, …): the file is named after the job id, and {last!r} can't be one "
+                    f"(job ids are /-separated segments of [A-Za-z0-9._+-]); name the file separately: "
+                    f"xin.literal(\"spec\", text, filename={last!r})\n{where(stack, 'declared')}"
+                )
+            filename = last
+        files = {filename: text}
     out: dict[str, str] = {}
     for path, t in files.items():
         if isinstance(t, Template):
@@ -233,9 +247,13 @@ def literal(
         else:
             raise XinError(f"{id}: {path}: the text is a str or a t-string, not {type(t).__name__}\n{where(stack, 'declared')}")
     fields: dict[str, object] = {"files": out}
-    if executable:
-        if isinstance(executable, str):
-            raise XinError(f"{id}: executable= is a list of paths\n{where(stack, 'declared')}")
+    if executable is True:
+        if len(out) != 1:
+            raise XinError(f"{id}: executable=True is for one file; name the paths\n{where(stack, 'declared')}")
+        fields["executable"] = list(out)
+    elif isinstance(executable, str):
+        raise XinError(f"{id}: executable= is True or a list of paths\n{where(stack, 'declared')}")
+    elif executable:
         fields["executable"] = sorted(executable)
     return STATE.declare(id, "literal", fields, stack)
 

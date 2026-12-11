@@ -280,7 +280,12 @@ xin.literal("spec", {
     """,
     "raw.txt": "  kept {as} is\n",
 })
-xin.literal("one", "run.sh", "#!/bin/sh\n", executable=["run.sh"])
+xin.literal("one", "#!/bin/sh\n", filename="run.sh", executable=True)
+pyproject = xin.literal("tools/pyproject.toml", t"[project]\n")
+sh = xin.with_base(xin.literal("base", "x"))
+sh.build("cp", script=t"cp {pyproject} .")
+sh.build("dir", script=t"ls {xin.node('spec')}")
+sh.build("explicit", script=t"ls $in_p", inputs={"p": pyproject})
 "##,
     )
     .unwrap();
@@ -291,9 +296,21 @@ xin.literal("one", "run.sh", "#!/bin/sh\n", executable=["run.sh"])
     assert!(graph.contains(r#""raw.txt": "  kept {as} is\n""#), "{graph}");
     assert!(graph.contains(r#""executable": ["#) && graph.contains(r#""kind": "literal""#), "{graph}");
 
-    fs::write(dir.join("xinfile.py"), "import xin\nd = xin.literal(\"d\", \"a\", \"x\")\nxin.literal(\"e\", \"b\", t\"{d}\")\n").unwrap();
-    let o = xin(dir, &["eval"]);
-    assert!(!o.status.success() && text(&o).contains("e: b: {d} is a node: a literal is plain text"), "{}", text(&o));
+    // A one-file literal is its file in a script; several files, or inputs=, the directory.
+    assert!(graph.contains(r#""script": "cp $in_pyproject/pyproject.toml .\n""#), "{graph}");
+    assert!(graph.contains(r#""script": "ls $in_xin_node_spec\n""#), "{graph}");
+    assert!(graph.contains(r#""script": "ls $in_p\n""#), "{graph}");
+    assert!(graph.contains(r##""run.sh": "#!/bin/sh\n""##), "{graph}");
+
+    for (program, want) in [
+        ("d = xin.literal(\"d\", \"x\")\nxin.literal(\"e\", t\"{d}\")", "e: e: {d} is a node: a literal is plain text"),
+        ("xin.literal(\"my file.txt\", \"x\")", "name the file separately: xin.literal(\"spec\", text, filename='my file.txt')"),
+        ("xin.literal(\"d\", {\"a\": \"x\"}, filename=\"b\")", "filename= is for one file"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{program}: {}", text(&o));
+    }
 }
 
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);

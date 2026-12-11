@@ -1273,6 +1273,26 @@ def render_text(t: Template, at: str) -> str:
     return re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], text)
 
 
+def _one_file(v: object, expression: str) -> str | None:
+    """The path of a literal's only file (D-85), which a script gets in place of the directory."""
+    if not isinstance(v, (Node, Output)) or (isinstance(v, Output) and v.name != "out"):
+        return None
+    n = STATE.nodes.get(v.id)
+    if n is None or n.kind != "literal":
+        return None
+    files = STATE.effective(n).get("files", {})
+    if len(files) != 1:
+        return None
+    (path,) = files
+    if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", path):
+        raise XinError(
+            f"{{{expression}}}: a literal with one file is that file in a script, but {path!r} can't go into a "
+            "script unquoted (letters, digits and ._+@%=,:-/ only); rename the file, or use the directory: "
+            f'"$in_<name>/{path}" with inputs=, or {{{expression}.path(…)}} for a plain name'
+        )
+    return path
+
+
 def render_nix(t: Template) -> str:
     """A Nix expression template: every `{value}` (or `{value:nix}`) becomes a Nix value."""
     parts: list[str] = []
@@ -1328,6 +1348,8 @@ def render(
             parts.append(f"\x00{len(subst)}\x00")
             subst.append(open_ + sep.join(texts) + close)
             continue
+        if spec == "" and (one := _one_file(v, item.expression)) is not None:
+            v = SubPath(v, one)  # D-85: a literal with one file is that file  # pyright: ignore[reportArgumentType]
         if not _is_ref(v) and not isinstance(v, SubPath) and spec != "env" and _holds_xin(v):
             raise XinError(
                 f"{{{item.expression}}}: holds nodes or paths mixed with other values, or nested; "

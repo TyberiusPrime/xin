@@ -2551,11 +2551,17 @@ script is de-indented) and invisible to editors. As a node it is data like any o
   files and commits them; an object already in the store is `unchanged`. Two literals with the
   same files are one object.
 - **The text lives in `xin.json`**: for small files. Big data is ingested from the project.
-- **Python:** `xin.literal(id, {"pyproject.toml": text})`, or `xin.literal(id, "pyproject.toml",
-  text)` for one file. A plain `str` is written as it is. A t-string gets the treatment of a
+- **Python:** `xin.literal("pyproject.toml", text)` for one file, named after the job id's last
+  segment; `filename=` names it otherwise (a name that isn't a job id segment: the error says
+  so). Several files: `xin.literal(id, {"pyproject.toml": text, …})`. `executable=True` (one file)
+  or a list of paths. A plain `str` is written as it is. A t-string gets the treatment of a
   script: values inserted as text (with format spec and conversion), indentation stripped. A
   node in it is an error: its path in the sandbox differs per run. The call keeps the file name
   next to the text, so an editor's injection query can pick the language from the extension.
+- **In a script, a literal with one file is that file:** `{pyproject}` renders as
+  `$in_pyproject/pyproject.toml` (as `.path("pyproject.toml")` would), so `cp {pyproject} .`
+  needs no name. Several files: the directory. In `inputs=` and Nix expressions it is always the
+  directory: the store object doesn't change, only what the script names.
 - **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
   shape drives D-53's groups), nor taking t-strings as inputs directly. `script=` accepts a
   literal like any node.
