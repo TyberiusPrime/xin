@@ -851,8 +851,17 @@ fn parse_literal(f: &mut Fields) -> Result<BTreeMap<String, (String, bool)>> {
 }
 
 fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
-    match (f.str("url")?, f.str("git")?) {
-        (Some(url), None) => {
+    // `url`: one, or a list of mirrors tried in order (D-88).
+    let urls: Option<Vec<String>> = match f.get("url") {
+        None => None,
+        Some(J::String(s)) => Some(vec![s.clone()]),
+        Some(J::Array(a)) if !a.is_empty() && a.iter().all(J::is_string) => {
+            Some(a.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect())
+        }
+        Some(_) => return invalid(f.at("url"), "expected a URL, or a non-empty list of URLs (mirrors, tried in order)"),
+    };
+    match (urls, f.str("git")?) {
+        (Some(mut urls), None) => {
             let unpack = match f.str("unpack")?.unwrap_or("none") {
                 "none" => {
                     if f.get("strip").is_some() {
@@ -875,8 +884,10 @@ fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
             {
                 return invalid(f.at("sha256"), e.to_string());
             }
+            let url = urls.remove(0);
             Ok(FetchSpec::Url {
-                url: url.to_owned(),
+                url,
+                mirrors: urls,
                 sha256,
                 unpack,
             })
@@ -1245,6 +1256,12 @@ mod tests {
             )
         };
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inptus":{}}}"#)).contains("a.drv: unknown field \"inptus\""));
+        // `url`: one, or mirrors (D-88).
+        assert!(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":[]}}"#)).contains("f.drv.url: expected a URL, or a non-empty list"));
+        assert!(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":["https://a", 1]}}"#)).contains("f.drv.url"));
+        let g = parse(&wrap(r#""f":{"kind":"fetch","drv":{"url":["https://a/x","https://b/x"]}}"#)).unwrap();
+        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Url { url, mirrors, .. }) = &g.nodes["f"] else { panic!() };
+        assert_eq!((url.as_str(), mirrors.as_slice()), ("https://a/x", &["https://b/x".to_owned()][..]));
         for (files, want) in [
             (r#"{"../x":"t"}"#, "without empty, `.` or `..` segments"),
             (r#"{"/x":"t"}"#, "without empty"),

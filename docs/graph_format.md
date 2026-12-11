@@ -185,7 +185,7 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 ```
 | Field | | |
 |---|---|---|
-| `url` *or* `git` | required | what to download (curl), or the repository to check out (git) |
+| `url` *or* `git` | required | what to download (curl), or the repository to check out (git). `url` may be a list of mirrors of the same file, tried in order until one downloads (D-88); the lock key is the first |
 | `sha256` | optional, url | the file's expected SHA-256 (hex, or SRI `sha256-<base64>`) |
 | `unpack` | optional, url | `none` (default: the file is the output) or `tar` (any compression) |
 | `strip` | optional, tar | leading path components to drop (`1` for most release tarballs) |

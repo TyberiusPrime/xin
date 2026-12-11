@@ -2605,6 +2605,19 @@ a hash up front. A plain expression (D-84) would have to rebuild the flake's inp
 - Evaluation stays as for any flake node (`builtins.getFlake` of the locked reference, not pure
   mode as a whole): the inputs are locked trees either way.
 
+**D-88. A fetch's `url` may be a list of mirrors** (refines D-39). Some files move: CRAN keeps
+a package's newest version in `src/contrib/` and moves it to `src/contrib/Archive/<name>/` at
+the next release; Bioconductor has the same split. A pinned project that downloads again
+later (a new store, a GC'd object) must find the file where it is now. Nix's `fetchurl` takes
+`urls` for this.
+- **Form:** `"url": ["<first>", "<mirror>", …]`, non-empty; a single string as before.
+  Python: `xin.fetch(id, url=[…])`.
+- **Tried in order:** the first that downloads is used. A download whose content differs
+  from the pin is a mismatch, as for one URL: a mirror with other content is an error, not
+  skipped. When none downloads, the error lists every URL's failure.
+- **Identity and lock:** the identity is the content (D-17), as before. The lock key is the
+  first URL only: adding or reordering mirrors keeps the pin.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

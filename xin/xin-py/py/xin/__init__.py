@@ -302,7 +302,7 @@ def reference(id: str, path: str | None = None) -> Node:
 def fetch(
     id: str,
     *,
-    url: str | None = None,
+    url: str | Sequence[str] | None = None,
     git: str | None = None,
     sha256: str | None = None,
     unpack: Literal["none", "tar"] | None = None,
@@ -315,8 +315,12 @@ def fetch(
     Either `url` (with `unpack="tar"` and `strip=1` for a release tarball) or `git` (with `rev`:
     a branch, tag or commit). Without `sha256` or a commit, the first download is pinned in
     `xin.lock`, and later downloads must match it.
+
+    `url` may be a list of mirrors of the same file, tried in order until one downloads:
+    `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0.tar.gz"]`. The pin holds for
+    all of them.
     """
-    f = {"url": url, "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules}
+    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules}
     return STATE.declare(id, "fetch", f, user_stack())
 
 

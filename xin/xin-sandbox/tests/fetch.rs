@@ -16,6 +16,7 @@ fn store(dir: &Path, name: &str) -> Store {
 fn url_spec(file: &Path, sha256: Option<&str>, unpack: Unpack) -> FetchSpec {
     FetchSpec::Url {
         url: format!("file://{}", file.display()),
+        mirrors: vec![],
         sha256: sha256.map(str::to_owned),
         unpack,
     }
@@ -58,6 +59,36 @@ fn url_tofu_pin_and_mismatch() {
     let repinned = fetch(&s2, &mut lock, &spec, Some("raw/data")).unwrap();
     assert_eq!(repinned.how, How::Pinned);
     assert_ne!(repinned.pin, first.pin);
+}
+
+#[test]
+fn url_mirrors_are_tried_in_order() {
+    // D-88: the first URL that downloads; the pin holds for all of them.
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("current/x_1.0.tar.gz");
+    let archive = tmp.path().join("archive/x_1.0.tar.gz");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, "x 1.0\n").unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let mut spec = url_spec(&gone, None, Unpack::None);
+    let FetchSpec::Url { mirrors, .. } = &mut spec else { unreachable!() };
+    mirrors.push(format!("file://{}", archive.display()));
+
+    let got = fetch(&s, &mut lock, &spec, Some("src/x")).unwrap();
+    assert_eq!(got.how, How::Pinned);
+    assert_eq!(fs::read_to_string(s.object_path(&got.oh)).unwrap(), "x 1.0\n");
+
+    // A mirror with other content is a mismatch, not skipped.
+    fs::write(&archive, "tampered\n").unwrap();
+    let s2 = store(tmp.path(), "store2");
+    assert!(matches!(fetch(&s2, &mut lock, &spec, None), Err(FetchError::Mismatch { pinned: true, .. })));
+
+    // None downloads: every URL's failure is named.
+    let FetchSpec::Url { mirrors, .. } = &mut spec else { unreachable!() };
+    mirrors[0] = format!("file://{}", tmp.path().join("nowhere").display());
+    let e = fetch(&s2, &mut lock, &spec, None).unwrap_err().to_string();
+    assert!(e.contains("no URL could be downloaded") && e.contains("current") && e.contains("nowhere"), "{e}");
 }
 
 #[test]

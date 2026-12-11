@@ -59,6 +59,9 @@ pub enum Unpack {
 pub enum FetchSpec {
     Url {
         url: String,
+        /// More URLs for the same file, tried in order when the ones before fail to
+        /// download (D-88). Not part of the lock key: adding one keeps the pin.
+        mirrors: Vec<String>,
         /// Expected SHA-256 of the downloaded file (hex or SRI `sha256-…`).
         sha256: Option<String>,
         unpack: Unpack,
@@ -353,16 +356,36 @@ fn download(
     log: &mut Vec<u8>,
 ) -> Result<(String, Id)> {
     match spec {
-        FetchSpec::Url { url, unpack, .. } => {
+        FetchSpec::Url { url, mirrors, unpack, .. } => {
             let file = st.payload().with_file_name("download");
-            run(
-                Command::new("curl")
-                    .args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"])
+            // The first URL that downloads; content that differs from the pin is an error
+            // either way, not a reason to try the next.
+            let mut failures = Vec::new();
+            let mut url = url;
+            for u in std::iter::once(url).chain(mirrors) {
+                let mut curl = Command::new("curl");
+                curl.args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"])
                     .arg(&file)
                     .arg("--")
-                    .arg(url),
-                log,
-            )?;
+                    .arg(u);
+                match run(&mut curl, log) {
+                    Ok(_) => {
+                        url = u;
+                        failures.clear();
+                        break;
+                    }
+                    Err(e) => failures.push(e),
+                }
+            }
+            if !failures.is_empty() {
+                return Err(match failures.len() {
+                    1 => failures.remove(0),
+                    _ => FetchError::Invalid(format!(
+                        "no URL could be downloaded:\n{}",
+                        failures.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")
+                    )),
+                });
+            }
             let got = sha256_file(&file)?;
             if let Some(exp) = expected
                 && exp != got
@@ -514,9 +537,12 @@ mod tests {
 
     #[test]
     fn identity_ignores_the_url() {
-        let a = FetchSpec::Url { url: "https://a/x".into(), sha256: None, unpack: Unpack::None };
-        let b = FetchSpec::Url { url: "https://mirror/x".into(), sha256: None, unpack: Unpack::None };
+        let a = FetchSpec::Url { url: "https://a/x".into(), mirrors: vec![], sha256: None, unpack: Unpack::None };
+        let b = FetchSpec::Url { url: "https://mirror/x".into(), mirrors: vec![], sha256: None, unpack: Unpack::None };
         assert_eq!(a.identity("ab"), b.identity("ab"));
         assert_ne!(a.lock_key(), b.lock_key());
+        // Mirrors keep the pin (D-88).
+        let c = FetchSpec::Url { url: "https://a/x".into(), mirrors: vec!["https://m/x".into()], sha256: None, unpack: Unpack::None };
+        assert_eq!(a.lock_key(), c.lock_key());
     }
 }
