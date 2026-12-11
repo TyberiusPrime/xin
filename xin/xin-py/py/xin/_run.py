@@ -56,6 +56,12 @@ def _is_user(filename: object) -> bool:
     return isinstance(filename, str) and _core.is_user(filename)
 
 
+def _core_show_path(filename: str) -> str:
+    from . import _core
+
+    return _core.show_path(filename)
+
+
 def _in_project(p: str) -> str | None:
     """`p` relative to the project (`.` for the project itself), or None if outside it."""
     p = os.path.abspath(p)
@@ -167,7 +173,7 @@ class UserLoader(importlib.abc.Loader):
         from . import _lint
 
         src = _code.SOURCES[self.path]
-        problems = _lint.check(src, os.path.relpath(self.path, PROJECT))
+        problems = _lint.check(src, _core_show_path(self.path))
         if problems:
             raise LintError("\n".join(problems))
         exec(compile(src, self.path, "exec", dont_inherit=True), module.__dict__)
@@ -316,7 +322,7 @@ def _traceback_short(e: BaseException) -> str:
         fn = tb.tb_frame.f_code.co_filename
         if _is_user(fn):
             line = linecache.getline(fn, tb.tb_lineno).strip()
-            lines.append(f"    {os.path.relpath(fn, PROJECT)}:{tb.tb_lineno}   {line}")
+            lines.append(f"    {_core_show_path(fn)}:{tb.tb_lineno}   {line}")
         tb = tb.tb_next
     return "\n".join(["Traceback (most recent call last):", *lines, f"{_kind(e)}{e}"] if lines else [f"{_kind(e)}{e}"])
 
@@ -373,7 +379,7 @@ def _frames(e: BaseException) -> list[str]:
     for i, tb in enumerate(tbs):
         code, n = tb.tb_frame.f_code, tb.tb_lineno
         fn = code.co_filename
-        where = f"  {os.path.relpath(fn, PROJECT)}:{n}"
+        where = f"  {_core_show_path(fn)}:{n}"
         out.append(where if code.co_name == "<module>" else f"{where}  in {code.co_name}()")
         # A call over several lines is shown whole (up to _SPAN_MAX lines), each line marked.
         span_end = min(_span_end(tb), n + _SPAN_MAX - 1)

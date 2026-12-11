@@ -40,10 +40,33 @@ class XinError(Exception):
 # ---------------------------------------------------------------- stacks
 
 
+USED_NODES: dict[str, str] = {}
+"""Code loaded with `xin.use(<node>)`: the output's path (in a store) → its name for people, the
+job id (`<job>:<output>` for another output than `out`). Its frames are the user's too."""
+
+
+def _used_node(filename: str) -> tuple[str, str] | None:
+    for root, name in USED_NODES.items():
+        if filename == root or filename.startswith(root + "/"):
+            return root, name
+    return None
+
+
 def is_user(filename: str) -> bool:
+    if _used_node(filename) is not None:
+        return True
     if not PROJECT or not filename.startswith(PROJECT + "/"):
         return False
     return not filename[len(PROJECT) :].startswith("/.xin/")
+
+
+def show_path(filename: str) -> str:
+    """A file of the program for people: relative to the project, or, for code from a node
+    (`xin.use(<node>)`), below its job id: `xinkit/uv2nix.py`."""
+    if (hit := _used_node(filename)) is not None:
+        root, name = hit
+        return name + filename[len(root) :]
+    return os.path.relpath(filename, PROJECT)
 
 
 def user_stack() -> Stack:
@@ -62,7 +85,7 @@ def where(stack: Stack, title: str) -> str:
         return f"  {title}: (no user code)"
     lines = [f"  {title}:"]
     for f in stack:
-        rel = os.path.relpath(f.filename, PROJECT)
+        rel = show_path(f.filename)
         lines.append(f"    {rel}:{f.lineno}" + (f"   {f.line.strip()}" if f.line else ""))
     return "\n".join(lines)
 
@@ -913,7 +936,7 @@ class State:
         self.check_stores(g["nodes"])
         # Where each node was declared, for messages about it (not part of any recipe).
         g["locations"] = {
-            id: [f"{os.path.relpath(f.filename, PROJECT)}:{f.lineno}" for f in self.nodes[id].stack]
+            id: [f"{show_path(f.filename)}:{f.lineno}" for f in self.nodes[id].stack]
             for id in sorted(self.nodes)
             if self.nodes[id].stack
         }

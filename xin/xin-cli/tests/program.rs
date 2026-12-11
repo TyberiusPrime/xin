@@ -106,6 +106,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
             "    locals:\n      row = {'m': 'NA'}\n      total = 1\n",
         ]),
     ),
+    // Code from a node (`xin.use(<node>)`) is the user's: its frames are shown, by job id.
+    ("traceback-used-node", Some(&["  kit/__init__.py:2  in f()\n", "    > 2      return undefined_name", "NameError: name 'undefined_name' is not defined"])),
     ("typo-in-build", Some(&["unexpected keyword argument 'scirpt'. Did you mean 'script'?", "xinfile.py:3"])),
     ("typo-in-set", Some(&["a: unknown field 'scirpt' for a node of kind build", "xinfile.py:4"])),
 ];

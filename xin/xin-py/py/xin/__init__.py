@@ -492,6 +492,7 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
             raise XinError(f"{reply['err']}\n{where(stack, 'used')}")
         loc = reply["path"]
         kind = _code.take(loc, reply)  # the output's code, sent along (D-75)
+        _core.USED_NODES[loc] = job if out == "out" else f"{job}:{out}"  # its frames are the user's
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
         if kind is None:
             raise XinError(f"xin.use: {job}:{out} is neither a .py file nor a directory\n{where(stack, 'used')}")
