@@ -17,7 +17,7 @@ use crate::sched::Admission;
 /// How long a host is kept without jobs, once no job still to run needs it: mostly `xin
 /// watch` waiting for the next change. (A host some job still needs is kept however long it
 /// waits; only memory pressure stops it, see [`Hosts::free`].)
-pub const IDLE: Duration = Duration::from_secs(20 * 60);
+pub const IDLE: Duration = Duration::from_secs(60 * 60);
 
 /// What the build output says about a host: a line per start.
 #[derive(Clone, Debug, PartialEq, Eq)]

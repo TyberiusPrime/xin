@@ -2793,7 +2793,7 @@ for each job.
 - **Lifetime:** a host lives as long as the evaluation (the xin process). `xin watch` keeps it
   across versions while its identity is unchanged. A host without running jobs is kept as
   long as a job of its host id is still to run in the current version (queued, or waiting for
-  its inputs, which may take hours upstream); once none is, it is stopped after 20 minutes
+  its inputs, which may take hours upstream); once none is, it is stopped after an hour
   (mostly `xin watch` waiting for the next edit). Earlier only when a job doesn't fit and no
   queued job needs it: memory is the only reason to stop a host that may still be used. There is no daemon shared
   between xin runs. A host that becomes unusable (its prelude failed, threads, deadlock) is
