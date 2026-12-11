@@ -2729,9 +2729,10 @@ for each job.
 - **The host** is a sandbox like a job's (D-31), for the host identity's closure, with:
   - its cwd at the depth of a job's (`/xin-<nonce>/o/_out/_host`), so relative input paths
     resolve the same;
-  - the object directories of the stores involved, `/nix/store` and a per-host staging
-    directory for outputs, bound at a private path (`/xin-<nonce>/.host`), from which children
-    bind their own;
+  - the project store's `o/` (read-only) and `tmp/` (read-write: stages for outputs, `/tmp`
+    and `/etc`) and `/nix/store` (read-only), bound at a private path (`/xin-<nonce>/.host/<i>`),
+    from which children bind their own. A job with a path outside them (outputs placed into
+    another store, D-43; an input glued from a shared store) runs cold;
   - `CAP_SYS_ADMIN` in its own user namespace (`bwrap --cap-add`, verified unprivileged),
     **permitted but not effective**, so the prelude doesn't run with it;
   - xin's **server** (Python, `fork_host.py`), which the runner loads in a host only
@@ -2764,12 +2765,20 @@ for each job.
   The child tells the host over a pipe whether its setup worked; if not, nothing of the job
   ran, and it runs cold. The host reaps the child and reports its status. Killing, walltime, the deadlock watchdog,
   accounting and sealing work on the job's cgroup, as for a cold job.
-- **cgroups:** `host-<id>/` holds a `host/` leaf for the host and the `job-<nonce>/` cgroups of
-  its children; the host's cgroup namespace is rooted at `host-<id>/`, so a child can move into
-  its job's cgroup. Copy-on-write pages are charged to whoever touches them first (D-32).
+- **cgroups:** the host's cgroup is a sibling of the jobs' (`job-host-<nonce>`), and the host
+  keeps the cgroup namespace (bwrap's flags without `--unshare-cgroup`), so a child can move
+  into its job's cgroup through the descriptor xin sends. Limits, accounting, the deadlock
+  watchdog and sealing are a cold job's. Copy-on-write pages are charged to whoever touches
+  them first (D-32).
+- **The environment:** the shell that starts the runner adds variables of its own (`PWD`,
+  `SHLVL`, bash's `_`; it differs between shells), which a forked child doesn't have. The
+  runner removes them, cold and forked, so both see the same environment.
 - **Differences from a cold run that are accepted:** the child shares the host's pid
-  namespace (other jobs of the host are visible in `/proc`, and pids differ), and the prelude
-  can see the private path.
+  namespace (other jobs of the host are visible in `/proc`, and pids differ), its
+  `/proc/self/cgroup` shows the real path, the host's server modules are imported (`json`,
+  `socket`, …), and the prelude can see the private path. The test `fork_host_runs_jobs_as_cold`
+  checks that a job that records its root, `/tmp`, cwd, environment, user, hostname, inputs
+  and capabilities comes out byte-identical forked and cold.
 - **Scheduling (D-46):** a host is started when 2 or more ready jobs share an identity, or used
   if one runs; a single job runs cold. A host's resident memory counts against the budget while
   it lives; its children are charged their incremental memory, and their execution records
@@ -2778,7 +2787,8 @@ for each job.
 - **Lifetime:** a host lives as long as the xin process. `xin watch` keeps it across versions
   while its identity is unchanged. An idle host is stopped after a few minutes, or earlier
   when its memory is needed. There is no daemon shared between xin runs.
-- **Everything that goes wrong runs cold**, with a warning once per host: the host doesn't start,
+- **Everything that goes wrong runs cold**, with a warning once per host (the job's record says
+  `cold: <why>`): the host doesn't start,
   the prelude raises (its error is the host's, in its log and its line; the jobs then run cold
   and show it again as their own), the fork guard finds threads (D-82; the verdict is stored per identity), a child
   deadlocks (D-82), the host dies (its running children are killed and rerun cold), `meta.fork`

@@ -1445,6 +1445,7 @@ fn run_build_node(
         cancel: Some(cancel),
         trace: b.trace,
         deadlock_after: None,
+        fork: None,
         expected: r.expected,
     };
     let result = run_build_inner(cx, r, b, hints, &oom, &used);

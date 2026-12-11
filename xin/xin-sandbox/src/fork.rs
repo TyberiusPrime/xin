@@ -117,6 +117,11 @@ impl Conn {
         Value::decode_lenient(&body).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("fork host: {e}")))
     }
 
+    /// Close both directions: the host sees xin is gone, a reader sees the end.
+    pub fn shutdown(&self) -> io::Result<()> {
+        self.sock.shutdown(std::net::Shutdown::Both)
+    }
+
     /// Another handle on the same connection (a reader thread and a writer).
     pub fn try_clone(&self) -> io::Result<Conn> {
         Ok(Conn { sock: self.sock.try_clone()? })
@@ -152,6 +157,10 @@ pub const RUNNER: &str = r#"def _xin_run(g):
             traceback.print_exception(type(e), e, tb)
             raise SystemExit(1)
 
+    # What the shell that started the runner adds to the environment (it differs between
+    # shells), so that a job sees the same environment cold and forked.
+    for k in ("PWD", "OLDPWD", "SHLVL", "_"):
+        os.environ.pop(k, None)
     a = sys.argv[1:]
     i = a.index("--")
     preludes, rest = a[:i], a[i + 1 :]

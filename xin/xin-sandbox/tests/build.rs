@@ -741,6 +741,133 @@ fn prelude_runs_cold() {
     assert!(!err.contains("xin-run.py"), "{err}");
 }
 
+/// A fork host (D-91): jobs forked from it come out byte-identical to their cold runs (the
+/// output records what a job sees: its root, `/tmp`, cwd, environment, user, hostname, inputs,
+/// and what the prelude left); a prelude that leaves a thread running makes the host unsafe,
+/// and its jobs run cold.
+#[test]
+fn fork_host_runs_jobs_as_cold() {
+    use std::sync::Arc;
+    use xin_sandbox::fork::{Fork, HostSpec, Part};
+    use xin_sandbox::host::{Host, Phase};
+    if !nix_ok("fork_host_runs_jobs_as_cold") || !scoped("fork_host_runs_jobs_as_cold") {
+        return;
+    }
+    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+        eprintln!("fork_host_runs_jobs_as_cold: skipped (needs PYO3_PYTHON in /nix/store)");
+        return;
+    };
+    let e = env();
+    let py = NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    nix::import_rooted(&e.store, std::slice::from_ref(&py)).unwrap();
+    let data = |text: &str| {
+        let o = run_build(&e.store, &e.sup, &sh(&e, &format!("printf '{text}' > d"), &[], &["out"]), &Hints::default()).unwrap();
+        built(&o).0["out"]
+    };
+    let (index, reads1, reads2) = (data("index"), data("r1"), data("r2"));
+    let prelude = "import json, os\nINDEX = open(json.load(open('/etc/xin/inputs.json'))['index']['path'] + '/d').read()\n";
+    let body = r#"import json, os, socket, sys
+J = json.load(open('/etc/xin/inputs.json'))
+ROOT = os.environ['XIN_ROOT'].rsplit('/', 1)[0]
+seen = {
+    'index': INDEX,
+    'reads': open(J['reads']['path'] + '/d').read(),
+    'argv': sys.argv, 'cwd': os.getcwd(), 'uid': os.getuid(), 'host': socket.gethostname(),
+    'root': sorted('<root>' if n == ROOT[1:] else n for n in os.listdir('/')), 'tmp': sorted(os.listdir('/tmp')),
+    'objects': sorted(os.listdir(os.environ['XIN_ROOT'])),
+    'env': {k: v for k, v in sorted(os.environ.items())},
+    'caps': [l for l in open('/proc/self/status') if l.startswith(('CapEff', 'CapPrm', 'NoNewPrivs'))],
+}
+with open('seen.json', 'w') as f:
+    f.write(json.dumps(seen, indent=1, sort_keys=True).replace(ROOT, '<root>'))
+"#;
+    let job = |prelude: &str, reads: Id| {
+        let fork = Fork {
+            host: "h".into(),
+            lang: "python".into(),
+            interpreter: "$in_py/bin/python3".into(),
+            prelude: vec![Part::Text(prelude.into())],
+            body: Part::Text(body.into()),
+            args: "$in_reads x".into(),
+            inputs: vec!["index".into(), "py".into()],
+            env: vec![],
+        };
+        let mut job = sh(&e, &fork.script(true), &[("index", index), ("reads", reads)], &["out"]);
+        job.inputs.insert("py".into(), Input::one(py.clone()));
+        (job, fork)
+    };
+    let hint = |fork: &Fork, host: Option<Arc<Host>>| Hints {
+        fork: Some(ForkHint { fork: fork.clone(), host, cold: None }),
+        ..Hints::default()
+    };
+
+    // Cold first: the reference.
+    let (job1, fork) = job(prelude, reads1);
+    let cold = run_build(&e.store, &e.sup, &job1, &hint(&fork, None)).unwrap();
+    let cold_out = built(&cold).0["out"];
+    assert_eq!(cold.fork.as_deref(), Some("cold: no host"));
+
+    let spec = HostSpec::of(&job1, &fork, 0);
+    let host = Arc::new(Host::start(&e.store, &e.sup, spec, &Limits::default()).unwrap());
+    assert_eq!(host.wait_ready(Duration::from_secs(30)), Phase::Ready, "{:?}", host.phase());
+
+    // Forked: the same output (claimed as the same), for this job and another one.
+    let forked = run_build(&e.store, &e.sup, &job1, &hint(&fork, Some(host.clone()))).unwrap();
+    assert_eq!(forked.fork.as_deref(), Some("forked"), "{}", log(&e, &forked.stderr));
+    let (outs, claim) = built(&forked);
+    if outs["out"] != cold_out {
+        let (c, f) = (read_out(&e, &cold_out, "seen.json"), read_out(&e, &outs["out"], "seen.json"));
+        let diff: Vec<String> = c.lines().zip(f.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("cold:   {a}\nforked: {b}")).collect();
+        panic!("forked and cold differ:\n{}", diff.join("\n"));
+    }
+    assert!(matches!(claim, ClaimOutcome::Same), "{claim:?}");
+    let seen = read_out(&e, &cold_out, "seen.json");
+    assert!(seen.contains("\"index\": \"index\"") && seen.contains("\"reads\": \"r1\""), "{seen}");
+    assert!(seen.contains(r"CapEff:\t0000000000000000") && seen.contains(r"NoNewPrivs:\t1"), "{seen}");
+
+    let (job2, fork2) = job(prelude, reads2);
+    let o = run_build(&e.store, &e.sup, &job2, &hint(&fork2, Some(host.clone()))).unwrap();
+    assert_eq!(o.fork.as_deref(), Some("forked"));
+    assert!(read_out(&e, &built(&o).0["out"], "seen.json").contains("\"reads\": \"r2\""));
+
+    // A failing body: its exit code and traceback, as cold.
+    let (mut bad, mut badfork) = job(prelude, reads1);
+    badfork.body = Part::Text("x = 1\nraise ValueError('boom')\n".into());
+    *bad.argv.last_mut().unwrap() = badfork.script(true).into_bytes();
+    let o = run_build(&e.store, &e.sup, &bad, &hint(&badfork, Some(host.clone()))).unwrap();
+    assert_eq!(o.fork.as_deref(), Some("forked"));
+    assert_eq!(o.status, Status::Failed(Failure::Exit(1)));
+    assert!(log(&e, &o.stderr).contains("File \"/tmp/xin-script.py\", line 2"), "{}", log(&e, &o.stderr));
+
+    // A forked job that deadlocks: the host forks no more, and the job runs cold, where it
+    // deadlocks again: its own deadlock.
+    let (mut stuck, mut stuckfork) = job(prelude, reads1);
+    stuckfork.body = Part::Text("import threading\nl = threading.Lock()\nl.acquire()\nl.acquire()\n".into());
+    *stuck.argv.last_mut().unwrap() = stuckfork.script(true).into_bytes();
+    let o = run_build(&e.store, &e.sup, &stuck, &Hints { deadlock_after: Some(Duration::from_secs(1)), ..hint(&stuckfork, Some(host.clone())) }).unwrap();
+    assert!(matches!(o.status, Status::Failed(Failure::Deadlock(_))), "{:?}", o.status);
+    assert_eq!(o.fork.as_deref(), Some("cold: it deadlocked in the fork host"));
+    assert!(matches!(host.phase(), Phase::Unsafe(_)));
+
+    let rec = Arc::into_inner(host).unwrap().stop(&e.store).unwrap();
+    assert_eq!(rec.outcome, Phase::Unsafe("a forked job deadlocked".into()));
+    assert_eq!(rec.forked, 4);
+    assert!(rec.ready_after.is_some());
+    let x = fs::read_to_string(e.store.root().join(&rec.record)).unwrap();
+    assert!(x.contains("\"kind\": \"fork-host\"") && x.contains("\"forked\": 4"), "{x}");
+
+    // A prelude that leaves a thread running: the host is unsafe, the job runs cold.
+    let threads = "import threading, time\nthreading.Thread(target=time.sleep, args=(60,), name='stray', daemon=True).start()\n";
+    let (job3, fork3) = job(&format!("{prelude}{threads}"), reads1);
+    let host = Arc::new(Host::start(&e.store, &e.sup, HostSpec::of(&job3, &fork3, 0), &Limits::default()).unwrap());
+    let phase = host.wait_ready(Duration::from_secs(30));
+    assert!(matches!(&phase, Phase::Unsafe(w) if w.contains("stray")), "{phase:?}");
+    let o = run_build(&e.store, &e.sup, &job3, &hint(&fork3, Some(host.clone()))).unwrap();
+    assert!(o.fork.as_deref().is_some_and(|f| f.starts_with("cold: ")), "{:?}", o.fork);
+    assert!(matches!(o.status, Status::Built { .. }), "{}", log(&e, &o.stderr));
+    Arc::into_inner(host).unwrap().stop(&e.store).unwrap();
+}
+
 #[test]
 fn nix_paths_must_be_imported() {
     if !nix_ok("nix_paths_must_be_imported") || !scoped("nix_paths_must_be_imported") {

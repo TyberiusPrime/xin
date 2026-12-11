@@ -176,6 +176,11 @@ impl JobCgroup {
         &self.dir
     }
 
+    /// The CPUs a process of the job pins itself to (the `affinity` method only).
+    pub fn affinity(&self) -> Option<&[usize]> {
+        self.affinity.as_deref()
+    }
+
     fn apply(&self, l: &Limits, method: CoresMethod) -> Result<Option<Vec<usize>>> {
         let d = &self.dir;
         if let Some(m) = l.memory_bytes {

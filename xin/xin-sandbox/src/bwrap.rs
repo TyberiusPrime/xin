@@ -43,6 +43,21 @@ pub struct SandboxSpec {
     pub interactive: bool,
     /// A netbuild (D-83): the host's network namespace.
     pub net: bool,
+    /// A fork host (D-91): the host directories its children bind from, each at
+    /// `<root>/.host/<i>` (read-write if `true`).
+    pub fork_host: Option<Vec<(PathBuf, bool)>>,
+}
+
+/// One entry of a sandbox's file system, in the order bwrap makes them (after `/proc`,
+/// `/dev` and `/homeless`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mount {
+    /// Read-only bind: host path, path in the sandbox.
+    Ro(PathBuf, String),
+    /// Read-write bind.
+    Rw(PathBuf, String),
+    /// A symlink: target, path in the sandbox.
+    Symlink(String, String),
 }
 
 impl SandboxSpec {
@@ -50,10 +65,56 @@ impl SandboxSpec {
         format!("/xin-{}", self.nonce)
     }
 
-    /// The job's working directory: its first output.
+    /// The job's working directory: its first output. A fork host's is at the same depth
+    /// (`_out/_host`), so relative input paths resolve the same.
     pub fn cwd(&self) -> String {
+        if self.fork_host.is_some() {
+            return format!("{}/o/_out/_host", self.root());
+        }
         let first = self.outputs.first().map_or("out", |(n, _)| n.as_str());
         format!("{}/o/_out/{first}", self.root())
+    }
+
+    /// Where a fork host's children build their root (D-91).
+    pub fn fork_root(&self) -> String {
+        format!("{}/.host/root", self.root())
+    }
+
+    /// The sandbox's files, but for `/proc`, `/dev` and `/homeless`.
+    pub fn mounts(&self) -> Vec<Mount> {
+        let root = self.root();
+        let mut m = vec![Mount::Ro(self.etc.clone(), "/etc".into()), Mount::Rw(self.scratch.clone(), "/tmp".into())];
+        if let Some(base) = &self.base {
+            m.push(Mount::Ro(base.clone(), "/xin-base".into()));
+        }
+        for (host, at) in &self.nix {
+            m.push(Mount::Ro(host.clone(), at.clone()));
+        }
+        if let Some(sh) = &self.bin_sh {
+            m.push(Mount::Symlink(sh.clone(), "/bin/sh".into()));
+        }
+        for (host, rel) in &self.objects {
+            m.push(Mount::Ro(host.clone(), format!("{root}/o/{rel}")));
+        }
+        for (name, host) in &self.outputs {
+            m.push(Mount::Rw(host.clone(), format!("{root}/o/_out/{name}")));
+        }
+        m
+    }
+
+    /// The job's environment: the fixed profile, `PATH`, then its own variables (which may
+    /// not override the others).
+    pub fn environment(&self) -> Vec<(OsString, OsString)> {
+        let fixed = profile_env();
+        let mut env: Vec<(OsString, OsString)> = fixed.iter().map(|(k, v)| (s(k), s(v))).collect();
+        env.push((s("PATH"), s(&self.path)));
+        for (k, v) in &self.env {
+            if k == "PATH" || fixed.iter().any(|(fk, _)| OsStr::new(fk) == k) {
+                continue;
+            }
+            env.push((k.clone(), v.clone()));
+        }
+        env
     }
 }
 
@@ -117,8 +178,15 @@ fn p(x: &Path) -> OsString {
 /// The full bwrap argument vector (without the `bwrap` executable itself).
 pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     let root = spec.root();
-    let mut a: Vec<OsString> = [
-        "--unshare-all",
+    // A fork host keeps the cgroup namespace, so that its children can move into their jobs'
+    // cgroups (D-91), and CAP_SYS_ADMIN in its user namespace, to build their roots.
+    let unshare: &[&str] = match spec.fork_host {
+        None => &["--unshare-all"],
+        Some(_) => &["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--cap-add", "CAP_SYS_ADMIN"],
+    };
+    let mut a: Vec<OsString> = unshare.iter().map(|x| s(x)).collect();
+    a.extend(
+        [
         "--die-with-parent",
         "--clearenv",
         "--hostname",
@@ -135,8 +203,8 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
         "/homeless",
     ]
     .iter()
-    .map(|x| s(x))
-    .collect();
+    .map(|x| s(x)),
+    );
     if !spec.interactive {
         a.push(s("--new-session"));
     }
@@ -144,38 +212,26 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
         a.push(s("--share-net"));
     }
 
-    a.extend([s("--ro-bind"), p(&spec.etc), s("/etc")]);
-    a.extend([s("--bind"), p(&spec.scratch), s("/tmp")]);
-    if let Some(base) = &spec.base {
-        a.extend([s("--ro-bind"), p(base), s("/xin-base")]);
+    for m in spec.mounts() {
+        match m {
+            Mount::Ro(host, at) => a.extend([s("--ro-bind"), p(&host), s(&at)]),
+            Mount::Rw(host, at) => a.extend([s("--bind"), p(&host), s(&at)]),
+            Mount::Symlink(to, at) => a.extend([s("--symlink"), s(&to), s(&at)]),
+        }
     }
-    for (host, at) in &spec.nix {
-        a.extend([s("--ro-bind"), p(host), s(at)]);
-    }
-    if let Some(sh) = &spec.bin_sh {
-        a.extend([s("--symlink"), s(sh), s("/bin/sh")]);
-    }
-    for (host, rel) in &spec.objects {
-        a.extend([s("--ro-bind"), p(host), s(&format!("{root}/o/{rel}"))]);
-    }
-    for (name, host) in &spec.outputs {
-        a.extend([s("--bind"), p(host), s(&format!("{root}/o/_out/{name}"))]);
+    if let Some(dirs) = &spec.fork_host {
+        a.extend([s("--dir"), s(&spec.cwd()), s("--dir"), s(&spec.fork_root())]);
+        for (i, (host, rw)) in dirs.iter().enumerate() {
+            a.extend([s(if *rw { "--bind" } else { "--ro-bind" }), p(host), s(&format!("{root}/.host/{i}"))]);
+        }
     }
     // bwrap's own root is a tmpfs: make it read-only so nothing can be written to memory
     // except /dev/shm. The binds above stay as they are.
     a.extend([s("--remount-ro"), s("/")]);
     a.extend([s("--chdir"), s(&spec.cwd())]);
 
-    let fixed = profile_env();
-    for (k, v) in &fixed {
-        a.extend([s("--setenv"), s(k), s(v)]);
-    }
-    a.extend([s("--setenv"), s("PATH"), s(&spec.path)]);
-    for (k, v) in &spec.env {
-        if k == "PATH" || fixed.iter().any(|(fk, _)| OsStr::new(fk) == k) {
-            continue;
-        }
-        a.extend([s("--setenv"), k.clone(), v.clone()]);
+    for (k, v) in spec.environment() {
+        a.extend([s("--setenv"), k, v]);
     }
     a.push(s("--"));
     a.extend(spec.argv.iter().cloned());
@@ -210,6 +266,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
             net: false,
+            fork_host: None,
         }
     }
 
@@ -243,6 +300,19 @@ mod tests {
         assert!(a.contains("--remount-ro / --chdir"));
         // Job env may not override the fixed profile.
         assert!(!a.contains("Europe/Berlin") && !a.contains("/evil"));
+    }
+
+    #[test]
+    fn fork_hosts_keep_the_cgroup_namespace() {
+        let spec = SandboxSpec {
+            fork_host: Some(vec![("/st/o".into(), false), ("/st/tmp".into(), true)]),
+            ..spec()
+        };
+        let a = joined(&args(&spec));
+        assert!(a.starts_with("--unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --cap-add CAP_SYS_ADMIN --die-with-parent"), "{a}");
+        assert!(a.contains("--dir /xin-abc/o/_out/_host --dir /xin-abc/.host/root"), "{a}");
+        assert!(a.contains("--ro-bind /st/o /xin-abc/.host/0 --bind /st/tmp /xin-abc/.host/1"), "{a}");
+        assert!(a.contains("--chdir /xin-abc/o/_out/_host"), "{a}");
     }
 
     #[test]

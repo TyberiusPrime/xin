@@ -23,8 +23,10 @@ use xin_store::{
 
 use crate::bwrap::{self, SandboxSpec};
 use crate::deadlock;
-use crate::cgroup::{CgroupError, Limits, Supervisor, Usage};
+use crate::cgroup::{CgroupError, JobCgroup, Limits, Supervisor, Usage};
 use crate::trace::{self, Seen, Tracer};
+use crate::fork::{Fork, HostSpec};
+use crate::host::{self, Event, Host, Phase};
 
 pub const PLATFORM: &str = "x86_64-linux";
 /// Where the machine-readable input description lives inside the sandbox.
@@ -55,12 +57,12 @@ pub enum ExecError {
     Process { what: String, source: io::Error },
 }
 
-fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
+pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
     let what = what.into();
     move |source| ExecError::Process { what, source }
 }
 
-type Result<T, E = ExecError> = std::result::Result<T, E>;
+pub(crate) type Result<T, E = ExecError> = std::result::Result<T, E>;
 
 /// Something a job depends on: a xin object or an imported Nix store path (D-35).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -385,6 +387,19 @@ pub struct Hints {
     /// A netbuild's expected output (D-83): from the graph or the lock. A different one
     /// is [`Failure::Mismatch`].
     pub expected: Option<Id>,
+    /// A job with a prelude (D-91): its parts, and the host to fork it from.
+    pub fork: Option<ForkHint>,
+}
+
+/// A job with a prelude (D-91): what `meta.fork` says, and the fork host to run it in. Without
+/// a host, or whenever the host can't run it before the job's code starts, it runs cold;
+/// the execution record says which, and why.
+#[derive(Clone, Debug)]
+pub struct ForkHint {
+    pub fork: Fork,
+    pub host: Option<std::sync::Arc<Host>>,
+    /// Why it runs cold (when there is no host).
+    pub cold: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,18 +445,34 @@ pub struct Outcome {
     /// Captured absolute paths (at most [`xin_store::MAX_CAPTURES`]) and their total.
     pub captures: Vec<Capture>,
     pub captures_total: u64,
+    /// A job with a prelude (D-91): `forked`, or `cold: <why>`.
+    pub fork: Option<String>,
+}
+
+/// How a job's process ended.
+#[derive(Clone, Copy, Debug)]
+struct Exit {
+    code: Option<i32>,
+    signal: Option<i32>,
+}
+
+impl From<ExitStatus> for Exit {
+    fn from(s: ExitStatus) -> Self {
+        Exit { code: s.code(), signal: s.signal() }
+    }
 }
 
 /// Per-run sandbox setup shared by builds and `enter_failed`.
-struct Prepared {
-    spec: SandboxSpec,
-    closure: BTreeSet<Id>,
-    nix_closure: BTreeSet<NixPath>,
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) spec: SandboxSpec,
+    pub(crate) closure: BTreeSet<Id>,
+    pub(crate) nix_closure: BTreeSet<NixPath>,
     _scratch: Stage,
     _etc: Stage,
 }
 
-fn prepare(
+pub(crate) fn prepare(
     store: &Store,
     job: &BuildJob,
     nonce: &str,
@@ -584,6 +615,7 @@ fn prepare(
         argv,
         interactive,
         net: job.net,
+        fork_host: None,
     };
     Ok(Prepared {
         spec,
@@ -614,7 +646,27 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         (true, Some(oh)) => netbuild_ih(&oh),
         _ => recipe_ih,
     };
-    let nonce = random_hex(8);
+    // A job with a prelude forks from its host if it can (D-91); otherwise, and when the
+    // host can't take it, it runs cold, and the record says why.
+    let fork = match &hints.fork {
+        Some(f) => {
+            let why = if placed {
+                Some("its outputs go to another store")
+            } else if hints.trace {
+                Some("it is traced")
+            } else {
+                None
+            };
+            match (why, &f.host) {
+                (Some(w), _) => Some((f, None, Some(w.to_owned()))),
+                (None, Some(h)) => Some((f, Some(h.clone()), None)),
+                (None, None) => Some((f, None, Some(f.cold.clone().unwrap_or_else(|| "no host".into())))),
+            }
+        }
+        None => None,
+    };
+    let host = fork.as_ref().and_then(|(_, h, _)| h.clone());
+    let nonce = host.as_ref().map_or_else(|| random_hex(8), |h| h.nonce().to_owned());
 
     let out_stages: Vec<(String, Stage)> = job
         .outputs
@@ -627,51 +679,52 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
-    let cg = sup.job(&nonce, &hints.limits)?;
+    let cg = sup.job(&random_hex(8), &hints.limits)?;
     let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p)?.into_file()) };
-    let args = bwrap::args(&prep.spec);
-    check_total(&args)?;
-    let mut cmd = Command::new("bwrap");
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(open_log(&stdout_p)?)
-        .stderr(open_log(&stderr_p)?);
-    let hook = cg.pre_exec_hook()?;
-    // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
-    unsafe { cmd.pre_exec(hook) };
-    let mut tracer = if hints.trace { Some(Tracer::start()?) } else { None };
-    if let Some(t) = &tracer {
-        // SAFETY: prctl(2), seccomp(2), sendmsg(2) and close(2). It runs last: the calls it
-        // traces wait for the tracer thread from then on.
-        unsafe { cmd.pre_exec(t.pre_exec_hook()) };
-    }
-
+    let fork_outcome = fork.as_ref().map(|(_, _, why)| why.as_ref().map_or_else(|| "forked".to_owned(), |w| format!("cold: {w}")));
     let start_wall = Timestamp::now();
     let start = Instant::now();
-    let spawned = cmd.spawn();
-    if let Some(t) = &mut tracer {
-        t.spawned();
+    let mut ran = None;
+    if let (Some((f, _, _)), Some(h)) = (&fork, &host) {
+        let (out, err) = (open_log(&stdout_p)?, open_log(&stderr_p)?);
+        match run_forked(h, &f.fork, &prep, &cg, [&out, &err], hints, start)? {
+            Ok(r) if matches!(r.1, Some(Failure::Deadlock(_))) => {
+                // A deadlock in a forked job may be the fork's doing: the host forks no more,
+                // and the job runs cold (D-82). If it deadlocks again, it is its own.
+                h.poison("a forked job deadlocked");
+                cg.kill_and_wait(Duration::from_secs(10))?;
+                return run_build_into(store, target, sup, job, &cold(hints, "it deadlocked in the fork host"));
+            }
+            Ok(r) => ran = Some(r),
+            Err(why) => {
+                cg.kill_and_wait(Duration::from_secs(10))?;
+                return run_build_into(store, target, sup, job, &cold(hints, &why));
+            }
+        }
     }
-    let mut child = spawned.map_err(io_ctx("spawning bwrap"))?;
-    let mut stopped = None;
-    let mut watchdog = deadlock::Watchdog::new(hints.deadlock_after.unwrap_or(deadlock::AFTER));
-    let exit = loop {
-        if let Some(st) = child.try_wait().map_err(io_ctx("waiting for bwrap"))? {
-            break st;
+    let mut tracer = None;
+    let (exit, stopped) = match ran {
+        Some(r) => r,
+        None => {
+            let args = bwrap::args(&prep.spec);
+            check_total(&args)?;
+            let mut cmd = Command::new("bwrap");
+            cmd.args(args)
+                .stdin(Stdio::null())
+                .stdout(open_log(&stdout_p)?)
+                .stderr(open_log(&stderr_p)?);
+            let hook = cg.pre_exec_hook()?;
+            // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
+            unsafe { cmd.pre_exec(hook) };
+            if hints.trace {
+                let t = Tracer::start()?;
+                // SAFETY: prctl(2), seccomp(2), sendmsg(2) and close(2). It runs last: the calls
+                // it traces wait for the tracer thread from then on.
+                unsafe { cmd.pre_exec(t.pre_exec_hook()) };
+                tracer = Some(t);
+            }
+            run_cold(cmd, &mut tracer, &cg, hints, start)?
         }
-        let cancelled = hints.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
-        if cancelled {
-            stopped = Some(Failure::Cancelled);
-        } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
-            stopped = Some(Failure::Timeout);
-        } else if let Some(s) = watchdog.poll(|| cg.procs())? {
-            stopped = Some(Failure::Deadlock(s.describe()));
-        }
-        if stopped.is_some() {
-            cg.kill_and_wait(Duration::from_secs(10))?;
-            break child.wait().map_err(io_ctx("waiting for bwrap"))?;
-        }
-        std::thread::sleep(Duration::from_millis(20));
     };
     let wall = start.elapsed();
     // Sealing requires that no process of the job survives (D-28 step 2).
@@ -692,10 +745,10 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         Some(Failure::OutOfMemory)
     } else if stopped.is_some() {
         stopped
-    } else if let Some(code) = exit.code() {
+    } else if let Some(code) = exit.code {
         (code != 0).then_some(Failure::Exit(code))
     } else {
-        Some(Failure::Signal(exit.signal().unwrap_or(0)))
+        Some(Failure::Signal(exit.signal.unwrap_or(0)))
     };
 
     // The data of references can change underneath a running job (D-62).
@@ -781,6 +834,14 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         captures: &captures,
         captures_total,
         accessed,
+        fork: match (&hints.fork, &fork_outcome) {
+            (Some(f), Some(o)) => Value::object([
+                ("host", Value::id(HostSpec::of(job, &f.fork, hints.limits.cpus.len()).identity())),
+                ("id", Value::str(&f.fork.host)),
+                ("outcome", Value::str(o)),
+            ]),
+            _ => Value::Null,
+        },
     });
     let record = match record {
         Value::Object(mut m) if job.net => {
@@ -825,7 +886,107 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         failed,
         captures,
         captures_total,
+        fork: fork_outcome,
     })
+}
+
+/// `hints` for running the job cold after its host couldn't take it.
+fn cold(hints: &Hints, why: &str) -> Hints {
+    let mut h = hints.clone();
+    if let Some(f) = &mut h.fork {
+        f.host = None;
+        f.cold = Some(why.to_owned());
+    }
+    h
+}
+
+/// Run a job's sandbox (bwrap) and wait for it: until it exits, or is cancelled, runs out of
+/// walltime or deadlocks (then it is killed).
+fn run_cold(mut cmd: Command, tracer: &mut Option<Tracer>, cg: &JobCgroup, hints: &Hints, start: Instant) -> Result<(Exit, Option<Failure>)> {
+    let spawned = cmd.spawn();
+    if let Some(t) = tracer {
+        t.spawned();
+    }
+    let mut child = spawned.map_err(io_ctx("spawning bwrap"))?;
+    let mut watchdog = deadlock::Watchdog::new(hints.deadlock_after.unwrap_or(deadlock::AFTER));
+    loop {
+        if let Some(st) = child.try_wait().map_err(io_ctx("waiting for bwrap"))? {
+            return Ok((st.into(), None));
+        }
+        if let Some(stopped) = should_stop(hints, start, &mut watchdog, cg)? {
+            cg.kill_and_wait(Duration::from_secs(10))?;
+            return Ok((child.wait().map_err(io_ctx("waiting for bwrap"))?.into(), Some(stopped)));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether a running job must be stopped, and why.
+fn should_stop(hints: &Hints, start: Instant, watchdog: &mut deadlock::Watchdog, cg: &JobCgroup) -> Result<Option<Failure>> {
+    let cancelled = hints.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    Ok(if cancelled {
+        Some(Failure::Cancelled)
+    } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
+        Some(Failure::Timeout)
+    } else {
+        watchdog.poll(|| cg.procs())?.map(|s| Failure::Deadlock(s.describe()))
+    })
+}
+
+/// Run a job in its fork host (D-91) and wait for it, as [`run_cold`] does. `Err(why)`: the
+/// host couldn't run it before any of its code ran (or went away while it ran): it runs
+/// cold instead.
+fn run_forked(
+    host: &Host,
+    fork: &Fork,
+    prep: &Prepared,
+    cg: &JobCgroup,
+    logs: [&std::fs::File; 2],
+    hints: &Hints,
+    start: Instant,
+) -> Result<std::result::Result<(Exit, Option<Failure>), String>> {
+    use std::os::fd::AsFd;
+    use std::sync::mpsc::RecvTimeoutError;
+    if host.phase() != Phase::Ready {
+        return Ok(Err(format!("the host is not ready ({:?})", host.phase())));
+    }
+    host::write_parts(&prep.spec.scratch, fork)?;
+    let procs = cg.procs_fd()?;
+    let (_, events) = match host.submit(&prep.spec, &host::body_words(fork), procs.as_fd(), cg.affinity(), [logs[0].as_fd(), logs[1].as_fd()])? {
+        Ok(x) => x,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut watchdog = deadlock::Watchdog::new(hints.deadlock_after.unwrap_or(deadlock::AFTER));
+    let mut stopped: Option<(Failure, Instant)> = None;
+    loop {
+        match events.recv_timeout(Duration::from_millis(20)) {
+            Ok(Event::Started) => {}
+            Ok(Event::Exit { code, signal }) => return Ok(Ok((Exit { code, signal }, stopped.map(|s| s.0)))),
+            Ok(Event::Failed(e)) => return Ok(Err(format!("setting it up in the fork host failed: {e}"))),
+            Ok(Event::Gone(why)) => {
+                if let Some((f, _)) = stopped {
+                    // Killed by us: what the host says no longer matters.
+                    return Ok(Ok((Exit { code: None, signal: Some(9) }, Some(f))));
+                }
+                return Ok(Err(format!("the fork host went away ({why})")));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(Err("the fork host went away".into())),
+        }
+        match &stopped {
+            None => {
+                if let Some(f) = should_stop(hints, start, &mut watchdog, cg)? {
+                    cg.kill_and_wait(Duration::from_secs(10))?;
+                    stopped = Some((f, Instant::now()));
+                }
+            }
+            // The host reaps the child and says so; if it doesn't, the job ended anyway.
+            Some((f, at)) if at.elapsed() > Duration::from_secs(10) => {
+                return Ok(Ok((Exit { code: None, signal: Some(9) }, Some(f.clone()))));
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// Import into `target` the Nix paths a placed job's outputs may reference: the job's own
@@ -980,6 +1141,7 @@ struct ExecInfo<'a> {
     captures: &'a [Capture],
     captures_total: u64,
     accessed: Value,
+    fork: Value,
 }
 
 fn exec_record(i: &ExecInfo) -> Value {
@@ -1071,6 +1233,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         ),
         ("captures_total", int(i.captures_total)),
         ("accessed", i.accessed.clone()),
+        ("fork", i.fork.clone()),
     ])
 }
 
@@ -1233,17 +1396,17 @@ fn shell_script(argv: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn dir_stage(store: &Store) -> Result<Stage> {
+pub(crate) fn dir_stage(store: &Store) -> Result<Stage> {
     let st = store.stage()?;
     fs::create_dir(st.payload())?;
     Ok(st)
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     Timestamp::now().as_second()
 }
 
-fn random_hex(n: usize) -> String {
+pub(crate) fn random_hex(n: usize) -> String {
     let mut b = vec![0u8; n];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
@@ -1287,6 +1450,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
             net: false,
+            fork_host: None,
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;
         check_total(&bwrap::args(&spec(about))).unwrap();
