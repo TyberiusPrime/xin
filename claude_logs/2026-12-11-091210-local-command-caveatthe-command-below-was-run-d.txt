@@ -1,0 +1,621 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ /clear                                                                        
+
+❯ one major feature we still have left over from the design is the (generic,    
+  but initially python) fork server. Read up on the specs, then let's discuss   
+  if and how we can detect the 'held lock, now the forked process is hung'      
+  failure mode                                                                  
+
+  Listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● I read D-20 (§7), D-2, D-32's fork-host bullet, D-59's note on a future
+  evaluation fork server, and the walltime path in xin-sandbox/src/exec.rs. The
+  spec covers what a fork host means (transparency) but says nothing about how
+  it fails. Here's how I'd handle the hang.
+
+  The key lever: falling back is free
+
+  D-20 makes the fork host an unhashed execution hint: a forked run and a cold
+  run mean the same thing. So when xin suspects a fork-induced hang, it doesn't
+  have to report a failure. It can kill the forked child, stop using that host
+  and rerun the job cold. The user loses some time and gets a warning, never a
+  wrong result or a failed build. That lets us be strict about prevention and
+  quick to act on detection.
+
+  The failure mode, precisely
+
+  fork() copies only the calling thread. If another thread held a lock at that
+  moment, the child inherits the lock as held, with nobody left to release it.
+  In scientific Python the usual sources are BLAS and OpenMP thread pools, CUDA,
+  a logging or IO thread started by the prelude, or a library's internal mutex.
+  The child then blocks forever in futex(), using no CPU.
+
+  Two smaller causes don't need other threads:
+  - a lock left held by the prelude itself;
+  - process-shared state, such as flocks on inherited file descriptors or
+    mutexes in shared memory.
+
+  Proposal: three layers
+
+  1. Prevent: count threads at the instant of fork, after the prepare handlers 
+  have run.
+  - The host stub is xin's own binary embedding Python, like xin-py. It calls
+    pthread_atfork once at startup, before libpython or the prelude load.
+  - Prepare handlers run in reverse order of registration, so xin's runs last,
+    after every library's own handler. OpenBLAS, for example, shuts its thread
+    pool down in its prepare handler (worth verifying for the versions in
+    nixpkgs).
+  - At that point the handler counts /proc/self/task.
+    - If the count is 1, no other thread can hold a lock, and this whole class
+      of hang is ruled out, not just made unlikely.
+    - If the count is above 1, the handler sets a flag that the child inherits.
+      The child exits at once with a "fork-unsafe" status. The host is marked
+      unsafe and the job runs cold.
+    - The warning names the threads from /proc/self/task/*/comm
+      (openblas_thread, gomp, …), so the user knows what to fix in the prelude.
+  - Counting at the prepare stage is the important detail. A plain
+    "single-threaded after the prelude" check would reject import numpy, because
+    OpenBLAS starts its pool when the library loads. That's the main use case,
+    so the check has to give libraries a chance to quiesce first.
+  - One catch: a thread that has just been joined may still be listed for a
+    moment, so the count needs a short retry.
+
+  2. Detect: a deadlock check that proves the hang instead of guessing it.
+  - Rule: if every thread of a process is blocked in a private futex wait with 
+    no timeout, the process can never run again except through a signal.
+    - "Private" (FUTEX_PRIVATE_FLAG) means only threads in the same address
+      space can wake the waiter, and all of them are asleep.
+    - Ordinary pthread_mutex and pthread_cond waits are private.
+  - /proc/<pid>/syscall shows all three facts: syscall 202 (futex) or 449
+    (futex_waitv), the operation word including the private flag, and whether
+    the timeout pointer is null.
+  - Cost is close to zero. xin only looks when cpu.stat's usage_usec for the
+    job's cgroup hasn't moved for T seconds (say 10), then walks cgroup.procs
+    and cgroup.threads. The executor already polls in the loop that enforces
+    walltime (exec.rs:601), so this fits there.
+  - Edge cases where the rule is wrong: a pending POSIX timer or itimer whose
+    signal handler would wake the process (checkable in /proc/<pid>/timers), and
+    something outside the cgroup sending a signal (not possible inside our
+    sandbox).
+  - To verify: reading /proc/<pid>/syscall needs ptrace-level access. xin should
+    have it, because the job runs in a user namespace xin created and is xin's
+    descendant (which also satisfies Yama scope 1). I'd test this before relying
+    on it.
+
+  3. Respond
+  - Forked job, deadlock detected: run cgroup.kill, poison the host, rerun cold,
+    and record it in the execution record, e.g. "fork": {"host": …, "outcome": 
+    "deadlock", "fallback": "cold"}.
+  - If the cold run also deadlocks, the deadlock is the job's own bug and not
+    the fork's fault. It becomes its own failure class ("deadlocked: pid N, all
+    threads in futex wait"), like an OOM kill under D-32.
+  - Walltime stays the final backstop for everything else, such as hangs in read
+    or poll, or a spin-wait.
+
+  What this doesn't catch
+
+  - A process stuck in a futex wait that has a timeout, e.g. a loop that retries
+    a timed wait.
+  - A process-shared futex whose owner is gone.
+  - A busy spin-lock, which keeps CPU usage moving.
+
+  Layer 1 makes all of these unlikely, and walltime catches them in the end.
+
+  Questions to settle
+
+  1. Poisoned hosts: should the "unsafe" verdict last only for the current run,
+     or be stored per host identity H(prelude, deps)? I'd store it, keyed by
+     host identity, and clear it when the prelude changes, so you don't pay the
+     detection time once per run.
+  2. Cold jobs that are provably deadlocked: kill them at once, or only show
+     "appears deadlocked" in the live status and leave it to walltime? Killing
+     is right in nearly every case. The exception is a parent process that waits
+     with its own timeout before killing a stuck child, which is rare in
+     builds. I'd lean towards killing.
+  3. Threshold T: a fixed 10 s, or scaled to the job's typical runtime from its
+     execution records (D-46)?
+  4. Evaluation fork server (D-59): should these rules apply there too? That
+     child is xin's code, single-threaded by construction, so layer 1 should
+     always pass and serve as an assertion.
+
+  If you agree on the outline, I'll write it up as a new D-n under §7 (refining
+  D-20 and D-32) before any code.
+
+✻ Baked for 1m 37s · done Thursday 7:42 PM
+
+※ recap: We're designing how the fork server can detect a child that hangs on a lock inherited through fork; I proposed a thread-count check at fork time, a futex deadlock check, and a cold rerun as fallback. Next: you answer the four open questions, then I write it up as a new D-n. (turn off recaps in /config)
+
+❯ 1. SToring seems reasonable. 2. Kill early. 3. 10s. 4. What's the 'evaluation 
+  fork server'?                                                                 
+
+● It's a passing remark in D-59, not a feature that has been designed. The
+  relevant line from the xinfile.py evaluator section:
+
+  ▎ The child is single-threaded and talks to its parent over a pipe. That keeps
+  ▎ a later fork server (a warm parent, forked for each evaluation, like D-20) 
+  ▎ safe.
+
+  Today each evaluation of xinfile.py starts a fresh sandboxed child that
+  initialises the interpreter and runs the program. The spike measured about 25
+  ms for that. The idea was a warm parent: the interpreter is already
+  initialised and xin's xin package is already imported. Each evaluation, for
+  example each re-evaluation in xin watch, would fork from it instead of
+  starting cold. It's the same pattern as a D-20 fork host, but it's for graph
+  generation, not for build jobs.
+
+  It doesn't need the safeguards we just discussed:
+  - The parent is xin's own code, not a user prelude. Single-threadedness is a
+    property we keep by construction, so there's nothing to detect. At most the
+    thread count is a debug assertion.
+  - The saving is small. 25 ms per evaluation doesn't justify a resident
+    process, its lifecycle and its sandbox plumbing.
+
+  My suggestion is to leave it out of the new decision. If we want it later,
+  D-59's remark plus one sentence ("the layer-1 thread check applies as an
+  assertion") covers it.
+
+  Your answers on 1–3 settle the design:
+  - Poisoned hosts: the "unsafe" verdict is stored, keyed by host identity
+    H(prelude, deps).
+  - Cold jobs: a provably deadlocked job is killed at once and gets its own
+    failure class.
+  - Threshold: a fixed 10 s without CPU progress before xin checks for a
+    deadlock.
+
+  Shall I write this up as a new D-n in §7 (refining D-20 and D-32) and add the
+  hang handling to the fork-host bullet?
+
+✻ Brewed for 8s · done Thursday 8:28 PM
+
+❯ yeah, leave it out, that doesn't need teh safeguards, and essentially not     
+  now. Write the design, commit, then implement & commit                        
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Still reading the executor; next I write the D-82 spec, then add a deadlock
+  detector to the build executor. Checking how the sandbox tests get their
+  tools:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Writing the spec (D-82):
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● No git identity is configured here; I'll commit with the identity from the
+  existing history (per-command, not changing config).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Spec committed. Now the implementation: a deadlock.rs module in xin-sandbox,
+  wired into the executor's wait loop.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Reading a sandboxed process's /proc/<pid>/syscall from an ancestor works
+  (busybox sleep shows nanosleep), but the outer bwrap refuses it, so the probe
+  will treat that as "not stuck." I'm writing the module next. · summary
+
+● Write(xin/xin-sandbox/src/deadlock.rs)
+  ⎿  Wrote 191 lines to xin/xin-sandbox/src/deadlock.rs
+       1 //! Provable deadlocks (design doc D-82).
+       2 //!
+       3 //! A process all of whose threads wait on a *private* futex *wi
+         thout a timeout* can never
+       4 //! run again: only threads sharing its memory can wake it, and 
+         all of them wait. The kernel
+       5 //! shows each thread's blocking syscall and its arguments in `/
+         proc/<pid>/task/<tid>/syscall`.
+       6 //! [`Watchdog`] reports such a process once it has stayed stuck
+         , using no CPU time, for a
+     … +185 lines (ctrl+o to expand)
+
+● Now wiring it in: cgroup process list, executor loop, failure class, record
+  and graph message.
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      import re…)
+  ⎿  24:use crate::bwrap::{self, SandboxSpec};
+     25:use crate::cgroup::{CgroupError, Limits, Supervisor, Usage};
+     26:use crate::trace::{self, Seen, Tracer};
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/lib.rs +1
+       5 
+       6  pub mod bwrap;
+       7  pub mod cgroup;
+       8 +pub mod deadlock;                                              
+       9  pub mod exec;
+      10  pub mod fetch;
+      11  pub mod nix;
+  ⎿  Updated xin/xin-sandbox/src/cgroup.rs +5
+      208          }
+      209      }
+      210 
+      211 +    /// The processes in the cgroup (pids as xin sees them).  
+      212 +    pub fn procs(&self) -> Result<Vec<i32>> {                 
+      213 +        Ok(read(&self.dir.join("cgroup.procs"))?.lines().filte
+          +r_map(|l| l.parse().ok()).collect())                          
+      214 +    }                                                         
+      215 +                                                              
+      216      /// An open handle on `cgroup.procs`, for the child to mov
+           e itself in before exec.
+      217      pub fn procs_fd(&self) -> Result<OwnedFd> {
+      218          let p = self.dir.join("cgroup.procs");
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +15 -2
+      352      pub cancel: Option<std::sync::Arc<std::sync::atomic::Atomi
+           cBool>>,
+      353      /// Trace which files the job opens and executes (D-57): `
+           accessed` in the record.
+      354      pub trace: bool,
+      355 +    /// How long a process must be provably deadlocked before 
+          +the job is killed (D-82);                                     
+      356 +    /// `None` is [`deadlock::AFTER`].                        
+      357 +    pub deadlock_after: Option<Duration>,                     
+      358  }
+      359 
+      360  #[derive(Clone, Debug, PartialEq, Eq)]
+     ...
+      366      Timeout,
+      367      /// Cancelled: it is no longer wanted (D-53).
+      368      Cancelled,
+      369 +    /// A process of the job waited on a lock nothing can rele
+          +ase (D-82): which one.                                        
+      370 +    Deadlock(String),                                         
+      371      /// The outputs could not be committed (capture, closure v
+           iolation, …).
+      372      Commit(String),
+      373      /// A reference it read (D-62) changed while it ran: its r
+           esult can't be trusted.
+     ...
+      598      }
+      599      let mut child = spawned.map_err(io_ctx("spawning bwrap"))?
+           ;
+      600      let mut stopped = None;
+      601 +    let mut watchdog = deadlock::Watchdog::new(hints.deadlock_
+          +after.unwrap_or(deadlock::AFTER));                            
+      602      let exit = loop {
+      603          if let Some(st) = child.try_wait().map_err(io_ctx("wai
+           ting for bwrap"))? {
+      604              break st;
+      605          }
+      606          let cancelled = hints.cancel.as_ref().is_some_and(|c|
+           c.load(std::sync::atomic::Ordering::Relaxed));
+      601 -        if cancelled || hints.walltime.is_some_and(|w| start.e
+          -lapsed() > w) {                                               
+      602 -            stopped = Some(if cancelled { Failure::Cancelled }
+          - else { Failure::Timeout });                                  
+      607 +        if cancelled {                                        
+      608 +            stopped = Some(Failure::Cancelled);               
+      609 +        } else if hints.walltime.is_some_and(|w| start.elapsed
+          +() > w) {                                                     
+      610 +            stopped = Some(Failure::Timeout);                 
+      611 +        } else if let Some(s) = watchdog.poll(|| cg.procs())? 
+          +{                                                             
+      612 +            stopped = Some(Failure::Deadlock(s.describe()));  
+      613 +        }                                                     
+      614 +        if stopped.is_some() {                                
+      615              cg.kill_and_wait(Duration::from_secs(10))?;
+      616              break child.wait().map_err(io_ctx("waiting for bwr
+           ap"))?;
+      617          }
+     ...
+      898          Some(Failure::OutOfMemory) => ("oom", Value::Null),
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval.rs +1
+      1486          OutOfMemory => "out of memory (raise resources.memory
+            )".into(),
+      1487          Timeout => "walltime exceeded".into(),
+      1488          Cancelled => "cancelled".into(),
+      1489 +        Deadlock(d) => format!("deadlocked: {d}"),           
+      1490          Commit(e) | InputChanged(e) => e.clone(),
+      1491      }
+      1492  }
+
+● Bash(sed -i 's/^use crate::bwrap::{self, SandboxSpec};/use
+      crate::bwrap::{self, SandboxSpec};\nuse crate::deadlock;/'
+      xin-sandbox/src/exec.rs && cd /project && nix d…)
+  ⎿  warning: Git tree '/project' is dirty
+     warning: this `map_or` can be simplified
+       --> xin-sandbox/src/deadlock.rs:61:18
+     … +26 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +1
+      22  };
+      23 
+      24  use crate::bwrap::{self, SandboxSpec};
+      25 +use crate::deadlock;                                           
+      26  use crate::cgroup::{CgroupError, Limits, Supervisor, Usage};
+      27  use crate::trace::{self, Seen, Tracer};
+      28 
+
+● Bash(cd /project/xin && sed -n 1245,1270p xin-graph/src/eval.rs; sed -i
+      's/m.trim(), 16).map_or(true, |m| m != 0)/m.trim(), 16).is_ok_and(|m| m ==
+      0) == false/' xin-…)
+  ⎿      r: &Ready,
+         b: &BuildNode,
+         cpus: Vec<usize>,
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/deadlock.rs +1 -1
+      58      status
+      59          .lines()
+      60          .filter_map(|l| l.strip_prefix("SigPnd:").or_else(|| l.
+          strip_prefix("ShdPnd:")))
+      61 -        .any(|m| u64::from_str_radix(m.trim(), 16).map_or(true,
+         - |m| m != 0))                                                  
+      61 +        .any(|m| u64::from_str_radix(m.trim(), 16).is_ok_and(|m
+         +| m == 0) == false)                                            
+      62  }
+      63 
+      64  /// What identifies a process across scans (pid and start time,
+           against pid reuse), and the
+
+● Bash(sed -i 's/.any(|m| u64::from_str_radix(m.trim(), 16).is_ok_and(|m| m ==
+      0) == false)/.any(|m| !u64::from_str_radix(m.trim(), 16).is_ok_and(|m| m
+      == 0))/' xin-sa…)
+  ⎿  61:        .any(|m| !u64::from_str_radix(m.trim(), 16).is_ok_and(|m| m
+      == 0))
+  ⎿  Updated xin/xin-sandbox/src/deadlock.rs +1 -1
+      58      status
+      59          .lines()
+      60          .filter_map(|l| l.strip_prefix("SigPnd:").or_else(|| l.
+          strip_prefix("ShdPnd:")))
+      61 -        .any(|m| u64::from_str_radix(m.trim(), 16).is_ok_and(|m
+         -| m == 0) == false)                                            
+      61 +        .any(|m| !u64::from_str_radix(m.trim(), 16).is_ok_and(|
+         +m| m == 0))                                                    
+      62  }
+      63 
+      64  /// What identifies a process across scans (pid and start time,
+           against pid reuse), and the
+  ⎿  Updated xin/xin-graph/src/eval.rs +1
+      1263          snapshot,
+      1264          cancel: Some(cancel),
+      1265          trace: b.trace,
+      1266 +        deadlock_after: None,                                
+      1267      };
+      1268      let result = run_build_inner(cx, r, b, hints, &oom, &used
+            );
+      1269      (result, oom.get(), used.get())
+
+● Now an end-to-end check. I want a real deadlock inside the sandbox; busybox
+  can't make one, so I'll check how tests ingest inputs (to ship a small helper
+  binary with its libraries):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm planning an end-to-end test that recreates the deadlock: a thread holds a
+  mutex, the process forks, and the child deadlocks. I'll write a unit test for
+  probe/Watchdog first, then run the test binary as a sandbox job. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/deadlock.rs'; s=open(p).read()…)
+  ⎿  running 4 tests
+     test deadlock::tests::describe ... ok
+     test deadlock::tests::pending_signals ... ok
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/deadlock.rs +67
+      177          assert!(signal_pending("SigPnd:\t0000000000000000\nShd
+           Pnd:\t0000000000004000\n"));
+      178      }
+      179 
+      180 +    /// Fork a child that runs `f` and never returns.         
+      181 +    fn child(f: impl FnOnce()) -> i32 {                       
+      182 +        // SAFETY: the child only runs `f`, then blocks or exi
+          +ts.                                                           
+      183 +        let pid = unsafe { libc::fork() };                    
+      184 +        assert!(pid >= 0);                                    
+      185 +        if pid == 0 {                                         
+      186 +            f();                                              
+      187 +            unsafe { libc::_exit(0) };                        
+      188 +        }                                                     
+      189 +        pid                                                   
+      190 +    }                                                         
+      191 +                                                              
+      192 +    fn reap(pid: i32) {                                       
+      193 +        unsafe {                                              
+      194 +            libc::kill(pid, libc::SIGKILL);                   
+      195 +            libc::waitpid(pid, std::ptr::null_mut(), 0);      
+      196 +        }                                                     
+      197 +    }                                                         
+      198 +                                                              
+      199 +    /// The failure mode of D-82: a thread holds a lock when t
+          +he process forks, and the child                               
+      200 +    /// takes it.                                             
+      201      #[test]
+      202 +    fn a_lock_held_at_fork_is_found() {                       
+      203 +        use std::sync::{Arc, Barrier, Condvar, Mutex};        
+      204 +        let lock = Arc::new(Mutex::new(()));                  
+      205 +        let held = Arc::new(Barrier::new(2));                 
+      206 +        let (l, h) = (lock.clone(), held.clone());            
+      207 +        std::thread::spawn(move || {                          
+      208 +            let _g = l.lock().unwrap();                       
+      209 +            h.wait();                                         
+      210 +            std::thread::park();                              
+      211 +        });                                                   
+      212 +        held.wait();                                          
+      213 +        let stuck = child(|| drop(lock.lock()));              
+      214 +        let sleeping = child(|| {                             
+      215 +            unsafe { libc::pause() };                         
+      216 +        });                                                   
+     … +34 lines (ctrl+o to expand)
+
+● The unit test passes: the child deadlocks on the inherited lock and is found,
+  while the pause() and timed-wait children are not flagged. Now the sandbox
+  test:
+● Bash(cd /project/xin && grep -n "pub env:" xin-sandbox/src/exec.rs && python3
+      - <<'EOF'
+      p='xin-sandbox/tests/build.rs'; s=open(p).read()…)
+  ⎿  205:    pub env: BTreeMap<String, Vec<u8>>,
+     running 1 test
+     … +32 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/tests/build.rs +75
+      405      assert!(o.wall < Duration::from_secs(5));
+      406  }
+      407 
+      408 +/// Run by `deadlock_is_killed` inside the sandbox, a no-op ot
+          +herwise: a thread holds a lock                                
+      409 +/// when the process forks, and the child takes it (D-82).    
+      410  #[test]
+      411 +fn deadlock_helper() {                                        
+      412 +    use std::sync::{Arc, Barrier, Mutex};                     
+      413 +    if std::env::var_os("XIN_DEADLOCK_HELPER").is_none() {    
+      414 +        return;                                               
+      415 +    }                                                         
+      416 +    let lock = Arc::new(Mutex::new(()));                      
+      417 +    let held = Arc::new(Barrier::new(2));                     
+      418 +    let (l, h) = (lock.clone(), held.clone());                
+      419 +    std::thread::spawn(move || {                              
+      420 +        let _g = l.lock().unwrap();                           
+      421 +        h.wait();                                             
+      422 +        std::thread::park();                                  
+      423 +    });                                                       
+      424 +    held.wait();                                              
+      425 +    // SAFETY: the child only takes the lock (and never gets i
+          +t).                                                           
+      426 +    let pid = unsafe { libc::fork() };                        
+      427 +    if pid == 0 {                                             
+      428 +        drop(lock.lock());                                    
+      429 +        unsafe { libc::_exit(0) };                            
+      430 +    }                                                         
+      431 +    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };   
+      432 +}                                                             
+      433 +                                                              
+      434 +#[test]                                                       
+      435 +fn deadlock_is_killed() {                                     
+      436 +    if !scoped("deadlock_is_killed") {                        
+      437 +        return;                                               
+      438 +    }                                                         
+      439 +    let e = env();                                            
+      440 +    // This test binary and the shared libraries it has loaded
+          +, as an input.                                                
+      441 +    let dir = e._tmp.path().join("helper");                   
+      442 +    fs::create_dir(&dir).unwrap();                            
+      443 +    fs::copy(std::env::current_exe().unwrap(), dir.join("exe")
+          +).unwrap();                                                   
+      444 +    let mut ld = None;                                        
+     … +42 lines (ctrl+o to expand)
+
+● The job is killed about 2 seconds in, and the stuck process is the forked
+  child; my guess of the pid was wrong, so I'm relaxing that assertion. 
+  · summary
+
+● Bash(cd /project/xin && sed -i 's|assert!(d.ends_with("(pid 4): its thread
+      waits on a lock nothing can release"),
+      "{d}");|assert!(d.starts_with("deadlock_helper (pid…)
+  ⎿  470:            assert!(d.starts_with("deadlock_helper (pid ") && d.en
+     ds_with("): its thread waits on a lock nothing can release"), "{d}");
+     test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered
+     … +51 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/tests/build.rs +1 -1
+      467      let o = run_build(&e.store, &e.sup, &job, &hints).unwrap()
+           ;
+      468      match &o.status {
+      469          Status::Failed(Failure::Deadlock(d)) => {
+      470 -            assert!(d.ends_with("(pid 4): its thread waits on 
+          -a lock nothing can release"), "{d}");                         
+      470 +            assert!(d.starts_with("deadlock_helper (pid ") && 
+          +d.ends_with("): its thread waits on a lock nothing can release
+          +"), "{d}");                                                   
+      471          }
+      472          s => panic!("expected a deadlock, got {s:?}\n{}", log(
+           &e, &o.stderr)),
+      473      }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Clippy is clean. One failure, in xin-store, which I didn't touch. Checking
+  whether it fails without my changes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That failure also happens without my changes, since the temp dir path is too
+  long for a Unix socket (SUN_LEN), so it's environmental. I'm fixing the
+  message example in the spec to match the code, then committing. · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  M  docs/design.md
+     M  xin/xin-graph/src/eval.rs
+     M  xin/xin-sandbox/src/cgroup.rs
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +2 -2
+      2442      processes of the job's cgroup once a second, in the loop
+            that enforces walltime.
+      2443    - **Then the job is killed** (`cgroup.kill`), whether it is
+             forked or cold, even if the stuck
+      2444      process is a child whose parent might give up on it later
+            . It is its own failure class,
+      2445 -    `deadlock` in the execution record ("deadlocked: python3 
+           -(pid 7): its 1 thread(s) wait on a                           
+      2446 -    lock nothing can release"), like an OOM kill (D-32). The 
+           -pid is the one the job sees.                                 
+      2445 +    `deadlock` in the execution record ("deadlocked: python3 
+           +(pid 7): its thread waits on a lock                          
+      2446 +    nothing can release"), like an OOM kill (D-32). The pid i
+           +s the one the job sees.                                      
+      2447    - **A forked job** that deadlocks is run cold instead, and
+            its host is marked unsafe. If the
+      2448      cold run deadlocks too, the deadlock is the job's own and
+             it fails.
+      2449    - **Not seen:** a wait with a timeout (a retry loop around
+            a timed wait), a process-shared
+
+● I wrote the decision up as D-82 and implemented the detection half; both are
+  committed. The other half (refusing to fork, the stored verdict, the cold
+  rerun) needs fork hosts, which don't exist yet, so it's specified but not
+  built.
+
+  Commits
+  - 34de35a: the spec, D-82 in docs/design.md, with short pointers in D-20 and
+    D-32.
+  - 419f757: the implementation.
+
+  Where your commits are: the repo was on a detached HEAD, not on main, so both
+  commits are only on that detached HEAD. Merge or cherry-pick them if you want
+  them on main. Also, no git identity is set up in this environment, so I
+  committed as the author of the earlier commits (passed per command; the git
+  config is unchanged).
+
+  What D-82 says
+  - Prevention (fork hosts): xin registers a fork handler at startup, so it runs
+    after every library's own handler. If any thread besides the forking one is
+    still alive at that point, the host isn't used: the job runs cold, and the
+    warning names the threads.
+  - Stored verdict: an "unsafe" verdict is kept per host identity, so later runs
+    don't fork from that prelude again.
+  - Detection (all build jobs): if every thread of a process waits on a private
+    lock with no timeout, and its CPU time stays the same for 10 s, the process
+    can never run again. The job is killed and fails with its own status,
+    deadlock (e.g. "deadlocked: python3 (pid 7): its thread waits on a lock
+    nothing can release").
+  - Forked jobs: one that deadlocks is rerun cold. If the cold run deadlocks
+    too, the job fails.
+  - Not detected: waits with a timeout, a thread waiting in pthread_join, spin
+    locks, and a few rarer cases. The spec lists them all. Walltime still
+    catches these.
+  - The evaluation fork server is left out, as agreed.
+
+  What was implemented and tested
+  - The detector is new, in xin-sandbox/src/deadlock.rs. The executor's wait
+    loop checks the job's processes once a second.
+  - The failure shows up in the execution record and in the graph's failure
+    message as "deadlocked: …".
+  - Unit test: it reproduces the real failure. A thread holds a mutex, the
+    process forks, and the child takes the mutex. The child is reported as
+    stuck; children waiting in pause() or on a timed wait are not.
+  - Sandbox test: the test binary runs as a build job inside bubblewrap and does
+    the same fork. The job is killed about 2 s in, not at its 60 s walltime. A
+    job that only sleeps is not killed.
+  - I checked that xin can read the sandboxed processes' /proc entries it needs
+    (it can).
+
+  Checks: cargo clippy --all-targets shows no warnings. cargo test passes except
+  one test, xin-store special_files_are_rejected. It fails here without my
+  changes too: the temp directory path is too long for a Unix socket.
+
+✻ Sautéed for 6m 20s · done Thursday 8:35 PM
+
+※ recap: We're adding hang protection for fork hosts: D-82 is specced, and the deadlock detector that kills a stuck job is committed, with tests passing. Next, move the two commits from the detached HEAD onto main. (turn off recaps in /config)
