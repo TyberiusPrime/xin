@@ -50,8 +50,11 @@ Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
   `decode_lenient`. No `serde_json::to_string*` and no hand-built JSON.
 - **Terminal colour goes through `xin-cli/src/style.rs`** (D-77): no escape codes elsewhere,
   and the text is the same with and without colour (tests see it without).
-- **Before finishing**: `cargo test` and `cargo clippy --all-targets` in `xin/`, with
-  zero warnings.
+- **Before finishing**: `cargo nextest run` and `cargo clippy --all-targets` in `xin/`, with
+  zero warnings. nextest runs all crates' tests in one pool (about 3x faster than
+  `cargo test`, which runs one test binary after another) and kills a test that hangs
+  (`xin/.config/nextest.toml`). `cargo test` still works. There are no doc-tests (nextest
+  skips them): if you add some, run `cargo test --doc` too.
 - **Sandbox tests** (`xin-sandbox/tests/build.rs`, `xin-graph/tests/graph.rs`) need bubblewrap, a systemd user
   session with cgroup delegation and `XIN_BOOTSTRAP` (a static busybox; set by the dev
   shell). Each test re-executes itself in a delegated scope via `scoped()`. Set

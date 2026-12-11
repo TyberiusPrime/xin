@@ -461,7 +461,8 @@ fn deadlock_is_killed() {
     job.env.insert("XIN_DEADLOCK_HELPER".into(), b"1".to_vec());
     let hints = Hints {
         walltime: Some(Duration::from_secs(60)),
-        deadlock_after: Some(Duration::from_secs(1)),
+        // Scanned every 100 ms (a quarter of it).
+        deadlock_after: Some(Duration::from_millis(400)),
         ..Hints::default()
     };
     let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
@@ -475,8 +476,8 @@ fn deadlock_is_killed() {
     let rec = fs::read_to_string(e.store.root().join(&o.record)).unwrap();
     assert!(rec.contains("\"deadlock\""), "{rec}");
 
-    // A job that only sleeps is left alone.
-    let o = run_build(&e.store, &e.sup, &sh(&e, "sleep 3", &[], &["out"]), &hints).unwrap();
+    // A job that only sleeps, for more than twice the watchdog's duration, is left alone.
+    let o = run_build(&e.store, &e.sup, &sh(&e, "sleep 1", &[], &["out"]), &hints).unwrap();
     built(&o);
 }
 
@@ -847,21 +848,4 @@ fn big_lists_and_scripts() {
     assert_eq!(BuildJob::from_recipe(&e.store.recipe(&o.ih).unwrap().unwrap()).unwrap(), job);
     let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else { panic!() };
     assert!(!m.contains_key("list_env"));
-}
-
-#[test]
-fn too_many_mounts_is_explained() {
-    // bwrap takes at most 9,000 arguments, three per mounted object: a job with more inputs
-    // fails before it starts, saying so (instead of bwrap's "Exceeded maximum number of
-    // arguments").
-    if !scoped("too_many_mounts_is_explained") {
-        return;
-    }
-    let e = env();
-    let objects: Vec<Ref> = (0..3_200).map(|i| e.store.put_bytes_object(format!("{i}\n").as_bytes()).unwrap().into()).collect();
-    let mut job = sh(&e, "true", &[], &["out"]);
-    job.inputs = [("many".to_string(), Input::List(objects))].into();
-    job.list_env = false;
-    let err = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err().to_string();
-    assert!(err.contains("more than bwrap allows"), "{err}");
 }

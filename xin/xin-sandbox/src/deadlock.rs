@@ -13,7 +13,8 @@ use fs_err as fs;
 
 /// How long a process must stay provably stuck before the job is killed.
 pub const AFTER: Duration = Duration::from_secs(10);
-/// How often the job's processes are looked at.
+/// How often the job's processes are looked at, at most: a quarter of the watchdog's
+/// duration if that is shorter (which only tests use).
 const SCAN: Duration = Duration::from_secs(1);
 
 const FUTEX_PRIVATE_FLAG: u64 = 128;
@@ -105,6 +106,7 @@ pub fn probe(pid: i32) -> Option<Stuck> {
 #[derive(Debug)]
 pub struct Watchdog {
     after: Duration,
+    scan: Duration,
     next: Instant,
     /// Since when each stuck process has been stuck, at which CPU time.
     since: HashMap<(i32, u64), (Instant, u64)>,
@@ -112,20 +114,22 @@ pub struct Watchdog {
 
 impl Watchdog {
     pub fn new(after: Duration) -> Watchdog {
+        let scan = (after / 4).min(SCAN);
         Watchdog {
             after,
-            next: Instant::now() + SCAN,
+            scan,
+            next: Instant::now() + scan,
             since: HashMap::new(),
         }
     }
 
-    /// Call often; it looks at the processes `pids` lists at most once per second.
+    /// Call often; it looks at the processes `pids` lists at most once per scan interval.
     pub fn poll<E>(&mut self, pids: impl FnOnce() -> Result<Vec<i32>, E>) -> Result<Option<Stuck>, E> {
         let now = Instant::now();
         if now < self.next {
             return Ok(None);
         }
-        self.next = now + SCAN;
+        self.next = now + self.scan;
         let mut since = HashMap::new();
         let mut found = None;
         for pid in pids()? {
@@ -230,7 +234,7 @@ mod tests {
         assert_eq!(probe(sleeping), None);
         assert_eq!(probe(timed), None);
 
-        let mut w = Watchdog::new(Duration::from_secs(1));
+        let mut w = Watchdog::new(Duration::from_millis(300));
         let found = loop {
             if let Some(s) = w.poll(|| Ok::<_, ()>(vec![sleeping, timed, stuck])).unwrap() {
                 break s;

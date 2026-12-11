@@ -1172,6 +1172,31 @@ pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result
 mod tests {
     use super::*;
 
+    /// bwrap takes at most 9,000 arguments, three per mounted object: a job with more inputs
+    /// fails before it starts, saying so (instead of bwrap's "Exceeded maximum number of
+    /// arguments"). A unit test: an end-to-end one would commit thousands of objects.
+    #[test]
+    fn too_many_mounts_is_explained() {
+        let spec = |n: usize| bwrap::SandboxSpec {
+            nonce: "abc".into(),
+            objects: (0..n).map(|i| (format!("/st/o/{:02x}/{i:064x}", i % 256).into(), format!("{:02x}/{i:064x}", i % 256))).collect(),
+            base: Some("/st/o/11/1100".into()),
+            bin_sh: Some("/xin-base/bin/sh".into()),
+            nix: vec![],
+            path: "/xin-base/bin".into(),
+            outputs: vec![("out".into(), "/st/tmp/l/s1/obj".into())],
+            scratch: "/st/tmp/l/s3/obj".into(),
+            etc: "/st/tmp/l/s4/obj".into(),
+            env: vec![],
+            argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
+            interactive: false,
+        };
+        let about = BWRAP_MAX_ARGS / 3 - 50;
+        check_total(&bwrap::args(&spec(about))).unwrap();
+        let err = check_total(&bwrap::args(&spec(3_200))).unwrap_err().to_string();
+        assert!(err.contains("(3202 mounts: its inputs") && err.contains("more than bwrap allows"), "{err}");
+    }
+
     #[test]
     fn shell_quoting() {
         let s = shell_script(&[b"/bin/sh".to_vec(), b"-c".to_vec(), b"echo 'hi' $x".to_vec()]);

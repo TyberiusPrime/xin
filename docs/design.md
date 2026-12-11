@@ -2439,7 +2439,8 @@ prevention cheap.
     could wake it; `futex_waitv` (its private flag is in memory); a file that can't be read.
   - **Stuck for 10 s, with no CPU time used** (`utime + stime` in `/proc/<pid>/stat`,
     unchanged), so that the thread-by-thread reads can't be a race. xin scans the
-    processes of the job's cgroup once a second, in the loop that enforces walltime.
+    processes of the job's cgroup once a second (a quarter of the duration, if that is
+    shorter: tests use one well under a second), in the loop that enforces walltime.
   - **Then the job is killed** (`cgroup.kill`), whether it is forked or cold, even if the stuck
     process is a child whose parent might give up on it later. It is its own failure class,
     `deadlock` in the execution record ("deadlocked: python3 (pid 7): its thread waits on a lock
