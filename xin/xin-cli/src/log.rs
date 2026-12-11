@@ -93,8 +93,17 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             };
         }
         let state = get("state").unwrap_or_default();
-        let why = get("why").map(|w| format!(": {w}")).unwrap_or_default();
-        return Err(format!("{job} has no log: it was {state} in its latest snapshot{why}").into());
+        let snap = crate::snapshot::snap8(&snap);
+        // A failure before any run (a nix node, a graph error): its error is all there is.
+        let because = match get("why") {
+            Some(why) if state == "failed" => format!(
+                "it failed before xin ran anything for it (snapshot {snap}). The error:\n{}",
+                why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("    {l}") }).collect::<Vec<_>>().join("\n")
+            ),
+            Some(why) => format!("it was {state} in snapshot {snap}: {why}"),
+            None => format!("it was {state} in snapshot {snap}"),
+        };
+        return Err(format!("{job} has no log: {because}").into());
     }
     // A path in the result view (D-60): the object its link points into.
     if let Ok(target) = fs::canonicalize(results.join(what))

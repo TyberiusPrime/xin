@@ -660,6 +660,26 @@ fn nix_lock_pins_and_local_flakes_are_rechecked() {
 }
 
 #[test]
+fn nix_stale_flake_lock_names_the_changes() {
+    if !nix_ok("nix_stale_flake_lock_names_the_changes") || !scoped("nix_stale_flake_lock_names_the_changes") {
+        return;
+    }
+    let e = env();
+    let dir = e._tmp.path().join("flake");
+    let flake = test_flake(&dir, "x");
+    // Its input `bb` is no longer in the lock file: not re-locked, an error that keeps
+    // Nix's own message and adds what Nix would change.
+    fs::remove_file(dir.join("flake.lock")).unwrap();
+    let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
+    let spec = NixSpec::attr(&flake, None);
+    let err = resolve(&e.store, &mut lock, &spec, None).unwrap_err().to_string();
+    assert!(err.contains("requires lock file changes but they're not allowed"), "{err}");
+    assert!(err.contains("flake.lock is missing or stale") && err.contains("• Added input 'bb'"), "{err}");
+    assert!(!dir.join("flake.lock").exists(), "the probe doesn't write the lock file");
+    assert!(lock.get(&spec.value()).is_none(), "a failed resolve pins nothing");
+}
+
+#[test]
 fn nix_base_environment() {
     if !nix_ok("nix_base_environment") || !scoped("nix_base_environment") {
         return;

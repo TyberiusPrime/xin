@@ -825,6 +825,8 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
     `flake.lock`, means re-evaluation and a new pin. That is a local edit and not upstream drift, so it is not an error.
   - Evaluation runs with `--no-update-lock-file`: a flake whose `flake.lock` is missing or stale
     is an error. Otherwise the result would depend on upstream state.
+    The error keeps Nix's message and adds the changes Nix would make, from a second call with
+    `--no-write-lock-file` (which re-locks in memory only), and says to run `nix flake lock` in the flake.
   - A pin whose paths are gone from the host (Nix GC) is rebuilt from the locked flake. A
     different result is a hard error (`PinMismatch`).
 - **Granularity.** Change tracking is per node: each environment (each tool, each Python env) is its own

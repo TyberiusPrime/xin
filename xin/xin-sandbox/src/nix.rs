@@ -23,6 +23,19 @@ pub enum NixError {
     Spawn { cmd: String, source: io::Error },
     #[error("`{cmd}` failed:\n{stderr}")]
     Failed { cmd: String, stderr: String },
+    /// The flake's own `flake.lock` doesn't match its inputs. xin doesn't re-lock
+    /// (D-35); `changes` is what Nix would change, from a `--no-write-lock-file` probe.
+    #[error(
+        "`{cmd}` failed:\n{stderr}\n\n{flake}: its flake.lock is missing or stale; Nix would make these changes:\n{changes}\n\
+         xin evaluates a flake only with its own lock file: update it with `nix flake lock` \
+         (for a remote flake: in a checkout, then commit and push flake.lock)"
+    )]
+    StaleFlakeLock {
+        cmd: String,
+        stderr: String,
+        flake: String,
+        changes: String,
+    },
     #[error("unexpected output from `{cmd}`: {why}")]
     Parse { cmd: String, why: String },
     #[error(
@@ -264,7 +277,15 @@ fn nix_cmd() -> Command {
 
 fn describe(cmd: &Command) -> String {
     let mut parts = vec![cmd.get_program().to_string_lossy().into_owned()];
-    parts.extend(cmd.get_args().map(|a| a.to_string_lossy().into_owned()));
+    // Quoted where needed, so the command reads (and pastes) as one.
+    parts.extend(cmd.get_args().map(|a| {
+        let a = a.to_string_lossy();
+        if !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=+@#^,%".contains(&b)) {
+            a.into_owned()
+        } else {
+            format!("'{}'", a.replace('\'', "'\\''"))
+        }
+    }));
     parts.join(" ")
 }
 
@@ -302,7 +323,20 @@ fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String, String)> {
         cmd.current_dir(d);
     }
     cmd.args(["flake", "metadata", "--json", "--no-update-lock-file", flake]);
-    let v = json(&mut cmd)?;
+    let v = match json(&mut cmd) {
+        Err(NixError::Failed { cmd, stderr }) if needs_relock(&stderr) => {
+            return Err(match lock_changes(dir, flake) {
+                Some(changes) => NixError::StaleFlakeLock {
+                    cmd,
+                    stderr,
+                    flake: flake.to_owned(),
+                    changes,
+                },
+                None => NixError::Failed { cmd, stderr },
+            });
+        }
+        r => r?,
+    };
     let bad = |why: &str| NixError::Parse {
         cmd: describe(&cmd),
         why: why.to_owned(),
@@ -312,6 +346,35 @@ fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String, String)> {
     let Some(Value::Object(locked)) = m.get("locked") else { return Err(bad("no locked")) };
     let Some(Value::Str(nar_hash)) = locked.get("narHash") else { return Err(bad("no narHash")) };
     Ok((url.clone(), nar_hash.clone()))
+}
+
+/// Does this `--no-update-lock-file` failure mean the flake's lock file needs changes?
+/// Nix words it one way for a flake it could write to and another for one it can't.
+fn needs_relock(stderr: &str) -> bool {
+    stderr.contains("requires lock file changes but they're not allowed")
+        || stderr.contains("cannot write modified lock file")
+}
+
+/// What Nix would change in the flake's `flake.lock`: the same metadata call with
+/// `--no-write-lock-file`, which re-locks in memory and lists the changes as a warning.
+/// `None` if that fails too or lists nothing (then the original error stands).
+fn lock_changes(dir: Option<&Path>, flake: &str) -> Option<String> {
+    let mut cmd = nix_cmd();
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    cmd.args(["flake", "metadata", "--json", "--no-write-lock-file", flake]);
+    let out = cmd.output().ok()?;
+    parse_lock_changes(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// The change list of Nix's `warning: not writing modified lock file …:` (bullets and
+/// their indented continuation lines).
+fn parse_lock_changes(stderr: &str) -> Option<String> {
+    let mut lines = stderr.lines().skip_while(|l| !l.starts_with("warning: not writing modified lock file"));
+    lines.next()?;
+    let changes: Vec<&str> = lines.take_while(|l| l.starts_with('•') || l.starts_with(char::is_whitespace)).collect();
+    (!changes.is_empty()).then(|| changes.join("\n"))
 }
 
 /// Quote a string as a Nix string literal.
@@ -451,5 +514,23 @@ mod tests {
         assert!(!a.is_local());
         assert!(NixSpec::attr("path:./tools/x", None).is_local());
         assert_eq!(nix_string(r#"a"b\${c}"#), r#""a\"b\\\${c}""#);
+    }
+
+    #[test]
+    fn stale_lock_changes() {
+        let stderr = "unpacking 'github:o/r/26eb' into the Git cache...\n\
+            warning: not writing modified lock file of flake 'github:o/r':\n\
+            • Added input 'nixpkgs_26_05':\n    'github:NixOS/nixpkgs/8c50?narHash=sha256-md0' (2026-05-30)\n\
+            • Removed input 'old'\n\
+            {\"locked\": {}}\n";
+        assert_eq!(
+            parse_lock_changes(stderr).as_deref(),
+            Some("• Added input 'nixpkgs_26_05':\n    'github:NixOS/nixpkgs/8c50?narHash=sha256-md0' (2026-05-30)\n• Removed input 'old'")
+        );
+        assert_eq!(parse_lock_changes("warning: not writing modified lock file of flake 'x':\n"), None);
+        assert_eq!(parse_lock_changes("error: something else"), None);
+        assert!(needs_relock("error: cannot write modified lock file of flake 'github:o/r' (use '--no-write-lock-file' to ignore)"));
+        assert!(needs_relock("error: flake 'path:/f' requires lock file changes but they're not allowed due to '--no-update-lock-file'"));
+        assert!(!needs_relock("error: attribute 'x' missing"));
     }
 }

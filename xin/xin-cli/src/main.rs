@@ -1091,9 +1091,10 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
                 format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
             }
-            Status::Failed { why, kept, .. } => {
+            Status::Failed { why, ih, kept, .. } => {
                 // Detail lines (indented by two) line up under the job id.
-                let why = why.replace('\n', "\n        ");
+                let why = why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("        {l}") }).collect::<Vec<_>>().join("\n");
+                let why = why.trim_start();
                 // D-78: each command in double quotes, the job id shell-quoted in it.
                 let q = xin_graph::shell_word(id);
                 let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
@@ -1102,7 +1103,10 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                     Some(rel) => format!("\n          outputs: {}", job::kept_dir(&store, rel)),
                     None => String::new(),
                 };
-                format!("FAILED    {id}: {why}{outputs}\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}")
+                // Without an ih nothing ran (a nix node, an input that failed to resolve): no
+                // log or script to point to, the error above is all there is.
+                let hints = if ih.is_some() { format!("\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}") } else { String::new() };
+                format!("FAILED    {id}: {why}{outputs}{hints}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
