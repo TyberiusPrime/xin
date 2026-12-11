@@ -163,7 +163,10 @@ def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Non
     reference (`github:NixOS/nixpkgs/<rev>`, `./tools/x`). `attr` picks a
     package (`"samtools"`), `expr` applies a function to the package set instead
     (`"pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])"`); without either, the flake's default
-    package. Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
+    package. The package set is the flake's own `legacyPackages.<system>` (or `packages.<system>`),
+    so it is nixpkgs only when the flake is nixpkgs. In `expr`, `f` is the whole flake, for
+    its other outputs: `"_: f.lib.mkTool { … }"`.
+    Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
     """
     return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr}, user_stack())
 

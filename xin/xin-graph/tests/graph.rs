@@ -301,7 +301,13 @@ fn failures_stop_dependents_only() {
               "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
               "flaky": {{"kind": "build", "drv": {{"base": "base", "script": "{flaky}"}}}},
               "after": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"x": "flaky"}}, "script": "cat $in_x/f > f"}}}},
-              "other": {{"kind": "build", "drv": {{"base": "base", "script": "echo fine > f"}}}}
+              "other": {{"kind": "build", "drv": {{"base": "base", "script": "echo fine > f"}}}},
+              "flaky2": {{"kind": "build", "drv": {{"base": "base", "script": "echo 2; {flaky}"}}}},
+              "two": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"a": "flaky", "b": "flaky2"}}, "script": "echo > f"}}}},
+              "flaky3": {{"kind": "build", "drv": {{"base": "base", "script": "echo 3; {flaky}"}}}},
+              "flaky4": {{"kind": "build", "drv": {{"base": "base", "script": "echo 4; {flaky}"}}}},
+              "mixed": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"a": "two", "b": "flaky", "c": "flaky2"}}, "script": "echo > f"}}}},
+              "many": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"a": "flaky", "b": "flaky2", "c": "flaky3", "d": "flaky4"}}, "script": "echo > f"}}}}
             }}}}"#
         )
     };
@@ -314,7 +320,16 @@ fn failures_stop_dependents_only() {
     let Status::Failed { why, kept, .. } = status(&e, "flaky") else { panic!() };
     assert_eq!(why, "exit code 3");
     assert!(kept.as_deref().is_some_and(|k| k.starts_with("failed/")));
-    assert!(matches!(status(&e, "after"), Status::Skipped { because } if because == "flaky did not succeed"));
+    assert!(matches!(status(&e, "after"), Status::Skipped { because } if because == "its input flaky failed"));
+    // Every input that did not succeed is named, by what happened to it.
+    assert!(matches!(status(&e, "two"), Status::Skipped { because } if because == "its inputs flaky and flaky2 failed"), "{:?}", status(&e, "two"));
+    assert!(
+        matches!(status(&e, "mixed"), Status::Skipped { because } if because == "its inputs flaky and flaky2 failed, two was skipped"),
+        "{:?}",
+        status(&e, "mixed")
+    );
+    // Two names at most: the rest are counted.
+    assert!(matches!(status(&e, "many"), Status::Skipped { because } if because == "its inputs flaky, flaky2 and 2 more failed"), "{:?}", status(&e, "many"));
     assert_eq!(kind(status(&e, "other")), "cached");
     // No stale results next to a failure: the view is partial (D-60), without them, and
     // `xin-results/` keeps the last complete one.

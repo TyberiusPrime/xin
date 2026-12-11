@@ -33,7 +33,8 @@ pub enum FetchError {
     Io(#[from] io::Error),
     #[error("{0}")]
     Invalid(String),
-    #[error("`{cmd}` failed:\n{stderr}")]
+    // The command, then its error on lines of their own: it is shown as a job's failure.
+    #[error("`{cmd}`\n{stderr}")]
     Failed { cmd: String, stderr: String },
     #[error("{what}: expected {expected}, got {got}{}", if *pinned { " (pinned in xin.lock: upstream changed? `xin lock update <job>` to re-pin)" } else { "" })]
     Mismatch {
@@ -324,11 +325,7 @@ fn record(
 
 /// Run a host command, appending its stderr to `log`.
 fn run(cmd: &mut Command, log: &mut Vec<u8>) -> Result<Vec<u8>> {
-    let desc = {
-        let mut p = vec![cmd.get_program().to_string_lossy().into_owned()];
-        p.extend(cmd.get_args().map(|a| a.to_string_lossy().into_owned()));
-        p.join(" ")
-    };
+    let desc = crate::nix::describe(cmd);
     log.extend(format!("$ {desc}\n").as_bytes());
     let out = cmd.output().map_err(|e| FetchError::Failed {
         cmd: desc.clone(),

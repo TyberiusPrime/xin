@@ -866,6 +866,12 @@ class State:
                 raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
         self.check_bases(sorted(self.nodes))
         self.check_stores(g["nodes"])
+        # Where each node was declared, for messages about it (not part of any recipe).
+        g["locations"] = {
+            id: [f"{os.path.relpath(f.filename, PROJECT)}:{f.lineno}" for f in self.nodes[id].stack]
+            for id in sorted(self.nodes)
+            if self.nodes[id].stack
+        }
         return g
 
 

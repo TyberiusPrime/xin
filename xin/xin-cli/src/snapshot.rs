@@ -175,6 +175,14 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
     Ok(())
 }
 
+/// Where the graph of snapshot `snap` declared `job` (see `Graph::declared`).
+pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
+    let (m, _) = jobs(store, snap).ok()?;
+    let graph = Id::parse_as(HashKind::Oh, s(&m, "graph")).ok()?;
+    let text = fs::read_to_string(store.object_path(&graph)).ok()?;
+    xin_graph::parse(&text).ok()?.declared(job)
+}
+
 /// The view a snapshot's build targeted: its graph and targets, parsed again.
 fn snapshot_target(store: &Store, m: &BTreeMap<String, Value>) -> Res<xin_graph::Target> {
     let graph = Id::parse_as(HashKind::Oh, s(m, "graph"))?;

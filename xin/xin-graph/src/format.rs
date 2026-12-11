@@ -44,6 +44,9 @@ pub struct Graph {
     /// The files the graph was made from (D-66), relative to the project root or absolute:
     /// kept in the snapshot, not part of any recipe.
     pub sources: Vec<String>,
+    /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
+    /// not part of any recipe.
+    pub locations: BTreeMap<String, Vec<String>>,
 }
 
 /// An export (D-61): job id → the outputs it exports (non-empty, declared).
@@ -273,6 +276,16 @@ impl InputExpr {
 }
 
 impl Graph {
+    /// Where the graph program declared node `id`, for messages: `"lib.py:10, called from
+    /// xinfile.py:58"` (innermost call first), if the graph says.
+    pub fn declared(&self, id: &str) -> Option<String> {
+        let (at, callers) = self.locations.get(id)?.split_last()?;
+        Some(match callers {
+            [] => at.clone(),
+            _ => format!("{at}, called from {}", callers.iter().rev().map(String::as_str).collect::<Vec<_>>().join(", ")),
+        })
+    }
+
     /// Open the declared `stores` (D-42), relative paths against the project `root`.
     pub fn open_stores(&self, root: &std::path::Path, project: &xin_store::Store) -> Result<Vec<(String, xin_store::Store)>, xin_store::StoreError> {
         let list: Vec<xin_store::Attachment> = self
@@ -524,6 +537,7 @@ pub fn parse(text: &str) -> Result<Graph> {
     if let Some(bad) = sources.iter().find(|p| p.is_empty() || p.contains('\0')) {
         return invalid("graph.sources", format!("not a path: {bad:?}"));
     }
+    let locations = parse_locations(top.get("locations"))?;
     top.finish()?;
 
     let mut nodes = BTreeMap::new();
@@ -534,10 +548,33 @@ pub fn parse(text: &str) -> Result<Graph> {
         nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
     }
     let exports = parse_exports(exports_json.as_ref(), &nodes)?;
-    let g = Graph { stores, remotes, nodes, exports, sources };
+    if let Some(id) = locations.keys().find(|id| !nodes.contains_key(*id)) {
+        return invalid(format!("locations.{id}"), "no node has this id");
+    }
+    let g = Graph { stores, remotes, nodes, exports, sources, locations };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
+}
+
+/// `locations`: job id → where it was declared, `"<file>:<line>"` each.
+fn parse_locations(v: Option<&J>) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut out = BTreeMap::new();
+    let Some(v) = v else { return Ok(out) };
+    let J::Object(m) = v else { return invalid("graph.locations", "expected an object: job id → locations") };
+    for (id, l) in m {
+        let at = format!("locations.{id}");
+        let J::Array(a) = l else { return invalid(&at, "expected an array of \"<file>:<line>\" strings") };
+        let mut places = Vec::new();
+        for p in a {
+            match p {
+                J::String(s) if !s.is_empty() => places.push(s.clone()),
+                _ => return invalid(&at, "expected an array of \"<file>:<line>\" strings"),
+            }
+        }
+        out.insert(id.clone(), places);
+    }
+    Ok(out)
 }
 
 /// `exports` (D-61): name → job id → output names.
@@ -1108,6 +1145,14 @@ mod tests {
         assert_eq!(parse(r#"{"xin":1,"sources":["main.py","lib/qc.py"],"nodes":{}}"#).unwrap().sources, ["main.py", "lib/qc.py"]);
         assert!(err(r#"{"xin":1,"sources":"main.py","nodes":{}}"#).contains("graph.sources: expected an array of strings"));
         assert!(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#).contains("graph.sources: not a path"));
+        assert!(err(r#"{"xin":1,"locations":{"a":["x.py:1"]},"nodes":{}}"#).contains("locations.a: no node has this id"));
+        assert!(err(r#"{"xin":1,"locations":{"a":"x.py:1"},"nodes":{}}"#).contains("locations.a: expected an array"));
+        let g = parse(r#"{"xin":1,"locations":{"a":["main.py:9","lib.py:3"],"b":["main.py:2"]},"nodes":{
+            "a":{"kind":"ingest","drv":{"path":"a"}},"b":{"kind":"ingest","drv":{"path":"b"}},"c":{"kind":"ingest","drv":{"path":"c"}}}}"#)
+        .unwrap();
+        assert_eq!(g.declared("a").as_deref(), Some("lib.py:3, called from main.py:9"));
+        assert_eq!(g.declared("b").as_deref(), Some("main.py:2"));
+        assert_eq!(g.declared("c"), None);
         assert!(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)).contains("invalid job id"));
         assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
         assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));

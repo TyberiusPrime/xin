@@ -93,6 +93,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             };
         }
         let state = get("state").unwrap_or_default();
+        let declared = crate::snapshot::declared(store, &snap, job).map(|d| format!(" ({d})")).unwrap_or_default();
         let snap = crate::snapshot::snap8(&snap);
         // A failure before any run (a nix node, a graph error): its error is all there is.
         let because = match get("why") {
@@ -103,7 +104,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             Some(why) => format!("it was {state} in snapshot {snap}: {why}"),
             None => format!("it was {state} in snapshot {snap}"),
         };
-        return Err(format!("{job} has no log: {because}").into());
+        return Err(format!("{job}{declared} has no log: {because}").into());
     }
     // A path in the result view (D-60): the object its link points into.
     if let Ok(target) = fs::canonicalize(results.join(what))

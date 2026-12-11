@@ -918,14 +918,52 @@ impl Sched {
         }
     }
 
-    /// Every dependency of `id` is done: queue it, or skip it (returned) if one failed.
+    /// Why a job is skipped: its inputs that did not succeed, grouped by what happened to
+    /// them: "its inputs a and b failed, c was skipped", "its inputs a, b and 3 more failed".
+    fn why_skipped(&self, missing: &[&str]) -> String {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for d in missing {
+            let state = self.statuses.get(*d).map_or("did not succeed", |s| match s {
+                Status::Failed { .. } => "failed",
+                Status::Blocked { .. } => "blocked",
+                Status::Skipped { .. } => "skipped",
+                _ => "did not succeed",
+            });
+            match groups.iter_mut().find(|(s, _)| *s == state) {
+                Some((_, ds)) => ds.push(d),
+                None => groups.push((state, vec![d])),
+            }
+        }
+        let parts: Vec<String> = groups
+            .iter()
+            .map(|(state, ds)| {
+                // Two names at most: a job with many failed inputs stays one line.
+                let names = match ds.as_slice() {
+                    [one] => (*one).to_owned(),
+                    [a, b] => format!("{a} and {b}"),
+                    [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+                    [] => unreachable!(),
+                };
+                let verb = match (*state, ds.len()) {
+                    ("blocked", 1) => "is blocked",
+                    ("blocked", _) => "are blocked",
+                    ("skipped", 1) => "was skipped",
+                    ("skipped", _) => "were skipped",
+                    (s, _) => s,
+                };
+                format!("{names} {verb}")
+            })
+            .collect();
+        format!("{} {}", if missing.len() == 1 { "its input" } else { "its inputs" }, parts.join(", "))
+    }
+
+    /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
     fn start(&mut self, id: &str) -> Option<Status> {
         self.begun.insert(id.to_owned());
         let node = &self.graph.nodes[id];
-        if let Some(d) = node.deps().into_iter().find(|d| !self.values.contains_key(*d)) {
-            return Some(Status::Skipped {
-                because: format!("{d} did not succeed"),
-            });
+        let missing: Vec<&str> = node.deps().into_iter().filter(|d| !self.values.contains_key(*d)).collect();
+        if !missing.is_empty() {
+            return Some(Status::Skipped { because: self.why_skipped(&missing) });
         }
         match node {
             Node::Build(b) => {

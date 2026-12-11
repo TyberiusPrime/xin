@@ -21,12 +21,13 @@ pub enum NixError {
     Lock(#[from] LockError),
     #[error("running `{cmd}`: {source}")]
     Spawn { cmd: String, source: io::Error },
-    #[error("`{cmd}` failed:\n{stderr}")]
+    // The command, then its error on lines of their own: it is shown as a job's failure.
+    #[error("`{cmd}`\n{stderr}")]
     Failed { cmd: String, stderr: String },
     /// The flake's own `flake.lock` doesn't match its inputs. xin doesn't re-lock
     /// (D-35); `changes` is what Nix would change, from a `--no-write-lock-file` probe.
     #[error(
-        "`{cmd}` failed:\n{stderr}\n\n{flake}: its flake.lock is missing or stale; Nix would make these changes:\n{changes}\n\
+        "`{cmd}`\n{stderr}\n\n{flake}: its flake.lock is missing or stale; Nix would make these changes:\n{changes}\n\
          xin evaluates a flake only with its own lock file: update it with `nix flake lock` \
          (for a remote flake: in a checkout, then commit and push flake.lock)"
     )]
@@ -275,18 +276,36 @@ fn nix_cmd() -> Command {
     c
 }
 
-fn describe(cmd: &Command) -> String {
+/// A command as one line of shell: quoted where needed, so it reads (and pastes) as one;
+/// an argument with newlines or other control characters as `$'…'`.
+pub(crate) fn describe(cmd: &Command) -> String {
     let mut parts = vec![cmd.get_program().to_string_lossy().into_owned()];
-    // Quoted where needed, so the command reads (and pastes) as one.
-    parts.extend(cmd.get_args().map(|a| {
-        let a = a.to_string_lossy();
-        if !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=+@#^,%".contains(&b)) {
-            a.into_owned()
-        } else {
-            format!("'{}'", a.replace('\'', "'\\''"))
-        }
-    }));
+    parts.extend(cmd.get_args().map(|a| shell_quote(&a.to_string_lossy())));
     parts.join(" ")
+}
+
+fn shell_quote(a: &str) -> String {
+    if !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=+@#^,%".contains(&b)) {
+        a.to_owned()
+    } else if a.chars().any(char::is_control) {
+        let mut q = String::from("$'");
+        for c in a.chars() {
+            match c {
+                '\n' => q.push_str("\\n"),
+                '\t' => q.push_str("\\t"),
+                '\\' | '\'' => {
+                    q.push('\\');
+                    q.push(c);
+                }
+                c if c.is_control() => q.push_str(&format!("\\x{:02x}", c as u32)),
+                c => q.push(c),
+            }
+        }
+        q.push('\'');
+        q
+    } else {
+        format!("'{}'", a.replace('\'', "'\\''"))
+    }
 }
 
 /// Run a Nix command; stdout on success, stderr (tail) in the error otherwise.
@@ -514,6 +533,15 @@ mod tests {
         assert!(!a.is_local());
         assert!(NixSpec::attr("path:./tools/x", None).is_local());
         assert_eq!(nix_string(r#"a"b\${c}"#), r#""a\"b\\\${c}""#);
+    }
+
+    #[test]
+    fn shell_quote_keeps_one_line() {
+        assert_eq!(shell_quote("build"), "build");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote("x:\n  f 'a' \\ b\tc"), "$'x:\\n  f \\'a\\' \\\\ b\\tc'");
+        assert_eq!(shell_quote("\u{7}"), "$'\\x07'");
     }
 
     #[test]

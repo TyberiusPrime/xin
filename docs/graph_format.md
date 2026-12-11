@@ -75,6 +75,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
 | `sources` | optional | the files the graph was made from (relative to the project root, or absolute): each snapshot keeps them (`xin snapshot show --source <path>`). Not part of any recipe (D-66) |
+| `locations` | optional | job id → where the node was declared, `"<file>:<line>"` each, outermost call first: messages about the node name them. Not part of any recipe |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
 
 **Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;
@@ -139,7 +140,8 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - `attr` (optional): an installable fragment such as `hello`, `packages.x86_64-linux.tool` or
   `curl^bin`. If omitted, the flake's default package is used.
 - `expr`: a function applied to the flake's package set (`legacyPackages.<system>`, else
-  `packages.<system>`). `attr` and `expr` are mutually exclusive.
+  `packages.<system>`). `f`, the whole flake, is in scope: `"_: f.lib.mkTool { … }"`. `attr`
+  and `expr` are mutually exclusive.
 - It must select exactly one store path. Output: `out`, the absolute store path.
 - The result is pinned in `xin.lock`. Remote flakes stay pinned. Local flakes are re-checked on each
   build, and editing them (or their `flake.lock`) re-pins.

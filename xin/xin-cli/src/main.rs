@@ -26,7 +26,7 @@ struct Cli {
     /// `build`) or in the current directory].
     #[arg(long, global = true)]
     store: Option<PathBuf>,
-    /// Colour in the output (D-77): `auto` on a terminal, unless `NO_COLOR` is set.
+    /// Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set.
     #[arg(long, global = true, value_enum, default_value_t = style::When::Auto)]
     color: style::When,
     #[command(subcommand)]
@@ -1041,6 +1041,8 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     let mut failed_nodes = 0;
     // The view of the version being evaluated, assembled as its jobs settle (D-60).
     let live: std::cell::RefCell<Option<xin_graph::results::Live>> = std::cell::RefCell::new(None);
+    // The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
+    let current = std::cell::RefCell::new(first.graph.clone());
     let result = xin_graph::eval::evaluate_versions(
         &cx,
         first,
@@ -1092,9 +1094,9 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
             }
             Status::Failed { why, ih, kept, .. } => {
-                // Detail lines (indented by two) line up under the job id.
-                let why = why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("        {l}") }).collect::<Vec<_>>().join("\n");
-                let why = why.trim_start();
+                // The job and where it was declared, then the error on lines of its own, under
+                // the job id (a command xin ran first, on one line), then where to look.
+                let why = why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("          {l}") }).collect::<Vec<_>>().join("\n");
                 // D-78: each command in double quotes, the job id shell-quoted in it.
                 let q = xin_graph::shell_word(id);
                 let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
@@ -1106,10 +1108,15 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 // Without an ih nothing ran (a nix node, an input that failed to resolve): no
                 // log or script to point to, the error above is all there is.
                 let hints = if ih.is_some() { format!("\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}") } else { String::new() };
-                format!("FAILED    {id}: {why}{outputs}{hints}")
+                // Where the graph program declared it: innermost call first.
+                let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
+                format!("FAILED    {id}{declared}\n{why}{outputs}{hints}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)", short(ih)),
-            Status::Skipped { because } => format!("skipped   {id}: {because}"),
+            Status::Skipped { because } => {
+                let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
+                format!("skipped   {id}{declared}: {because}")
+            }
             Status::Superseded { .. } => return,
         };
         if !(quiet && unremarkable(st)) {
@@ -1123,6 +1130,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         }
         },
         &mut |version, carried| {
+            current.replace(version.graph.clone());
             let mut live = live.borrow_mut();
             *live = None;
             let t = match version.graph.target(targets) {
