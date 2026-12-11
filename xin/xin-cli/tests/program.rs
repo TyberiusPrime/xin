@@ -401,7 +401,7 @@ async def helper() -> None:
 async def main() -> None:
     xin.read_text(a, "a.txt")
     helper()
-    ra, rb = xin.read_text(a, "a.txt"), xin.read_text(b, "b.txt")
+    ra, rb = xin.read_text(a), xin.read_text(b, "b.txt")
     print("got", await ra, await rb)
 "#,
     )
@@ -410,7 +410,7 @@ async def main() -> None:
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"), "{out}");
-    assert!(out.contains("got A B"), "{out}");
+    assert!(out.contains("got A B"), "{out}"); // a one-file literal is its file, for reads too
     assert!(out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited") && out.contains("xinfile.py:12"), "{out}");
     assert!(out.contains("coroutine 'helper' was never awaited") && out.contains("xinfile.py:13"), "{out}");
 

@@ -129,6 +129,8 @@ def start_read[T](target: Node | Output, path: str, mode: str, stack: Stack, wha
         job, out = target.id, target.name
     else:
         raise XinError(f"{what}: expected a node or an output, not {target!r}\n{where(stack, 'asked')}")
+    if mode == "read" and path == "" and (one := literal_file(target)) is not None:
+        path = one  # D-85: a literal with one file is that file
     STATE.freeze(job, stack)
     fut: asyncio.Future[Any] = loop.create_future()
     STATE.pending.append((job, out, path, mode, fut))
@@ -1404,8 +1406,9 @@ def render_text(t: Template, at: str) -> str:
     return re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], text)
 
 
-def _one_file(v: object, expression: str) -> str | None:
-    """The path of a literal's only file (D-85), which a script gets in place of the directory."""
+def literal_file(v: object) -> str | None:
+    """The path of a literal's only file (D-85): what a script or a read gets in place of the
+    directory. `None` for anything else."""
     if not isinstance(v, (Node, Output)) or (isinstance(v, Output) and v.name != "out"):
         return None
     n = STATE.nodes.get(v.id)
@@ -1415,6 +1418,14 @@ def _one_file(v: object, expression: str) -> str | None:
     if len(files) != 1:
         return None
     (path,) = files
+    return path
+
+
+def _one_file(v: object, expression: str) -> str | None:
+    """The path of a literal's only file (D-85), which a script gets in place of the directory."""
+    path = literal_file(v)
+    if path is None:
+        return None
     if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", path):
         raise XinError(
             f"{{{expression}}}: a literal with one file is that file in a script, but {path!r} can't go into a "

@@ -2566,7 +2566,8 @@ script is de-indented) and invisible to editors. As a node it is data like any o
 - **In a script, a literal with one file is that file:** `{pyproject}` renders as
   `$in_pyproject/pyproject.toml` (as `.path("pyproject.toml")` would), so `cp {pyproject} .`
   needs no name. Several files: the directory. In `inputs=` and Nix expressions it is always the
-  directory: the store object doesn't change, only what the script names.
+  directory: the store object doesn't change, only what the script names. Reads (D-67) do the
+  same: `await xin.read_toml(pyproject)` reads the file; `xin.ls` still lists the directory.
 - **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
   shape drives D-53's groups), nor taking t-strings as inputs directly. `script=` accepts a
   literal like any node.
