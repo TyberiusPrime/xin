@@ -63,6 +63,18 @@
             blake3 # tools/xin_ref.py: independent check of the golden vectors
           ]
         );
+
+        hugo-pinned = pkgs.stdenvNoCC.mkDerivation rec {
+          pname = "hugo";
+          version = "0.172.0"; # whatever your sites currently build with
+          src = pkgs.fetchurl {
+            url = "https://github.com/gohugoio/hugo/releases/download/v${version}/hugo_${version}_linux-amd64.tar.gz";
+            hash = "sha256-bJRYAfgFxzDDffxquYoG+YvXXxBbtfnYzorUwbfxUDQ="; # build once, then paste in the real hash from the error
+          };
+          sourceRoot = ".";
+          installPhase = "install -Dm755 hugo $out/bin/hugo";
+        };
+
       in
       rec {
         packages.xin =
@@ -139,6 +151,7 @@
             pkgs.ripgrep
             mypython
             rust
+            hugo-pinned
           ];
           # buildInputs = [
           #   # xin's build-sandbox bootstrap: a full static busybox
