@@ -691,7 +691,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             Ok(r) if matches!(r.1, Some(Failure::Deadlock(_))) => {
                 // A deadlock in a forked job may be the fork's doing: the host forks no more,
                 // and the job runs cold (D-82). If it deadlocks again, it is its own.
-                h.poison("a forked job deadlocked");
+                h.poison();
                 cg.kill_and_wait(Duration::from_secs(10))?;
                 return run_build_into(store, target, sup, job, &cold(hints, "it deadlocked in the fork host"));
             }
@@ -948,7 +948,7 @@ fn run_forked(
     use std::os::fd::AsFd;
     use std::sync::mpsc::RecvTimeoutError;
     if host.phase() != Phase::Ready {
-        return Ok(Err(format!("the host is not ready ({:?})", host.phase())));
+        return Ok(Err(format!("the host is not ready: {}", host.phase())));
     }
     host::write_parts(&prep.spec.scratch, fork)?;
     let procs = cg.procs_fd()?;

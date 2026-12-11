@@ -138,7 +138,7 @@ pub fn status(line: &str) -> String {
         "cached" => DIM,
         "FAILED" | "BLOCKED" => RED,
         "skipped" => YELLOW,
-        "ingested" | "referenced" | "fetched" | "nix" | "placed" => BLUE,
+        "ingested" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,
         _ => return line.to_owned(),
     };
     let rest = match rest.find("CONFLICT") {

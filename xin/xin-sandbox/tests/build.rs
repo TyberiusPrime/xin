@@ -849,7 +849,7 @@ with open('seen.json', 'w') as f:
     assert_eq!(o.fork.as_deref(), Some("cold: it deadlocked in the fork host"));
     assert!(matches!(host.phase(), Phase::Unsafe(_)));
 
-    let rec = Arc::into_inner(host).unwrap().stop(&e.store).unwrap();
+    let rec = host.stop(&e.store).unwrap();
     assert_eq!(rec.outcome, Phase::Unsafe("a forked job deadlocked".into()));
     assert_eq!(rec.forked, 4);
     assert!(rec.ready_after.is_some());
@@ -865,7 +865,7 @@ with open('seen.json', 'w') as f:
     let o = run_build(&e.store, &e.sup, &job3, &hint(&fork3, Some(host.clone()))).unwrap();
     assert!(o.fork.as_deref().is_some_and(|f| f.starts_with("cold: ")), "{:?}", o.fork);
     assert!(matches!(o.status, Status::Built { .. }), "{}", log(&e, &o.stderr));
-    Arc::into_inner(host).unwrap().stop(&e.store).unwrap();
+    host.stop(&e.store).unwrap();
 }
 
 #[test]

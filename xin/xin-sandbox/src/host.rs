@@ -41,6 +41,21 @@ pub enum Phase {
     Gone(String),
 }
 
+impl std::fmt::Display for Phase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Phase::Starting => write!(f, "its prelude is still running"),
+            Phase::Ready => write!(f, "ready"),
+            Phase::Unsafe(w) => write!(f, "it may not fork: {w}"),
+            Phase::Gone(w) => write!(f, "it is gone: {w}"),
+        }
+    }
+}
+
+/// What the deadlock of a forked job makes its host (D-82): unsafe, but not because of its
+/// prelude.
+const POISONED: &str = "a forked job deadlocked";
+
 /// What a host says about one job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -104,6 +119,7 @@ pub struct Host {
     start_wall: Timestamp,
     next: AtomicU64,
     logs: Stage,
+    stopped: Mutex<Option<HostRecord>>,
     _prep: Prepared,
 }
 
@@ -184,6 +200,7 @@ impl Host {
             start_wall,
             next: AtomicU64::new(1),
             logs,
+            stopped: Mutex::new(None),
             _prep: prep,
         })
     }
@@ -238,8 +255,23 @@ impl Host {
     }
 
     /// Mark the host unsafe: it forks no more (a forked job deadlocked, D-82).
-    pub fn poison(&self, why: &str) {
-        self.shared.set(Phase::Unsafe(why.to_owned()));
+    pub fn poison(&self) {
+        self.shared.set(Phase::Unsafe(POISONED.to_owned()));
+    }
+
+    /// How long its prelude took, once it is ready.
+    pub fn ready_after(&self) -> Option<Duration> {
+        self.shared.state.lock().expect("not poisoned").ready_after
+    }
+
+    /// The memory its cgroup holds now (the prelude's, once it is ready).
+    pub fn memory_bytes(&self) -> u64 {
+        self.cg.memory_current().unwrap_or(0)
+    }
+
+    /// Its stderr so far: where a failed prelude says why.
+    pub fn stderr(&self) -> String {
+        String::from_utf8_lossy(&fs::read(self.logs.payload().join("stderr")).unwrap_or_default()).into_owned()
     }
 
     /// `path` as the host sees it, if it binds it.
@@ -304,7 +336,7 @@ impl Host {
         {
             let mut st = self.shared.state.lock().expect("not poisoned");
             if st.phase != Phase::Ready {
-                return Ok(Err(format!("the host is not ready ({:?})", st.phase)));
+                return Ok(Err(format!("the host is not ready: {}", st.phase)));
             }
             st.jobs.insert(id, tx);
             st.forked += 1;
@@ -317,15 +349,21 @@ impl Host {
         Ok(Ok((id, rx)))
     }
 
-    /// End the host and record it: its recipe and an execution record in `store` (under its
-    /// identity), with its logs.
-    pub fn stop(self, store: &Store) -> Result<HostRecord> {
+    /// End the host and record it: an execution record in `store` under its identity, with
+    /// its logs. Once: stopping it again returns the same record. Jobs still holding it run
+    /// cold.
+    pub fn stop(&self, store: &Store) -> Result<HostRecord> {
+        let mut stopped = self.stopped.lock().expect("not poisoned");
+        if let Some(r) = &*stopped {
+            return Ok(r.clone());
+        }
         self.check_alive();
         let (phase, ready_after, forked) = {
             let st = self.shared.state.lock().expect("not poisoned");
             (st.phase.clone(), st.ready_after, st.forked)
         };
         let _ = self.conn.lock().expect("not poisoned").shutdown();
+        self.shared.set(Phase::Gone("it was stopped".into()));
         let wall = self.start.elapsed();
         self.cg.kill_and_wait(Duration::from_secs(10))?;
         let _ = self.child.lock().expect("not poisoned").wait();
@@ -337,6 +375,7 @@ impl Host {
         let (outcome, detail) = match &phase {
             Phase::Starting => ("stopped while starting", Value::Null),
             Phase::Ready => ("ok", Value::Null),
+            Phase::Unsafe(w) if w == POISONED => ("poisoned", Value::str(w)),
             Phase::Unsafe(w) => ("unsafe", Value::str(w)),
             Phase::Gone(w) => ("gone", Value::str(w)),
         };
@@ -364,14 +403,16 @@ impl Host {
             ("logs", Value::object([("stdout", Value::id(stdout)), ("stderr", Value::id(stderr))])),
         ]);
         let record = store.put_exec_record(&self.identity, &record)?;
-        Ok(HostRecord {
+        let r = HostRecord {
             record,
             outcome: phase,
             ready_after,
             forked,
             stdout,
             stderr,
-        })
+        };
+        *stopped = Some(r.clone());
+        Ok(r)
     }
 }
 
@@ -457,4 +498,16 @@ pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()
         fs::write(scratch.join("xin-script.py"), text(t))?;
     }
     Ok(())
+}
+
+/// Whether a host of `identity` was found unsafe before (D-82): its prelude left threads
+/// running at the fork. Then no host of it is started again (the verdict is the prelude's).
+pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
+    Ok(store.exec_records(identity)?.into_iter().rev().find_map(|(_, r)| match r {
+        Value::Object(m) if m.get("status") == Some(&Value::str("unsafe")) => match m.get("detail") {
+            Some(Value::Str(d)) => Some(d.clone()),
+            _ => Some("its prelude left threads running".into()),
+        },
+        _ => None,
+    }))
 }

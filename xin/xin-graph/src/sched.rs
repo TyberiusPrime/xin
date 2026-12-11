@@ -81,6 +81,8 @@ struct Grant {
 pub struct Admission {
     budget: Budget,
     running: BTreeMap<u64, Grant>,
+    /// Memory held without CPUs: fork hosts' (D-91), by token.
+    held: BTreeMap<u64, u64>,
     next: u64,
 }
 
@@ -89,6 +91,7 @@ impl Admission {
         Admission {
             budget,
             running: BTreeMap::new(),
+            held: BTreeMap::new(),
             next: 0,
         }
     }
@@ -123,7 +126,7 @@ impl Admission {
         if self.running.values().any(|g| g.req == Cpus::Exclusive) {
             return None;
         }
-        let reserved: u64 = self.running.values().map(|g| g.memory).sum();
+        let reserved: u64 = self.running.values().map(|g| g.memory).sum::<u64>() + self.held.values().sum::<u64>();
         if !self.running.is_empty() && reserved + memory > self.budget.memory_bytes {
             return None;
         }
@@ -159,6 +162,24 @@ impl Admission {
 
     pub fn release(&mut self, token: u64) {
         self.running.remove(&token);
+        self.held.remove(&token);
+    }
+
+    /// Hold `memory` bytes without CPUs (a fork host's, D-91): later jobs' reservations must
+    /// fit beside it. It doesn't make the machine busy ([`Admission::idle`]), and a job bigger
+    /// than the budget still runs when no other job does. [`Admission::release`] ends it.
+    pub fn hold(&mut self) -> u64 {
+        let token = self.next;
+        self.next += 1;
+        self.held.insert(token, 0);
+        token
+    }
+
+    /// Change what a [`Admission::hold`] holds.
+    pub fn set_held(&mut self, token: u64, memory: u64) {
+        if let Some(m) = self.held.get_mut(&token) {
+            *m = memory;
+        }
     }
 }
 
@@ -222,6 +243,19 @@ mod tests {
         assert!(a.try_admit(Cpus::Count(1), 40).is_some());
         let mut b = adm(8, 100);
         assert!(b.try_admit(Cpus::Count(1), 500).is_some(), "alone, even if too big");
+        a.release(t);
+    }
+
+    #[test]
+    fn held_memory_counts_for_jobs_but_not_for_idleness() {
+        let mut a = adm(4, 100);
+        let h = a.hold();
+        a.set_held(h, 70);
+        assert!(a.idle());
+        let (t, _) = a.try_admit(Cpus::Count(1), 20).unwrap();
+        assert!(a.try_admit(Cpus::Count(1), 20).is_none(), "70 + 20 + 20 > 100");
+        a.release(h);
+        assert!(a.try_admit(Cpus::Count(1), 20).is_some());
         a.release(t);
     }
 

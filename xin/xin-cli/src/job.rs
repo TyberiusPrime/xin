@@ -92,7 +92,13 @@ fn script_of(argv: &[Vec<u8>]) -> Option<String> {
 /// `xin job show <job>`: what the job is (its recipe, with inputs named by job) and what
 /// happened to it. `script_only`: just the command, for piping.
 pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> Res<()> {
-    let (snap, j) = entry(store, job, snap)?;
+    let (snap, j) = match entry(store, job, snap) {
+        Ok(x) => x,
+        Err(e) => match crate::snapshot::hosts(store, job, snap)? {
+            Some(hosts) => return show_hosts(store, job, &hosts, script_only),
+            None => return Err(e),
+        },
+    };
     let (ih, recipe) = the_recipe(store, &j, job)?;
     let command = match script_of(&recipe.argv) {
         Some(script) => script,
@@ -198,6 +204,79 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     }
     for line in command.lines() {
         println!("  {line}");
+    }
+    Ok(())
+}
+
+/// `xin job show <host>` for a fork host's id (D-91): each of its hosts (one per CPU count),
+/// its latest start and the script that runs its prelude.
+fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<()> {
+    let q = xin_graph::shell_word(host);
+    if !script_only {
+        println!("host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)");
+    }
+    if ids.is_empty() {
+        println!("ran      never: its jobs ran cold (or not here)");
+        return Ok(());
+    }
+    for ih in ids {
+        let recipe = match store.recipe(ih)? {
+            Some(Value::Object(m)) => m,
+            _ => return Err(format!("{host}: its record ih_{} is not in this store", &ih.digest.to_hex()[..12]).into()),
+        };
+        let script = match recipe.get("builder") {
+            Some(Value::Object(b)) => match b.get("argv") {
+                Some(Value::Array(a)) => match a.last() {
+                    Some(Value::Str(s)) => s.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        if script_only {
+            print!("{script}");
+            continue;
+        }
+        let cpus = match recipe.get("cpus") {
+            Some(Value::Int(n)) => *n,
+            _ => 0,
+        };
+        println!("identity {}  ({cpus} cpu(s))", short(ih));
+        let runs: Vec<Entry> = store
+            .exec_records(ih)?
+            .into_iter()
+            .filter_map(|(_, r)| match r {
+                Value::Object(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        match runs.last() {
+            Some(r) => {
+                let int = |k: &str| match r.get(k) {
+                    Some(Value::Int(i)) => Some(*i),
+                    _ => None,
+                };
+                let ready = int("ready_ms").map_or("its prelude didn't finish".to_owned(), |ms| format!("prelude {:.1}s", ms as f64 / 1000.0));
+                let detail = match r.get("detail") {
+                    Some(Value::Str(d)) => format!(": {d}"),
+                    _ => String::new(),
+                };
+                println!(
+                    "ran      {} UTC, {:.1}s, {}{detail}; {ready}, {} job(s) forked  ({} start(s): `xin job log {q} --list`)",
+                    crate::log::utc(int("start_ms").unwrap_or(0)),
+                    int("wall_ms").unwrap_or(0) as f64 / 1000.0,
+                    s(r, "status"),
+                    int("forked").unwrap_or(0),
+                    runs.len(),
+                );
+            }
+            None => println!("ran      not yet"),
+        }
+        println!("script   (/bin/sh -e -o pipefail; it runs the prelude, then serves its jobs)");
+        for line in script.lines() {
+            println!("  {line}");
+        }
     }
     Ok(())
 }

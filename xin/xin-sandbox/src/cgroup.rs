@@ -262,6 +262,11 @@ impl JobCgroup {
         }
     }
 
+    /// The memory it holds now (`memory.current`).
+    pub fn memory_current(&self) -> Result<u64> {
+        Ok(read(&self.dir.join("memory.current"))?.trim().parse().unwrap_or(0))
+    }
+
     pub fn usage(&self) -> Result<Usage> {
         let d = &self.dir;
         let kv = |file: &str| -> Result<Vec<(String, u64)>> {

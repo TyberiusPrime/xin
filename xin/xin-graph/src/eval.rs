@@ -16,6 +16,7 @@ use xin_sandbox::{BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixS
 use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Referenced, Store, StoreError, Value};
 
 use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, topo_order};
+use crate::hosts::{Candidate, HostEvent, Hosts, Plan};
 use crate::sched::{Admission, Budget, pin_thread};
 
 #[derive(Debug, thiserror::Error)]
@@ -141,6 +142,8 @@ pub struct Context<'a> {
     pub attached: &'a [(String, Store)],
     /// xin servers, in lookup order after `attached` (D-47, D-50).
     pub remotes: &'a [Remote],
+    /// Told when a fork host started or can't be used (D-91), from the evaluating thread.
+    pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
 }
 
 /// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
@@ -175,6 +178,11 @@ struct Ready {
     /// A netbuild's expected output (D-83): `drv.oh` or the lock's pin. While it is
     /// unknown, `ih` is the recipe hash, and the job runs without a lookup.
     expected: Option<Id>,
+    /// The identity of the fork host it may run in (D-91), once it is queued; `None` for a
+    /// job without a prelude, or one that runs cold anyway (placed, traced).
+    host: Option<Id>,
+    /// Its fork host, or why it runs cold, once it is admitted.
+    fork: Option<xin_sandbox::ForkHint>,
 }
 
 impl Ready {
@@ -391,6 +399,9 @@ struct Run {
     /// Running tasks that belong to this version, by task number.
     tasks: HashMap<u64, String>,
     reported: bool,
+    /// The jobs of each fork host id (D-91), latest in the order first, and the host's
+    /// memory limit.
+    host_jobs: HashMap<String, (Vec<String>, Option<u64>)>,
 }
 
 impl Run {
@@ -401,7 +412,20 @@ impl Run {
         *estimates = learn(cx.store, &graph, &order);
         let priority = critical_paths(&graph, &order, estimates);
         let wanted = wanted(&graph, &order, targets);
+        let mut host_jobs: HashMap<String, (Vec<String>, Option<Option<u64>>)> = HashMap::new();
+        for id in order.iter().rev() {
+            if let Node::Build(b) = &graph.nodes[id]
+                && let Some(f) = &b.fork
+            {
+                let (jobs, memory) = host_jobs.entry(f.host.clone()).or_insert((vec![], Some(Some(0))));
+                jobs.push(id.clone());
+                // The largest declared limit; none once one declares none.
+                *memory = memory.and_then(|m| Some(Some(m?.max(b.resources.memory_bytes?))));
+            }
+        }
+        let host_jobs = host_jobs.into_iter().map(|(k, (j, m))| (k, (j, m.flatten()))).collect();
         Ok(Run {
+            host_jobs,
             sched: Sched::new(graph, &order),
             version,
             order,
@@ -414,6 +438,14 @@ impl Run {
 
     fn graph(&self) -> &Graph {
         &self.version.graph
+    }
+
+    /// What is known about the jobs of fork host id `host` when job `id` of it is admitted.
+    fn host_plan(&self, host: &str, id: &str) -> Plan {
+        let Some((jobs, memory_bytes)) = self.host_jobs.get(host) else { return Plan { another: false, memory_bytes: None } };
+        // Still to run: no status yet (later jobs in the order come first: they are likelier).
+        let another = jobs.iter().any(|j| j != id && !self.sched.statuses.contains_key(j));
+        Plan { another, memory_bytes: *memory_bytes }
     }
 
     /// Start every node whose dependencies are done (and that isn't done or running).
@@ -565,6 +597,12 @@ pub fn evaluate_versions(
     let mut more = watch.is_some();
     let stop = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel::<Done>();
+    let mut hosts = Hosts::default();
+    let mut report_host = |e: HostEvent| {
+        if let Some(f) = cx.hosts {
+            f(&e);
+        }
+    };
 
     std::thread::scope(|scope| {
         if let Some(w) = watch {
@@ -665,6 +703,14 @@ pub fn evaluate_versions(
                                     }
                                     None => {
                                         let Node::Build(b) = &run.graph().nodes[&ready.id] else { unreachable!() };
+                                        let mut ready = ready;
+                                        if let Some(f) = &b.fork
+                                            && b.store.is_none()
+                                            && !b.trace
+                                        {
+                                            let cpus = cpu_count(b.resources.cpus, admission.budget());
+                                            ready.host = Some(Candidate { job: &ready.job, fork: f, cpus }.identity());
+                                        }
                                         let missing = absent(cx, job_objects(&ready.job).iter());
                                         let id = ready.id.clone();
                                         let q = Queued {
@@ -707,13 +753,33 @@ pub fn evaluate_versions(
                     }
                     // The head waits for room, and nothing overtakes it: a job needing many
                     // CPUs is not starved by a stream of small ones.
-                    let Some((token, cpus)) = admission.try_admit(q.cpus, q.reserve) else { break };
+                    let Some((token, cpus)) = admission.try_admit(q.cpus, q.reserve) else {
+                        // Idle fork hosts no queued job needs give their memory back.
+                        let wanted: Vec<Id> = queue.iter().filter_map(|q| if let Work::Build(r) = &q.work { r.host } else { None }).collect();
+                        match hosts.free(cx.store, &mut admission, &wanted) {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(e) => fatal = Some(e.into()),
+                        }
+                        break;
+                    };
                     let tx = tx.clone();
                     let task = next_task;
                     next_task += 1;
                     match queue.remove(0).work {
-                        Work::Build(r) => {
+                        Work::Build(mut r) => {
                             let Node::Build(b) = run.graph().nodes[&r.id].clone() else { unreachable!() };
+                            if let Some(f) = &b.fork {
+                                r.fork = Some(match r.host {
+                                    Some(ih) => {
+                                        let c = Candidate { job: &r.job, fork: f, cpus: cpus.len() };
+                                        let plan = run.host_plan(&f.host, &r.id);
+                                        hosts.assign(cx.store, cx.sup, &mut admission, task, c, ih, &cpus, plan, &mut report_host)
+                                    }
+                                    // Placed or traced: `run_build_into` says why it runs cold.
+                                    None => xin_sandbox::ForkHint { fork: f.clone(), host: None, cold: None },
+                                });
+                            }
                             let forbidden = &forbidden;
                             let cancel = Arc::new(AtomicBool::new(false));
                             cancels.insert(task, cancel.clone());
@@ -764,7 +830,22 @@ pub fn evaluate_versions(
             if idle && (fatal.is_some() || (!more && nothing_left)) {
                 break;
             }
-            let Ok(first) = rx.recv() else { break };
+            // Hosts are looked at now and then: their preludes finish, they idle.
+            let first = if hosts.any() {
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(m) => Some(m),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                let Ok(m) = rx.recv() else { break };
+                Some(m)
+            };
+            // Before what finished is reported: a host's line comes before its jobs'.
+            if let Err(e) = hosts.poll(cx.store, &mut admission, &mut report_host) {
+                fatal.get_or_insert(e.into());
+            }
+            let Some(first) = first else { continue };
             for message in std::iter::once(first).chain(rx.try_iter()) {
                 let (id, result) = match message {
                     Done::NoMore => {
@@ -820,6 +901,7 @@ pub fn evaluate_versions(
                     }
                     Done::Build { task, id, token, result, oom, used, pin } => {
                         admission.release(token);
+                        hosts.finished(task);
                         cancels.remove(&task);
                         // Pinned whether or not this version still wants it (as for leaves).
                         if let Some((key, oh)) = pin {
@@ -910,6 +992,9 @@ pub fn evaluate_versions(
         }
         stop.store(true, Ordering::Relaxed);
     });
+    if let Err(e) = hosts.poll(cx.store, &mut admission, &mut report_host).and_then(|()| hosts.stop_all(cx.store, &mut admission)) {
+        fatal.get_or_insert(e.into());
+    }
     if let Some(e) = fatal {
         let _ = lock.save();
         return Err(e);
@@ -1055,7 +1140,7 @@ impl Sched {
                     None => job.recipe().encode_with_id(HashKind::Ih).1,
                 };
                 self.ihs.insert(id.to_owned(), ih);
-                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect });
+                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect, host: None, fork: None });
             }
             Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
                 let resolved = inputs
@@ -1445,9 +1530,15 @@ fn run_build_node(
         cancel: Some(cancel),
         trace: b.trace,
         deadlock_after: None,
-        fork: None,
+        fork: r.fork.clone(),
         expected: r.expected,
     };
+    // A host still running its prelude: wait for it (or run cold if the job is cancelled).
+    if let Some(h) = r.fork.as_ref().and_then(|f| f.host.as_ref()) {
+        while h.wait_ready(Duration::from_millis(200)) == xin_sandbox::host::Phase::Starting
+            && !hints.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+        {}
+    }
     let result = run_build_inner(cx, r, b, hints, &oom, &used);
     (result, oom.get(), used.get())
 }
@@ -1477,10 +1568,14 @@ fn run_build_inner(
     };
     Ok(match o.status {
         BuildStatus::Built { outputs, claim } => {
-            used.set(Some(Learned {
-                memory_peak: Some(o.usage.memory_peak_bytes),
-                wall_ms: Some(o.wall.as_millis() as u64),
-            }));
+            // A forked run used less than a cold one (the prelude is the host's): estimates
+            // learn from cold runs only (D-91).
+            if o.fork.as_deref() != Some("forked") {
+                used.set(Some(Learned {
+                    memory_peak: Some(o.usage.memory_peak_bytes),
+                    wall_ms: Some(o.wall.as_millis() as u64),
+                }));
+            }
             let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
             (
                 Status::Built {
@@ -1524,6 +1619,14 @@ fn run_build_inner(
             )
         }
     })
+}
+
+/// How many CPUs a job with `req` gets from `budget`.
+fn cpu_count(req: Cpus, budget: &Budget) -> usize {
+    match req {
+        Cpus::Count(n) => n,
+        Cpus::All | Cpus::Exclusive => budget.cpus.len(),
+    }
 }
 
 /// What earlier runs of a job used (H-3), from the execution record of its latest result.

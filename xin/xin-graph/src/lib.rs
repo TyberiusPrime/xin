@@ -5,6 +5,7 @@
 pub mod eval;
 pub mod format;
 pub mod glob;
+pub mod hosts;
 pub mod locations;
 pub mod results;
 pub mod sched;

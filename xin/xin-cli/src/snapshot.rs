@@ -844,3 +844,42 @@ pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Id, BTreeMap<String, 
 pub fn parse_id(kind: HashKind, s: &str) -> Option<Id> {
     Id::parse_as(kind, s).ok()
 }
+
+/// The fork hosts (D-91) with id `host` in snapshot `snap` (default: the latest build): the
+/// identities its jobs' latest runs name (one per CPU count). `None`: no job of that
+/// snapshot's graph has a host of that id.
+pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>>> {
+    let snap = match snap {
+        Some(s) => *s,
+        None => match store.history()?.last() {
+            Some(e) => e.snap,
+            None => return Ok(None),
+        },
+    };
+    let (m, jobs) = jobs(store, &snap)?;
+    let Ok(graph) = Id::parse_as(HashKind::Oh, s(&m, "graph")) else { return Ok(None) };
+    let Ok(text) = fs::read_to_string(store.object_path(&graph)) else { return Ok(None) };
+    let Ok(g) = xin_graph::parse(&text) else { return Ok(None) };
+    let mut found = false;
+    let mut ids = std::collections::BTreeSet::new();
+    for (id, node) in &g.nodes {
+        let xin_graph::Node::Build(b) = node else { continue };
+        if b.fork.as_ref().is_none_or(|f| f.host != host) {
+            continue;
+        }
+        found = true;
+        let Some(ih) = jobs.get(id).and_then(|j| parse_id(HashKind::Ih, s(j, "ih"))) else { continue };
+        let latest = store.exec_records(&ih)?.into_iter().rev().find_map(|(_, r)| match r {
+            Value::Object(r) => match r.get("fork") {
+                Some(Value::Object(f)) => match f.get("host") {
+                    Some(Value::Str(h)) => parse_id(HashKind::Ih, h),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        });
+        ids.extend(latest);
+    }
+    Ok(found.then(|| ids.into_iter().collect()))
+}

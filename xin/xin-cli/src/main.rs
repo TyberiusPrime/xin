@@ -993,6 +993,18 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         }
     }
     let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
+    // A line per fork host (D-91): when its prelude has run, or why its jobs run cold.
+    let host_line = |e: &xin_graph::hosts::HostEvent| {
+        let cpus = if e.cpus > 1 { format!(" ({} cpus)", e.cpus) } else { String::new() };
+        let line = match &e.what {
+            xin_graph::hosts::HostWhat::Started(after) => format!("host      {}{cpus}  started in {:.1}s", e.id, after.as_secs_f64()),
+            xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
+                let log = stderr.lines().map(|l| format!("\n          {l}")).collect::<String>();
+                format!("host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}", e.id)
+            }
+        };
+        println!("{}", style::status(&line));
+    };
     let cx = xin_graph::Context {
         store: &store,
         sup: &sup,
@@ -1000,6 +1012,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         lock: &root.join("xin.lock"),
         attached: &attached,
         remotes: &remotes,
+        hosts: Some(&host_line),
     };
     let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();

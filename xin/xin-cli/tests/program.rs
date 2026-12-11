@@ -824,3 +824,85 @@ fn example_builds() {
     assert!(dir.join("xin-results-species/species/Adelie/stats/mass.tsv").exists());
     Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
 }
+
+/// Jobs with a shared prelude build in a fork host (D-91): the build output has a line for
+/// it, and `xin job log` / `xin job show` find it by its id.
+#[test]
+fn fork_host_lines_and_logs() {
+    use xin_store::Value;
+    if !sandbox_tests() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !xin_sandbox::nix::available() {
+        return;
+    }
+    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else { return };
+    let python = python.split('/').take(4).collect::<Vec<_>>().join("/");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
+    for a in ["sh", "cat"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    for (n, t) in [("r1", "one"), ("r2", "two"), ("r3", "three")] {
+        fs::write(dir.join(n), t).unwrap();
+    }
+    // The interpreter comes from Nix: imported into the project store first.
+    let store = xin_store::Store::init(&dir.join(".xin/store"), xin_store::InitOptions::default()).unwrap();
+    xin_sandbox::nix::import_rooted(&store, &[xin_store::NixPath::new(&python).unwrap()]).unwrap();
+    drop(store);
+    // The graph as a program writes it (`py.prelude(…)`), with a Nix path as the interpreter:
+    // the script is what `meta.fork` renders to.
+    let prelude = "import sys\nprint('prelude ran', file=sys.stderr)\nN = 42\n";
+    let body = "import sys\nopen('f', 'w').write(str(N) + open(sys.argv[1]).read())\n";
+    let fork = xin_sandbox::fork::Fork {
+        host: "align/prelude".into(),
+        lang: "python".into(),
+        interpreter: "$in_py/bin/python3".into(),
+        prelude: vec![xin_sandbox::fork::Part::Text(prelude.into())],
+        body: xin_sandbox::fork::Part::Text(body.into()),
+        args: "$in_reads".into(),
+        inputs: vec!["py".into()],
+        env: vec![],
+    };
+    let obj = |pairs: Vec<(&str, Value)>| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    let ingest = |p: &str| obj(vec![("kind", Value::str("ingest")), ("drv", obj(vec![("path", Value::str(p))]))]);
+    let mut nodes = vec![("base".to_owned(), ingest("base"))];
+    for n in ["r1", "r2", "r3"] {
+        nodes.push((n.to_owned(), ingest(n)));
+        let meta_fork = obj(vec![
+            ("host", Value::str("align/prelude")),
+            ("lang", Value::str("python")),
+            ("interpreter", Value::str("$in_py/bin/python3")),
+            ("prelude", Value::Array(vec![obj(vec![("text", Value::str(prelude))])])),
+            ("body", obj(vec![("text", Value::str(body))])),
+            ("args", Value::str("$in_reads")),
+            ("inputs", Value::Array(vec![Value::str("py")])),
+        ]);
+        let drv = obj(vec![
+            ("base", Value::str("base")),
+            ("script", Value::str(fork.script(true))),
+            ("inputs", obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))])),
+        ]);
+        nodes.push((format!("align/{n}"), obj(vec![("kind", Value::str("build")), ("drv", drv), ("meta", obj(vec![("fork", meta_fork)]))])));
+    }
+    let graph = obj(vec![("xin", Value::Int(1)), ("nodes", Value::Object(nodes.into_iter().collect()))]);
+    fs::write(dir.join("xin.json"), graph.pretty()).unwrap();
+
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("host      align/prelude  started in "), "{out}");
+    assert_eq!(fs::read_to_string(dir.join("xin-results/align/r2/f")).unwrap(), "42two");
+
+    let o = xin(dir, &["job", "log", "align/prelude", "--stdout"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "", "the prelude printed to stderr");
+    let o = xin(dir, &["job", "log", "align/prelude", "--stderr"]);
+    assert!(text(&o).contains("prelude ran"), "{}", text(&o));
+    assert!(text(&o).contains("host, 1 cpu(s), prelude "), "{}", text(&o));
+    let o = xin(dir, &["job", "show", "align/prelude"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("host     align/prelude") && out.contains("ok; prelude ") && out.contains("3 job(s) forked"), "{out}");
+    assert!(out.contains("/tmp/xin-run.py /tmp/xin-prelude-1.py --"), "{out}");
+}

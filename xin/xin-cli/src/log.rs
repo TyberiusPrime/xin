@@ -15,6 +15,8 @@ pub(crate) enum Target {
     /// An ingest node (or a reference, D-62): its object, and when the build that last
     /// ingested (checked) it ran.
     Ingested { oh: Id, snap: Id, time_ms: i64, changed: bool, reference: bool },
+    /// The fork hosts of an id (D-91): their identities.
+    Hosts(Vec<Id>),
 }
 
 /// Where `nix log` finds the build log of `path` (`daemon`, a binary cache URL), if anywhere.
@@ -44,7 +46,12 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         None => crate::snapshot::latest_job(store, job)?,
         Some(snap) => match crate::snapshot::jobs(store, snap)?.1.remove(job) {
             Some(j) => Some((*snap, j)),
-            None => return Err(format!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)).into()),
+            None => {
+                if let Some(hosts) = crate::snapshot::hosts(store, job, Some(snap))? {
+                    return Ok(Target::Hosts(hosts));
+                }
+                return Err(format!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)).into());
+            }
         },
     };
     if let Some((snap, j)) = found {
@@ -105,6 +112,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             None => format!("it was {state} in snapshot {snap}"),
         };
         return Err(format!("{job}{declared} has no log: {because}").into());
+    }
+    // A fork host's id (D-91), in the latest build's graph.
+    if let Some(hosts) = crate::snapshot::hosts(store, what, None)? {
+        return Ok(Target::Hosts(hosts));
     }
     // A path in the result view (D-60): the object its link points into.
     if let Ok(target) = fs::canonicalize(results.join(what))
@@ -262,11 +273,32 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 writeln!(err, "ih_{}: no runs recorded", short(&ih))?;
             }
         }
+        Target::Hosts(ids) => {
+            // Its log is its prelude's output (D-91).
+            for ih in &ids {
+                for (rel, rec) in store.exec_records(ih)? {
+                    if let Value::Object(rec) = rec {
+                        runs.push(Run { ih: *ih, rel, rec });
+                    }
+                }
+            }
+            if runs.is_empty() {
+                writeln!(err, "{what} is a fork host; none was started for its jobs yet (they ran cold, or not here)")?;
+            }
+        }
     }
     runs.sort_by_key(|r| r.int("start_ms"));
     for (i, r) in runs.iter().enumerate() {
         let detail = r.str("detail");
         let mut status = if detail.is_empty() { r.str("status") } else { format!("{} ({detail})", r.str("status")) };
+        // A fork host (D-91): what its prelude took, and what it served.
+        if r.str("kind") == "fork-host" {
+            let ready = match r.rec.get("ready_ms") {
+                Some(Value::Int(ms)) => format!("prelude {:.1}s", *ms as f64 / 1000.0),
+                _ => "prelude unfinished".to_owned(),
+            };
+            status = format!("{status}; host, {} cpu(s), {ready}, {} job(s) forked", r.int("cpus"), r.int("forked"));
+        }
         // Copies between stores (D-45) are runs too, without logs.
         if r.str("kind") == "copy" {
             let to = r.str("to");

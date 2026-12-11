@@ -12,6 +12,7 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
         Target::Job(ih) => ih,
+        Target::Hosts(_) => return Err(format!("{what} is a fork host: it runs its jobs' prelude, which is not traced").into()),
         Target::Object(oh) | Target::Ingested { oh, .. } => store
             .producers(&oh)?
             .into_iter()

@@ -81,6 +81,7 @@ impl Project {
             lock: &self.root.join("xin.lock"),
             attached: &self.attached,
             remotes: &self.remotes,
+            hosts: None,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = g.target(&targets).unwrap();
@@ -962,6 +963,7 @@ fn independent_jobs_run_in_parallel() {
             lock: &p.root.join("xin.lock"),
             attached: &p.attached,
             remotes: &[],
+            hosts: None,
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
@@ -994,7 +996,7 @@ fn independent_jobs_run_in_parallel() {
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
     let ok = parse(&sleepers("4", "c")).unwrap();
-    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[] };
+    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
     assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
     assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
@@ -1122,6 +1124,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         lock: &p.root.join("xin.lock"),
         attached: &p.attached,
         remotes: &[],
+        hosts: None,
     };
     let (feed, versions) = std::sync::mpsc::channel();
     let (events, seen) = std::sync::mpsc::channel::<String>();
@@ -1382,4 +1385,126 @@ fn literals_are_files_from_the_graph() {
     let e = p.eval(&graph("[tool]\\n"), &[]);
     assert_eq!((kind(status(&e, "spec")), kind(status(&e, "use"))), ("written", "built"));
     assert_eq!(p.result("use", "f"), "[tool]\nran\n");
+}
+
+/// Fork hosts (D-91): jobs that share a prelude and are ready together fork from one host,
+/// started once (one line); their results are those of cold runs. A lone job runs cold. The
+/// host is recorded under its identity when the evaluation ends.
+#[test]
+fn jobs_with_a_prelude_share_a_host() {
+    use xin_sandbox::fork::{Fork, HostSpec, Part};
+    use xin_graph::hosts::{HostEvent, HostWhat};
+    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+        eprintln!("skipped: needs PYO3_PYTHON in /nix/store");
+        return;
+    };
+    if !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+        eprintln!("skipped: needs Nix");
+        return;
+    }
+    if !scoped("jobs_with_a_prelude_share_a_host") {
+        return;
+    }
+    let p = project();
+    let py = xin_store::NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    xin_sandbox::nix::import_rooted(&p.store, std::slice::from_ref(&py)).unwrap();
+    for (name, text) in [("index", "IDX"), ("r1", "one"), ("r2", "two"), ("r3", "three")] {
+        fs::create_dir_all(p.root.join("data").join(name)).unwrap();
+        fs::write(p.root.join("data").join(name).join("d"), text).unwrap();
+    }
+    let prelude = "import json, sys\nprint('prelude ran', file=sys.stderr)\nINDEX = open(json.load(open('/etc/xin/inputs.json'))['index']['path'] + '/d').read()\n";
+    let fork = |body: &str| Fork {
+        host: "py/pre".into(),
+        lang: "python".into(),
+        interpreter: "$in_py/bin/python3".into(),
+        prelude: vec![Part::Text(prelude.into())],
+        body: Part::Text(body.into()),
+        args: "$in_reads".into(),
+        inputs: vec!["index".into(), "py".into()],
+        env: vec![],
+    };
+    let body = "import sys\nopen('f', 'w').write(INDEX + ':' + open(sys.argv[1] + '/d').read())\n";
+    let graph = |bodies: [&str; 3]| {
+        let mut nodes = serde_json::json!({
+            "base": {"kind": "ingest", "drv": {"path": "base"}},
+            "index": {"kind": "ingest", "drv": {"path": "data/index"}},
+        });
+        for (i, b) in bodies.iter().enumerate() {
+            let n = i + 1;
+            nodes[format!("r{n}")] = serde_json::json!({"kind": "ingest", "drv": {"path": format!("data/r{n}")}});
+            nodes[format!("job{n}")] = serde_json::json!({
+                "kind": "build",
+                "drv": {"base": "base", "script": fork(b).script(true),
+                        "inputs": {"py": py.as_str(), "index": "index", "reads": format!("r{n}")}},
+                "meta": {"fork": {"host": "py/pre", "lang": "python", "interpreter": "$in_py/bin/python3",
+                    "prelude": [{"text": prelude}], "body": {"text": b}, "args": "$in_reads", "inputs": ["index", "py"]}},
+            });
+        }
+        parse(&serde_json::json!({"xin": 1, "nodes": nodes}).to_string()).unwrap()
+    };
+    let events = std::sync::Mutex::new(Vec::<HostEvent>::new());
+    let on_host = |e: &HostEvent| events.lock().unwrap().push(e.clone());
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+        hosts: Some(&on_host),
+    };
+    let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 << 30 };
+    // Statuses of the last evaluation, by id.
+    let last = std::cell::RefCell::new(Evaluation::default());
+    let status_of = |id: &str| last.borrow().nodes.iter().find(|(n, _)| n == id).unwrap().1.clone();
+    let out = |id: &str| -> String {
+        let Status::Built { outputs, .. } = status_of(id) else { panic!("{:?}", status_of(id)) };
+        fs::read_to_string(p.store.object_path(&outputs["out"]).join("f")).unwrap()
+    };
+    let fork_of = |id: &str| -> String {
+        let Status::Built { ih, .. } = status_of(id) else { panic!("{:?}", status_of(id)) };
+        let (_, rec) = p.store.exec_records(&ih).unwrap().pop().unwrap();
+        let Value::Object(m) = rec else { panic!() };
+        let Some(Value::Object(f)) = m.get("fork") else { panic!("{m:?}") };
+        let Some(Value::Str(o)) = f.get("outcome") else { panic!() };
+        o.clone()
+    };
+
+    let g = graph([body, body, body]);
+    *last.borrow_mut() = evaluate_with(&cx, &g, &[], budget.clone(), &mut |_, _| {}).unwrap();
+    assert!(last.borrow().ok(), "{:?}", last.borrow().nodes);
+    for (n, r) in [(1, "one"), (2, "two"), (3, "three")] {
+        assert_eq!(out(&format!("job{n}")), format!("IDX:{r}"));
+        assert_eq!(fork_of(&format!("job{n}")), "forked");
+    }
+    let ev = events.lock().unwrap().clone();
+    assert!(matches!(ev.as_slice(), [HostEvent { id, cpus: 1, what: HostWhat::Started(_) }] if id == "py/pre"), "{ev:?}");
+    // The prelude ran once, in the host: its output is in the host's log, not the jobs'.
+    let xin_graph::Node::Build(b) = &g.nodes["job1"] else { panic!() };
+    let job = xin_sandbox::stored_job(&p.store, &match status_of("job1") {
+        Status::Built { ih, .. } => ih,
+        _ => panic!(),
+    })
+    .unwrap();
+    let ih = HostSpec::of(&job, b.fork.as_ref().unwrap(), 1).identity();
+    let recs = p.store.exec_records(&ih).unwrap();
+    let [(_, Value::Object(h))] = recs.as_slice() else { panic!("{recs:?}") };
+    assert_eq!(h.get("status"), Some(&Value::str("ok")));
+    assert_eq!(h.get("forked"), Some(&Value::Int(3)));
+    let log = |rec: &std::collections::BTreeMap<String, Value>| {
+        let Some(Value::Object(l)) = rec.get("logs") else { panic!() };
+        let Some(Value::Str(id)) = l.get("stderr") else { panic!() };
+        fs::read_to_string(p.store.log_path(&xin_store::Id::parse_as(xin_store::HashKind::Log, id).unwrap())).unwrap()
+    };
+    assert_eq!(log(h), "prelude ran\n");
+    let (_, Value::Object(j)) = p.store.exec_records(&job.recipe().encode_with_id(xin_store::HashKind::Ih).1).unwrap().pop().unwrap() else { panic!() };
+    assert_eq!(log(&j), "", "a forked job's log doesn't have the prelude's output");
+
+    // One changed job, built alone (a target): the last of its host to run, so cold.
+    let other = "import sys\nopen('f', 'w').write(INDEX + '/' + open(sys.argv[1] + '/d').read())\n";
+    events.lock().unwrap().clear();
+    *last.borrow_mut() = evaluate_with(&cx, &graph([body, other, body]), &["job2".into()], budget, &mut |_, _| {}).unwrap();
+    assert_eq!(out("job2"), "IDX/two");
+    assert_eq!(fork_of("job2"), "cold: it was the last job of its host to run");
+    assert!(events.lock().unwrap().is_empty());
 }

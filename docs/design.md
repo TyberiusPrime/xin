@@ -2779,14 +2779,25 @@ for each job.
   `socket`, …), and the prelude can see the private path. The test `fork_host_runs_jobs_as_cold`
   checks that a job that records its root, `/tmp`, cwd, environment, user, hostname, inputs
   and capabilities comes out byte-identical forked and cold.
-- **Scheduling (D-46):** a host is started when 2 or more ready jobs share an identity, or used
-  if one runs; a single job runs cold. A host's resident memory counts against the budget while
-  it lives; its children are charged their incremental memory, and their execution records
-  say they were forked, so estimates keep forked and cold runs apart. The host's own
-  memory limit is the largest one its jobs declare (none if one declares none).
-- **Lifetime:** a host lives as long as the xin process. `xin watch` keeps it across versions
-  while its identity is unchanged. An idle host is stopped after a few minutes, or earlier
-  when its memory is needed. There is no daemon shared between xin runs.
+- **Scheduling (D-46):** when a job with a prelude is admitted, it uses the running host of its
+  identity; if there is none, one is started if another job of its host id is still to run in
+  this version (queued, waiting for its inputs, or running), and the job waits for its
+  prelude. The last job of a host id to run runs cold (`cold: it was the last job of its host
+  to run`). "Ready together" was the first rule; it rarely holds, because jobs' inputs finish
+  one by one. A host is started for jobs that then turn out cached at most once per identity,
+  and costs about what one cold run of its job does. The host's cgroup gets the first job's
+  CPUs; its memory limit is the largest one its host id's jobs declare (none if one declares
+  none). Its resident memory (measured once the prelude has run) counts against the budget
+  while it lives, without CPUs; its children are charged their incremental memory. Estimates
+  (H-3) learn from cold runs only: a forked run's record says `forked`, and is skipped.
+- **Lifetime:** a host lives as long as the evaluation (the xin process). `xin watch` keeps it
+  across versions while its identity is unchanged. An idle host is stopped after 3 minutes, or
+  earlier when a job doesn't fit and no queued job needs it. There is no daemon shared
+  between xin runs. A host that becomes unusable (its prelude failed, threads, deadlock) is
+  stopped once its jobs are done, and no other host of that identity is started in that
+  evaluation; one found unsafe because of threads isn't started again later either (its
+  record says `unsafe`; a deadlock in a forked job says `poisoned`, which isn't held
+  against the prelude).
 - **Everything that goes wrong runs cold**, with a warning once per host (the job's record says
   `cold: <why>`): the host doesn't start,
   the prelude raises (its error is the host's, in its log and its line; the jobs then run cold
