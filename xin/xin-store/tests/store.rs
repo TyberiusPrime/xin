@@ -190,7 +190,8 @@ fn object_deleted_by_hand_is_absent_and_recommitted() {
     assert_eq!(fs::read_to_string(o.join("data.tsv")).unwrap(), "gone");
 }
 
-/// `forget` removes an object, unless another one references it.
+/// `forget` removes objects, unless an object that stays references them; within the set,
+/// dependents go with what they reference.
 #[test]
 fn forget_refuses_referenced_objects() {
     let tmp = tempfile::tempdir().unwrap();
@@ -199,13 +200,17 @@ fn forget_refuses_referenced_objects() {
     let st = s.stage().unwrap();
     fs::write(st.payload(), format!("see ../../{}", dep.digest.sharded_path())).unwrap();
     let user = s.commit(&{ st }, &ScanSpec { candidates: [dep.digest].into(), ..Default::default() }).unwrap().oh;
+    let set = |ids: &[Id]| ids.iter().copied().collect::<std::collections::BTreeSet<Id>>();
 
-    assert_eq!(s.forget(&dep).unwrap(), vec![user]);
+    assert_eq!(s.forget(&set(&[dep]), false).unwrap()[&dep], vec![user]);
     assert!(s.has_object(&dep));
-    assert_eq!(s.forget(&user).unwrap(), vec![]);
-    assert!(!s.has_object(&user) && !s.object_path(&user).exists());
-    assert_eq!(s.forget(&dep).unwrap(), vec![]);
-    assert!(!s.has_object(&dep));
+    // A dry run removes nothing.
+    let plan = s.forget(&set(&[dep, user]), true).unwrap();
+    assert!(plan.values().all(Vec::is_empty) && s.has_object(&dep) && s.has_object(&user));
+    // Both at once: the user goes, so its dependency can.
+    let done = s.forget(&set(&[dep, user]), false).unwrap();
+    assert!(done.values().all(Vec::is_empty), "{done:?}");
+    assert!(!s.has_object(&user) && !s.object_path(&user).exists() && !s.has_object(&dep));
 }
 
 #[test]

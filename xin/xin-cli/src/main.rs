@@ -4,6 +4,7 @@ mod snapshot;
 mod accessed;
 mod style;
 mod check;
+mod forget;
 mod job;
 mod log;
 mod watch;
@@ -457,14 +458,22 @@ enum StoreCmd {
         /// The project id (as `xin store roots` shows it), or a unique prefix.
         project: String,
     },
-    /// Remove objects from the store: a job's outputs, so that the next build runs it again.
+    /// Remove jobs' outputs from the store, so that the next build runs them again.
     ///
-    /// Takes what `xin job log` takes: a job id (all its outputs, from its latest build),
-    /// `job:output`, a path in the result view, or a hash prefix. An object another stored
-    /// object refers to is kept (that one would break): forget the other first.
+    /// Takes exports (their jobs, not what they need) and globs over job ids as `xin build`
+    /// does (`'align/*'`, `'qc/**'`): build jobs only, from the latest build (or --snap). And
+    /// what `xin job log` takes: a job id (all its outputs), `job:output`, a path in the
+    /// result view, a hash prefix. An object that another object staying in the store refers
+    /// to is kept (that one would break); ones given together go together.
     Forget {
         #[arg(required = true)]
         what: Vec<String>,
+        /// Only say what would be removed.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Resolve exports and globs in this snapshot instead of the latest build.
+        #[arg(long)]
+        snap: Option<String>,
     },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
@@ -833,40 +842,10 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 );
             }
         }
-        Cmd::Store(StoreCmd::Forget { what }) => {
+        Cmd::Store(StoreCmd::Forget { what, dry_run, snap }) => {
             let s = Store::open(&store_path, None)?;
-            let results = std::path::Path::new(xin_graph::results::RESULTS_DIR);
-            let mut ok = true;
-            for w in &what {
-                let ohs: Vec<xin_store::Id> = match log::find(&s, results, w, None)? {
-                    log::Target::Object(oh) | log::Target::Ingested { oh, .. } => vec![oh],
-                    log::Target::Job(ih) => match s.lookup(&ih)? {
-                        Some(r) => r.outputs.into_values().collect(),
-                        None => {
-                            println!("{w}: no result in this store");
-                            continue;
-                        }
-                    },
-                    log::Target::Hosts(_) => return Err(format!("{w} is a fork host: it has no outputs").into()),
-                };
-                for oh in ohs {
-                    let short = &oh.digest.to_hex()[..12];
-                    if !s.has_object(&oh) {
-                        println!("{w}: {short} is not here");
-                        continue;
-                    }
-                    match s.forget(&oh)?.as_slice() {
-                        [] => println!("forgot    {w}  {short}"),
-                        users => {
-                            ok = false;
-                            let names: Vec<String> = users.iter().take(5).map(|u| u.digest.to_hex()[..12].to_owned()).collect();
-                            let more = if users.len() > 5 { format!(" and {} more", users.len() - 5) } else { String::new() };
-                            println!("kept      {w}  {short}: other objects refer to it ({}{more}); forget them first", names.join(", "));
-                        }
-                    }
-                }
-            }
-            return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+            return forget::forget(&s, &what, snap.as_ref(), dry_run);
         }
         Cmd::Store(StoreCmd::Unroot { project }) => {
             let s = Store::open(&store_path, None)?;

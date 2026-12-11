@@ -285,7 +285,7 @@ These directories are created by `xin store init` but nothing writes to them yet
 
 Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
 other processes hold leases. Use `xin failed gc` for kept failures. To make a job run again,
-`xin store forget <job>` removes its outputs (manifest first, as GC does; D-92); an object
+`xin store forget <job|export|glob>` removes their outputs (manifest first, as GC does; D-92); an object
 deleted by hand counts as absent and is put back by the next build that makes it.
 
 `xin gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept

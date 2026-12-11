@@ -1,0 +1,113 @@
+//! `xin store forget` (D-92): remove jobs' outputs from the store, so that the next build runs
+//! them again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::ExitCode;
+
+use fs_err as fs;
+use xin_graph::Node;
+use xin_store::{HashKind, Id, Store, Value};
+
+use crate::Res;
+use crate::log::{Target, find};
+use crate::snapshot::{jobs, parse_id, snap8};
+
+fn short(oh: &Id) -> String {
+    oh.digest.to_hex()[..12].to_owned()
+}
+
+/// Each of `what`: an export (its jobs), a glob over job ids (`'align/*'`, `qc/**`): build jobs
+/// only, in snapshot `snap` (default: the latest build). Otherwise what `xin job log` takes: a
+/// job id (all its outputs), `job:output`, a path in the result view, a hash prefix.
+pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool) -> Res<ExitCode> {
+    let snap = match given {
+        Some(s) => Some(*s),
+        None => store.history()?.last().map(|e| e.snap),
+    };
+    // The snapshot's graph and job entries, for exports and globs.
+    let (graph, entries) = match &snap {
+        Some(s) => {
+            let (m, entries) = jobs(store, s)?;
+            let graph = match m.get("graph") {
+                Some(Value::Str(g)) => {
+                    let oh = Id::parse_as(HashKind::Oh, g)?;
+                    fs::read_to_string(store.object_path(&oh)).ok().and_then(|t| xin_graph::parse(&t).ok())
+                }
+                _ => None,
+            };
+            (graph, entries)
+        }
+        None => (None, BTreeMap::new()),
+    };
+    // What to forget: object → the job (or name) it is for.
+    let mut wanted: BTreeMap<Id, String> = BTreeMap::new();
+    let mut notes: Vec<String> = vec![];
+    for w in what {
+        let named: Option<Vec<String>> = match &graph {
+            Some(g) if g.exports.contains_key(w) => Some(g.exports[w].keys().cloned().collect()),
+            Some(g) if xin_graph::glob::is_glob(w) => {
+                let glob = xin_graph::glob::Glob::new(w)?;
+                Some(g.nodes.keys().filter(|id| glob.matches(id)).cloned().collect())
+            }
+            None if xin_graph::glob::is_glob(w) => return Err(format!("{w}: a glob needs a build to match against (none yet)").into()),
+            _ => None,
+        };
+        let Some(ids) = named else {
+            // One thing, as `xin job log` finds it.
+            match find(store, Path::new(xin_graph::results::RESULTS_DIR), w, given)? {
+                Target::Object(oh) | Target::Ingested { oh, .. } => {
+                    wanted.insert(oh, w.clone());
+                }
+                Target::Job(ih) => match store.lookup(&ih)? {
+                    Some(r) => wanted.extend(r.outputs.into_values().map(|oh| (oh, w.clone()))),
+                    None => notes.push(format!("{w}: no result in this store")),
+                },
+                Target::Hosts(_) => return Err(format!("{w} is a fork host: it has no outputs").into()),
+            }
+            continue;
+        };
+        let g = graph.as_ref().expect("named from the graph");
+        let builds: Vec<&String> = ids.iter().filter(|id| matches!(g.nodes.get(*id), Some(Node::Build(_)))).collect();
+        if builds.is_empty() {
+            return Err(format!("{w}: matches no build job (ingest, fetch and Nix nodes only by name)").into());
+        }
+        for id in builds {
+            let ih = entries.get(id).and_then(|e| match e.get("ih") {
+                Some(Value::Str(s)) => parse_id(HashKind::Ih, s),
+                _ => None,
+            });
+            match ih.map(|ih| store.lookup(&ih)).transpose()?.flatten() {
+                Some(r) => wanted.extend(r.outputs.into_values().map(|oh| (oh, id.clone()))),
+                None => notes.push(format!("{id}: no result in this store")),
+            }
+        }
+    }
+    for n in &notes {
+        println!("{n}");
+    }
+    let here: BTreeSet<Id> = wanted.keys().copied().filter(|oh| store.has_object(oh)).collect();
+    for (oh, w) in &wanted {
+        if !here.contains(oh) {
+            println!("{w}: {} is not here", short(oh));
+        }
+    }
+    let result = store.forget(&here, dry_run)?;
+    let mut ok = true;
+    let verb = if dry_run { "would go" } else { "forgot   " };
+    for (oh, by) in &result {
+        let w = &wanted[oh];
+        if by.is_empty() {
+            println!("{verb} {w}  {}", short(oh));
+        } else {
+            ok = false;
+            let names: Vec<String> = by.iter().take(5).map(short).collect();
+            let more = if by.len() > 5 { format!(" and {} more", by.len() - 5) } else { String::new() };
+            println!("kept      {w}  {}: other objects that stay refer to it ({}{more})", short(oh), names.join(", "));
+        }
+    }
+    if dry_run && let Some(s) = snap {
+        println!("(dry run: nothing removed; names and globs from snapshot {})", snap8(&s));
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}

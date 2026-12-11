@@ -970,30 +970,64 @@ impl Store {
         }
     }
 
-    /// Remove a committed object (`xin store forget`): its manifest, then the object, as GC's
-    /// first phase does ([`Store::trash`]). Refused while other committed objects reference it
-    /// (their closures would break): then nothing is removed and they are returned. Claims
-    /// that name it stay: a job whose output is gone runs again, and its claim is the same.
-    pub fn forget(&self, oh: &Id) -> Result<Vec<Id>> {
-        let mut referrers = vec![];
+    /// Remove committed objects (`xin store forget`, D-92): each one's manifest, then the
+    /// object, as GC's first phase does ([`Store::trash`]). An object another committed object
+    /// still references is kept (that closure would break): one outside `ohs`, or one of `ohs`
+    /// that is kept itself; so within `ohs`, dependents may go with what they reference.
+    /// Returned: for each of `ohs`, what keeps it (empty: removed, or with `dry_run` it would
+    /// be). Claims that name them stay: a job whose output is gone runs again.
+    pub fn forget(&self, ohs: &BTreeSet<Id>, dry_run: bool) -> Result<BTreeMap<Id, Vec<Id>>> {
+        // Who refers to each of them: one pass over the manifests.
+        let mut referrers: BTreeMap<Id, Vec<Id>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
         let m = self.root.join("m");
-        for shard in fs::read_dir(&m)? {
-            let shard = shard?;
+        let shards = match fs::read_dir(&m) {
+            Ok(it) => it.collect::<io::Result<Vec<_>>>()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
+        for shard in shards {
             for e in fs::read_dir(shard.path())? {
                 let name = e?.file_name();
                 let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
                 let Ok(d) = Digest::from_hex(hex) else { continue };
                 let other = Id::new(HashKind::Oh, d);
-                if other != *oh && self.has_object(&other) && self.refs(&other)?.contains(oh) {
-                    referrers.push(other);
+                if !self.has_object(&other) {
+                    continue;
+                }
+                for r in self.refs(&other)? {
+                    if r != other
+                        && let Some(v) = referrers.get_mut(&r)
+                    {
+                        v.push(other);
+                    }
                 }
             }
         }
-        if referrers.is_empty() {
-            self.trash(oh)?;
+        // Kept: referred to by an object that stays (outside the set, or kept); to a fixed point.
+        let mut kept: BTreeSet<Id> = BTreeSet::new();
+        loop {
+            let more: Vec<Id> = referrers
+                .iter()
+                .filter(|(oh, by)| !kept.contains(*oh) && by.iter().any(|o| !ohs.contains(o) || kept.contains(o)))
+                .map(|(oh, _)| *oh)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            kept.extend(more);
+        }
+        let mut out = BTreeMap::new();
+        for (oh, by) in referrers {
+            let keeping: Vec<Id> = by.into_iter().filter(|o| !ohs.contains(o) || kept.contains(o)).collect();
+            if keeping.is_empty() && !dry_run {
+                self.trash(&oh)?;
+            }
+            out.insert(oh, keeping);
+        }
+        if !dry_run {
             self.sweep_trash();
         }
-        Ok(referrers)
+        Ok(out)
     }
 
     /// A committed object's manifest. For a glue stub, it is read from the store the

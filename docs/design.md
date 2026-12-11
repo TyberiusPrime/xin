@@ -2818,9 +2818,15 @@ for each job.
   comes with verification.
 
 **D-92. Objects can be forgotten; an object is there only if its entry in `o/` is** (refines
-D-26, §6.2). To make a job run again, `xin store forget <job|job:output|oh|path>` removes its
-outputs as GC's first phase does: the manifest, then the object (`Store::trash`). It refuses an
-object another committed object references (that closure would break) and names them. The
+D-26, §6.2). To make jobs run again, `xin store forget` removes their outputs as GC's first
+phase does: the manifest, then the object (`Store::trash`). It takes the targets `xin build`
+takes: exports (their jobs only, not what they need) and job-id globs (`'align/*'`,
+`'qc/**'`), resolved in the latest build's graph (or `--snap`), and matching build jobs only
+(forgetting a fetch means downloading it again: name it to do that). And what `xin job log`
+takes: a job id, `job:output`, a result-view path, a hash prefix. `-n` says what would go. An
+object that another object staying in the store references is kept (that closure would
+break), and named; objects given together go together (dependents with their inputs). One
+pass over the manifests finds the referrers. The
 claims stay: the next build finds the outputs absent, runs the job, and its claim is the same
 (or a conflict, if it isn't reproducible). Objects were deleted by hand before there was a
 command for it, leaving their manifests: `has_object` now also needs the entry in `o/` (not

@@ -914,6 +914,24 @@ fn fork_host_lines_and_logs() {
     assert!(o.status.success(), "{out}");
     assert!(out.contains("rebuilding without a fork host (its latest run: forked)") && out.contains("same      align/r2"), "{out}");
 
+    // A forgotten output: the job runs again.
+    let o = xin(dir, &["store", "forget", "align/r3"]);
+    assert!(o.status.success() && text(&o).contains("forgot    align/r3"), "{}", text(&o));
+    let o = xin(dir, &["build"]);
+    assert!(text(&o).contains("built     align/r3") && !text(&o).contains("built     align/r1"), "{}", text(&o));
+
+    // A glob: build jobs only (not the ingested `r1` … `r3`); a dry run first.
+    let o = xin(dir, &["store", "forget", "-n", "align/*"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.matches("would go").count() == 3 && out.contains("dry run"), "{out}");
+    let o = xin(dir, &["store", "forget", "**"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.matches("forgot    align/").count() == 3 && !out.contains("forgot    r1"), "{out}");
+    let o = xin(dir, &["build"]);
+    assert_eq!(text(&o).matches("built     align/").count(), 3, "{}", text(&o));
+    let o = xin(dir, &["store", "forget", "nope/*"]);
+    assert!(!o.status.success() && text(&o).contains("matches no build job"), "{}", text(&o));
+
     // A prelude that reads the body's inputs: in the host, they aren't there.
     write_graph("import json\nN = len(json.load(open('/etc/xin/inputs.json')))\n");
     let o = xin(dir, &["build"]);
@@ -924,9 +942,4 @@ fn fork_host_lines_and_logs() {
     let o = xin(dir, &["check", "--cold", "r1"]);
     assert!(!o.status.success() && text(&o).contains("r1 is not a build job"), "{}", text(&o));
 
-    // A forgotten output: the job runs again.
-    let o = xin(dir, &["store", "forget", "align/r3"]);
-    assert!(o.status.success() && text(&o).contains("forgot    align/r3"), "{}", text(&o));
-    let o = xin(dir, &["build"]);
-    assert!(text(&o).contains("built     align/r3") && !text(&o).contains("built     align/r1"), "{}", text(&o));
 }
