@@ -60,6 +60,14 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("import-time", Some(&["'time' isn't available in the generator: no clock"])),
     ("import-without-use", Some(&["'helpers' is a project file but wasn't loaded with xin.use"])),
     ("ingest-without-id", Some(&["can't be its own job id"])),
+    (
+        "input-none",
+        Some(&[
+            "count: inputs['x'][0] is None, not a node: does the function that should give it `return` it?",
+            "  xinfile.py:10\n    > 10  xin.build(\n    > 11      \"count\",\n",
+            "    > 15  )\n",
+        ]),
+    ),
     ("list-directory", Some(&["the program can't list data: a directory comes in as a node"])),
     ("listing", None),
     ("list-too-big", Some(&["more than Linux allows for one environment variable", "list_env=False"])),
@@ -80,6 +88,15 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("store-undeclared", Some(&["store='labb' is not declared"])),
     ("system", Some(&["os.system isn't allowed in the generator", "xinfile.py:5"])),
     ("tool-under-prefix", None),
+    (
+        "traceback",
+        Some(&[
+            "error: RuntimeError: bad row\n  xinfile.py:12\n",
+            "  the above was raised from:\n  ValueError: invalid literal for int() with base 10: 'NA'\n  xinfile.py:10\n",
+            "  xinfile.py:6  in mass()\n      4  def mass(row):\n      5      total = 1\n    > 6      return total + int(row[\"m\"])\n                            ^^^^^^^^^^^^^\n",
+            "    locals:\n      row = {'m': 'NA'}\n      total = 1\n",
+        ]),
+    ),
     ("typo-in-build", Some(&["unexpected keyword argument 'scirpt'. Did you mean 'script'?", "xinfile.py:3"])),
     ("typo-in-set", Some(&["a: unknown field 'scirpt' for a node of kind build", "xinfile.py:4"])),
 ];

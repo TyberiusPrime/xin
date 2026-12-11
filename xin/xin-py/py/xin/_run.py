@@ -276,10 +276,24 @@ def _report(e: BaseException) -> None:
     if isinstance(e, LintError):
         _message("error", f"the program breaks a rule of the loader:\n{e}")
         return
+    try:
+        text = _traceback(e)
+    except Exception:  # noqa: BLE001 (a failure here must not hide the program's error)
+        text = _traceback_short(e)
+    _message("error", text)
+
+
+def _kind(e: BaseException) -> str:
+    from ._core import XinError
+
+    return "" if isinstance(e, XinError) else f"{type(e).__name__}: "
+
+
+def _traceback_short(e: BaseException) -> str:
+    """The error, then one `file:line   code` line per frame of the user's code."""
     import linecache
 
-    kind = "" if isinstance(e, XinError) else f"{type(e).__name__}: "
-    lines = [f"{kind}{e}"]
+    lines = [f"{_kind(e)}{e}"]
     tb = e.__traceback__
     while tb is not None:
         fn = tb.tb_frame.f_code.co_filename
@@ -287,7 +301,129 @@ def _report(e: BaseException) -> None:
             line = linecache.getline(fn, tb.tb_lineno).strip()
             lines.append(f"    {os.path.relpath(fn, PROJECT)}:{tb.tb_lineno}   {line}")
         tb = tb.tb_next
-    _message("error", "\n".join(lines))
+    return "\n".join(lines)
+
+
+def _traceback(e: BaseException) -> str:
+    """The error, then each frame of the user's code with its source around the line (`>`),
+    the failing expression underlined, and the innermost function's locals. Exceptions it
+    was raised from or while handling come first, as in Python's tracebacks."""
+    chain: list[tuple[BaseException, str]] = []
+    seen: set[int] = set()
+    cur: BaseException | None = e
+    how = ""
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append((cur, how))
+        if cur.__cause__ is not None:
+            cur, how = cur.__cause__, "the above was raised from:"
+        elif cur.__context__ is not None and not cur.__suppress_context__:
+            cur, how = cur.__context__, "the above happened while handling:"
+        else:
+            cur = None
+    # The error itself first (the message's first line), then its frames; earlier ones after.
+    out: list[str] = []
+    for i, (x, how) in enumerate(chain):
+        if i == 0:
+            out.append(f"{_kind(x)}{x}")
+        else:
+            out += ["", f"  {how}", f"  {type(x).__name__}: {x}"]
+        out += _frames(x)
+    return "\n".join(out)
+
+
+_CONTEXT_BEFORE, _CONTEXT_AFTER = 2, 1
+
+
+def _frames(e: BaseException) -> list[str]:
+    import linecache
+
+    tbs = []
+    tb = e.__traceback__
+    while tb is not None:
+        if _is_user(tb.tb_frame.f_code.co_filename):
+            tbs.append(tb)
+        tb = tb.tb_next
+    out: list[str] = []
+    for i, tb in enumerate(tbs):
+        code, n = tb.tb_frame.f_code, tb.tb_lineno
+        fn = code.co_filename
+        where = f"  {os.path.relpath(fn, PROJECT)}:{n}"
+        out.append(where if code.co_name == "<module>" else f"{where}  in {code.co_name}()")
+        # A call over several lines is shown whole (up to _SPAN_MAX lines), each line marked.
+        span_end = min(_span_end(tb), n + _SPAN_MAX - 1)
+        first, last = max(1, n - _CONTEXT_BEFORE), span_end + _CONTEXT_AFTER
+        src = [(k, linecache.getline(fn, k).rstrip()) for k in range(first, last + 1)]
+        while src and not src[-1][1] and src[-1][0] > span_end:  # no blank lines around it
+            src.pop()
+        while src and not src[0][1] and src[0][0] < n:
+            src.pop(0)
+        width = len(str(src[-1][0])) if src else 1
+        for k, line in src:
+            out.append(f"    {'>' if n <= k <= span_end else ' '} {k:>{width}}  {line}".rstrip())
+            if k == n and (carets := _carets(tb, line)):
+                out.append(f"      {' ' * width}  {carets}")
+        if i == len(tbs) - 1 and code.co_name != "<module>":
+            out += _locals(tb.tb_frame.f_locals)
+    return out
+
+
+_SPAN_MAX = 15
+
+
+def _position(tb: object) -> tuple[int | None, int | None, int | None, int | None] | None:
+    """(line, end line, column, end column) of the instruction that failed."""
+    positions = list(tb.tb_frame.f_code.co_positions())  # type: ignore[attr-defined]
+    i = tb.tb_lasti // 2  # type: ignore[attr-defined]
+    return positions[i] if 0 <= i < len(positions) else None
+
+
+def _span_end(tb: object) -> int:
+    """The last line of the failing expression (a call over several lines)."""
+    p = _position(tb)
+    n: int = tb.tb_lineno  # type: ignore[attr-defined]
+    if p is None or p[0] != n or p[1] is None:
+        return n
+    return max(n, p[1])
+
+
+def _carets(tb: object, line: str) -> str:
+    """`^^^` under the expression that failed, if it is only part of the line."""
+    p = _position(tb)
+    if p is None:
+        return ""
+    start, end, col, end_col = p
+    if start != tb.tb_lineno or end != start or col is None or end_col is None:  # type: ignore[attr-defined]
+        return ""
+    # Columns count UTF-8 bytes.
+    raw = line.encode()
+    col, end_col = len(raw[:col].decode(errors="replace")), len(raw[:end_col].decode(errors="replace"))
+    indent = len(line) - len(line.lstrip())
+    if col <= indent and end_col >= len(line.rstrip()):
+        return ""  # the whole line: nothing to point at
+    return " " * col + "^" * max(1, end_col - col)
+
+
+_LOCAL_WIDTH = 100
+
+
+def _locals(scope: dict[str, object]) -> list[str]:
+    import types
+
+    out: list[str] = []
+    for k in sorted(scope):
+        v = scope[k]
+        if k.startswith("_") or isinstance(v, (types.ModuleType, types.FunctionType, type)):
+            continue
+        try:
+            r = repr(v)
+        except Exception as x:  # noqa: BLE001
+            r = f"<repr failed: {type(x).__name__}>"
+        r = r.replace("\n", "\\n")
+        if len(r) > _LOCAL_WIDTH:
+            r = r[: _LOCAL_WIDTH - 1] + "…"
+        out.append(f"      {k} = {r}")
+    return ["    locals:"] + out if out else []
 
 
 def main(project: str, program: str, stubs: bool) -> int:

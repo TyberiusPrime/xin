@@ -435,7 +435,8 @@ class Builder:
         return f"{self.program.of!r}.builder({self.program.sub!r})"
 
 
-def _ref(v: object) -> str:
+def _ref(v: object, at: str = "") -> str:
+    """`v` as a reference; `at` names it in errors (`tools: inputs['shu'][0]`)."""
     match v:
         case Node():
             return v.id
@@ -447,16 +448,22 @@ def _ref(v: object) -> str:
             raise XinError(f"{v!r} is only usable in a script; as an input, pass {v.of!r}")
         case str() if v.startswith(("oh_", "/nix/store/")):
             return v
+        case None:
+            what = f"{at} is None" if at else "None"
+            raise XinError(f"{what}, not a node: does the function that should give it `return` it?")
         case _:
-            raise XinError(f"not a reference: {v!r} (a node, an output, oh_… or /nix/store/…)")
+            what = f"{at} is" if at else "not a reference:"
+            r = repr(v)
+            r = r if len(r) <= 80 else r[:79] + "…"
+            raise XinError(f"{what} {r} ({type(v).__name__}), not a node, an output, oh_… or /nix/store/…")
 
 
-def _input(v: object) -> Any:
+def _input(v: object, at: str = "") -> Any:
     if isinstance(v, (list, tuple)):
-        return [_ref(x) for x in v]  # pyright: ignore[reportUnknownVariableType]
+        return [_ref(x, f"{at}[{i}]") for i, x in enumerate(v)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
     if isinstance(v, Mapping):
-        return {str(k): _ref(x) for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
-    return _ref(v)
+        return {str(k): _ref(x, f"{at}[{k!r}]") for k, x in v.items()}  # pyright: ignore[reportUnknownVariableType]
+    return _ref(v, at)
 
 
 def _refs_in(v: Any) -> Iterator[str]:
@@ -736,7 +743,7 @@ class State:
         ]
 
     def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
-        conv = convert_fields(fields)
+        conv = convert_fields(fields, f"{pattern}: ")
         op = SetOp(pattern, conv, override, stack)
         recipe = [k for k in conv if k in DRV or (pattern in self.nodes and self.nodes[pattern].kind != "build")]
         if exact and pattern in self.frozen and recipe:
@@ -1285,8 +1292,9 @@ def render(
     return script, "\x00".join(shape)
 
 
-def convert_fields(fields: dict[str, Any]) -> dict[str, Any]:
-    """User values → graph values (references to strings). Templates are rendered by `build`."""
+def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
+    """User values → graph values (references to strings). Templates are rendered by `build`.
+    `who` (`"<job id>: "`) starts errors about a value."""
     out: dict[str, Any] = {}
     for k, v in fields.items():
         if v is None:
@@ -1304,9 +1312,9 @@ def convert_fields(fields: dict[str, Any]) -> dict[str, Any]:
                 raise XinError("args must be a t-string in shell syntax (t\"{reads} out.txt\")")
             out[k] = v
         elif k == "inputs":
-            out[k] = {str(name): _input(x) for name, x in v.items()}
+            out[k] = {str(name): _input(x, f"{who}inputs[{str(name)!r}]") for name, x in v.items()}
         elif k == "base":
-            out[k] = _ref(v)
+            out[k] = _ref(v, f"{who}base")
         elif k in ("argv", "outputs"):
             out[k] = [str(x) for x in v]
         elif k == "env":
@@ -1409,7 +1417,7 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
 
 
 def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None) -> Node:
-    conv = convert_fields(fields)
+    conv = convert_fields(fields, f"{id}: ")
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
     group = None
@@ -1432,11 +1440,11 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         group = f"{parent}/t-{h}"
     if "path" in conv:
         names: list[str] = []
-        for p in conv["path"]:
+        for i, p in enumerate(conv["path"]):
             if isinstance(p, str):
                 names.append(p)
                 continue
-            r = _ref(p)
+            r = _ref(p, f"{id}: path[{i}]")
             hit = [k for k, v in inputs.items() if v == r]
             if not hit:
                 hit = [_name(r.split("/")[-1].split(":")[0])]
