@@ -260,6 +260,54 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     }
 }
 
+/// `export=` on every kind of node, and `node.export()` (D-90).
+#[test]
+fn export_from_any_node() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+p = xin.flake("nixpkgs", "github:a/b")
+p.pkg("hello", export=True)
+p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools")
+p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
+xin.nix("x/hi", flake=p, attr="hello", export="tools")
+xin.ingest("a.txt", export=True)
+xin.reference("r", "a.txt").export()
+xin.fetch("f", url="https://example.org/f", export=True)
+xin.literal("note", "n\n", export=True)
+b = xin.build("two", base=xin.node("x/hi"), script="true", outputs=["one", "two"])
+b.out("two").export("figures")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let exports = &graph[graph.find(r#""exports""#).unwrap()..];
+    for want in [
+        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkgs/hello": ["out"], "note": ["out"], "r": ["out"]}"#,
+        r#""figures": {"two": ["two"]}"#,
+        r#""tools": {"tools/e": ["out"], "u/jq": ["out"], "x/hi": ["out"]}"#,
+    ] {
+        assert!(exports.replace('\n', "").split_whitespace().collect::<String>().contains(&want.split_whitespace().collect::<String>()), "{want}: {exports}");
+    }
+    for (bad, want) in [
+        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export= is True or an export's name, not 1"),
+        (r#"xin.build("b", base=xin.ingest("a.txt"), script="true", export=None)"#, "or a dict of outputs to export, not None"),
+        (r#"xin.ingest("a.txt").export(3)"#, "the export's name is a non-empty str"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+    }
+}
+
 /// A flake whose package set is extensible (as `lib.makeExtensible` makes it), and a plain one;
 /// both without inputs. Packages are files (`builtins.toFile`): no builder needed.
 const EXT_FLAKE: &str = r#"{

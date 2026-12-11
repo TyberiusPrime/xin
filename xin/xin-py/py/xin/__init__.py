@@ -11,6 +11,9 @@ What a build is for is an export: a named list of jobs, shown by job id.
     reads = xin.ingest("data/reads.fq")  # the job id is the path
     count = xin.build("count", script=t"wc -l < {reads} > n.txt", export=True)
 
+Every node can be exported where it is declared (`export=True`, or `export="qc"`) or later:
+`samtools.export()`, `plot.out("pdf").export("figures")`, `xin.export("qc", xin.tree["qc/*"])`.
+
 `xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
 `xin-results/` (`xin-results/count`); `xin build qc` builds the export `qc`, into
 `xin-results-qc/`. Without a `default` export it builds every job, and `xin-results/` shows
@@ -21,7 +24,7 @@ such as a tool, gets an absolute id, starting with `/`, so that it stays one nod
 `under`:
 
     def samtools() -> xin.Node:
-        return xin.nix("/tools/samtools", flake=NIXPKGS, attr="samtools")
+        return xin.nix("/tools/samtools", flake=nixpkgs, attr="samtools")
 
 If `xinfile.py` defines `async def main()`, it is run too; there, `await xin.read(...)` reads a
 built output and the graph can depend on what it contains.
@@ -173,6 +176,7 @@ def nix(
     attr: str | None = None,
     expr: str | Template | None = None,
     inputs: Mapping[str, Node | Output] | None = None,
+    export: bool | str = False,
 ) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
@@ -208,7 +212,7 @@ def nix(
     if flake is None and expr is None:
         raise XinError(f"xin.nix({id!r}): give flake= (with attr= or expr=), or expr= over inputs=")
     conv = _core.convert_fields({"inputs": inputs}, f"{id}: ") if inputs is not None else {}
-    return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr, **conv}, user_stack())
+    return _core.export_as(STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr, **conv}, user_stack()), export)
 
 
 def literal(
@@ -217,6 +221,7 @@ def literal(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
+    export: bool | str = False,
 ) -> Node:
     """Files whose text is part of the graph: a `pyproject.toml` made from a package list, a
     config, a sample sheet. Its output is a directory holding them.
@@ -267,7 +272,7 @@ def literal(
         raise XinError(f"{id}: executable= is True or a list of paths\n{where(stack, 'declared')}")
     elif executable:
         fields["executable"] = sorted(executable)
-    return STATE.declare(id, "literal", fields, stack)
+    return _core.export_as(STATE.declare(id, "literal", fields, stack), export)
 
 
 def _data(kind: str, id: str, path: str | None) -> Node:
@@ -286,23 +291,23 @@ def _data(kind: str, id: str, path: str | None) -> Node:
     return STATE.declare("/" + path, kind, {"path": path}, user_stack())
 
 
-def ingest(id: str, path: str | None = None) -> Node:
+def ingest(id: str, path: str | None = None, *, export: bool | str = False) -> Node:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it.
 
     With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
     "/data/hg38.fa")`."""
-    return _data("ingest", id, path)
+    return _core.export_as(_data("ingest", id, path), export)
 
 
-def reference(id: str, path: str | None = None) -> Node:
+def reference(id: str, path: str | None = None, *, export: bool | str = False) -> Node:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
     The id may be left out as for `ingest`: `xin.reference("data/run7")`."""
-    return _data("reference", id, path)
+    return _core.export_as(_data("reference", id, path), export)
 
 
 def fetch(
@@ -315,6 +320,7 @@ def fetch(
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
+    export: bool | str = False,
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
 
@@ -327,7 +333,7 @@ def fetch(
     all of them.
     """
     f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules}
-    return STATE.declare(id, "fetch", f, user_stack())
+    return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
 
 
 def build(
@@ -449,13 +455,10 @@ def _build(
     n = _core.build_node(id, fields, user_stack(), builder, kind)
     if caller:
         STATE.nodes[n.id].caller = True
-    if export is True:
-        _core.export("default", n)
-    elif isinstance(export, str):
-        _core.export(export, n)
-    elif isinstance(export, Mapping):
+    if isinstance(export, Mapping):
         _core.export("default", *(n.out(o) for o, on in export.items() if on))
-    return n
+        return n
+    return _core.export_as(n, export, outputs=True)
 
 
 def with_base(base: Ref | Caller) -> Builder:

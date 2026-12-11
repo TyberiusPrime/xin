@@ -2658,6 +2658,19 @@ config.
   that names the `with_` call to use instead.
 - `xin.nix(flake=<a Packages>)` is an error that points to the set's own `pkg` and `expr`.
 
+**D-90. Any node can be exported where it is declared** (refines D-61). `export=` was on
+`build` and `netbuild` only, so a tool (`nix`), a download or a literal needed a separate
+`xin.export` call naming the node again.
+- **`export=`** on `nix`, `fetch`, `ingest`, `reference`, `literal`, and a package set's
+  `pkg` and `expr`: `True` (the `default` export) or an export's name. Builds keep their
+  third form, a dict of outputs.
+- **`node.export(name="default")`** and `node.out("pdf").export(name)` add to an export
+  later. Each returns its receiver, so a call can be chained:
+  `samtools = nixpkgs.pkg("samtools").export("tools")`. Nodes from helpers (`UV2Nix(…).env`)
+  are exported this way too.
+- Anything else given as `export=` is an error naming the node; an export's name must be a
+  non-empty str.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
