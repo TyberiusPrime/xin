@@ -652,3 +652,44 @@ Format per entry:
   - Everything about one job is under `xin job`: `show`, `log`, `enter`, `accessed`,
     `history`. `xin job enter` works on built jobs too, with writable copies of their
     outputs that are removed on exit.
+
+## I `xin.use` a git fetch of my helper library, but it isn't in `xin.lock`?
+
+- **Q:** I load shared helpers with `xin.use(xin.fetch(…, git=…, rev="<commit>"))`. The code
+  is pulled fine, but there's no entry for it in `xin.lock`.
+- **A:** By design. `xin.lock` records what an input that can move turned out to be on its
+  first build (trust on first use, D-23): a branch, a tag, a URL without `sha256`. A full
+  commit can't move: like an explicit `sha256`, it *is* the pin, in the xinfile. There is
+  nothing to lock, and a later build with it never touches the network.
+
+  For a library that evolves independently of the projects using it, name a branch instead:
+  the lock then holds the commit, and the project upgrades on purpose:
+  ```python
+  xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit.git", rev="main"))
+  from xinkit import nixR
+  ```
+  - The first build resolves `main` and pins its commit in `xin.lock` (`xin lock list`).
+  - Later builds use that commit, even after `main` moves.
+  - `xin lock update xinkit` moves to the current `main`; the change shows in the lock file's
+    diff and in the snapshots.
+
+  So: a commit in the xinfile means upgrading by editing the code; a branch plus the lock
+  means upgrading with `xin lock update`, with the xinfile unchanged.
+- **Refs:** D-23 (TOFU), D-39 (fetch nodes: "without `sha256` or a commit, …"), `xin.use`.
+
+## What name do I `import` after `xin.use`?
+
+- **Q:** I fetched my helpers with `id="xin_helpers"` from a repository called `xinkit`, and
+  have to `import xin_helpers`. Where does the module's name come from?
+- **A:** From what you `use`, unless you give `name=`:
+  - a project file or directory: its name without `.py`. `xin.use("lib/qc.py")` →
+    `import qc`, `xin.use("helpers")` → `import helpers`;
+  - a node (a fetch, a build's output): the last segment of its job id, with `-` and `.`
+    turned into `_`. `xin.use(xin.fetch("tools/xin-kit", git=…))` → `import xin_kit`. The
+    repository's or URL's name plays no part.
+  - `name=` overrides either: `xin.use(xin.fetch("helpers", git=…), name="xinkit")` →
+    `import xinkit`.
+
+  The name must be a Python identifier. A node's output that is a directory needs an
+  `__init__.py` (a package) or a `<name>.py` inside it (that module).
+- **Refs:** D-59 (imports are `xin.use`), D-75 (how the code reaches the program), `xin.use` in `xin/xin-py/py/xin/__init__.py`.
