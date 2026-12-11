@@ -156,8 +156,11 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
         "nix" => {
             if let Some(Value::Object(ins)) = get(drv, "inputs") {
                 for (k, v) in ins {
-                    if !name_ok(k) || k == "system" {
-                        return Err(format!("nix: input name {k:?}: use [A-Za-z0-9_], not `system`"));
+                    if k == "system" {
+                        return Err("nix: no input can be named `system`: the expression gets the system under that name".into());
+                    }
+                    if !name_ok(k) {
+                        return Err(format!("nix: input name {k:?}: letters, digits and _ only (e.g. {:?})", k.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
                     }
                     match v {
                         Value::Str(_) => check_ref(&format!("input {k}"), v)?,

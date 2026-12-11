@@ -249,7 +249,8 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     assert!(!graph.contains(r#""flake""#), "{graph}");
 
     for (bad, want) in [
-        (r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#, "not `system`"),
+        (r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#, "no input can be named `system`"),
+        (r#"xin.nix("t", expr="{ a-b }: 1", inputs={"a-b": xin.ingest("ws")})"#, "letters, digits and _ only (e.g. \"a_b\")"),
         (r#"xin.nix("t", flake="github:a/b", expr="p: p", inputs={"ws": xin.ingest("ws")})"#, "`inputs` only without a `flake`"),
         (r#"xin.nix("t")"#, "give flake="),
     ] {
