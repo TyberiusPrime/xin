@@ -3,13 +3,14 @@
 //! the closure into a xin store (D-14). Nix does the building, outside the xin sandbox
 //! and in its own; xin only consumes the resulting store paths.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fs_err as fs;
 
-use xin_store::{ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value};
+use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value};
 
 use crate::exec::PLATFORM;
 
@@ -37,6 +38,13 @@ pub enum NixError {
         flake: String,
         changes: String,
     },
+    #[error(
+        "the expression's pinned result was {pinned:?}, but evaluating it now gives {got:?}; \
+         its inputs are the same, so the expression is not pure (`xin lock update <job>` re-pins)"
+    )]
+    ExprPinMismatch { pinned: Vec<NixPath>, got: Vec<NixPath> },
+    #[error("input {name}: {why}")]
+    Input { name: String, why: String },
     #[error("unexpected output from `{cmd}`: {why}")]
     Parse { cmd: String, why: String },
     #[error(
@@ -114,6 +122,116 @@ impl NixSpec {
     }
 }
 
+/// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExprInput {
+    Object(Id),
+    Nix(NixPath),
+}
+
+/// A `nix` node without a flake (D-84): `expr` is a function of an attribute set, the inputs
+/// by name and `system`, evaluated purely. Its canonical value is the lock key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExprSpec {
+    pub expr: String,
+    pub inputs: BTreeMap<String, ExprInput>,
+}
+
+impl ExprSpec {
+    pub fn value(&self) -> Value {
+        let inputs = self.inputs.iter().map(|(k, i)| {
+            let v = match i {
+                ExprInput::Object(oh) => Value::id(*oh),
+                ExprInput::Nix(p) => Value::str(p.as_str()),
+            };
+            (k.clone(), v)
+        });
+        Value::object([
+            ("kind", Value::str("nix")),
+            ("expr", Value::str(&self.expr)),
+            ("inputs", Value::object(inputs)),
+            ("system", Value::str(PLATFORM)),
+        ])
+    }
+
+    /// The expression Nix evaluates: each input a locked tree (pure mode refuses plain
+    /// paths, even in `/nix/store`), then `expr` applied to them and `system`.
+    fn wrapped(&self, store: &Store) -> Result<String> {
+        let mut attrs = String::new();
+        for (name, input) in &self.inputs {
+            let failed = |why: String| NixError::Input { name: name.clone(), why };
+            let (path, nar_hash) = match input {
+                ExprInput::Object(oh) => {
+                    let p = store.mount_source(oh)?;
+                    (p.to_string_lossy().into_owned(), store.object_nar_hash(oh)?)
+                }
+                ExprInput::Nix(p) => match store.nix_import(p)? {
+                    Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
+                    None => return Err(failed(format!("{p} is not imported into this store"))),
+                },
+            };
+            attrs.push_str(&format!(
+                "{} = builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}; ",
+                nix_string(name),
+                nix_string(&path),
+                nix_string(&nar_hash)
+            ));
+        }
+        Ok(format!("let inputs = {{ {attrs}system = {}; }}; in ({}) inputs", nix_string(PLATFORM), self.expr))
+    }
+}
+
+/// Resolve a plain-expression `nix` node (D-84): from the lock when its paths are still
+/// there, otherwise evaluate purely and build. Everything it reads is content-addressed,
+/// so the pin is a cache: a different answer later is an impure expression.
+pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by: Option<&str>) -> Result<Resolved> {
+    let key = spec.value();
+    let pinned = lock.get(&key).map(|e| parse_paths(&e.pin)).transpose()?;
+    let objects = spec.inputs.values().filter_map(|i| match i {
+        ExprInput::Object(oh) => Some(*oh),
+        ExprInput::Nix(_) => None,
+    });
+    store.protect(objects)?;
+    let (paths, how) = match pinned {
+        Some(p) if p.iter().all(|p| p.as_path().exists()) => (p, How::Pinned),
+        pinned => {
+            let mut cmd = nix_cmd();
+            cmd.args(["build", "--no-link", "--json", "--pure-eval", "--expr", &spec.wrapped(store)?]);
+            let got = build_json(&mut cmd)?;
+            if let Some(p) = pinned
+                && p != got
+            {
+                return Err(NixError::ExprPinMismatch { pinned: p, got });
+            }
+            (got, How::Resolved)
+        }
+    };
+    lock.pin(&key, Value::object([("paths", Value::Array(paths.iter().map(|p| Value::str(p.as_str())).collect()))]), used_by);
+    import_rooted(store, &paths)?;
+    Ok(Resolved {
+        paths,
+        locked: String::new(),
+        source_nar_hash: String::new(),
+        how,
+    })
+}
+
+fn parse_paths(v: &Value) -> Result<Vec<NixPath>> {
+    let bad = |why: &str| NixError::Parse {
+        cmd: "xin.lock".into(),
+        why: why.to_owned(),
+    };
+    let Value::Object(m) = v else { return Err(bad("pin is not an object")) };
+    let Some(Value::Array(paths)) = m.get("paths") else { return Err(bad("paths")) };
+    paths
+        .iter()
+        .map(|p| match p {
+            Value::Str(s) => NixPath::new(s).map_err(|e| bad(&e.to_string())),
+            _ => Err(bad("path")),
+        })
+        .collect()
+}
+
 /// How a resolve was answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -129,9 +247,9 @@ pub enum How {
 pub struct Resolved {
     /// The selected outputs, in Nix's order.
     pub paths: Vec<NixPath>,
-    /// The locked flake URL the paths were built from.
+    /// The locked flake URL the paths were built from (empty for an expression, D-84).
     pub locked: String,
-    /// NAR hash of the flake's source (covers its `flake.lock`).
+    /// NAR hash of the flake's source (covers its `flake.lock`; empty for an expression).
     pub source_nar_hash: String,
     pub how: How,
 }
@@ -434,14 +552,24 @@ fn build(dir: Option<&Path>, locked: &str, select: &Select) -> Result<Vec<NixPat
             cmd.args(["--expr", &expr]);
         }
     }
-    let v = json(&mut cmd)?;
+    build_json(&mut cmd)
+}
+
+/// Run `nix build --json …`; the output paths.
+fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {
+    let v = json(cmd)?;
     let bad = |why: &str| NixError::Parse {
-        cmd: describe(&cmd),
+        cmd: describe(cmd),
         why: why.to_owned(),
     };
     let Value::Array(results) = v else { return Err(bad("not an array")) };
     let mut paths = Vec::new();
     for r in &results {
+        // A store path that is no derivation's output (`builtins.toFile`, a source) is itself.
+        if let Value::Str(p) = r {
+            paths.push(NixPath::new(p).map_err(|e| bad(&e.to_string()))?);
+            continue;
+        }
         let Value::Object(m) = r else { return Err(bad("result is not an object")) };
         let Some(Value::Object(outputs)) = m.get("outputs") else { return Err(bad("no outputs")) };
         for p in outputs.values() {

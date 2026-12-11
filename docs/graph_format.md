@@ -146,6 +146,21 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - The result is pinned in `xin.lock`. Remote flakes stay pinned. Local flakes are re-checked on each
   build, and editing them (or their `flake.lock`) re-pins.
 
+**Without a flake: an expression over store objects (D-84).**
+```json
+{"kind": "nix", "drv": {"inputs": {"nixpkgs": "src/nixpkgs", "ws": "py/lock"},
+                        "expr": "{ nixpkgs, ws, system }: …"}}
+```
+- `expr` is a function of an attribute set: each input by name, and `system`. `attr` is not
+  allowed; `inputs` (name → one reference; not `system`) only here.
+- It is evaluated in Nix's pure mode (`nix build --pure-eval`): no `NIX_PATH`, `getEnv` or
+  unlocked fetches. Each input is passed as a locked tree (`builtins.fetchTree` with its NAR
+  hash), which Nix copies into its store as a source. nixpkgs is an input like any other (a
+  `fetch` of a release tarball with `unpack: tar`, `strip: 1`), or fetched by the expression
+  itself with a locked `fetchTree`.
+- The node runs once its inputs are done. The result is pinned in `xin.lock`, keyed by the
+  expression and its inputs' hashes: new inputs evaluate again.
+
 ### `fetch`: downloads (D-39)
 ```json
 {"kind": "fetch", "drv": {"url": "https://…/data.csv"}}

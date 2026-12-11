@@ -568,6 +568,22 @@ impl Store {
         }
     }
 
+    /// Nix's NAR hash of an object (SRI, `sha256-…`), for passing it to a Nix evaluation as a
+    /// locked tree (D-84). Cached in `cache/nar/` per OH: an object never changes.
+    pub fn object_nar_hash(&self, oh: &Id) -> Result<String> {
+        let cached = self.root.join("cache/nar").join(oh.digest.sharded_path());
+        if let Ok(h) = fs::read_to_string(&cached)
+            && h.starts_with("sha256-")
+        {
+            return Ok(h);
+        }
+        let h = crate::nar::nar_hash(&self.mount_source(oh)?)?;
+        if self.writable() {
+            self.write_cache_entry(&cached, h.as_bytes())?;
+        }
+        Ok(h)
+    }
+
     /// Root of the store a glue stub points into (`<root>/o/<sh>/<hex>`), if it is one
     /// and the target object is committed there.
     pub(crate) fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {

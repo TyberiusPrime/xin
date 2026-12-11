@@ -81,7 +81,7 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
             &["resources", "store", "group", "trace"],
         ),
         "ingest" | "reference" => (&["path"], &[]),
-        "nix" => (&["flake", "attr", "expr"], &[]),
+        "nix" => (&["flake", "attr", "expr", "inputs"], &[]),
         "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
         _ => return Err(format!("unknown kind {kind:?}")),
     };
@@ -145,6 +145,25 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
         }
         "nix" if get(drv, "attr").is_some() && get(drv, "expr").is_some() => {
             return Err("nix: `attr` and `expr` exclude each other".into());
+        }
+        "nix" if get(drv, "flake").is_none() && (get(drv, "attr").is_some() || get(drv, "expr").is_none()) => {
+            return Err("nix: without `flake`, `expr` (a function of the inputs) and no `attr`".into());
+        }
+        "nix" if get(drv, "flake").is_some() && get(drv, "inputs").is_some() => {
+            return Err("nix: `inputs` only without a `flake` (an `expr` over them)".into());
+        }
+        "nix" => {
+            if let Some(Value::Object(ins)) = get(drv, "inputs") {
+                for (k, v) in ins {
+                    if !name_ok(k) || k == "system" {
+                        return Err(format!("nix: input name {k:?}: use [A-Za-z0-9_], not `system`"));
+                    }
+                    match v {
+                        Value::Str(_) => check_ref(&format!("input {k}"), v)?,
+                        _ => return Err(format!("nix: input {k}: one node (not a list or dict)")),
+                    }
+                }
+            }
         }
         "fetch" if get(drv, "url").is_none() == get(drv, "git").is_none() => {
             return Err("fetch: needs exactly one of `url` and `git`".into());

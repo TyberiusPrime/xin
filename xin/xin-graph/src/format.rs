@@ -149,6 +149,8 @@ pub enum Node {
     Reference { path: PathBuf },
     /// A Nix flake attribute or expression (D-35). Output: `out`.
     Nix { flake: String, select: Select },
+    /// A Nix expression over store objects, evaluated purely (D-84). Output: `out`.
+    NixExpr { expr: String, inputs: BTreeMap<String, RefExpr> },
     /// A download or git checkout (D-39). Output: `out`.
     Fetch(FetchSpec),
     Build(Box<BuildNode>),
@@ -391,6 +393,15 @@ impl Node {
     }
 
     pub fn deps(&self) -> BTreeSet<&str> {
+        if let Node::NixExpr { inputs, .. } = self {
+            return inputs
+                .values()
+                .filter_map(|r| match r {
+                    RefExpr::Node { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+        }
         let Node::Build(b) = self else { return BTreeSet::new() };
         b.inputs
             .values()
@@ -726,8 +737,34 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
                 _ => Node::Reference { path },
             }
         }
+        "nix" if f.get("flake").is_none() => {
+            // D-84: a plain expression over the inputs.
+            if f.get("attr").is_some() {
+                return invalid(f.at("attr"), "only with a `flake`; without one, `expr` is a function of the inputs");
+            }
+            let Some(expr) = f.str("expr")? else { return invalid(f.at("expr"), "required without a `flake`") };
+            let mut inputs = BTreeMap::new();
+            match f.get("inputs") {
+                None => {}
+                Some(J::Object(m)) => {
+                    for (name, v) in m {
+                        let at = format!("{}.inputs.{name}", f.at);
+                        if !name_ok(name) || name == "system" {
+                            return invalid(at, "input names are [A-Za-z0-9_]+, and not `system` (the expression gets that too)");
+                        }
+                        let J::String(r) = v else { return invalid(at, "expected a reference string") };
+                        inputs.insert(name.clone(), parse_ref(&at, r)?);
+                    }
+                }
+                Some(_) => return invalid(f.at("inputs"), "expected an object"),
+            }
+            Node::NixExpr { expr: expr.to_owned(), inputs }
+        }
         "nix" => {
             let Some(flake) = f.str("flake")? else { return invalid(f.at("flake"), "required") };
+            if f.get("inputs").is_some() {
+                return invalid(f.at("inputs"), "only without a `flake` (an `expr` over the inputs)");
+            }
             let select = match (f.str("attr")?, f.str("expr")?) {
                 (Some(_), Some(_)) => return invalid(id, "`attr` and `expr` are mutually exclusive"),
                 (a, None) => Select::Attr(a.map(str::to_owned)),
@@ -1014,9 +1051,17 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
 
 fn check_refs(g: &Graph) -> Result<()> {
     for (id, node) in &g.nodes {
-        let Node::Build(b) = node else { continue };
-        let all = b.inputs.iter().flat_map(|(n, i)| i.refs().into_iter().map(move |r| (format!("inputs.{n}"), r)));
-        for (field, r) in all.chain([("base".to_owned(), &b.base)]) {
+        let refs: Vec<(String, &RefExpr)> = match node {
+            Node::Build(b) => b
+                .inputs
+                .iter()
+                .flat_map(|(n, i)| i.refs().into_iter().map(move |r| (format!("inputs.{n}"), r)))
+                .chain([("base".to_owned(), &b.base)])
+                .collect(),
+            Node::NixExpr { inputs, .. } => inputs.iter().map(|(n, r)| (format!("inputs.{n}"), r)).collect(),
+            _ => continue,
+        };
+        for (field, r) in refs {
             if let RefExpr::Node { id: dep, output } = r {
                 let Some(target) = g.nodes.get(dep) else {
                     if g.exports.contains_key(dep) {

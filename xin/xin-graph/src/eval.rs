@@ -12,7 +12,7 @@ use std::time::Duration;
 use fs_err as fs;
 
 use xin_remote::{FetchError, Fetched, Remote};
-use xin_sandbox::{BuildJob, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
+use xin_sandbox::{BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
 use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Referenced, Store, StoreError, Value};
 
 use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, topo_order};
@@ -583,7 +583,7 @@ pub fn evaluate_versions(
                             fetches.push_back(id);
                             continue;
                         }
-                        Node::Nix { .. } => NIX_RESERVATION,
+                        Node::Nix { .. } | Node::NixExpr { .. } => NIX_RESERVATION,
                         _ => INGEST_RESERVATION,
                     };
                     queue.push(Queued {
@@ -603,7 +603,7 @@ pub fn evaluate_versions(
                     next_task += 1;
                     run.tasks.insert(task, id.clone());
                     scope.spawn(move || {
-                        let result = eval_leaf(cx, &mut task_lock, &id, &node);
+                        let result = eval_leaf(cx, &mut task_lock, &id, &node, None);
                         let _ = tx.send(Done::Leaf { task, id, token: None, result, lock: task_lock });
                     });
                 }
@@ -730,12 +730,13 @@ pub fn evaluate_versions(
                         }
                         Work::Leaf(id) => {
                             let (node, mut task_lock) = (run.graph().nodes[&id].clone(), lock.clone());
+                            let inputs = run.sched.leaf_inputs.remove(&id);
                             run.tasks.insert(task, id.clone());
                             scope.spawn(move || {
                                 // Our own hashing, and the `nix` processes we start, stay
                                 // on the granted CPU (affinity is inherited).
                                 pin_thread(&cpus);
-                                let result = eval_leaf(cx, &mut task_lock, &id, &node);
+                                let result = eval_leaf(cx, &mut task_lock, &id, &node, inputs);
                                 let _ = tx.send(Done::Leaf { task, id, token: Some(token), result, lock: task_lock });
                             });
                         }
@@ -965,6 +966,8 @@ struct Sched {
     ihs: HashMap<String, Id>,
     leaves: VecDeque<String>,
     lookups: Vec<Ready>,
+    /// The inputs of ready `nix` expression nodes (D-84), until they run.
+    leaf_inputs: HashMap<String, BTreeMap<String, ExprInput>>,
 }
 
 impl Sched {
@@ -988,6 +991,7 @@ impl Sched {
             ihs: HashMap::new(),
             leaves: VecDeque::new(),
             lookups: Vec::new(),
+            leaf_inputs: HashMap::new(),
         }
     }
 
@@ -1047,6 +1051,20 @@ impl Sched {
                 };
                 self.ihs.insert(id.to_owned(), ih);
                 self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect });
+            }
+            Node::NixExpr { inputs, .. } => {
+                let resolved = inputs
+                    .iter()
+                    .map(|(name, r)| {
+                        let input = match resolve_ref(r, &self.values) {
+                            Ref::Object(oh) => ExprInput::Object(oh),
+                            Ref::Nix(p) => ExprInput::Nix(p),
+                        };
+                        (name.clone(), input)
+                    })
+                    .collect();
+                self.leaf_inputs.insert(id.to_owned(), resolved);
+                self.leaves.push_back(id.to_owned());
             }
             _ => self.leaves.push_back(id.to_owned()),
         }
@@ -1147,7 +1165,8 @@ fn several_outputs(select: &xin_sandbox::Select, paths: &[NixPath]) -> String {
     format!("selects {} outputs of {base}; {how}:{list}", paths.len())
 }
 
-fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
+/// Evaluate a node that is no build: `inputs` are those of a `nix` expression node (D-84).
+fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: Option<BTreeMap<String, ExprInput>>) -> NodeResult {
     match node {
         Node::Ingest { path } => {
             let p = cx.root.join(path);
@@ -1199,6 +1218,21 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeRe
                 Err(e) => failed(e.to_string()),
             }
         }
+        Node::NixExpr { expr, .. } => {
+            let spec = ExprSpec { expr: expr.clone(), inputs: inputs.unwrap_or_default() };
+            match xin_sandbox::resolve_expr(cx.store, lock, &spec, Some(id)) {
+                Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
+                    Ok([path]) => Ok((Status::Resolved { path: path.clone(), how: r.how }, out(Ref::Nix(path)))),
+                    Err(paths) => failed(format!(
+                        "the expression gives {} store paths ({}); a nix node is one: select one output",
+                        paths.len(),
+                        paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(", ")
+                    )),
+                },
+                Err(xin_sandbox::NixError::Store(e)) => Err(e.into()),
+                Err(e) => failed(e.to_string()),
+            }
+        }
         Node::Fetch(spec) => match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
             Ok(f) => Ok((
                 Status::Fetched {
@@ -1217,12 +1251,17 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) -> NodeRe
     }
 }
 
-fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> BuildJob {
-    let resolve = |r: &RefExpr| match r {
+/// A reference's value, once its node is done.
+fn resolve_ref(r: &RefExpr, values: &HashMap<String, BTreeMap<String, Ref>>) -> Ref {
+    match r {
         RefExpr::Node { id, output } => values[id][output].clone(),
         RefExpr::Object(oh) => Ref::Object(*oh),
         RefExpr::Nix(p) => Ref::Nix(p.clone()),
-    };
+    }
+}
+
+fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> BuildJob {
+    let resolve = |r: &RefExpr| resolve_ref(r, values);
     BuildJob {
         base: resolve(&b.base),
         argv: b.argv.clone(),

@@ -159,7 +159,14 @@ def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) 
     return s
 
 
-def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Template | None = None) -> Node:
+def nix(
+    id: str,
+    *,
+    flake: str | Flake | None = None,
+    attr: str | None = None,
+    expr: str | Template | None = None,
+    inputs: Mapping[str, Node | Output] | None = None,
+) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
     `flake` is a named flake (`xin.flake`, which the project can `follow`), or any flake
@@ -176,10 +183,19 @@ def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Tem
     A t-string among the values is Nix code, put in as written (in parentheses), its own values
     again Nix values: `{"src": t"builtins.fetchurl {{ url = {url}; sha256 = {sha}; }}"}`.
     Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
+
+    Without `flake`, `expr` is a plain Nix function of an attribute set: `inputs` (nodes: a lock
+    file a netbuild made, nixpkgs as a `fetch`, another nix node) by name, and `system`:
+    `xin.nix("tools/env", expr="{ nixpkgs, ws, system }: …", inputs={"nixpkgs": np, "ws": lock})`.
+    It is evaluated in Nix's pure mode, so everything it reads comes from its inputs (or from a
+    `builtins.fetchTree` with a `narHash`); each input is a source path in the Nix store.
     """
     if isinstance(expr, Template):
         expr = _core.render_nix(expr)
-    return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr}, user_stack())
+    if flake is None and expr is None:
+        raise XinError(f"xin.nix({id!r}): give flake= (with attr= or expr=), or expr= over inputs=")
+    conv = _core.convert_fields({"inputs": inputs}, f"{id}: ") if inputs is not None else {}
+    return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr, **conv}, user_stack())
 
 
 def _data(kind: str, id: str, path: str | None) -> Node:

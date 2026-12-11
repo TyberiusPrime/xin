@@ -223,6 +223,41 @@ sh.build("use", script=t"cat {{lock}}/uv.lock > out.txt", export=True)
     assert!(!o.status.success() && text(&o).contains("unexpected keyword argument 'outputs'"), "{}", text(&o));
 }
 
+/// `xin.nix` without a flake (D-84): `expr` over `inputs`, references in the graph.
+#[test]
+fn nix_over_inputs() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("ws")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+ws = xin.ingest("ws")
+xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"ws": ws})
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""inputs": {"#) && graph.contains(r#""ws": "ws""#), "{graph}");
+    assert!(!graph.contains(r#""flake""#), "{graph}");
+
+    for (bad, want) in [
+        (r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#, "not `system`"),
+        (r#"xin.nix("t", flake="github:a/b", expr="p: p", inputs={"ws": xin.ingest("ws")})"#, "`inputs` only without a `flake`"),
+        (r#"xin.nix("t")"#, "give flake="),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+    }
+}
+
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
 /// `.xin/py/` links them for editors, next to the stubs.
 #[test]

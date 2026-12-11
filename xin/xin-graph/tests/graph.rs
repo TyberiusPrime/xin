@@ -1245,3 +1245,53 @@ fn netbuilds_are_pinned_by_their_output() {
     let e = p.eval(&graph("# third", Some(&oh.to_string())), &[]);
     assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("cached", "cached"));
 }
+
+#[test]
+fn nix_expressions_over_store_objects() {
+    // D-84: a plain expression, evaluated purely, with xin objects and Nix paths as inputs.
+    if !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+        eprintln!("skipped: needs Nix");
+        return;
+    }
+    if !scoped("nix_expressions_over_store_objects") {
+        return;
+    }
+    let p = project();
+    fs::create_dir_all(p.root.join("data/ws")).unwrap();
+    fs::write(p.root.join("data/ws/value.txt"), "hello").unwrap();
+    let graph = |b_expr: &str| {
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "ws": {{"kind": "ingest", "drv": {{"path": "data/ws"}}}},
+              "a": {{"kind": "nix", "drv": {{"inputs": {{"ws": "ws"}},
+                     "expr": "{{ ws, system }}: builtins.toFile \"a\" (builtins.readFile \"${{ws}}/value.txt\" + \" from \" + system)"}}}},
+              "b": {{"kind": "nix", "drv": {{"inputs": {{"a": "a"}}, "expr": "{b_expr}"}}}},
+              "use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"b": "b"}}, "script": "cat $in_b > f"}}}}
+            }}}}"#
+        )
+    };
+    let b = r#"{ a, ... }: builtins.toFile \"b\" (builtins.readFile a + \"!\")"#;
+    let e = p.eval(&graph(b), &[]);
+    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "a"));
+    assert!(matches!(status(&e, "b"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "b"));
+    assert_eq!(p.result("use", "f"), format!("hello from {}!", xin_sandbox::exec::PLATFORM));
+    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains("\"inputs\""));
+
+    // The same inputs: answered from the lock, without evaluating.
+    let e = p.eval(&graph(b), &[]);
+    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Pinned, .. }));
+    assert_eq!(kind(status(&e, "use")), "cached");
+
+    // New data is a new object: a new key, evaluated again.
+    fs::write(p.root.join("data/ws/value.txt"), "bye").unwrap();
+    let e = p.eval(&graph(b), &[]);
+    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Resolved, .. }));
+    assert_eq!(p.result("use", "f"), format!("bye from {}!", xin_sandbox::exec::PLATFORM));
+
+    // Pure: no search path.
+    let e = p.eval(&graph(r#"{ a, ... }: import <nixpkgs> {}"#), &[]);
+    let Status::Failed { why, .. } = status(&e, "b") else { panic!("{:?}", status(&e, "b")) };
+    assert!(why.contains("pure evaluation mode"), "{why}");
+    assert_eq!(kind(status(&e, "use")), "skipped");
+}
