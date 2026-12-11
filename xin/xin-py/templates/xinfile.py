@@ -38,6 +38,12 @@ penguins = xin.fetch(
 # Data too big to copy is used where it is, and pinned in xin.lock:
 # runs = xin.reference("/data/sequencing/run7")
 
+# Helper libraries are fetched like data (pinned in xin.lock on first use) and imported with
+# `xin.use`. xinkit makes whole environments as of a date: Python from PyPI (`UV2Nix`), R from
+# CRAN and Bioconductor (`NixR`). See `main` below for their use.
+# xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
+# from xinkit import NixR, UV2Nix
+
 # A shell job. `{penguins}` makes the download an input (`$in_penguins` in the script).
 # rt"""…""" is a raw t-string: `$`, `\t` and `\n` reach the shell and awk as written;
 # awk's own braces are doubled: {{ }}. The job runs in its output directory.
@@ -71,6 +77,15 @@ async def main() -> None:
     # Hints (cpus, memory, walltime) never cause a rebuild; set them on many jobs at once.
     xin.tree["species/*/stats"].set(memory="256M")
     xin.export("species", xin.tree["species/*/stats"])
+
+    # With xinkit (above): environments as PyPI and CRAN had them on a day. `env` is awaited
+    # (it reads the Python version first); the result is a node, like any tool.
+    # py_env = await UV2Nix(nixpkgs).env("2025-10-30", ["pandas"])
+    # r_env = await NixR().env("2025-10-30", ["dplyr"])
+    # pandas = sh.builder(py_env, "bin/python3")  # builds Python scripts with pandas
+    # pandas.build("table", script=t"import pandas; pandas.read_csv({penguins}).describe().to_csv('table.csv')")
+    # R packages get options the same way: `NixR(overrides={"glue": {"version": …, "source": …}})`,
+    # Python ones `UV2Nix(nixpkgs, overrides={"dppd": {"attrs": {…}}})`.
 
     # A Python job. A dict of nodes is an input too: in Python, a dict of label → path.
     # `export=True`: part of the `default` export, which `xin build` builds.
