@@ -873,6 +873,7 @@ fn unremarkable(st: &xin_graph::Status) -> bool {
     match st {
         Status::Cached { from, .. } => from.is_none(),
         Status::Ingested { how, .. } => matches!(how, xin_store::Ingested::Cached),
+        Status::Written { new, .. } => !new,
         Status::Referenced { how, .. } => matches!(how, xin_store::Referenced::Unchanged),
         Status::Resolved { how, .. } => matches!(how, xin_sandbox::nix::How::Pinned | xin_sandbox::nix::How::Unchanged),
         Status::Fetched { how, from, .. } => from.is_none() && matches!(how, xin_sandbox::fetch::How::Cached),
@@ -1062,6 +1063,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                     xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
                 }
             ),
+            Status::Written { oh, new } => format!("written   {id}  {}{}", short(oh), if *new { "" } else { " (unchanged)" }),
             Status::Referenced { oh, how } => format!(
                 "referenced {id}  {}{}",
                 short(oh),

@@ -43,7 +43,7 @@ pub enum JobValue {
 pub fn job_value(status: &Status) -> Option<JobValue> {
     match status {
         Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => Some(JobValue::Outputs(outputs.clone())),
-        Status::Ingested { oh, .. } | Status::Referenced { oh, .. } | Status::Fetched { oh, .. } => Some(JobValue::Outputs([("out".to_owned(), *oh)].into_iter().collect())),
+        Status::Ingested { oh, .. } | Status::Written { oh, .. } | Status::Referenced { oh, .. } | Status::Fetched { oh, .. } => Some(JobValue::Outputs([("out".to_owned(), *oh)].into_iter().collect())),
         Status::Resolved { path, .. } => Some(JobValue::Nix(path.clone())),
         _ => None,
     }

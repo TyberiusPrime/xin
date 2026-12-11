@@ -976,6 +976,7 @@ KIND_FIELDS: dict[str, tuple[str, ...]] = {
     "reference": ("path",),
     "nix": ("flake", "attr", "expr", "inputs"),
     "fetch": ("url", "git", "sha256", "unpack", "strip", "rev", "submodules"),
+    "literal": ("files", "executable"),
 }
 
 
@@ -1248,6 +1249,28 @@ def nix_value(v: object, at: str) -> str:
             parts.append(f"{nix_value(k, at)} = {nix_value(x, at)};")
         return "{ " + " ".join(parts) + " }" if parts else "{ }"
     raise XinError(f"{at}: a {type(v).__name__} has no Nix value (give None, a bool, number or str, or a list or dict of them)")
+
+
+def render_text(t: Template, at: str) -> str:
+    """A literal's t-string (D-85): values inserted as text (format spec and conversion as in an
+    f-string), indentation stripped as in a script. No nodes: their sandbox paths differ per run."""
+    parts: list[str] = []
+    subst: list[str] = []
+    for item in t:
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        v = item.value
+        if isinstance(v, _XIN_VALUES) or _is_ref(v) or _holds_xin(v):
+            raise XinError(
+                f"{at}: {{{item.expression}}} is a node: a literal is plain text, and a node's path differs "
+                "per run; pass the node as an input of the job and use its path there"
+            )
+        conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
+        parts.append(f"\x00{len(subst)}\x00")
+        subst.append(format(conv(v), item.format_spec))
+    text = dedent("".join(parts))
+    return re.sub(r"\x00(\d+)\x00", lambda m: subst[int(m.group(1))], text)
 
 
 def render_nix(t: Template) -> str:

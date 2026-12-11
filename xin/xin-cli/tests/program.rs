@@ -260,6 +260,42 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     }
 }
 
+/// `xin.literal` (D-85): a str as written, a t-string rendered and de-indented; no nodes.
+#[test]
+fn literal_nodes() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r##"import xin
+
+deps = ["pandas", "numpy"]
+xin.literal("spec", {
+    "pyproject.toml": t"""
+        [project]
+        dependencies = {deps!r}
+    """,
+    "raw.txt": "  kept {as} is\n",
+})
+xin.literal("one", "run.sh", "#!/bin/sh\n", executable=["run.sh"])
+"##,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""pyproject.toml": "[project]\ndependencies = ['pandas', 'numpy']\n""#), "{graph}");
+    assert!(graph.contains(r#""raw.txt": "  kept {as} is\n""#), "{graph}");
+    assert!(graph.contains(r#""executable": ["#) && graph.contains(r#""kind": "literal""#), "{graph}");
+
+    fs::write(dir.join("xinfile.py"), "import xin\nd = xin.literal(\"d\", \"a\", \"x\")\nxin.literal(\"e\", \"b\", t\"{d}\")\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success() && text(&o).contains("e: b: {d} is a node: a literal is plain text"), "{}", text(&o));
+}
+
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
 /// `.xin/py/` links them for editors, next to the stubs.
 #[test]

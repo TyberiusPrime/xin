@@ -32,6 +32,8 @@ pub enum EvalError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Ingested { oh: Id, how: Ingested },
+    /// A literal's files (D-85), committed; `new`: the object wasn't in the store yet.
+    Written { oh: Id, new: bool },
     /// Used where it is, its content pinned (D-62).
     Referenced { oh: Id, how: Referenced },
     Resolved { path: NixPath, how: How },
@@ -60,6 +62,7 @@ impl Status {
         matches!(
             self,
             Status::Ingested { .. }
+                | Status::Written { .. }
                 | Status::Referenced { .. }
                 | Status::Fetched { .. }
                 | Status::Resolved { .. }
@@ -84,6 +87,7 @@ impl Status {
     pub fn state(&self) -> &'static str {
         match self {
             Status::Ingested { .. } => "ingested",
+            Status::Written { .. } => "written",
             Status::Referenced { .. } => "referenced",
             Status::Fetched { .. } => "fetched",
             Status::Resolved { .. } => "resolved",
@@ -489,6 +493,7 @@ fn supersede(old: &mut Run, new: &mut Run, cancels: &HashMap<u64, Arc<AtomicBool
             let s = match s.clone() {
                 Status::Built { ih, outputs, into, .. } => Status::Cached { ih, outputs, from: into },
                 Status::Ingested { oh, how: Ingested::Copied } => Status::Ingested { oh, how: Ingested::Cached },
+                Status::Written { oh, .. } => Status::Written { oh, new: false },
                 Status::Referenced { oh, .. } => Status::Referenced { oh, how: Referenced::Unchanged },
                 Status::Fetched { oh, ih, pin, from, .. } => Status::Fetched { oh, ih, how: xin_sandbox::fetch::How::Cached, pin, from },
                 s => s,
@@ -1176,6 +1181,10 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
             let (oh, how) = cx.store.ingest_from(&p, cx.attached)?;
             Ok((Status::Ingested { oh, how }, out(Ref::Object(oh))))
         }
+        Node::Literal { files } => {
+            let (oh, new) = write_literal(cx.store, files)?;
+            Ok((Status::Written { oh, new }, out(Ref::Object(oh))))
+        }
         Node::Reference { path } => {
             let p = cx.root.join(path);
             if !p.exists() {
@@ -1249,6 +1258,23 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
         },
         Node::Build(_) => unreachable!("builds are not leaves"),
     }
+}
+
+/// Write a literal's files (D-85) into a stage and commit them: the object and whether it is new.
+fn write_literal(store: &Store, files: &BTreeMap<String, (String, bool)>) -> Result<(Id, bool), EvalError> {
+    use std::os::unix::fs::PermissionsExt;
+    let st = store.stage()?;
+    let root = st.payload();
+    fs::create_dir(&root).map_err(xin_store::StoreError::from)?;
+    for (path, (text, exec)) in files {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().expect("below the root")).map_err(xin_store::StoreError::from)?;
+        fs::write(&p, text).map_err(xin_store::StoreError::from)?;
+        let mode = if *exec { 0o755 } else { 0o644 };
+        fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).map_err(xin_store::StoreError::from)?;
+    }
+    let c = store.commit(&st, &xin_store::ScanSpec::default())?;
+    Ok((c.oh, !c.already_present))
 }
 
 /// A reference's value, once its node is done.

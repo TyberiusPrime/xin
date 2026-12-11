@@ -130,6 +130,18 @@ it were an object. Its content (OH) is pinned in `xin.lock` on first use, keyed 
 naming the changed, added and removed files, until `xin lock update <job>` accepts the new
 content. A job that read it fails if it changed while the job ran. Output: `out`.
 
+### `literal`: files whose text is in the graph (D-85)
+```json
+{"kind": "literal", "drv": {"files": {"pyproject.toml": "[project]\nname = \"env\"\n", "bin/run": "#!/bin/sh\n…"},
+                            "executable": ["bin/run"]}}
+```
+- `files` (required, at least one): path → text. Paths are relative, `/` makes directories;
+  no empty, `.` or `..` segments. A path can't be a file and a directory at once.
+- `executable` (optional): the paths that get the executable bit.
+- Output: `out`, a directory holding the files. Identified by its content, as an ingest: the
+  same files are the same object, and editing the text rebuilds what uses it. For small files:
+  the text lives in the graph.
+
 ### `nix`: tools from Nix (D-35)
 ```json
 {"kind": "nix", "drv": {"flake": "<flake ref>", "attr": "<attribute>"}}
@@ -265,7 +277,7 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 An export names the jobs a build is for, and which of their outputs it shows. A job that
 exports only `out` appears at `<job id>`, otherwise each exported output at
 `<job id>/<output>`: `xin-results/report`, `xin-results/plot/pdf`. Output lists are non-empty
-and name declared outputs; nix, fetch, ingest and netbuild nodes have only `out`.
+and name declared outputs; nix, fetch, ingest, literal and netbuild nodes have only `out`.
 
 Within one export no job id may be a `prefix/` of another (`a` and `a/b`). Export names share
 the namespace of job ids (a node and an export can't have the same id) and can't be `adhoc` or

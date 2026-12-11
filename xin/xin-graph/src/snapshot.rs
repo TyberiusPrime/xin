@@ -106,6 +106,10 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("outputs", Value::object([("out", Value::id(*oh))])));
             m.push(("changed", Value::Bool(*how != Ingested::Cached)));
         }
+        Status::Written { oh, new } => {
+            m.push(("outputs", Value::object([("out", Value::id(*oh))])));
+            m.push(("changed", Value::Bool(*new)));
+        }
         Status::Referenced { oh, how } => {
             m.push(("outputs", Value::object([("out", Value::id(*oh))])));
             m.push(("changed", Value::Bool(*how == Referenced::Pinned)));

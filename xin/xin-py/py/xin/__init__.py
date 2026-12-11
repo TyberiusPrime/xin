@@ -95,6 +95,7 @@ __all__ = [
     "follow",
     "ingest",
     "lines",
+    "literal",
     "ls",
     "netbuild",
     "nix",
@@ -196,6 +197,47 @@ def nix(
         raise XinError(f"xin.nix({id!r}): give flake= (with attr= or expr=), or expr= over inputs=")
     conv = _core.convert_fields({"inputs": inputs}, f"{id}: ") if inputs is not None else {}
     return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr, **conv}, user_stack())
+
+
+def literal(
+    id: str,
+    files: str | Mapping[str, str | Template],
+    text: str | Template | None = None,
+    *,
+    executable: Sequence[str] = (),
+) -> Node:
+    """Files whose text is part of the graph: a `pyproject.toml` made from a package list, a
+    config, a sample sheet. Its output is a directory holding them, an input like any other
+    (`$in_spec/pyproject.toml`; in a Nix expression `"${spec}/pyproject.toml"`).
+
+    `xin.literal("py/spec", {"pyproject.toml": text, "src/env/__init__.py": ""})`, or for one
+    file `xin.literal("py/spec", "pyproject.toml", text)`. A plain string is written as it is;
+    a t-string has its values inserted as text and its indentation stripped, as a script does
+    (no nodes: give them to the job that reads the file). Paths are relative (`/` makes
+    directories). `executable` names files that get the executable bit. The text goes into the
+    graph: for small files; data is ingested.
+    """
+    stack = user_stack()
+    if isinstance(files, str):
+        if text is None:
+            raise XinError(f"xin.literal({id!r}, {files!r}): the file's text is missing\n{where(stack, 'declared')}")
+        files = {files: text}
+    elif text is not None:
+        raise XinError(f"xin.literal({id!r}, …): with a dict of files, no separate text\n{where(stack, 'declared')}")
+    out: dict[str, str] = {}
+    for path, t in files.items():
+        if isinstance(t, Template):
+            out[path] = _core.render_text(t, f"{id}: {path}")
+        elif isinstance(t, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            out[path] = t
+        else:
+            raise XinError(f"{id}: {path}: the text is a str or a t-string, not {type(t).__name__}\n{where(stack, 'declared')}")
+    fields: dict[str, object] = {"files": out}
+    if executable:
+        if isinstance(executable, str):
+            raise XinError(f"{id}: executable= is a list of paths\n{where(stack, 'declared')}")
+        fields["executable"] = sorted(executable)
+    return STATE.declare(id, "literal", fields, stack)
 
 
 def _data(kind: str, id: str, path: str | None) -> Node:

@@ -61,7 +61,7 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
     let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| {
         let state = s(j, "state");
         match state {
-            "resolved" | "fetched" | "ingested" | "referenced" => format!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
+            "resolved" | "fetched" | "ingested" | "written" | "referenced" => format!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
             _ => format!("{job}: no recipe in its snapshot entry (state {state})"),
         }
     })?;

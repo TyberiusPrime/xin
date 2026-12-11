@@ -81,6 +81,7 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
             &["resources", "store", "group", "trace"],
         ),
         "ingest" | "reference" => (&["path"], &[]),
+        "literal" => (&["files", "executable"], &[]),
         "nix" => (&["flake", "attr", "expr", "inputs"], &[]),
         "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
         _ => return Err(format!("unknown kind {kind:?}")),

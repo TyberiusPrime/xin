@@ -149,6 +149,9 @@ pub enum Node {
     Reference { path: PathBuf },
     /// A Nix flake attribute or expression (D-35). Output: `out`.
     Nix { flake: String, select: Select },
+    /// Files whose text is in the graph (D-85): path → (text, executable). Output: `out`, a
+    /// directory.
+    Literal { files: BTreeMap<String, (String, bool)> },
     /// A Nix expression over store objects, evaluated purely (D-84). Output: `out`.
     NixExpr { expr: String, inputs: BTreeMap<String, RefExpr> },
     /// A download or git checkout (D-39). Output: `out`.
@@ -777,6 +780,7 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
         "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores, remotes)?)),
+        "literal" => Node::Literal { files: parse_literal(&mut f)? },
         "netbuild" => {
             if f.get("outputs").is_some() {
                 return invalid(f.at("outputs"), "a netbuild has one output, `out`");
@@ -791,12 +795,49 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
             let b = parse_build(&mut f, &mut meta, defaults, stores, remotes)?;
             Node::Build(Box::new(BuildNode { net: true, expect, ..b }))
         }
-        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, netbuild, nix, reference)")),
+        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, literal, netbuild, nix, reference)")),
     };
     f.finish()?;
     meta.finish()?;
     node_f.finish()?;
     Ok(node)
+}
+
+/// A literal's `files` and `executable` (D-85).
+fn parse_literal(f: &mut Fields) -> Result<BTreeMap<String, (String, bool)>> {
+    let mut files = BTreeMap::new();
+    match f.get("files") {
+        Some(J::Object(m)) if !m.is_empty() => {
+            for (path, text) in m {
+                let at = format!("{}.files.{path:?}", f.at);
+                let ok = !path.is_empty() && !path.contains('\0') && path.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+                if !ok {
+                    return invalid(at, "a relative path without empty, `.` or `..` segments");
+                }
+                let J::String(text) = text else { return invalid(at, "expected the file's text") };
+                files.insert(path.clone(), (text.clone(), false));
+            }
+        }
+        Some(J::Object(_)) | None => return invalid(f.at("files"), "required: at least one file"),
+        Some(_) => return invalid(f.at("files"), "expected an object: path → text"),
+    }
+    // A path that is a file can't be a directory too (`a` and `a/b`).
+    for p in files.keys() {
+        let mut d = p.as_str();
+        while let Some((parent, _)) = d.rsplit_once('/') {
+            if files.contains_key(parent) {
+                return invalid(f.at("files"), format!("{parent:?} is a file, so {p:?} can't be below it"));
+            }
+            d = parent;
+        }
+    }
+    for x in f.strings("executable")?.unwrap_or_default() {
+        match files.get_mut(&x) {
+            Some(e) => e.1 = true,
+            None => return invalid(f.at("executable"), format!("{x:?} is not one of the files")),
+        }
+    }
+    Ok(files)
 }
 
 fn parse_fetch(f: &mut Fields) -> Result<FetchSpec> {
@@ -1194,6 +1235,19 @@ mod tests {
             )
         };
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inptus":{}}}"#)).contains("a.drv: unknown field \"inptus\""));
+        for (files, want) in [
+            (r#"{"../x":"t"}"#, "without empty, `.` or `..` segments"),
+            (r#"{"/x":"t"}"#, "without empty"),
+            (r#"{"a//b":"t"}"#, "without empty"),
+            (r#"{}"#, "at least one file"),
+            (r#"{"a":"t","a/b":"t"}"#, "\"a\" is a file, so \"a/b\" can't be below it"),
+            (r#"{"a":1}"#, "expected the file's text"),
+        ] {
+            let e = err(&wrap(&format!(r#""l":{{"kind":"literal","drv":{{"files":{files}}}}}"#)));
+            assert!(e.contains(want), "{files}: {e}");
+        }
+        assert!(err(&wrap(r#""l":{"kind":"literal","drv":{"files":{"a":"t"},"executable":["b"]}}"#)).contains("\"b\" is not one of the files"));
+        assert!(parse(&wrap(r#""l":{"kind":"literal","drv":{"files":{"with space/a.toml":"t"}}}"#)).is_ok());
         // Hints are not part of the result: they go in `meta`, not `drv`.
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","resources":{}}}"#)).contains("a.drv: unknown field \"resources\""));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field \"salt\""));

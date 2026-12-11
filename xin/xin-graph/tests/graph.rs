@@ -140,6 +140,8 @@ fn kind(s: &Status) -> &'static str {
         Status::Ingested { how: Ingested::Copied, .. } => "ingested",
         Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
         Status::Ingested { how: Ingested::Glued { .. }, .. } => "ingest-glued",
+        Status::Written { new: true, .. } => "written",
+        Status::Written { .. } => "unchanged",
         Status::Referenced { how: xin_store::Referenced::Pinned, .. } => "pinned",
         Status::Referenced { .. } => "referenced",
         Status::Resolved { .. } => "resolved",
@@ -1294,4 +1296,34 @@ fn nix_expressions_over_store_objects() {
     let Status::Failed { why, .. } = status(&e, "b") else { panic!("{:?}", status(&e, "b")) };
     assert!(why.contains("pure evaluation mode"), "{why}");
     assert_eq!(kind(status(&e, "use")), "skipped");
+}
+
+#[test]
+fn literals_are_files_from_the_graph() {
+    // D-85: a directory of files whose text is in the graph, identified by its content.
+    if !scoped("literals_are_files_from_the_graph") {
+        return;
+    }
+    let p = project();
+    let graph = |text: &str| {
+        format!(
+            r##"{{"xin": 1, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "spec": {{"kind": "literal", "drv": {{"files": {{"pyproject.toml": "{text}", "bin/run me": "#!/bin/sh\necho ran\n"}},
+                        "executable": ["bin/run me"]}}}},
+              "use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"s": "spec"}},
+                       "script": "cat $in_s/pyproject.toml > f; \"$in_s/bin/run me\" >> f"}}}}
+            }}}}"##
+        )
+    };
+    let e = p.eval(&graph("[project]\\n"), &[]);
+    assert_eq!(kinds(&e), v(&[("base", "ingested"), ("spec", "written"), ("use", "built")]));
+    assert_eq!(p.result("use", "f"), "[project]\nran\n");
+
+    let e = p.eval(&graph("[project]\\n"), &[]);
+    assert_eq!((kind(status(&e, "spec")), kind(status(&e, "use"))), ("unchanged", "cached"));
+
+    let e = p.eval(&graph("[tool]\\n"), &[]);
+    assert_eq!((kind(status(&e, "spec")), kind(status(&e, "use"))), ("written", "built"));
+    assert_eq!(p.result("use", "f"), "[tool]\nran\n");
 }
