@@ -1057,7 +1057,7 @@ impl Sched {
                 self.ihs.insert(id.to_owned(), ih);
                 self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect });
             }
-            Node::NixExpr { inputs, .. } => {
+            Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
                 let resolved = inputs
                     .iter()
                     .map(|(name, r)| {
@@ -1212,11 +1212,12 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                 )),
             }
         }
-        Node::Nix { flake, select } => {
+        Node::Nix { flake, select, .. } => {
             let spec = NixSpec {
                 flake: flake.clone(),
                 select: select.clone(),
                 dir: Some(cx.root.to_owned()),
+                inputs: inputs.unwrap_or_default(),
             };
             match xin_sandbox::resolve(cx.store, lock, &spec, Some(id)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {

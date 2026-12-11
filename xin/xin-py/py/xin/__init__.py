@@ -192,6 +192,10 @@ def nix(
     `xin.nix("tools/env", expr="{ nixpkgs, ws, system }: …", inputs={"nixpkgs": np, "ws": lock})`.
     It is evaluated in Nix's pure mode, so everything it reads comes from its inputs (or from a
     `builtins.fetchTree` with a `narHash`); each input is a source path in the Nix store.
+
+    With `flake` and `expr`, `inputs` are in scope as `inputs.<name>`, next to `f` and the
+    package set: sources xin fetched (and pinned) for the flake's functions, e.g.
+    `expr="pkgs: f.buildTool { src = inputs.src; }", inputs={"src": xin.fetch(…)}`.
     """
     if isinstance(expr, Template):
         expr = _core.render_nix(expr)

@@ -147,8 +147,9 @@ pub enum Node {
     Ingest { path: PathBuf },
     /// Local data used where it is, its content pinned in `xin.lock` (D-62). Output: `out`.
     Reference { path: PathBuf },
-    /// A Nix flake attribute or expression (D-35). Output: `out`.
-    Nix { flake: String, select: Select },
+    /// A Nix flake attribute or expression (D-35); an expression may have inputs (D-87).
+    /// Output: `out`.
+    Nix { flake: String, select: Select, inputs: BTreeMap<String, RefExpr> },
     /// Files whose text is in the graph (D-85): path → (text, executable). Output: `out`, a
     /// directory.
     Literal { files: BTreeMap<String, (String, bool)> },
@@ -396,7 +397,7 @@ impl Node {
     }
 
     pub fn deps(&self) -> BTreeSet<&str> {
-        if let Node::NixExpr { inputs, .. } = self {
+        if let Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } = self {
             return inputs
                 .values()
                 .filter_map(|r| match r {
@@ -746,36 +747,25 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
                 return invalid(f.at("attr"), "only with a `flake`; without one, `expr` is a function of the inputs");
             }
             let Some(expr) = f.str("expr")? else { return invalid(f.at("expr"), "required without a `flake`") };
-            let mut inputs = BTreeMap::new();
-            match f.get("inputs") {
-                None => {}
-                Some(J::Object(m)) => {
-                    for (name, v) in m {
-                        let at = format!("{}.inputs.{name}", f.at);
-                        if !name_ok(name) || name == "system" {
-                            return invalid(at, "input names are [A-Za-z0-9_]+, and not `system` (the expression gets that too)");
-                        }
-                        let J::String(r) = v else { return invalid(at, "expected a reference string") };
-                        inputs.insert(name.clone(), parse_ref(&at, r)?);
-                    }
-                }
-                Some(_) => return invalid(f.at("inputs"), "expected an object"),
-            }
+            let inputs = parse_nix_inputs(&mut f)?;
             Node::NixExpr { expr: expr.to_owned(), inputs }
         }
         "nix" => {
             let Some(flake) = f.str("flake")? else { return invalid(f.at("flake"), "required") };
-            if f.get("inputs").is_some() {
-                return invalid(f.at("inputs"), "only without a `flake` (an `expr` over the inputs)");
-            }
             let select = match (f.str("attr")?, f.str("expr")?) {
                 (Some(_), Some(_)) => return invalid(id, "`attr` and `expr` are mutually exclusive"),
                 (a, None) => Select::Attr(a.map(str::to_owned)),
                 (None, Some(e)) => Select::Expr(e.to_owned()),
             };
+            // D-87: an expression over the flake may have inputs too.
+            if matches!(select, Select::Attr(_)) && f.get("inputs").is_some() {
+                return invalid(f.at("inputs"), "only with an `expr` (it gets them as `inputs`), not an `attr`");
+            }
+            let inputs = parse_nix_inputs(&mut f)?;
             Node::Nix {
                 flake: flake.to_owned(),
                 select,
+                inputs,
             }
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
@@ -804,6 +794,26 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
 }
 
 /// A literal's `files` and `executable` (D-85).
+/// A nix node's `inputs` (D-84, D-87): name → reference.
+fn parse_nix_inputs(f: &mut Fields) -> Result<BTreeMap<String, RefExpr>> {
+    let mut inputs = BTreeMap::new();
+    match f.get("inputs") {
+        None => {}
+        Some(J::Object(m)) => {
+            for (name, v) in m {
+                let at = format!("{}.inputs.{name}", f.at);
+                if !name_ok(name) || name == "system" {
+                    return invalid(at, "input names are [A-Za-z0-9_]+, and not `system` (the expression gets that too)");
+                }
+                let J::String(r) = v else { return invalid(at, "expected a reference string") };
+                inputs.insert(name.clone(), parse_ref(&at, r)?);
+            }
+        }
+        Some(_) => return invalid(f.at("inputs"), "expected an object"),
+    }
+    Ok(inputs)
+}
+
 fn parse_literal(f: &mut Fields) -> Result<BTreeMap<String, (String, bool)>> {
     let mut files = BTreeMap::new();
     match f.get("files") {
@@ -1099,7 +1109,7 @@ fn check_refs(g: &Graph) -> Result<()> {
                 .flat_map(|(n, i)| i.refs().into_iter().map(move |r| (format!("inputs.{n}"), r)))
                 .chain([("base".to_owned(), &b.base)])
                 .collect(),
-            Node::NixExpr { inputs, .. } => inputs.iter().map(|(n, r)| (format!("inputs.{n}"), r)).collect(),
+            Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => inputs.iter().map(|(n, r)| (format!("inputs.{n}"), r)).collect(),
             _ => continue,
         };
         for (field, r) in refs {

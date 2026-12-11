@@ -2516,8 +2516,7 @@ temporary directory, and Nix's VCS handling of it), and a plain expression needs
 - **Form:** `{"kind": "nix", "drv": {"expr": "<function>", "inputs": {"<name>": <ref>}}}`,
   without `flake`. `expr` is a function of an attribute set: the inputs by name and
   `system`: `{ system, nixpkgs, workspace, ... }: …`. Inputs are references (D-36): xin
-  objects or Nix paths. `system` is not an input name. With a `flake`, `inputs` is not allowed
-  (yet).
+  objects or Nix paths. `system` is not an input name. (With a `flake`: D-87.)
 - **Evaluated in pure mode** (`nix build --pure-eval --expr`): no `NIX_PATH`, `getEnv`,
   `currentTime`, or reads outside the inputs. Pure mode also refuses plain absolute paths, even
   those in `/nix/store`, so each input is passed as a locked tree:
@@ -2588,6 +2587,23 @@ every task waits for a read, and builds all of its jobs in parallel.
   Python's own "coroutine … was never awaited" (the program's `async def`s) is shown as xin's
   warning too, at the line the coroutine was made (origin tracking), not where it was collected.
 - A `Read` isn't a coroutine: `asyncio.gather` takes it, `asyncio.create_task` doesn't.
+
+**D-87. A flake node's expression may take inputs** (refines D-35, D-84). Flake libraries take
+sources as arguments: nixR's `R_by_date` builds packages it doesn't have from a `src`. Those
+sources should be xin's own, fetched and pinned on first use (D-23), not Nix fetchers that want
+a hash up front. A plain expression (D-84) would have to rebuild the flake's inputs from its
+`flake.lock` by hand (flake-compat), and nixR's are 19 period nixpkgs.
+- **Form:** `{"kind": "nix", "drv": {"flake": …, "expr": "pkgs: …", "inputs": {"<name>": <ref>}}}`.
+  The inputs are passed as in D-84, each a locked tree
+  (`builtins.fetchTree { type = "path"; path; narHash; }`), bound as `inputs` next to `f` and
+  the package set: `pkgs: f.R_by_date { additional_packages = { x = { src = inputs.x; }; }; }`.
+  Not with `attr`: there is no expression to give them to.
+- **Lock:** the key gains `inputs: {name: OH or path}`, only when there are some (the keys of
+  flake nodes without inputs don't change). A remote flake stays pinned per key; new input
+  content is a new key and evaluates again. A local flake is re-checked as before.
+- **Dependencies:** the inputs are graph edges, as in D-84.
+- Evaluation stays as for any flake node (`builtins.getFlake` of the locked reference, not pure
+  mode as a whole): the inputs are locked trees either way.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

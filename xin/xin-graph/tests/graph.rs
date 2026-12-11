@@ -582,6 +582,62 @@ fn nix_node_with_a_project_local_flake() {
     assert_eq!(kind(status(&e, "loud")), "cached");
 }
 
+#[test]
+fn flake_expressions_with_inputs() {
+    // D-87: a flake node's expression gets store objects as `inputs`, next to the flake.
+    let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
+    if !bb.starts_with("/nix/store/") || !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+        eprintln!("skipped: needs Nix");
+        return;
+    }
+    if !scoped("flake_expressions_with_inputs") {
+        return;
+    }
+    let p = project();
+    let flake = p.root.join("tools/shout");
+    fs::create_dir_all(&flake).unwrap();
+    let bb_dir = Path::new(&bb).parent().unwrap().parent().unwrap();
+    fs::write(flake.join("flake.nix"), TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap())).unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    fs::create_dir_all(p.root.join("data/src")).unwrap();
+    fs::write(p.root.join("data/src/value.txt"), "hello").unwrap();
+    let graph = |inputs: &str| {
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+              "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "src": {{"kind": "ingest", "drv": {{"path": "data/src"}}}},
+              "t": {{"kind": "nix", "drv": {{"flake": "./tools/shout", {inputs}
+                     "expr": "pkgs: builtins.toFile \"t\" (builtins.readFile \"${{inputs.src}}/value.txt\" + (if pkgs ? default then \" and the flake\" else \"\"))"}}}},
+              "use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"t": "t"}}, "script": "cat $in_t > f"}}}}
+            }}}}"#
+        )
+    };
+    let with = graph(r#""inputs": {"src": "src"},"#);
+    let e = p.eval(&with, &[]);
+    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "t"));
+    assert_eq!(p.result("use", "f"), "hello and the flake");
+    let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
+    assert!(lock.contains(r#""flake": "./tools/shout""#) && lock.contains(r#""inputs""#), "{lock}");
+
+    // Unchanged: from the lock. New content in an input: a new key, evaluated again.
+    let e = p.eval(&with, &[]);
+    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Unchanged, .. }), "{:?}", status(&e, "t"));
+    fs::write(p.root.join("data/src/value.txt"), "bye").unwrap();
+    let e = p.eval(&with, &[]);
+    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "t"));
+    assert_eq!(p.result("use", "f"), "bye and the flake");
+
+    // Without the input, the expression has no `inputs.src`.
+    let e = p.eval(&graph(""), &[]);
+    let Status::Failed { why, .. } = status(&e, "t") else { panic!("{:?}", status(&e, "t")) };
+    assert!(why.contains("src"), "{why}");
+}
+
 /// The job entry of `id` in snapshot `snap`.
 fn snap_job(p: &Project, snap: &xin_store::Id, id: &str) -> std::collections::BTreeMap<String, Value> {
     let Value::Object(m) = p.store.snapshot(snap).unwrap() else { panic!() };

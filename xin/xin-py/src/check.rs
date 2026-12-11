@@ -150,8 +150,8 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
         "nix" if get(drv, "flake").is_none() && (get(drv, "attr").is_some() || get(drv, "expr").is_none()) => {
             return Err("nix: without `flake`, `expr` (a function of the inputs) and no `attr`".into());
         }
-        "nix" if get(drv, "flake").is_some() && get(drv, "inputs").is_some() => {
-            return Err("nix: `inputs` only without a `flake` (an `expr` over them)".into());
+        "nix" if get(drv, "attr").is_some() && get(drv, "inputs").is_some() => {
+            return Err("nix: `inputs` go with an `expr` (which gets them), not an `attr`".into());
         }
         "nix" => {
             if let Some(Value::Object(ins)) = get(drv, "inputs") {

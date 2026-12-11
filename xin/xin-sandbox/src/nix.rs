@@ -82,6 +82,9 @@ pub struct NixSpec {
     /// Directory that relative flake references are resolved against (the project
     /// root). Not part of the lock key: the reference is keyed as written.
     pub dir: Option<PathBuf>,
+    /// Store objects (or Nix paths) the expression gets as `inputs.<name>` (D-87), as a
+    /// plain expression's inputs (D-84). Only with `Select::Expr`.
+    pub inputs: BTreeMap<String, ExprInput>,
 }
 
 impl NixSpec {
@@ -90,6 +93,7 @@ impl NixSpec {
             flake: flake.to_owned(),
             select: Select::Attr(attr.map(str::to_owned)),
             dir: None,
+            inputs: BTreeMap::new(),
         }
     }
 
@@ -98,6 +102,7 @@ impl NixSpec {
             flake: flake.to_owned(),
             select: Select::Expr(expr.to_owned()),
             dir: None,
+            inputs: BTreeMap::new(),
         }
     }
 
@@ -106,12 +111,17 @@ impl NixSpec {
             Select::Attr(a) => ("attr", a.as_deref().map_or(Value::Null, Value::str)),
             Select::Expr(e) => ("expr", Value::str(e)),
         };
-        Value::object([
+        let mut fields = vec![
             ("kind", Value::str("nix")),
             ("flake", Value::str(&self.flake)),
             (k, v),
             ("system", Value::str(PLATFORM)),
-        ])
+        ];
+        // Only when there are some: the keys of flake nodes without inputs stay as they were.
+        if !self.inputs.is_empty() {
+            fields.push(("inputs", inputs_value(&self.inputs)));
+        }
+        Value::object(fields)
     }
 
     /// A local flake is re-checked on every resolve: editing it (or its `flake.lock`)
@@ -137,46 +147,63 @@ pub struct ExprSpec {
     pub inputs: BTreeMap<String, ExprInput>,
 }
 
+fn inputs_value(inputs: &BTreeMap<String, ExprInput>) -> Value {
+    Value::object(inputs.iter().map(|(k, i)| {
+        let v = match i {
+            ExprInput::Object(oh) => Value::id(*oh),
+            ExprInput::Nix(p) => Value::str(p.as_str()),
+        };
+        (k.clone(), v)
+    }))
+}
+
+/// The inputs as Nix attributes, each a locked tree (pure mode refuses plain paths, even in
+/// `/nix/store`): `"name" = builtins.fetchTree { … }; …`.
+fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -> Result<String> {
+    let mut attrs = String::new();
+    for (name, input) in inputs {
+        let failed = |why: String| NixError::Input { name: name.clone(), why };
+        let (path, nar_hash) = match input {
+            ExprInput::Object(oh) => {
+                let p = store.mount_source(oh)?;
+                (p.to_string_lossy().into_owned(), store.object_nar_hash(oh)?)
+            }
+            ExprInput::Nix(p) => match store.nix_import(p)? {
+                Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
+                None => return Err(failed(format!("{p} is not imported into this store"))),
+            },
+        };
+        attrs.push_str(&format!(
+            "{} = builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}; ",
+            nix_string(name),
+            nix_string(&path),
+            nix_string(&nar_hash)
+        ));
+    }
+    Ok(attrs)
+}
+
+/// The store objects among `inputs`: protected from GC while Nix reads them.
+fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = Id> + '_ {
+    inputs.values().filter_map(|i| match i {
+        ExprInput::Object(oh) => Some(*oh),
+        ExprInput::Nix(_) => None,
+    })
+}
+
 impl ExprSpec {
     pub fn value(&self) -> Value {
-        let inputs = self.inputs.iter().map(|(k, i)| {
-            let v = match i {
-                ExprInput::Object(oh) => Value::id(*oh),
-                ExprInput::Nix(p) => Value::str(p.as_str()),
-            };
-            (k.clone(), v)
-        });
         Value::object([
             ("kind", Value::str("nix")),
             ("expr", Value::str(&self.expr)),
-            ("inputs", Value::object(inputs)),
+            ("inputs", inputs_value(&self.inputs)),
             ("system", Value::str(PLATFORM)),
         ])
     }
 
-    /// The expression Nix evaluates: each input a locked tree (pure mode refuses plain
-    /// paths, even in `/nix/store`), then `expr` applied to them and `system`.
+    /// The expression Nix evaluates: `expr` applied to the inputs and `system`.
     fn wrapped(&self, store: &Store) -> Result<String> {
-        let mut attrs = String::new();
-        for (name, input) in &self.inputs {
-            let failed = |why: String| NixError::Input { name: name.clone(), why };
-            let (path, nar_hash) = match input {
-                ExprInput::Object(oh) => {
-                    let p = store.mount_source(oh)?;
-                    (p.to_string_lossy().into_owned(), store.object_nar_hash(oh)?)
-                }
-                ExprInput::Nix(p) => match store.nix_import(p)? {
-                    Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
-                    None => return Err(failed(format!("{p} is not imported into this store"))),
-                },
-            };
-            attrs.push_str(&format!(
-                "{} = builtins.fetchTree {{ type = \"path\"; path = {}; narHash = {}; }}; ",
-                nix_string(name),
-                nix_string(&path),
-                nix_string(&nar_hash)
-            ));
-        }
+        let attrs = input_attrs(store, &self.inputs)?;
         Ok(format!("let inputs = {{ {attrs}system = {}; }}; in ({}) inputs", nix_string(PLATFORM), self.expr))
     }
 }
@@ -187,11 +214,7 @@ impl ExprSpec {
 pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by: Option<&str>) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_paths(&e.pin)).transpose()?;
-    let objects = spec.inputs.values().filter_map(|i| match i {
-        ExprInput::Object(oh) => Some(*oh),
-        ExprInput::Nix(_) => None,
-    });
-    store.protect(objects)?;
+    store.protect(input_objects(&spec.inputs))?;
     let (paths, how) = match pinned {
         Some(p) if p.iter().all(|p| p.as_path().exists()) => (p, How::Pinned),
         pinned => {
@@ -260,6 +283,8 @@ pub struct Resolved {
 pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Option<&str>) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_pin(&e.pin)).transpose()?;
+    store.protect(input_objects(&spec.inputs))?;
+    let build = |locked: &str| build(spec.dir.as_deref(), locked, &spec.select, &input_attrs(store, &spec.inputs)?);
 
     let resolved = match pinned {
         Some(p) if !spec.is_local() => Resolved { how: How::Pinned, ..p },
@@ -268,7 +293,7 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
             match pinned {
                 Some(p) if p.source_nar_hash == nar_hash => Resolved { how: How::Unchanged, ..p },
                 _ => Resolved {
-                    paths: build(spec.dir.as_deref(), &url, &spec.select)?,
+                    paths: build(&url)?,
                     locked: url,
                     source_nar_hash: nar_hash,
                     how: How::Resolved,
@@ -279,7 +304,7 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
     // A pin is only a record of what Nix said; make sure the paths really exist (they
     // may have been garbage-collected) by building the locked flake again.
     if resolved.how != How::Resolved && !resolved.paths.iter().all(|p| p.as_path().exists()) {
-        let got = build(spec.dir.as_deref(), &resolved.locked, &spec.select)?;
+        let got = build(&resolved.locked)?;
         if got != resolved.paths {
             return Err(NixError::PinMismatch {
                 flake: spec.flake.clone(),
@@ -529,8 +554,9 @@ fn nix_string(s: &str) -> String {
     out
 }
 
-/// Evaluate and build the selection from the locked flake; the output paths.
-fn build(dir: Option<&Path>, locked: &str, select: &Select) -> Result<Vec<NixPath>> {
+/// Evaluate and build the selection from the locked flake; the output paths. `inputs`: Nix
+/// attributes the expression sees as `inputs` (D-87).
+fn build(dir: Option<&Path>, locked: &str, select: &Select, inputs: &str) -> Result<Vec<NixPath>> {
     let mut cmd = nix_cmd();
     if let Some(d) = dir {
         cmd.current_dir(d);
@@ -545,7 +571,7 @@ fn build(dir: Option<&Path>, locked: &str, select: &Select) -> Result<Vec<NixPat
         }
         Select::Expr(e) => {
             let expr = format!(
-                "let f = builtins.getFlake {url}; s = {sys}; pkgs = f.legacyPackages.${{s}} or f.packages.${{s}}; in ({e}) pkgs",
+                "let f = builtins.getFlake {url}; inputs = {{ {inputs}}}; s = {sys}; pkgs = f.legacyPackages.${{s}} or f.packages.${{s}}; in ({e}) pkgs",
                 url = nix_string(locked),
                 sys = nix_string(PLATFORM),
             );

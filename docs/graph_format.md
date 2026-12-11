@@ -154,9 +154,13 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - `expr`: a function applied to the flake's package set (`legacyPackages.<system>`, else
   `packages.<system>`). `f`, the whole flake, is in scope: `"_: f.lib.mkTool { … }"`. `attr`
   and `expr` are mutually exclusive.
+- `inputs` (optional, with `expr` only; D-87): name → one reference, as below. The expression
+  sees them as `inputs.<name>` (locked trees in the Nix store), next to `f`:
+  `"pkgs: f.buildTool { src = inputs.src; }"`. The node runs once they are done.
 - It must select exactly one store path. Output: `out`, the absolute store path.
-- The result is pinned in `xin.lock`. Remote flakes stay pinned. Local flakes are re-checked on each
-  build, and editing them (or their `flake.lock`) re-pins.
+- The result is pinned in `xin.lock`, keyed with the inputs' hashes when there are some. Remote
+  flakes stay pinned. Local flakes are re-checked on each build, and editing them (or their
+  `flake.lock`) re-pins.
 
 **Without a flake: an expression over store objects (D-84).**
 ```json
@@ -164,7 +168,7 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
                         "expr": "{ nixpkgs, ws, system }: …"}}
 ```
 - `expr` is a function of an attribute set: each input by name, and `system`. `attr` is not
-  allowed; `inputs` (name → one reference; not `system`) only here.
+  allowed; `inputs`: name → one reference (`[A-Za-z0-9_]`, not `system`).
 - It is evaluated in Nix's pure mode (`nix build --pure-eval`): no `NIX_PATH`, `getEnv` or
   unlocked fetches. Each input is passed as a locked tree (`builtins.fetchTree` with its NAR
   hash), which Nix copies into its store as a source. nixpkgs is an input like any other (a

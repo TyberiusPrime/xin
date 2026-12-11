@@ -251,7 +251,7 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     for (bad, want) in [
         (r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#, "no input can be named `system`"),
         (r#"xin.nix("t", expr="{ a-b }: 1", inputs={"a-b": xin.ingest("ws")})"#, "letters, digits and _ only (e.g. \"a_b\")"),
-        (r#"xin.nix("t", flake="github:a/b", expr="p: p", inputs={"ws": xin.ingest("ws")})"#, "`inputs` only without a `flake`"),
+        (r#"xin.nix("t", flake="github:a/b", attr="x", inputs={"ws": xin.ingest("ws")})"#, "`inputs` go with an `expr`"),
         (r#"xin.nix("t")"#, "give flake="),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
