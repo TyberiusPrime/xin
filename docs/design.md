@@ -234,18 +234,21 @@ declaration, with its own record schema, identity rule and execution path:
 | `fetch`, pinned | yes | none | expected hash(es) and unpack mode (D-17) | xin's built-in fetcher, outside the sandbox |
 | `fetch`, unpinned (TOFU) | yes | none | URL spec = lock key (D-23) | same; the result is pinned into the lock |
 | `ingest` | n/a | a local path | its OH | nothing runs: hash and reflink/copy (D-18) |
-| `nix` | Nix's | a flake (+ attr or expr) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
+| `nix` | Nix's | a flake (+ attr or expr), or an expr over store objects (D-84) | the resulting store path(s) | Nix evaluates and builds; xin pins (D-23) and imports (D-14, D-35) |
+| `netbuild` | yes | store objects | its output's OH (D-83) | user code in the sandbox, with network |
 
 - Pinned and unpinned are two *states* of one `fetch` declaration. The lock file moves a fetch
   from one state to the other. Downstream jobs never notice, because they key on the OH.
 - **Fetchers are xin-provided only, and declarative** (URL + unpack mode): http(s) first,
   others later. There are no user-written fetch scripts. Otherwise fetch jobs would become
-  the back door for computing with network access. If that is ever needed, it will be a separate,
-  explicitly impure kind ("download within the sandbox").
-- **Deferred to that future kind:** credentials (tokens for data portals) and proxy
-  configuration. Both are network impurities that must stay out of IH, logs and execution
-  records. Today's built-in fetchers run in the xin process with the user's environment.
-- The leaves of every build graph are `fetch`, `ingest` and `nix` nodes.
+  the back door for computing with network access. Computing with network access is the
+  separate, explicitly impure kind `netbuild` (D-83): user code in the sandbox, with network,
+  identified by its output alone.
+- **Credentials** (tokens for data portals) are still deferred (Q-16): a network impurity that
+  must stay out of IH, logs and execution records. Proxy variables are passed to netbuilds
+  (D-83). Today's built-in fetchers run in the xin process with the user's environment.
+- The leaves of every build graph are `fetch`, `ingest` and `nix` nodes. (A `nix` node with
+  inputs, D-84, and a `netbuild` are not leaves: they consume objects.)
 
 ### 3.7 Job ids
 A **job id** is the identity of a node *across edits of the graph*. IH can't play that role
@@ -554,6 +557,7 @@ A lock file has known problems, and each one is addressed:
   lock state (below).
 - A lock entry is generic: `{key, kind, spec, pin, used_by, first_pinned}`. Downloads are
   the first kind. Others (e.g. resolving "latest" versions, Nix flake-like inputs) can come later.
+  Netbuilds (D-83) are one: the key is their recipe, the pin their output's OH.
 
 - **Identity of an unpinned FOD:** before pinning, its IH can't be H(expected hash) (D-17), because there
   is no expected hash yet. It is temporarily H(kind=tofu, url, unpack mode). After pinning
@@ -2461,6 +2465,75 @@ prevention cheap.
 - The evaluation fork server D-59 mentions isn't covered: its parent is xin's own code, single-threaded
   by construction, and it isn't planned.
 
+**D-83. `netbuild`: user code with network, identified by its output** (resolves Q-16 in
+part; refines D-17, D-23, D-30). Some fixed outputs can't be fetched declaratively: other
+VCSs, and resolutions that look things up, such as `uv lock --exclude-newer <date>` turning a
+package list and a date into a lock file. A netbuild is a build job that may use the network,
+treated as a FOD: what identifies it is its output, not how it was made.
+- **Declared like a build** (`kind: netbuild`): `base`, `script`/`argv`, `inputs`, `path`,
+  `env`, `salt`, `list_env`, and the same `meta`. It has one output, `out` (no `outputs`).
+  `oh` (optional) is the expected output, `oh_…`: the pin written into the graph.
+- **The sandbox is a build's** (D-29, D-31): inputs read-only, no project, cgroup limits,
+  capture scan of the output; plus the host's network namespace (`--share-net`), the
+  host's `/etc/resolv.conf` and a CA bundle (`/etc/ssl/certs/ca-certificates.crt`,
+  `SSL_CERT_FILE`) in the generated `/etc`. xin's own proxy variables (`http_proxy`,
+  `https_proxy`, `all_proxy`, `no_proxy`, and their upper-case forms) are passed in: not part of
+  the recipe and not in the execution record. A job's `env` can override them.
+- **Two hashes.** The **recipe hash** R is a build's IH computed over the recipe, with
+  `kind: netbuild` instead of `build` (so no build has the same one). It is the TOFU lock key,
+  `{kind: netbuild, recipe: R}`, with the pin `{oh}`. The **IH** is
+  H(`{v: 1, kind: netbuild, outputs: {out: <OH>}}`), the expected output only: a new uv
+  version or a reworded script that gives the same lock file is the same netbuild, as a mirror
+  is the same fetch (D-17). Two netbuilds with the same output share the IH; that is correct,
+  since they have the same content.
+- **Evaluation.** The expected OH is `drv.oh`, else the lock's pin.
+  - Known: the IH is looked up like a build's (project store, attached stores, remotes). A hit
+    is cached and touches no network.
+  - A miss, or no pin yet: the job runs. Its output must be the expected OH; otherwise it
+    fails with its own failure class, `mismatch`, naming the pin and `xin lock update <job>`
+    (upstream changed, or the resolution isn't reproducible). The attempt is kept (D-79).
+  - Unpinned (TOFU): the result is pinned under R. The date, the package list and the tools'
+    OHs are all in R, so moving the date forward is a new key: a new resolution and pin. The
+    date works like a version.
+  - Dependents see the OH as always: a re-resolution that gives the same lock file rebuilds
+    nothing downstream.
+- **Records.** The recipe goes into `d/` under R (so a kept attempt can be entered), the
+  identity record under the IH (as a fetch's). The claim and the execution record are under
+  the IH, `kind: netbuild` in the record. A failed run without a pin records under R.
+- **The pin is what makes it reproducible**, not the job. Once pinned, the result is a content
+  hash like any download: rebuilding from scratch needs the network only if no store or
+  remote has the object. The push selectors of §6.5 (not implemented yet) count netbuilds with the FODs.
+- **Not yet:** `oh` written by `xin lock promote`; checking a netbuild by running it again;
+  credentials (Q-16).
+
+**D-84. `nix` nodes over store objects: a plain expression, evaluated purely** (refines
+D-35). uv2nix and similar tools read a lock file *while Nix evaluates*, so the lock (a
+netbuild's output, D-83) must reach the evaluation. A flake node only takes a flake
+reference. Generating a wrapper flake for each node would work, but it is a detour (a
+temporary directory, and Nix's VCS handling of it), and a plain expression needs none of it.
+- **Form:** `{"kind": "nix", "drv": {"expr": "<function>", "inputs": {"<name>": <ref>}}}`,
+  without `flake`. `expr` is a function of an attribute set: the inputs by name and
+  `system`: `{ system, nixpkgs, workspace, ... }: …`. Inputs are references (D-36): xin
+  objects or Nix paths. `system` is not an input name. With a `flake`, `inputs` is not allowed
+  (yet).
+- **Evaluated in pure mode** (`nix build --pure-eval --expr`): no `NIX_PATH`, `getEnv`,
+  `currentTime`, or reads outside the inputs. Pure mode also refuses plain absolute paths, even
+  those in `/nix/store`, so each input is passed as a locked tree:
+  `builtins.fetchTree { type = "path"; path = "<where the object is>"; narHash = "sha256-…"; }`.
+  Nix checks the NAR hash and copies the input into its store as a source.
+  - xin computes the NAR hash of an object itself (`xin-store`'s NAR writer, with the object's
+    executable bits and symlinks). It is cached per OH, because nixpkgs as an object is a big
+    tree. For a Nix path it comes from the import record.
+  - nixpkgs is an input like any other: a `fetch` of a release tarball (unpack `tar`, `strip`
+    1), or a `nix` node's path. Or the expression fetches it itself with a locked `fetchTree`.
+- **Identity and lock:** the key is `{kind: nix, expr, inputs: {name: OH or path}, system}`
+  and the pin is `{paths}`. Every input is content-addressed and evaluation is pure, so the key
+  determines the result. The pin is an evaluation cache and not a guard against upstream drift.
+  Paths gone from the host are rebuilt from the key, and a different answer is a `PinMismatch`.
+- **Dependencies:** its inputs are edges of the graph. The node runs once they are done, and it
+  fails or is skipped like a build when they fail.
+- The flake form (`xin.nix(flake=…)`) stays as it is.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -2507,7 +2580,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
 - **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
   can acknowledge a known-nondeterministic tool once?
-- **Q-16** (parked) A "download within the sandbox" kind: credentials, proxies, user-written fetchers.
+- **Q-16** (partly resolved by D-83: user code with network, proxies) Credentials for downloads
+  (tokens for data portals): how they reach a fetch or netbuild without entering IH, logs and records.
 - **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
   SLURM integration.
 - **Q-18** (wanted) An interactive job finder: fuzzy search (fzf/skim) over job ids, with a
