@@ -57,7 +57,7 @@ async def ls(target: Node | Output, path: str = "", suffix: str = "") -> list[st
     from . import _request  # pyright: ignore[reportPrivateUsage]
 
     _node(target)
-    names = await _request(target, path, True, user_stack())
+    names = await _request(target, path, "ls", user_stack())
     return [n for n in names if n.endswith(suffix) and not n.startswith(".")]
 
 

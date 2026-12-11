@@ -10,7 +10,7 @@ import linecache
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Iterator, Mapping, Sequence
 from string.templatelib import Interpolation, Template
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, Unpack
 
@@ -50,6 +50,32 @@ def _used_node(filename: str) -> tuple[str, str] | None:
         if filename == root or filename.startswith(root + "/"):
             return root, name
     return None
+
+
+def parse_drv_name(name: str) -> tuple[str, str]:
+    """Nix's `builtins.parseDrvName`: the version starts after the first `-` that isn't followed
+    by a letter. `("python3", "3.13.11")`; no version: `(name, "")`."""
+    for i, c in enumerate(name[:-1]):
+        if c == "-" and not name[i + 1].isalpha():
+            return name[:i], name[i + 1 :]
+    return name, ""
+
+
+async def _nix_version(node: Node, stack: Stack) -> str:
+    n = STATE.nodes.get(node.id)
+    if n is None or n.kind != "nix":
+        kind = n.kind if n is not None else "undeclared"
+        raise XinError(f"{node!r}.version: only a nix node has one (its store path's name); this is {kind}\n{where(stack, 'asked')}")
+    from . import _request  # pyright: ignore[reportPrivateUsage]
+
+    real = await _request(node, "", "real", stack)
+    assert isinstance(real, str)
+    base = os.path.basename(real)
+    name = base.split("-", 1)[1] if "-" in base else base  # without the hash
+    pname, version = parse_drv_name(name)
+    if not version:
+        raise XinError(f"{node!r}.version: {real} has no version in its name ({pname!r})\n{where(stack, 'asked')}")
+    return version
 
 
 def is_user(filename: str) -> bool:
@@ -112,6 +138,13 @@ class Node:
     def out(self, name: str) -> Output:
         """The output `name` of this node, as declared in `build(outputs=[...])`."""
         return Output(self.id, name)
+
+    @property
+    def version(self) -> Awaitable[str]:
+        """The version of a `nix` node's package, from its store path's name as Nix splits it
+        (`builtins.parseDrvName`): `"3.13.11"` for `/nix/store/…-python3-3.13.11`. Awaited, as a
+        read is (the node is resolved first): `v = await python.version`."""
+        return _nix_version(self, user_stack())
 
     def path(self, sub: str) -> SubPath:
         """A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")`, then
@@ -657,7 +690,7 @@ class State:
         self.nodes: dict[str, NodeDef] = {}
         self.sets: list[SetOp] = []
         self.frozen: dict[str, tuple[Any, Stack]] = {}
-        self.pending: list[tuple[str, str, str, bool, asyncio.Future[Any]]] = []  # job, output, path, ls
+        self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
         self.flush_scheduled = False
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change

@@ -348,6 +348,34 @@ xin.tree["later"].set(script="echo set", override=True)
     assert!(!o.status.success() && text(&o).contains("can't be formatted: an f-string? Use a t-string"), "{}", text(&o));
 }
 
+/// `node.version` of a nix node: its store path's name, split as Nix's parseDrvName does.
+#[test]
+fn nix_node_versions() {
+    if !sandbox_tests() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !xin_sandbox::nix::available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+hello = xin.nix("hello", expr='{ system }: builtins.toFile "hello-1.2.3-rc1" "x"')
+plain = xin.nix("plain", expr='{ system }: builtins.toFile "plain-tool" "x"')
+
+
+async def main() -> None:
+    print("version:", await hello.version)
+    await plain.version
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(out.contains("version: 1.2.3-rc1"), "{out}");
+    assert!(!o.status.success() && out.contains("has no version in its name ('plain-tool')"), "{out}");
+}
+
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
 /// `.xin/py/` links them for editors, next to the stubs.
 #[test]

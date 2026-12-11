@@ -280,7 +280,14 @@ impl Parent<'_> {
                 (None, Ok(())) => ifd_path(self.root, &wanted, job, out),
             };
             let p = if path.is_empty() { base } else { base.join(path) };
-            answers.push(if listing {
+            let real = matches!(get(r, "real"), Some(Value::Bool(true)));
+            answers.push(if real {
+                // Where it really is (`node.version`): a Nix node's link resolves into /nix/store.
+                match fs::canonicalize(&p) {
+                    Ok(t) => ok(Value::Str(t.to_string_lossy().into_owned())),
+                    Err(e) => err(format!("locating {job}:{out}: {e}")),
+                }
+            } else if listing {
                 // A listing (D-67): the names, sorted.
                 match fs::read_dir(&p) {
                     Ok(it) => {

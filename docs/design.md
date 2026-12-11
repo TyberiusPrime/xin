@@ -2535,6 +2535,11 @@ temporary directory, and Nix's VCS handling of it), and a plain expression needs
 - **Dependencies:** its inputs are edges of the graph. The node runs once they are done, and it
   fails or is skipped like a build when they fail.
 - The flake form (`xin.nix(flake=…)`) stays as it is.
+- **`await node.version`** (Python, either form): the version in the resolved store path's name,
+  split as Nix's `builtins.parseDrvName` does (after the first `-` not followed by a letter):
+  `3.13.11` for `…-python3-3.13.11`. It is a read (D-67): the node is resolved first, and the
+  parent answers with the path the IFD link resolves to. Other kinds, and names without a
+  version, are errors.
 
 **D-85. `literal` nodes: files whose text is in the graph** (refines D-30). Jobs often need a
 small generated file: a `pyproject.toml` built from a package list, a config, a sample sheet.

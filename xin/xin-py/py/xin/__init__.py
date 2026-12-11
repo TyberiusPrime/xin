@@ -476,19 +476,21 @@ async def read(target: Node | Output, path: str = "") -> str:
     needs no build waits for nothing. After a read, the node and what it depends on can't
     have their recipe changed: the graph would no longer match what was read.
     """
-    text = await _request(target, path, False, user_stack())
+    text = await _request(target, path, "read", user_stack())
     assert isinstance(text, str)
     return text
 
 
-async def _request(target: Node | Output, path: str, listing: bool, stack: _core.Stack) -> str | list[str]:
+async def _request(target: Node | Output, path: str, mode: str, stack: _core.Stack) -> str | list[str]:
+    """Ask the parent about a node's output: `mode` `read` (a file's text), `ls` (a directory's
+    names) or `real` (where the output really is: a Nix node's store path)."""
     job, out = _target(target)
     STATE.freeze(job, stack)
     import asyncio
 
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str | list[str]] = loop.create_future()
-    STATE.pending.append((job, out, path, listing, fut))
+    STATE.pending.append((job, out, path, mode, fut))
     if not STATE.flush_scheduled:
         STATE.flush_scheduled = True
         loop.call_soon(_check, loop)
@@ -510,7 +512,7 @@ def _check(loop: asyncio.AbstractEventLoop) -> None:
     msg = {
         "t": "read",
         "graph": STATE.graph(jobs),
-        "reqs": [{"job": j, "output": o, "path": p, "ls": ls} for j, o, p, ls, _ in reqs],
+        "reqs": [{"job": j, "output": o, "path": p, "ls": m == "ls", "real": m == "real"} for j, o, p, m, _ in reqs],
     }
     answers = json.loads(_xin.request(json.dumps(msg)))["answers"]
     for (_, _, _, _, fut), a in zip(reqs, answers, strict=True):
