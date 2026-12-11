@@ -963,7 +963,7 @@ fn check_refs(g: &Graph) -> Result<()> {
             if let RefExpr::Node { id: dep, output } = r {
                 let Some(target) = g.nodes.get(dep) else {
                     if g.exports.contains_key(dep) {
-                        return invalid(format!("{id}.drv.{field}"), format!("{dep:?} is an export: exports can't be inputs (D-61)"));
+                        return invalid(format!("{id}.drv.{field}"), format!("{dep:?} is an export: exports can't be inputs"));
                     }
                     return invalid(format!("{id}.drv.{field}"), format!("no node {dep:?}"));
                 };

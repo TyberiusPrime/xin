@@ -166,7 +166,7 @@ impl Store {
     /// stat of a file differs from what was seen last.
     pub fn reference(&self, src: &Path, pin: Option<&Id>) -> Result<std::result::Result<(Id, Referenced), RefChanged>> {
         if self.header().shared {
-            return Err(StoreError::Invalid(format!("{}: a shared store can't hold references (D-62)", self.root().display())));
+            return Err(StoreError::Invalid(format!("{}: a shared store can't hold references: it must hold its data itself (use ingest)", self.root().display())));
         }
         let src = fs::canonicalize(src)?;
         let cache_path = cache_path(self, &src);

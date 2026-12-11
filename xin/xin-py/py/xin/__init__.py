@@ -4,7 +4,7 @@ The graph program (`xinfile.py`) declares nodes, may change them with `set`, and
 graph is written to `xin.json`. A node is a job: `ingest` (local data, copied), `reference`
 (local data used where it is), `fetch` (a download), `nix` (tools) or `build` (a script run in
 the sandbox). Nodes are referred to by their job id.
-What a build is for is an export (D-61): a named list of jobs, shown by job id.
+What a build is for is an export: a named list of jobs, shown by job id.
 
     import xin
 
@@ -116,7 +116,7 @@ _ID_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
 
 
 def flake(name: str, url: str) -> Flake:
-    """A named flake with this pin, for `xin.nix(…, flake=)` (D-64): `NIXPKGS =
+    """A named flake with this pin, for `xin.nix(…, flake=)`: `NIXPKGS =
     xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`. A library pins its own this way and
     works on its own; the project can make every flake of a name one with `xin.follow`.
     One name with several pins (and no `follow`) is a warning."""
@@ -124,7 +124,7 @@ def flake(name: str, url: str) -> Flake:
 
 
 def follow(name: str, url: str) -> None:
-    """Every flake named `name`, the libraries' too, uses `url` (D-64), like Nix flakes'
+    """Every flake named `name`, the libraries' too, uses `url`, like Nix flakes'
     `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are shared. A
     library may break on a revision it wasn't tested with: that's the project's choice.
     Applies to nodes declared before it too, but not to ones already read (rule 3)."""
@@ -132,7 +132,7 @@ def follow(name: str, url: str) -> None:
 
 
 def store(name: str, path: str, *, id: str | None = None, default: bool = False) -> Store:
-    """Another store of the project (D-42, D-69): `lab = xin.store("lab", "/data/shared/xin/lab",
+    """Another store of the project: `lab = xin.store("lab", "/data/shared/xin/lab",
     id="<store_id>")`. Builds, pinned fetches and ingests look there for what the project store
     doesn't have and use it instead of building, downloading or copying; `build(store=lab)`
     puts outputs there. `path` is absolute or relative to the project root; `id` (recommended,
@@ -145,7 +145,7 @@ def store(name: str, path: str, *, id: str | None = None, default: bool = False)
 
 
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:
-    """A xin server (`xin serve`, D-48, D-69), asked after the stores: results signed by one of
+    """A xin server (`xin serve`), asked after the stores: results signed by one of
     `keys` (`<name>:<base64>`, as `xin key public` prints them) count as built, and are
     downloaded only where needed. `ssh` (`[user@]host:/absolute/store/path`) is where
     `xin push <name>` copies results to."""
@@ -258,7 +258,7 @@ def build(
     `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
     `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
     in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
-    `python.builder("bin/python3").build(…)` (`Builder`, D-63).
+    `python.builder("bin/python3").build(…)` (`Builder`).
 
     What the job computes (changing it rebuilds):
     - `script` or `argv`: the command, one of the two;
@@ -268,11 +268,11 @@ def build(
     - `env`: more environment variables;
     - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
       with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
-      `xin.CALLER`: the base of the enclosing `xin.under(…, base=)` (D-65);
+      `xin.CALLER`: the base of the enclosing `xin.under(…, base=)`;
     - `salt`: any text, to force a rebuild;
     - `list_env`: `False` puts lists and dicts of inputs only into `$XIN_INPUTS`
       (`/etc/xin/inputs.json`), not into `$in_<name>`: for lists too big for the environment
-      (about 1,500 paths, D-71). Python and R builders read them from there anyway.
+      (about 1,500 paths). Python and R builders read them from there anyway.
 
     Hints (changing them never rebuilds):
     - `cpus`: a number (default 1), `"all"` or `"exclusive"`;
@@ -282,7 +282,7 @@ def build(
     - `group`: which jobs are alike, for time and memory estimates (default: the same template);
     - `trace`: record which inputs the job actually uses (`xin job accessed`).
 
-    `export` (D-61) adds the job to an export, as `xin.export` does: `True` its `out` to
+    `export` adds the job to an export, as `xin.export` does: `True` its `out` to
     `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
     """
     fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
@@ -312,14 +312,14 @@ def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str,
 
 
 def with_base(base: Ref | Caller) -> Builder:
-    """A builder for shell scripts with `base` bound (D-16, D-63): `sh = xin.with_base(base)`,
+    """A builder for shell scripts with `base` bound: `sh = xin.with_base(base)`,
     then `sh.build("count", script=t"…")` is `xin.build("count", base=base, script=t"…")`.
 
     Every build names its base; there is no project-wide default, so a library's jobs always
     get the base the library chose. Bind it once per library (or project) this way.
     `sh.builder(python, "bin/python3")` makes an interpreter builder with the same base.
 
-    `xin.with_base(xin.CALLER)`: a library that takes the caller's base (D-65), given with
+    `xin.with_base(xin.CALLER)`: a library that takes the caller's base, given with
     `with xin.under(prefix, base=…)` where the library is used."""
     if not isinstance(base, Caller):
         _core._ref(base)  # pyright: ignore[reportPrivateUsage]  # a reference, checked now
@@ -340,7 +340,7 @@ def _target(target: Node | Output) -> tuple[str, str]:
 async def read(target: Node | Output, path: str = "") -> str:
     """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
 
-    Any node: an ingested sample sheet as well as a build's output. Always awaited (D-67):
+    Any node: an ingested sample sheet as well as a build's output. Always awaited:
     reads that happen together (e.g. in `asyncio.gather`) are answered together, and one that
     needs no build waits for nothing. After a read, the node and what it depends on can't
     have their recipe changed: the graph would no longer match what was read.

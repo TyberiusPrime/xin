@@ -69,7 +69,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
     ("path-escapes", Some(&["want a relative path without '.', '..' or '//'"])),
     ("plain-string", Some(&["script must be a t-string", "not str"])),
-    ("read-path", Some(&["'samples.tsv': reads take a node (D-67)"])),
+    ("read-path", Some(&["'samples.tsv': reads take a node"])),
     ("redeclared-differently", Some(&["tools/samtools is declared twice, differently:", "vs 'samtools_0_1_19'"])),
     ("script-mixed-list", Some(&["holds nodes or paths mixed with other values"])),
     ("set-args-without-script", Some(&["x: args= can only be set together with script="])),
@@ -224,7 +224,7 @@ except PermissionError as e:
     fs::write(dir.join("xinfile.py"), "import xin\n\nxin.use(\"../elsewhere.py\")\n").unwrap();
     let o = xin(dir, &["eval"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("is outside the project: code comes from the project or from nodes (D-75)"), "{}", text(&o));
+    assert!(text(&o).contains("is outside the project: code comes from the project or from nodes"), "{}", text(&o));
 }
 
 /// What the program prints is marked (`│ `), xin's messages are not, and they come in the

@@ -69,14 +69,14 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
     if event == "open" and isinstance(args[0], str) and (r := _in_project(args[0])) is not None:
         raise PermissionError(
             f"xin: the program can't read {r}: data comes in as a node, "
-            f"`data = xin.ingest({r!r})` (or xin.reference), then `await xin.read_text(data)` (D-67)"
+            f"`data = xin.ingest({r!r})` (or xin.reference), then `await xin.read_text(data)`"
         )
     if event in ("os.listdir", "os.scandir"):
         r = _in_project(args[0] if args and isinstance(args[0], str) else ".")
         if r is not None:
             raise PermissionError(
                 f"xin: the program can't list {r}: a directory comes in as a node, "
-                f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.ls(d)` (D-67)"
+                f"`d = xin.reference({r!r})` (or xin.ingest), then `await xin.ls(d)`"
             )
     elif event.startswith(BLOCKED_EVENTS):
         raise RuntimeError(f"xin: {event} isn't allowed in the generator")

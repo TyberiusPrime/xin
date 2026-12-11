@@ -304,7 +304,7 @@ impl Parent<'_> {
     /// The program's code at `path`, a file or package directory of the project (D-75).
     fn code(&mut self, path: &str) -> Value {
         let Some(p) = self.in_project(path) else {
-            return err(format!("{path} is outside the project: code comes from the project or from nodes (D-75)"));
+            return err(format!("{path} is outside the project: code comes from the project or from nodes"));
         };
         match code_at(&p) {
             Ok((reply, files)) => {

@@ -97,7 +97,7 @@ class Node:
 
     def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
         """The interpreter at `sub` in the output `out` (`python.builder("bin/python3")`), to run
-        scripts in its language: `py.build("stats", script=t"…")` (D-63). The language comes
+        scripts in its language: `py.build("stats", script=t"…")`. The language comes
         from the program's name (python*, Rscript, perl*, sh/bash/dash/zsh) or `lang`. `base`:
         the base environment of its jobs (unless a job gives its own), so a library's builder
         carries everything its jobs need."""
@@ -177,7 +177,7 @@ class SubPath:
 
 
 class Caller:
-    """The type of `xin.CALLER` (D-65): `xin.with_base(xin.CALLER)` is a builder whose jobs take
+    """The type of `xin.CALLER`: `xin.with_base(xin.CALLER)` is a builder whose jobs take
     the base of the enclosing `xin.under(prefix, base=…)`, the caller's."""
 
     __slots__ = ()
@@ -190,7 +190,7 @@ CALLER = Caller()
 
 
 class Flake:
-    """A named flake (D-64), from `xin.flake(name, url)`: use it as `xin.nix(…, flake=)`. The
+    """A named flake, from `xin.flake(name, url)`: use it as `xin.nix(…, flake=)`. The
     project's `xin.follow(name, url)` replaces `url` for every flake of that name."""
 
     __slots__ = ("name", "stack", "url")
@@ -213,7 +213,7 @@ class Flake:
 
 
 class Store:
-    """One of the project's other stores (D-42, D-69), from `xin.store(name, path)`: lookup for
+    """One of the project's other stores, from `xin.store(name, path)`: lookup for
     builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
 
     __slots__ = ("default", "id", "name", "path", "stack")
@@ -239,7 +239,7 @@ class Store:
 
 
 class Remote:
-    """A xin server (D-48, D-50, D-69), from `xin.remote(name, url, keys=)`: its signed results
+    """A xin server, from `xin.remote(name, url, keys=)`: its signed results
     count as built and are downloaded where needed. Not a place for outputs: `xin push`."""
 
     __slots__ = ("keys", "name", "ssh", "stack", "url")
@@ -347,10 +347,10 @@ _LANG_OF = [
 
 
 class Builder:
-    """Runs scripts with a bound interpreter and base (D-63). `py = python.builder("bin/python3",
+    """Runs scripts with a bound interpreter and base. `py = python.builder("bin/python3",
     base=b)`, then `py.build("stats", script=t"…")` runs Python; `sh = xin.with_base(b)`, then
     `sh.build(…)` runs shell scripts with `/bin/sh` of `b`. A library binds its base this way
-    once (D-16), and its calls are checked like `xin.build`'s.
+    once, and its calls are checked like `xin.build`'s.
 
     It has the rest of the module too (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …), so a
     library can use the builder alone."""
@@ -362,7 +362,7 @@ class Builder:
     """Its language: `python`, `R`, `perl` or `sh`."""
     base: Ref | Caller | None
     """The base environment of its jobs, unless a job gives `base=`; `xin.CALLER`: the base of
-    the enclosing `xin.under(…, base=)` (D-65)."""
+    the enclosing `xin.under(…, base=)`."""
 
     def __init__(self, program: SubPath | None, lang: str | None, base: Ref | Caller | None = None) -> None:
         self.base = base
@@ -404,7 +404,7 @@ class Builder:
         trace: bool | None = None,
         export: bool | str | Mapping[str, bool] = False,
     ) -> Node:
-        """A job whose script is in this builder's language (D-63), with its base; takes what `xin.build`
+        """A job whose script is in this builder's language, with its base; takes what `xin.build`
         takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
 
         `script` is a t-string in the language, or a file (a node such as
@@ -945,12 +945,12 @@ def absolute_id(id: str) -> str:
 
 @contextlib.contextmanager
 def under(prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None) -> Iterator[None]:
-    """Defaults for what is declared inside (D-65):
+    """Defaults for what is declared inside:
     - `prefix`: put it under `prefix/`;
     - `base`: the base of the jobs of libraries that take the caller's
       (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
       base stays an error;
-    - `store`: where builds that don't name a store put their outputs (`xin.store`, D-69).
+    - `store`: where builds that don't name a store put their outputs (`xin.store`).
 
     This is how a library's jobs are used more than once:
 
@@ -1059,7 +1059,7 @@ class ExportOp:
 
 
 def export(name: str, *what: Exportable) -> None:
-    """Add to the export `name` (D-61): what `xin build <name>` builds, and shows in
+    """Add to the export `name`: what `xin build <name>` builds, and shows in
     `xin-results-<name>/` (`default`: what `xin build` builds, in `xin-results/`).
 
     Each of `what` is a node (its output `out`), an output (`node.out("pdf")`), a job id, or
@@ -1199,7 +1199,7 @@ def render(
             if not lists and lang == "sh" and not isinstance(want, str):
                 raise XinError(
                     f"{{{item.expression}}}: with list_env=False, a list of inputs has no $in_{name}: "
-                    f"read its paths from $XIN_INPUTS (`jq -r '.{name}[].path' $XIN_INPUTS`), or use a python/R builder (D-71)"
+                    f"read its paths from $XIN_INPUTS (`jq -r '.{name}[].path' $XIN_INPUTS`), or use a python/R builder"
                 )
             if spec == "labels":
                 text = lg.labels.format(n=name)
@@ -1349,7 +1349,7 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
             raise XinError(
                 f"{id}: input {name!r} lists {len(refs)} paths, about {size // 1024} KiB in $in_{name}: more than "
                 f"Linux allows for one environment variable ({_MAX_VAR // 1024} KiB). Give the job list_env=False "
-                f"and read the paths from $XIN_INPUTS (D-71)\n{where(stack, 'declared')}"
+                f"and read the paths from $XIN_INPUTS\n{where(stack, 'declared')}"
             )
 
 

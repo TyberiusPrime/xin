@@ -164,7 +164,7 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
             && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
     });
     if protected {
-        println!("protected: `xin gc` keeps what it links to (a view in the project root, D-41)");
+        println!("protected: `xin gc` keeps what it links to (a view in the project root)");
     } else {
         println!(
             "not protected: `xin gc` doesn't know this directory, so what it links to can be collected \
@@ -368,7 +368,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
         data.len()
     );
     if n_sources == 0 && gone.is_empty() {
-        println!("no sources recorded (a hand-written graph has none, and snapshots before D-66 don't): xin.json is what there is");
+        println!("no sources recorded (a hand-written graph has none, and older snapshots don't): xin.json is what there is");
     }
     if !gone.is_empty() {
         println!("gone when the snapshot was made: {}", gone.join(" "));
@@ -385,7 +385,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     if let Err(e) = view(&ours, snap, &dir.join(view_dir), Some(&dir), false) {
         println!("no results linked: {e}");
     }
-    println!("its own history: `xin snapshot list` there starts at {}; the store is the project's (D-68)", snap8(snap));
+    println!("its own history: `xin snapshot list` there starts at {}; the store is the project's", snap8(snap));
     Ok(())
 }
 
@@ -399,7 +399,7 @@ pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
             let all = sources(m);
             if all.is_empty() {
                 return Err(format!(
-                    "{}: no sources recorded (a hand-written graph has none, and snapshots before D-66 don't: see --graph)",
+                    "{}: no sources recorded (a hand-written graph has none, and older snapshots don't: see --graph)",
                     snap8(snap)
                 )
                 .into());

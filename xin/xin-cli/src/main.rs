@@ -1108,7 +1108,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let hints = if ih.is_some() { format!("\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}") } else { String::new() };
                 format!("FAILED    {id}: {why}{outputs}{hints}")
             }
-            Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (D-22)", short(ih)),
+            Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)", short(ih)),
             Status::Skipped { because } => format!("skipped   {id}: {because}"),
             Status::Superseded { .. } => return,
         };
@@ -1370,7 +1370,7 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
     let mut conflicts = 0;
     for (job, outcome) in &pushed.claims {
         if outcome == "conflict" {
-            eprintln!("xin: {job}: CONFLICT: {remote} has a different result for the same inputs (D-4)");
+            eprintln!("xin: {job}: CONFLICT: {remote} has a different result for the same inputs");
             conflicts += 1;
         }
     }

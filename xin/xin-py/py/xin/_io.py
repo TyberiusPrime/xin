@@ -15,14 +15,14 @@ from ._core import Node, Output, XinError, user_stack
 def _node(target: Node | Output) -> None:
     if not isinstance(target, (Node, Output)):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(
-            f"{target!r}: reads take a node (D-67): `data = xin.ingest({target!r})` (or xin.reference), "
+            f"{target!r}: reads take a node: `data = xin.ingest({target!r})` (or xin.reference), "
             "then `await xin.read_text(data)`"
         )
 
 
 async def read_text(target: Node | Output, path: str = "") -> str:
     """The text of a file in a node's output (`path` inside it; `""`: the output itself):
-    `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited (D-67)."""
+    `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited."""
     from . import read
 
     _node(target)
@@ -53,7 +53,7 @@ async def read_toml(target: Node | Output, path: str = "") -> dict[str, Any]:
 async def ls(target: Node | Output, path: str = "", suffix: str = "") -> list[str]:
     """The names in a directory of a node's output, sorted, without hidden ones; only those
     ending in `suffix` if given: `await xin.ls(xin.reference("data/run7"), suffix=".fq.gz")`.
-    A changed directory is a changed input: repin (reference) or re-ingest (D-67)."""
+    A changed directory is a changed input: repin (reference) or re-ingest."""
     from . import _request  # pyright: ignore[reportPrivateUsage]
 
     _node(target)

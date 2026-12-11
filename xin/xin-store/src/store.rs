@@ -55,9 +55,9 @@ pub enum StoreError {
         captures[0].path.display(), captures[0].offset, captures[0].pattern
     )]
     Capture { captures: Vec<Capture>, total: u64 },
-    #[error("object references {0}, which is not committed in this store (closure invariant, D-10)")]
+    #[error("object references {0}, which is not committed in this store (a store must hold everything its objects reference)")]
     MissingRef(Id),
-    #[error("object references Nix path {0}, which is not imported into this store (D-35)")]
+    #[error("object references Nix path {0}, which is not imported into this store")]
     NixNotImported(NixPath),
     #[error("realisation output {0} is not committed in this store")]
     OutputNotCommitted(Id),
@@ -581,7 +581,7 @@ impl Store {
     pub fn add_glue(&self, oh: &Id, other: &Store) -> Result<()> {
         if self.header.shared {
             return Err(StoreError::Invalid(format!(
-                "{}: a shared store must be closure-complete; it can't hold glue stubs (D-10)",
+                "{}: a shared store must be closure-complete; it can't hold glue stubs",
                 self.root.display()
             )));
         }
