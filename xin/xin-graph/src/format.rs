@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Map, Value as J};
+use xin_sandbox::fork::{Fork, Part};
 use xin_sandbox::{FetchSpec, Select, Unpack};
 use xin_store::{Digest, HashKind, Id, NixPath, Value};
 
@@ -182,6 +183,9 @@ pub struct BuildNode {
     pub net: bool,
     /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
     pub expect: Option<Id>,
+    /// `meta.fork` (D-91): the parts of a job with a prelude, so that it can run in a fork
+    /// host. Not hashed; it renders to exactly the job's script (checked when parsed).
+    pub fork: Option<Fork>,
 }
 
 /// How a `script` runs: `/bin/sh -e -o pipefail -c <script>` (D-58). It is the start of `argv`,
@@ -566,6 +570,14 @@ pub fn parse(text: &str) -> Result<Graph> {
         }
         nodes.insert(id.clone(), parse_node(id, v, &defaults, &stores, &remotes)?);
     }
+    for (id, n) in &nodes {
+        if let Node::Build(b) = n
+            && let Some(f) = &b.fork
+            && nodes.contains_key(&f.host)
+        {
+            return invalid(format!("{id}.meta.fork.host"), format!("{:?} is a job: a fork host's id can't be one", f.host));
+        }
+    }
     let exports = parse_exports(exports_json.as_ref(), &nodes)?;
     if let Some(id) = locations.keys().find(|id| !nodes.contains_key(*id)) {
         return invalid(format!("locations.{id}"), "no node has this id");
@@ -783,6 +795,9 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
                 },
             };
             let b = parse_build(&mut f, &mut meta, defaults, stores, remotes)?;
+            if b.fork.is_some() {
+                return invalid(meta.at("fork"), "a netbuild has no prelude: it always runs in a sandbox of its own");
+            }
             Node::Build(Box::new(BuildNode { net: true, expect, ..b }))
         }
         other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, literal, netbuild, nix, reference)")),
@@ -1015,6 +1030,10 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         Some(J::Bool(b)) => *b,
         Some(_) => return invalid(meta.at("trace"), "expected true or false"),
     };
+    let fork = match meta.get("fork") {
+        None => None,
+        Some(v) => Some(parse_fork(meta.at("fork"), v, &argv, &inputs, &env)?),
+    };
     Ok(BuildNode {
         base,
         argv,
@@ -1030,7 +1049,70 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         trace,
         net: false,
         expect: None,
+        fork,
     })
+}
+
+/// `meta.fork` (D-91). It must describe the job's script exactly: a fork host runs the parts
+/// it names, so a description of something else could change a result.
+fn parse_fork(at: String, v: &J, argv: &[Vec<u8>], inputs: &BTreeMap<String, InputExpr>, env: &BTreeMap<String, Vec<u8>>) -> Result<Fork> {
+    let mut f = Fields::new(at.clone(), v)?;
+    let host = match f.str("host")? {
+        Some(h) if valid_job_id(h) => h.to_owned(),
+        Some(_) => return invalid(f.at("host"), "invalid host id (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])"),
+        None => return invalid(f.at("host"), "required"),
+    };
+    let lang = match f.str("lang")? {
+        Some(l) if xin_sandbox::fork::LANGS.contains(&l) => l.to_owned(),
+        Some(l) => return invalid(f.at("lang"), format!("no fork host runs {l:?} (only: {})", xin_sandbox::fork::LANGS.join(", "))),
+        None => return invalid(f.at("lang"), "required"),
+    };
+    let Some(interpreter) = f.str("interpreter")? else { return invalid(f.at("interpreter"), "required") };
+    let part = |at: String, v: &J| -> Result<Part> {
+        let mut p = Fields::new(at.clone(), v)?;
+        let part = match (p.str("text")?, p.str("file")?) {
+            (Some(t), None) => Part::Text(t.to_owned()),
+            (None, Some(x)) => Part::File(x.to_owned()),
+            _ => return invalid(at, "needs exactly one of `text` and `file`"),
+        };
+        p.finish()?;
+        Ok(part)
+    };
+    let prelude = match f.get("prelude") {
+        Some(J::Array(a)) if !a.is_empty() => a.iter().enumerate().map(|(i, x)| part(format!("{at}.prelude[{i}]"), x)).collect::<Result<Vec<_>>>()?,
+        _ => return invalid(f.at("prelude"), "expected a non-empty array of parts"),
+    };
+    let Some(body) = f.get("body") else { return invalid(f.at("body"), "required") };
+    let body = part(f.at("body"), body)?;
+    let args = f.str("args")?.unwrap_or("").to_owned();
+    let names = |f: &mut Fields, k: &'static str, known: &dyn Fn(&str) -> bool| -> Result<Vec<String>> {
+        let v = f.strings(k)?.unwrap_or_default();
+        match v.iter().find(|n| !known(n)) {
+            Some(n) => invalid(f.at(k), format!("{n:?} is not one of the job's")),
+            None => Ok(v),
+        }
+    };
+    let fork_inputs = names(&mut f, "inputs", &|n| inputs.contains_key(n))?;
+    let fork_env = names(&mut f, "env", &|n| env.contains_key(n))?;
+    f.finish()?;
+    let fork = Fork {
+        host,
+        lang,
+        interpreter: interpreter.to_owned(),
+        prelude,
+        body,
+        args,
+        inputs: fork_inputs,
+        env: fork_env,
+    };
+    let script = match argv.split_last() {
+        Some((script, rest)) if rest.iter().map(Vec::as_slice).eq(SCRIPT_PREFIX) => script.as_slice(),
+        _ => return invalid(at, "a job with a prelude has a `script`"),
+    };
+    if fork.script(true).as_bytes() != script {
+        return invalid(at, "doesn't describe the job's script (it renders to another one)");
+    }
+    Ok(fork)
 }
 
 fn parse_resources(at: String, v: &J) -> Result<Resources> {
@@ -1246,6 +1328,36 @@ mod tests {
 
     fn err(text: &str) -> String {
         parse(text).unwrap_err().to_string()
+    }
+
+    /// `meta.fork` (D-91) is kept only if it renders to the job's script.
+    #[test]
+    fn fork_must_describe_the_script() {
+        let fork = Fork {
+            host: "h".into(),
+            lang: "python".into(),
+            interpreter: "$in_py/bin/python3".into(),
+            prelude: vec![Part::Text("X = 1\n".into())],
+            body: Part::Text("print(X)\n".into()),
+            args: String::new(),
+            inputs: vec!["py".into()],
+            env: vec![],
+        };
+        let graph = |script: &str, host: &str| {
+            let node = serde_json::json!({
+                "kind": "build",
+                "drv": {"base": "b", "script": script, "inputs": {"py": "b"}},
+                "meta": {"fork": {"host": host, "lang": "python", "interpreter": "$in_py/bin/python3",
+                    "prelude": [{"text": "X = 1\n"}], "body": {"text": "print(X)\n"}, "inputs": ["py"]}},
+            });
+            serde_json::json!({"xin": 1, "nodes": {"b": {"kind": "ingest", "drv": {"path": "x"}}, "j": node}}).to_string()
+        };
+        let g = parse(&graph(&fork.script(true), "h")).unwrap();
+        assert!(matches!(&g.nodes["j"], Node::Build(b) if b.fork.as_ref() == Some(&fork)));
+        let e = err(&graph(&fork.script(true).replace("print(X)", "print(2)"), "h"));
+        assert!(e.contains("j.meta.fork: doesn't describe the job's script"), "{e}");
+        let e = err(&graph(&fork.script(true), "b"));
+        assert!(e.contains("j.meta.fork.host: \"b\" is a job"), "{e}");
     }
 
     #[test]

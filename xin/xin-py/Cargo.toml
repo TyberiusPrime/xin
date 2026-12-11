@@ -11,6 +11,7 @@ libc = "0.2.191"
 pyo3 = { version = "0.27.2", default-features = false, features = ["macros"] }
 thiserror = "2.0.21"
 toml_edit = "0.25.21"
+xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
 
 [dev-dependencies]

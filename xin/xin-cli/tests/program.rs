@@ -500,6 +500,70 @@ xin.tree["later"].set(script="echo set", override=True)
     assert!(!o.status.success() && text(&o).contains("can't be formatted: an f-string? Use a t-string"), "{}", text(&o));
 }
 
+/// A builder with a prelude (D-91): the job's script runs the runner with the prelude and the
+/// body, and `meta.fork` says which part is which, and which inputs are the prelude's.
+#[test]
+fn preludes() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(dir.join("setup.py"), "X = 1\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+index = xin.ingest("index", "base")
+reads = xin.ingest("reads", "setup.py")
+py = sh.builder(xin.ingest("python", "base"), "bin/python3")
+fast = py.prelude("align/prelude", t"idx = open({index}).name\nn = {4:env}").prelude("align/prelude", xin.ingest("setup.py"))
+fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=t"{reads} out.txt")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for want in [
+        r#""host": "align/prelude""#,
+        r#""inputs": [
+            "builder",
+            "index",
+            "prelude"
+          ]"#,
+        r#""env": [
+            "p_4"
+          ]"#,
+        r#""args": "$in_reads out.txt""#,
+        r#"{
+            "file": "$in_prelude"
+          }"#,
+        "cat > /tmp/xin-prelude-1.py <<",
+        r#"exec $in_builder/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_prelude -- /tmp/xin-script.py $in_reads out.txt\n"#,
+    ] {
+        let flat = |s: &str| s.split_whitespace().collect::<String>();
+        assert!(flat(&graph).contains(&flat(want)), "{want}\n{graph}");
+    }
+
+    for (program, want) in [
+        ("sh.prelude('h', t'x = 1')", "only a Python builder has a prelude"),
+        ("py.prelude('a/../b', t'x = 1')", "the id is a job id"),
+        ("py.prelude('index', t'x = 1').build('j', script=t'print(x)')", "\"index\" is a job: a fork host's id can't be one"),
+        ("py.prelude('h', t'x = 1').netbuild('j', script=t'print(x)')", "a netbuild has no prelude"),
+    ] {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\n\nsh = xin.with_base(xin.ingest('base'))\nindex = xin.ingest('index', 'base')\npy = sh.builder(xin.ingest('python', 'base'), 'bin/python3')\n{program}\n"),
+        )
+        .unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{program}: {}", text(&o));
+    }
+}
+
 /// `node.version` of a nix node: its store path's name, split as Nix's parseDrvName does.
 #[test]
 fn nix_node_versions() {

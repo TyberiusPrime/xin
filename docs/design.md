@@ -2699,8 +2699,9 @@ for each job.
 - **The graph says which part is which**, in an unhashed hint: `meta.fork` names the language,
   the interpreter input, the prelude parts and the body (each text, or an input), `args`, and
   which inputs and environment variables are the prelude's. xin renders the script from
-  `meta.fork` with the same code the program uses (a host function, D-59) and forks only if the
-  result is byte-identical to `drv.script`. A wrong hint therefore runs cold; it can't change a result.
+  `meta.fork` with the same code the program uses (a host function, D-59), and a `meta.fork`
+  whose rendering isn't byte-identical to `drv.script` is an error when the graph is read: a
+  wrong hint can't change a result. A netbuild has no prelude.
 - **The host identity** is the hash of a `fork-host` record in `d/` (a new recipe kind) of
   what the prelude can see: `{v, kind:"fork-host", platform, sandbox, base, lang, prelude:[text
   or oh_], inputs:{name:oh_}, env, cpus}`. The inputs are the prelude's (the interpreter and
@@ -2769,7 +2770,7 @@ for each job.
   the prelude raises (its error is the host's, in its log and its line; the jobs then run cold
   and show it again as their own), the fork guard finds threads (D-82; the verdict is stored per identity), a child
   deadlocks (D-82), the host dies (its running children are killed and rerun cold), `meta.fork`
-  doesn't render to `drv.script`. Traced jobs (D-57) run cold for now.
+  Traced jobs (D-57) run cold for now.
 - **A job's execution record** gets `"fork": {"host": <identity>, "outcome": "forked" | "cold:
   <reason>"}`.
 - **`xin check --cold <job>`** rebuilds a job without a host and compares its outputs with the

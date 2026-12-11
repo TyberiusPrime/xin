@@ -832,6 +832,30 @@ mod _xin {
         Ok(PyBytes::new(py, m.4))
     }
 
+    /// The script of a job with a prelude (D-91), from its parts: `(kind, value)` with kind
+    /// `text` (code) or `file` (a shell expression for its path). Rendered by the executor's
+    /// code, so that it can check what `meta.fork` says.
+    #[pyfunction]
+    fn fork_script(interpreter: String, prelude: Vec<(String, String)>, body: (String, String), args: String) -> PyResult<String> {
+        use xin_sandbox::fork::{Fork, Part};
+        let part = |(k, v): (String, String)| match k.as_str() {
+            "text" => Ok(Part::Text(v)),
+            "file" => Ok(Part::File(v)),
+            _ => Err(PyValueError::new_err(format!("unknown part kind {k:?}"))),
+        };
+        let f = Fork {
+            host: String::new(),
+            lang: "python".into(),
+            interpreter,
+            prelude: prelude.into_iter().map(part).collect::<PyResult<_>>()?,
+            body: part(body)?,
+            args,
+            inputs: vec![],
+            env: vec![],
+        };
+        Ok(f.script(true))
+    }
+
     #[pyfunction]
     fn lib_source(name: &str) -> Option<&'static str> {
         module(name).map(|m| m.3)

@@ -698,6 +698,49 @@ fn nix_base_environment() {
     assert!(ls.contains("/bin/sh") && ls.contains("/xin-base: No such file"), "{ls}");
 }
 
+/// A job with a prelude (D-91), run cold: the runner runs the prelude and then the body in
+/// one interpreter's `__main__`, each with its own `sys.argv` and `__file__`; a traceback names
+/// the job's files, not the runner.
+#[test]
+fn prelude_runs_cold() {
+    use xin_sandbox::fork::{Fork, Part};
+    if !nix_ok("prelude_runs_cold") || !scoped("prelude_runs_cold") {
+        return;
+    }
+    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+        eprintln!("prelude_runs_cold: skipped (needs PYO3_PYTHON in /nix/store)");
+        return;
+    };
+    let e = env();
+    let py = NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    nix::import_rooted(&e.store, std::slice::from_ref(&py)).unwrap();
+    let job = |body: &str| {
+        let fork = Fork {
+            host: "h".into(),
+            lang: "python".into(),
+            interpreter: "$in_py/bin/python3".into(),
+            prelude: vec![Part::Text("import sys\nseen = sys.argv[:]\nX = 41\n".into())],
+            body: Part::Text(body.into()),
+            args: "a b".into(),
+            inputs: vec!["py".into()],
+            env: vec![],
+        };
+        let mut job = sh(&e, &fork.script(true), &[], &["out"]);
+        job.inputs.insert("py".into(), Input::one(py.clone()));
+        job
+    };
+    let ok = job("import sys\nwith open('out.txt', 'w') as f:\n    print(X + 1, seen, sys.argv, __name__, __file__, file=f)\n");
+    let o = run_build(&e.store, &e.sup, &ok, &Hints::default()).unwrap();
+    let out = built(&o).0["out"];
+    assert_eq!(read_out(&e, &out, "out.txt"), "42 ['/tmp/xin-prelude-1.py'] ['/tmp/xin-script.py', 'a', 'b'] __main__ /tmp/xin-script.py\n");
+
+    let o = run_build(&e.store, &e.sup, &job("x = X\nraise ValueError('boom')\n"), &Hints::default()).unwrap();
+    assert_eq!(o.status, Status::Failed(Failure::Exit(1)));
+    let err = log(&e, &o.stderr);
+    assert!(err.contains("File \"/tmp/xin-script.py\", line 2") && err.contains("ValueError: boom"), "{err}");
+    assert!(!err.contains("xin-run.py"), "{err}");
+}
+
 #[test]
 fn nix_paths_must_be_imported() {
     if !nix_ok("nix_paths_must_be_imported") || !scoped("nix_paths_must_be_imported") {

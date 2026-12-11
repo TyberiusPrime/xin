@@ -8,6 +8,7 @@ pub mod cgroup;
 pub mod deadlock;
 pub mod exec;
 pub mod fetch;
+pub mod fork;
 pub mod nix;
 pub mod place;
 pub mod trace;

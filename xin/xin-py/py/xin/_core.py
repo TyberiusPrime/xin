@@ -702,6 +702,7 @@ LANGS: dict[str, Lang] = {
         '({e} . "/{s}")',
     ),
 }
+FORK_LANGS = ("python",)  # the languages with a runner for fork hosts (D-91)
 _LANG_OF = [
     (re.compile(r"python[0-9.]*"), "python"),
     (re.compile(r"Rscript"), "R"),
@@ -719,7 +720,7 @@ class Builder:
     It has the rest of the module too (`sh.ingest`, `sh.nix`, `sh.tree`, `sh.under`, …), so a
     library can use the builder alone."""
 
-    __slots__ = ("base", "lang", "program")
+    __slots__ = ("base", "host", "lang", "preludes", "program")
     program: SubPath | None
     """The interpreter: a path inside a node's output (`None`: the base's `/bin/sh`)."""
     lang: str
@@ -730,6 +731,8 @@ class Builder:
 
     def __init__(self, program: SubPath | None, lang: str | None, base: Ref | Caller | None = None) -> None:
         self.base = base
+        self.preludes: tuple[Template | Plain | Node | Output | Code, ...] = ()
+        self.host: str | None = None  # the fork host's id (D-91), with a prelude
         if program is None:
             self.program, self.lang = None, "sh"
             return
@@ -819,6 +822,8 @@ class Builder:
             fields["base"] = self.base
         if self.program is not None and (argv is not None or script is None):
             raise XinError(f"{self!r}.netbuild({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
+        if self.preludes:
+            raise XinError(f"{self!r}.netbuild({id!r}): a netbuild has no prelude (it always runs in a sandbox of its own)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
         return _build(id, fields, export, self if self.program is not None else None, kind="netbuild")
@@ -827,10 +832,41 @@ class Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
         return Builder(SubPath(of, sub), lang, self.base)
 
+    def prelude(self, id: str, script: Template | str | Node | Output) -> Builder:
+        """A builder whose jobs run `script` first, then their own: `fast = py.prelude("align/prelude",
+        t"import pandas as pd")`. Its jobs mean exactly that, but when several of them are
+        ready, xin runs the prelude once, in a fork host, and forks it for each job: imports and
+        data the prelude loads (`index = load({index})`) are paid for once.
+
+        `script` is what `build(script=…)` takes: a t-string (its nodes are inputs, `{v:env}`
+        variables, as in a job's script) or a file. A prelude on a builder that has one runs
+        after it. `id` names the host (`xin job log <id>` shows the prelude's output); it lives
+        among the job ids, under the current prefix.
+
+        A prelude must not write files, change the working directory, start threads or
+        processes that are still running at its end, or depend on what is the job's own (its
+        script's inputs and variables, its arguments): a job may run in a fork host or not, and
+        must come out the same."""
+        what = f"{self!r}.prelude({id!r}, …)"
+        if self.program is None or self.lang not in FORK_LANGS:
+            raise XinError(f"{what}: only a Python builder has a prelude (a fork host runs it once for many jobs)")
+        rel = id[1:] if id.startswith("/") else id
+        if not rel or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", seg) and seg not in (".", "..") for seg in rel.split("/")):
+            raise XinError(f"{what}: the id is a job id: `/`-separated segments of [A-Za-z0-9._+-]")
+        if isinstance(script, str):
+            script = Plain(script)
+        elif not isinstance(script, (Template, Node, Output, Code)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"{what}: the prelude is a t-string, a plain string or a file (a node), not {type(script).__name__}")
+        b = Builder(self.program, self.lang, self.base)
+        b.preludes = (*self.preludes, script)
+        b.host = absolute_id(id)
+        return b
+
     def __repr__(self) -> str:
         if self.program is None:
             return f"with_base({self.base!r})"
-        return f"{self.program.of!r}.builder({self.program.sub!r})"
+        pre = f".prelude({self.host!r}, …)" if self.host else ""
+        return f"{self.program.of!r}.builder({self.program.sub!r}){pre}"
 
 
 def _ref(v: object, at: str = "") -> str:
@@ -910,7 +946,7 @@ DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "li
 NET_DRV = tuple(k for k in DRV if k != "outputs") + ("oh",)  # D-83: one output; `oh` pins it
 BUILDS = ("build", "netbuild")
 RESOURCES = ("cpus", "memory", "pids", "walltime")
-META = ("store", "group", "trace")
+META = ("store", "group", "trace", "fork")
 
 
 class NodeDef:
@@ -1836,9 +1872,11 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
     return out
 
 
-def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str]) -> tuple[str, str] | None:
+def _script(
+    conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str]
+) -> tuple[str, str, dict[str, Any] | None] | None:
     """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
-    language, or a file; with `args`."""
+    language, or a file; with `args`. And with a prelude, its `meta.fork` (D-91)."""
     script, args = conv.get("script"), conv.pop("args", None)
     lists = conv.get("list_env", True) is not False
     # A plain string is a template without values, rendered without de-indenting.
@@ -1850,7 +1888,9 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
             raise XinError("args= needs script=")
         return None
     if builder is None and isinstance(script, Template) and args is None:
-        return render(script, inputs, env, strip=strip, lists=lists)
+        return (*render(script, inputs, env, strip=strip, lists=lists), None)
+    if builder is not None and builder.preludes:
+        return _fork_script(script, args, builder, inputs, env, lists)
     texts: list[str] = []
     shapes: list[str] = []
 
@@ -1888,7 +1928,57 @@ def _script(conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any
         text, shape = render(args, inputs, env, lists=lists)
         texts.append(" " + " ".join(text.split("\n")).strip())
         shapes.append(shape)
-    return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes)
+    return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes), None
+
+
+def _fork_script(
+    script: Template | Plain | Node | Output | Code,
+    args: Template | None,
+    builder: Builder,
+    inputs: dict[str, Any],
+    env: dict[str, str],
+    lists: bool,
+) -> tuple[str, str, dict[str, Any]]:
+    """A job with a prelude (D-91): the runner runs the prelude parts, then the body, in one
+    interpreter. The script is rendered by xin's executor code from the parts, which go into
+    `meta.fork` with the inputs and variables that are the prelude's (the rest are the body's)."""
+    assert builder.program is not None and builder.host is not None
+    shapes: list[str] = []
+    seen_in, seen_env = set(inputs), set(env)
+
+    def sh(v: object, name: str) -> str:
+        text, shape = render(Template(Interpolation(v, name)), inputs, env, strip=False, lists=lists)
+        shapes.append(shape)
+        return text
+
+    def part(s: Template | Plain | Node | Output | Code, name: str) -> tuple[str, str]:
+        if isinstance(s, (Template, Plain)):
+            t = Template(s.text) if isinstance(s, Plain) else s
+            code, shape = render(t, inputs, env, builder.lang, strip=not isinstance(s, Plain), lists=lists)
+            shapes.append(shape)
+            return "text", code
+        return "file", sh(s, name)
+
+    interpreter = sh(builder.program, "builder")
+    prelude = [part(p, "prelude") for p in builder.preludes]
+    pre_inputs, pre_env = sorted(set(inputs) - seen_in), sorted(set(env) - seen_env)
+    body = part(script, "script")
+    args_text = ""
+    if args is not None:
+        text, shape = render(args, inputs, env, lists=lists)
+        args_text = " ".join(text.split("\n")).strip()
+        shapes.append(shape)
+    fork = {
+        "host": builder.host,
+        "lang": builder.lang,
+        "interpreter": interpreter,
+        "prelude": [{k: v} for k, v in prelude],
+        "body": {body[0]: body[1]},
+        "args": args_text,
+        "inputs": pre_inputs,
+        "env": pre_env,
+    }
+    return _xin.fork_script(interpreter, prelude, body, args_text), "\x01".join(shapes), fork
 
 
 def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str, Any]:
@@ -1906,6 +1996,10 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
     rendered = _script(conv, n.builder, inputs, env)
     assert rendered is not None
     vals["script"] = rendered[0]
+    if rendered[2] is None:
+        vals.pop("fork", None)
+    else:
+        vals["fork"] = rendered[2]
     for k, v in (("inputs", inputs), ("env", env)):
         if v:
             vals[k] = v
@@ -1954,8 +2048,10 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
     # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
     derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
     if rendered is not None:
-        script, shape = rendered
+        script, shape, fork = rendered
         conv["script"] = script
+        if fork is not None:
+            conv["fork"] = fork
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
         # The id as declared, without the prefix: a library's jobs are alike under any prefix.
