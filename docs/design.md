@@ -2817,6 +2817,17 @@ for each job.
   variables differs, and this check finds it. Nothing is checked cold automatically; that
   comes with verification.
 
+**D-92. Objects can be forgotten; an object is there only if its entry in `o/` is** (refines
+D-26, §6.2). To make a job run again, `xin store forget <job|job:output|oh|path>` removes its
+outputs as GC's first phase does: the manifest, then the object (`Store::trash`). It refuses an
+object another committed object references (that closure would break) and names them. The
+claims stay: the next build finds the outputs absent, runs the job, and its claim is the same
+(or a conflict, if it isn't reproducible). Objects were deleted by hand before there was a
+command for it, leaving their manifests: `has_object` now also needs the entry in `o/` (not
+followed: a reference's or glue stub's link counts). A commit of an object whose manifest is
+there but whose entry isn't puts the object back (step 5 places it; step 6 keeps the
+manifest), so such a store repairs itself on the next build.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

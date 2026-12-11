@@ -284,7 +284,9 @@ These directories are created by `xin store init` but nothing writes to them yet
 ## Removing things
 
 Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
-other processes hold leases. Use `xin failed gc` for kept failures.
+other processes hold leases. Use `xin failed gc` for kept failures. To make a job run again,
+`xin store forget <job>` removes its outputs (manifest first, as GC does; D-92); an object
+deleted by hand counts as absent and is put back by the next build that makes it.
 
 `xin gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
 snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,

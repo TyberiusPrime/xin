@@ -381,7 +381,9 @@ impl Store {
 
     /// An object exists iff its manifest exists (§4.4).
     pub fn has_object(&self, oh: &Id) -> bool {
-        self.manifest_path(oh).exists()
+        // The manifest commits it; the object must still be there too (someone may have
+        // deleted it by hand: then it is absent, and committing it again puts it back).
+        self.manifest_path(oh).exists() && fs::symlink_metadata(self.object_path(oh)).is_ok()
     }
 
     /// The partial download of `oh` (D-51), locked for us: waits while another process
@@ -966,6 +968,32 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Remove a committed object (`xin store forget`): its manifest, then the object, as GC's
+    /// first phase does ([`Store::trash`]). Refused while other committed objects reference it
+    /// (their closures would break): then nothing is removed and they are returned. Claims
+    /// that name it stay: a job whose output is gone runs again, and its claim is the same.
+    pub fn forget(&self, oh: &Id) -> Result<Vec<Id>> {
+        let mut referrers = vec![];
+        let m = self.root.join("m");
+        for shard in fs::read_dir(&m)? {
+            let shard = shard?;
+            for e in fs::read_dir(shard.path())? {
+                let name = e?.file_name();
+                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
+                let Ok(d) = Digest::from_hex(hex) else { continue };
+                let other = Id::new(HashKind::Oh, d);
+                if other != *oh && self.has_object(&other) && self.refs(&other)?.contains(oh) {
+                    referrers.push(other);
+                }
+            }
+        }
+        if referrers.is_empty() {
+            self.trash(oh)?;
+            self.sweep_trash();
+        }
+        Ok(referrers)
     }
 
     /// A committed object's manifest. For a glue stub, it is read from the store the

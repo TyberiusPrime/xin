@@ -172,6 +172,42 @@ fn crash_between_place_and_manifest_is_repaired() {
     assert_eq!(fs::read(&mpath).unwrap(), original);
 }
 
+/// An object deleted by hand (its manifest left behind) is absent; committing it again puts
+/// it back.
+#[test]
+fn object_deleted_by_hand_is_absent_and_recommitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let c = s.commit(&stage_dir(&s, "gone"), &ScanSpec::default()).unwrap();
+    let o = s.object_path(&c.oh);
+    std::process::Command::new("chmod").args(["-R", "u+w"]).arg(&o).status().unwrap();
+    fs::remove_dir_all(&o).unwrap();
+    assert!(s.manifest_path(&c.oh).exists());
+    assert!(!s.has_object(&c.oh) && !s.available(&c.oh));
+
+    s.commit(&stage_dir(&s, "gone"), &ScanSpec::default()).unwrap();
+    assert!(s.has_object(&c.oh));
+    assert_eq!(fs::read_to_string(o.join("data.tsv")).unwrap(), "gone");
+}
+
+/// `forget` removes an object, unless another one references it.
+#[test]
+fn forget_refuses_referenced_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let st = s.stage().unwrap();
+    fs::write(st.payload(), format!("see ../../{}", dep.digest.sharded_path())).unwrap();
+    let user = s.commit(&{ st }, &ScanSpec { candidates: [dep.digest].into(), ..Default::default() }).unwrap().oh;
+
+    assert_eq!(s.forget(&dep).unwrap(), vec![user]);
+    assert!(s.has_object(&dep));
+    assert_eq!(s.forget(&user).unwrap(), vec![]);
+    assert!(!s.has_object(&user) && !s.object_path(&user).exists());
+    assert_eq!(s.forget(&dep).unwrap(), vec![]);
+    assert!(!s.has_object(&dep));
+}
+
 #[test]
 fn references_and_closure_invariant() {
     let tmp = tempfile::tempdir().unwrap();

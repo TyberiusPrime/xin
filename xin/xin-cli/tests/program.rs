@@ -923,4 +923,10 @@ fn fork_host_lines_and_logs() {
     assert!(!o.status.success() && out.contains("DIFFERS   align/r1"), "{out}");
     let o = xin(dir, &["check", "--cold", "r1"]);
     assert!(!o.status.success() && text(&o).contains("r1 is not a build job"), "{}", text(&o));
+
+    // A forgotten output: the job runs again.
+    let o = xin(dir, &["store", "forget", "align/r3"]);
+    assert!(o.status.success() && text(&o).contains("forgot    align/r3"), "{}", text(&o));
+    let o = xin(dir, &["build"]);
+    assert!(text(&o).contains("built     align/r3") && !text(&o).contains("built     align/r1"), "{}", text(&o));
 }
