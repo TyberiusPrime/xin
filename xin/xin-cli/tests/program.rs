@@ -64,6 +64,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("listing", None),
     ("list-too-big", Some(&["more than Linux allows for one environment variable", "list_env=False"])),
     ("loop-closure", Some(&["xinfile.py:5: the function uses the loop variable 'name'"])),
+    ("nix-expr-node", Some(&["{data}: a node can't go into a Nix expression", "xinfile.py:4"])),
     ("no-base", Some(&["count: no base: give base="])),
     ("open-data", Some(&["the program can't read samples.tsv: data comes in as a node"])),
     ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
@@ -124,6 +125,35 @@ fn programs_and_their_messages() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// `expr` as a t-string: Python values become Nix values; a plain string is used as written.
+#[test]
+fn nix_expr_values() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+F = "github:NixOS/nixpkgs/1111111111111111111111111111111111111111"
+date, names = "2025-11-06", ["dplyr", 'say "hi" ${x}']
+opts = {"n": -3, "x": 1e20, "on": True, "none": None, "deep": {"l": [1.5]}}
+xin.nix("tools/t", flake=F, expr=t"_: f.R {{ date = {date}; pkgs = {names:nix}; o = {opts}; }}")
+xin.nix("tools/s", flake=F, expr="pkgs: pkgs.hello")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let want = r#"_: f.R { date = "2025-11-06"; pkgs = [ "dplyr" "say \"hi\" \${x}" ]; o = { "n" = (-3); "x" = 1.0e+20; "on" = true; "none" = null; "deep" = { "l" = [ 1.5 ]; }; }; }"#;
+    let json_escaped = want.replace('\\', "\\\\").replace('"', "\\\"");
+    assert!(graph.contains(&format!("\"expr\": \"{json_escaped}\"")), "{graph}");
+    assert!(graph.contains(r#""expr": "pkgs: pkgs.hello""#), "{graph}");
 }
 
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);

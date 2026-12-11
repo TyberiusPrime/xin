@@ -156,7 +156,7 @@ def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) 
     return s
 
 
-def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | None = None) -> Node:
+def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Template | None = None) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
     `flake` is a named flake (`xin.flake`, which the project can `follow`), or any flake
@@ -166,8 +166,14 @@ def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Non
     package. The package set is the flake's own `legacyPackages.<system>` (or `packages.<system>`),
     so it is nixpkgs only when the flake is nixpkgs. In `expr`, `f` is the whole flake, for
     its other outputs: `"_: f.lib.mkTool { … }"`.
+
+    `expr` may be a t-string: each `{value}` becomes a Nix value (None, bools, numbers,
+    strings, and lists and dicts of them), so Python data goes in as is:
+    `t"_: f.R_by_date {{ date = {date}; r_pkg_names = {names}; }}"` (Nix's own braces doubled).
     Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
     """
+    if isinstance(expr, Template):
+        expr = _core.render_nix(expr)
     return STATE.declare(id, "nix", {"flake": flake, "attr": attr, "expr": expr}, user_stack())
 
 

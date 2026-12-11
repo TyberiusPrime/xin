@@ -1139,6 +1139,55 @@ def _holds_xin(v: object) -> bool:
     return False
 
 
+def nix_value(v: object, at: str) -> str:
+    """A Python value as a Nix value: None, bools, ints, floats, strings, and lists, tuples and
+    dicts (str keys) of them. `at` names the value in errors."""
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        if not -(2**63) < v < 2**63:  # (Nix can't write -2**63 either)
+            raise XinError(f"{at}: {v} doesn't fit in a Nix integer (64 bits)")
+        return str(v) if v >= 0 else f"({v})"  # `[ 1 (-1) ]`, not `[ 1 -1 ]` (a subtraction)
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")) or 0 < abs(v) < 2.2250738585072014e-308:
+            raise XinError(f"{at}: {v} has no Nix value")  # (Nix can't read subnormal floats either)
+        m, e, x = repr(abs(v)).partition("e")
+        r = (m if "." in m else m + ".0") + e + x  # Nix wants the point: `1.0e+20`, not `1e+20`
+        return r if v >= 0 else f"(-{r})"
+    if isinstance(v, str):
+        esc = v.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${")
+        return '"' + esc.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + '"'
+    if isinstance(v, _XIN_VALUES):
+        raise XinError(f"{at}: a node can't go into a Nix expression (Nix evaluates it before xin builds anything)")
+    if isinstance(v, (list, tuple)):
+        items = [nix_value(x, at) for x in v]  # pyright: ignore[reportUnknownVariableType]
+        return "[ " + " ".join(items) + " ]" if items else "[ ]"
+    if isinstance(v, Mapping):
+        parts: list[str] = []
+        for k, x in v.items():  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(k, str):
+                raise XinError(f"{at}: a Nix attribute set has string keys, not {k!r}")
+            parts.append(f"{nix_value(k, at)} = {nix_value(x, at)};")
+        return "{ " + " ".join(parts) + " }" if parts else "{ }"
+    raise XinError(f"{at}: a {type(v).__name__} has no Nix value (give None, a bool, number or str, or a list or dict of them)")
+
+
+def render_nix(t: Template) -> str:
+    """A Nix expression template: every `{value}` (or `{value:nix}`) becomes a Nix value."""
+    parts: list[str] = []
+    for item in t:
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        if item.format_spec not in ("", "nix"):
+            raise XinError(f"{{{item.expression}:{item.format_spec}}}: in a Nix expression a value becomes a Nix value; no format spec")
+        conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
+        parts.append(nix_value(conv(item.value), f"{{{item.expression}}}"))
+    return "".join(parts)
+
+
 def render(
     t: Template, inputs: dict[str, Any], env: dict[str, str], lang: str = "sh", strip: bool = True, lists: bool = True
 ) -> tuple[str, str]:
