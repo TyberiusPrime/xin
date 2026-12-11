@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use fs_err as fs;
-use xin_sandbox::{BuildJob, Input, Ref};
+use xin_sandbox::{Input, Ref};
 use xin_store::{HashKind, Id, Producer, Store, Value};
 
 use crate::Res;
@@ -42,8 +41,7 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
         );
         return Ok(false);
     };
-    let recipe = fs::read(store.root().join("d").join(format!("{}.json", ih.digest.sharded_path())))?;
-    let job = BuildJob::from_recipe(&Value::decode_canonical(&recipe)?)?;
+    let job = xin_sandbox::stored_job(store, &ih)?;
     let empty = BTreeMap::new();
     let objects = match acc.get("objects") {
         Some(Value::Object(o)) => o,

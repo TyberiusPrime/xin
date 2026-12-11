@@ -41,6 +41,8 @@ pub struct SandboxSpec {
     /// An interactive session (`xin job enter`): keeps the controlling terminal, so
     /// `--new-session` (which protects against TIOCSTI from untrusted jobs) is omitted.
     pub interactive: bool,
+    /// A netbuild (D-83): the host's network namespace.
+    pub net: bool,
 }
 
 impl SandboxSpec {
@@ -62,6 +64,29 @@ pub fn etc_files() -> [(&'static str, String); 3] {
         ("group", format!("users:x:{SANDBOX_GID}:\nnogroup:x:65534:\n")),
         ("hosts", "127.0.0.1 localhost\n::1 localhost\n".to_owned()),
     ]
+}
+
+/// Where the generated `/etc` of a netbuild has the host's CA certificates (D-83).
+pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+/// Proxy variables passed from xin's environment into a netbuild (D-83): not part of the
+/// recipe, not in the execution record.
+pub const PROXY_VARS: [&str; 8] = [
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
+
+/// The host's CA bundle: `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or a usual place.
+pub fn host_ca_bundle() -> Option<PathBuf> {
+    let from_env = ["SSL_CERT_FILE", "NIX_SSL_CERT_FILE"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
+    let usual = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"].map(PathBuf::from);
+    from_env.chain(usual).find(|p| p.is_file())
 }
 
 /// The fixed environment of the profile (D-29). Job variables come after and may not
@@ -114,6 +139,9 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     .collect();
     if !spec.interactive {
         a.push(s("--new-session"));
+    }
+    if spec.net {
+        a.push(s("--share-net"));
     }
 
     a.extend([s("--ro-bind"), p(&spec.etc), s("/etc")]);
@@ -181,6 +209,7 @@ mod tests {
             ],
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
+            net: false,
         }
     }
 
@@ -214,6 +243,13 @@ mod tests {
         assert!(a.contains("--remount-ro / --chdir"));
         // Job env may not override the fixed profile.
         assert!(!a.contains("Europe/Berlin") && !a.contains("/evil"));
+    }
+
+    #[test]
+    fn netbuilds_share_the_network() {
+        let a = joined(&args(&SandboxSpec { net: true, ..spec() }));
+        assert!(a.contains("--unshare-all --die-with-parent"));
+        assert!(a.contains("--share-net"));
     }
 
     #[test]

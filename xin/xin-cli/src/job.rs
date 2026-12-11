@@ -65,8 +65,10 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
             _ => format!("{job}: no recipe in its snapshot entry (state {state})"),
         }
     })?;
-    let recipe = store.recipe(&ih)?.ok_or_else(|| format!("{job}: its recipe ih_{} is not in this store", &ih.digest.to_hex()[..12]))?;
-    Ok((ih, BuildJob::from_recipe(&recipe)?))
+    if store.recipe(&ih)?.is_none() {
+        return Err(format!("{job}: its recipe ih_{} is not in this store", &ih.digest.to_hex()[..12]).into());
+    }
+    Ok((ih, xin_sandbox::stored_job(store, &ih)?))
 }
 
 /// Where a kept failed attempt is (`failed/<ih-prefix>/<attempt>`, store-relative), for a

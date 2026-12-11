@@ -96,6 +96,7 @@ __all__ = [
     "ingest",
     "lines",
     "ls",
+    "netbuild",
     "nix",
     "node",
     "read",
@@ -302,7 +303,47 @@ def build(
     return _build(id, fields, export, None)
 
 
-def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str, bool], builder: Builder | None) -> Node:
+def netbuild(
+    id: str,
+    *,
+    script: Template | Node | Output | None = None,
+    args: Template | None = None,
+    argv: Sequence[str] | None = None,
+    inputs: Mapping[str, InputValue] | None = None,
+    path: Sequence[str | Node | Output] | None = None,
+    env: Mapping[str, str] | None = None,
+    base: Ref | Caller | None = None,
+    oh: str | None = None,
+    salt: str | None = None,
+    list_env: bool | None = None,
+    cpus: int | Literal["all", "exclusive"] | None = None,
+    memory: int | str | None = None,
+    pids: int | None = None,
+    walltime: int | str | None = None,
+    store: str | Store | None = None,
+    group: str | None = None,
+    trace: bool | None = None,
+    export: bool | str | Mapping[str, bool] = False,
+) -> Node:
+    """A job with network: for what xin's fetchers can't download, such as other version control
+    systems or a resolution that looks things up (`uv lock --exclude-newer <date>`).
+
+    It takes what `xin.build` takes, except `outputs`: it has one output, `out`. It runs in the
+    sandbox, with the host's network, DNS, CA certificates and proxy variables.
+
+    It is identified by its output, not by its recipe: the first run pins the output in
+    `xin.lock` (for this recipe), and later builds use the pinned result without running it.
+    Changing the recipe (a new date) resolves again; the same answer rebuilds nothing
+    downstream. A run whose output differs from the pin fails; `xin lock update <id>` accepts the
+    new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
+    """
+    fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
+    return _build(id, fields, export, None, kind="netbuild")
+
+
+def _build(
+    id: str, fields: dict[str, object], export: bool | str | Mapping[str, bool], builder: Builder | None, kind: str = "build"
+) -> Node:
     caller = isinstance(fields.get("base"), Caller)
     if caller:  # D-65: the base of the innermost `under(base=)`, if any
         given = _core._under_base.get()  # pyright: ignore[reportPrivateUsage]
@@ -312,7 +353,7 @@ def _build(id: str, fields: dict[str, object], export: bool | str | Mapping[str,
             fields["base"] = given
     if "store" not in fields and (store := _core._under_store.get()) is not None:  # pyright: ignore[reportPrivateUsage]
         fields["store"] = store  # D-65: a default; the build's own store= wins
-    n = _core.build_node(id, fields, user_stack(), builder)
+    n = _core.build_node(id, fields, user_stack(), builder, kind)
     if caller:
         STATE.nodes[n.id].caller = True
     if export is True:
@@ -457,7 +498,7 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
 # alone. Static methods: the functions themselves, one signature, no extra frame.
 for _name in __all__:
     _obj = globals()[_name]
-    if _name != "build" and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
+    if _name not in ("build", "netbuild") and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
         setattr(Builder, _name, staticmethod(_obj))
 Builder.tree = tree  # pyright: ignore[reportAttributeAccessIssue]
 del _name, _obj

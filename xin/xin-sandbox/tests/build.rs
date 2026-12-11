@@ -37,7 +37,7 @@ fn scoped(name: &str) -> bool {
 
 const APPLETS: &[&str] = &[
     "sh", "echo", "cat", "wc", "id", "nproc", "pwd", "ls", "ln", "head", "dd", "sleep", "od", "touch", "mkdir",
-    "date", "printf", "tr", "tail", "cut", "grep",
+    "date", "printf", "tr", "tail", "cut", "grep", "wget",
 ];
 
 struct Env {
@@ -71,6 +71,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJo
         outputs: outputs.iter().map(|s| s.to_string()).collect(),
         salt: String::new(),
         list_env: true,
+        net: false,
     }
 }
 
@@ -868,4 +869,53 @@ fn big_lists_and_scripts() {
     assert_eq!(BuildJob::from_recipe(&e.store.recipe(&o.ih).unwrap().unwrap()).unwrap(), job);
     let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else { panic!() };
     assert!(!m.contains_key("list_env"));
+}
+
+/// A one-shot HTTP server on the host's loopback: answers every request with `body`.
+fn serve(body: &'static str) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+#[test]
+fn netbuild_has_network_and_is_identified_by_its_output() {
+    if !scoped("netbuild_has_network_and_is_identified_by_its_output") {
+        return;
+    }
+    let e = env();
+    let port = serve("resolved");
+    let script = format!("wget -q -O got http://127.0.0.1:{port}/");
+    // A build has no network.
+    let o = run_build(&e.store, &e.sup, &sh(&e, &script, &[], &["out"]), &Hints::default()).unwrap();
+    assert!(matches!(o.status, Status::Failed(Failure::Exit(_))), "{:?}", o.status);
+
+    let job = BuildJob { net: true, ..sh(&e, &script, &[], &["out"]) };
+    let recipe_ih = job.recipe().encode_with_id(xin_store::HashKind::Ih).1;
+    let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
+    let (outputs, _) = built(&o);
+    let oh = outputs["out"];
+    assert_eq!(fs::read_to_string(e.store.object_path(&oh).join("got")).unwrap(), "resolved");
+    // Identified by its output (D-83), not by its recipe.
+    assert_eq!(o.ih, exec::netbuild_ih(&oh));
+    assert_ne!(o.ih, recipe_ih);
+    assert_eq!(e.store.lookup(&o.ih).unwrap().unwrap().outputs["out"], oh);
+    assert!(e.store.lookup(&recipe_ih).unwrap().is_none());
+
+    // The expected output: the same is fine, another one is a mismatch.
+    let again = run_build(&e.store, &e.sup, &job, &Hints { expected: Some(oh), ..Hints::default() }).unwrap();
+    assert_eq!(built(&again).0["out"], oh);
+    let other = Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
+    let o = run_build(&e.store, &e.sup, &job, &Hints { expected: Some(other), ..Hints::default() }).unwrap();
+    assert_eq!(o.status, Status::Failed(Failure::Mismatch { expected: other, got: oh }));
+    assert_eq!(o.ih, exec::netbuild_ih(&other));
 }

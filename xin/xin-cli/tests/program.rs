@@ -187,6 +187,42 @@ xin.nix("tools/c", flake=F, expr=t"_: f.g {{ src = {t"builtins.fetchurl {{ url =
     assert!(graph.contains(r#""expr": "_: f.g { src = (builtins.fetchurl { url = \"https://example.org/a.tgz\"; }); o = [ (old: old) ]; }""#), "{graph}");
 }
 
+/// `xin.netbuild` and a builder's `netbuild` (D-83): kind `netbuild`, one output, `oh` in `drv`.
+#[test]
+fn netbuild_nodes() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    let oh = format!("oh_{}", "a".repeat(64));
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+lock = sh.netbuild("lock", script=t"uv lock --exclude-newer 2025-11-01", memory="2G")
+xin.netbuild("pinned", base=xin.ingest("base"), script=t"true", oh="{oh}")
+sh.build("use", script=t"cat {{lock}}/uv.lock > out.txt", export=True)
+"#
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""kind": "netbuild""#), "{graph}");
+    assert!(graph.contains(&format!(r#""oh": "{oh}""#)), "{graph}");
+    assert!(graph.contains(r#""memory": "2G""#), "{graph}");
+
+    // `outputs` is not one of its fields.
+    fs::write(dir.join("xinfile.py"), "import xin\nxin.netbuild(\"x\", base=xin.ingest(\"base\"), script=t\"true\", outputs=[\"a\"])\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success() && text(&o).contains("unexpected keyword argument 'outputs'"), "{}", text(&o));
+}
+
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);
 /// `.xin/py/` links them for editors, next to the stubs.
 #[test]

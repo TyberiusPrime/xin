@@ -168,6 +168,39 @@ struct Ready {
     ih: Id,
     /// `meta.trace` (D-57).
     trace: bool,
+    /// A netbuild's expected output (D-83): `drv.oh` or the lock's pin. While it is
+    /// unknown, `ih` is the recipe hash, and the job runs without a lookup.
+    expected: Option<Id>,
+}
+
+impl Ready {
+    /// What `d/` holds under `ih`: the recipe, or a netbuild's identity (D-83).
+    fn identity(&self) -> Value {
+        match (self.job.net, self.expected) {
+            (true, Some(oh)) => xin_sandbox::exec::netbuild_identity(&oh),
+            _ => self.job.recipe(),
+        }
+    }
+}
+
+/// The lock key of a netbuild (D-83): its recipe hash.
+fn netbuild_key(recipe: &Id) -> Value {
+    Value::object([("kind", Value::str("netbuild")), ("recipe", Value::id(*recipe))])
+}
+
+fn netbuild_pin_value(oh: &Id) -> Value {
+    Value::object([("oh", Value::id(*oh))])
+}
+
+/// A netbuild's pin in `lock`, if any.
+fn netbuild_pin(lock: &LockFile, recipe: &Id) -> Option<Id> {
+    match &lock.get(&netbuild_key(recipe))?.pin {
+        Value::Object(m) => match m.get("oh") {
+            Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// What waits for CPUs and memory: a build that missed, or an ingest or Nix node.
@@ -190,7 +223,16 @@ enum Done {
     Leaf { task: u64, id: String, token: Option<u64>, result: NodeResult, lock: LockFile },
     /// `oom`: killed by the OOM killer without a declared limit; it may run again.
     /// `used`: what a successful run used, for estimates (D-53).
-    Build { task: u64, id: String, token: u64, result: NodeResult, oom: Option<Box<Ready>>, used: Option<Learned> },
+    Build {
+        task: u64,
+        id: String,
+        token: u64,
+        result: NodeResult,
+        oom: Option<Box<Ready>>,
+        used: Option<Learned>,
+        /// A netbuild's first result (D-83): its lock key and output, to pin.
+        pin: Option<(Value, Id)>,
+    },
     /// An object and its closure from remote number `remote`.
     Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
     /// A new version of the graph (D-53).
@@ -578,11 +620,31 @@ pub fn evaluate_versions(
                     }
                 }
                 if !run.sched.lookups.is_empty() {
-                    let wave = std::mem::take(&mut run.sched.lookups);
+                    let mut wave = std::mem::take(&mut run.sched.lookups);
+                    // A netbuild is looked up by its output (D-83): pinned in the lock, or
+                    // not known yet, and then it runs.
+                    let mut unpinned = Vec::new();
+                    for mut r in std::mem::take(&mut wave) {
+                        if r.job.net && r.expected.is_none() {
+                            match netbuild_pin(&lock, &r.ih) {
+                                Some(oh) => {
+                                    lock.pin(&netbuild_key(&r.ih), netbuild_pin_value(&oh), Some(&r.id));
+                                    r.expected = Some(oh);
+                                    r.ih = xin_sandbox::exec::netbuild_ih(&oh);
+                                    run.sched.ihs.insert(r.id.clone(), r.ih);
+                                }
+                                None => {
+                                    unpinned.push((r, None));
+                                    continue;
+                                }
+                            }
+                        }
+                        wave.push(r);
+                    }
                     match lookup_wave(cx, wave, &mut transfers) {
                         Err(e) => fatal = Some(e),
                         Ok(results) => {
-                            for (ready, hit) in results {
+                            for (ready, hit) in results.into_iter().chain(unpinned) {
                                 let (id, after) = match hit {
                                     Some((s, v)) => {
                                         // A remote hit: its outputs are only fetched for a target.
@@ -655,8 +717,15 @@ pub fn evaluate_versions(
                             scope.spawn(move || {
                                 let (result, oom, used) = run_build_node(cx, forbidden, &r, &b, cpus, snapshot, cancel);
                                 let id = r.id.clone();
+                                let pin = match &result {
+                                    Ok((Status::Built { outputs, .. }, _)) if r.job.net && r.expected.is_none() => {
+                                        let recipe = r.job.recipe().encode_with_id(HashKind::Ih).1;
+                                        Some((netbuild_key(&recipe), outputs["out"]))
+                                    }
+                                    _ => None,
+                                };
                                 let oom = oom.then_some(r);
-                                let _ = tx.send(Done::Build { task, id, token, result, oom, used });
+                                let _ = tx.send(Done::Build { task, id, token, result, oom, used, pin });
                             });
                         }
                         Work::Leaf(id) => {
@@ -743,9 +812,13 @@ pub fn evaluate_versions(
                         }
                         (id, result)
                     }
-                    Done::Build { task, id, token, result, oom, used } => {
+                    Done::Build { task, id, token, result, oom, used, pin } => {
                         admission.release(token);
                         cancels.remove(&task);
+                        // Pinned whether or not this version still wants it (as for leaves).
+                        if let Some((key, oh)) = pin {
+                            lock.pin(&key, netbuild_pin_value(&oh), Some(&id));
+                        }
                         if let Some(l) = used
                             && let Some(Node::Build(b)) = run.graph().nodes.get(&id)
                         {
@@ -968,9 +1041,12 @@ impl Sched {
         match node {
             Node::Build(b) => {
                 let job = build_job(b, &self.values);
-                let ih = job.recipe().encode_with_id(HashKind::Ih).1;
+                let ih = match b.expect {
+                    Some(oh) => xin_sandbox::exec::netbuild_ih(&oh),
+                    None => job.recipe().encode_with_id(HashKind::Ih).1,
+                };
                 self.ihs.insert(id.to_owned(), ih);
-                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace });
+                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect });
             }
             _ => self.leaves.push_back(id.to_owned()),
         }
@@ -1167,6 +1243,7 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
         outputs: b.outputs.clone(),
         salt: b.salt.clone(),
         list_env: b.list_env,
+        net: b.net,
     }
 }
 
@@ -1237,7 +1314,7 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
                 _ if elsewhere.contains(&r.ih) => {
                     match cx.store.lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter()))? {
                         AttachedHit::Glued { from, outputs } => {
-                            cx.store.put_recipe(&r.job.recipe())?;
+                            cx.store.put_recipe(&r.identity())?;
                             let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
                             Some((Status::Cached { ih: r.ih, outputs, from: Some(from) }, Some(value)))
                         }
@@ -1248,7 +1325,7 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
                 _ => match remote_hits.get(&r.ih) {
                     Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
-                        cx.store.put_recipe(&r.job.recipe())?;
+                        cx.store.put_recipe(&r.identity())?;
                         let outputs = h.outputs.clone();
                         let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
                         let from = Some(cx.remotes[*i].name.clone());
@@ -1302,6 +1379,7 @@ fn run_build_node(
         cancel: Some(cancel),
         trace: b.trace,
         deadlock_after: None,
+        expected: r.expected,
     };
     let result = run_build_inner(cx, r, b, hints, &oom, &used);
     (result, oom.get(), used.get())
@@ -1352,6 +1430,20 @@ fn run_build_inner(
             oom.set(matches!(f, xin_sandbox::Failure::OutOfMemory) && b.resources.memory_bytes.is_none());
             let why = match f {
                 xin_sandbox::Failure::OutOfMemory if b.resources.memory_bytes.is_none() => "out of memory (declare resources.memory)".into(),
+                xin_sandbox::Failure::Mismatch { expected, got } => {
+                    let whence = match b.expect {
+                        Some(_) => "the graph's `oh`".to_owned(),
+                        None => format!(
+                            "pinned in xin.lock; if upstream changed, `xin lock update {}` accepts the new result",
+                            crate::shell_word(&r.id)
+                        ),
+                    };
+                    format!(
+                        "its output is not the expected one: expected {expected} ({whence}), got {got} ({}); \
+                         the network answered differently, or the job is not reproducible",
+                        cx.store.object_path(&got).display()
+                    )
+                }
                 f => describe_failure(&f),
             };
             (
@@ -1527,6 +1619,7 @@ fn describe_failure(f: &xin_sandbox::Failure) -> String {
         Cancelled => "cancelled".into(),
         Deadlock(d) => format!("deadlocked: {d}"),
         Commit(e) | InputChanged(e) => e.clone(),
+        Mismatch { expected, got } => format!("its output is not the expected one: expected {expected}, got {got}"),
     }
 }
 

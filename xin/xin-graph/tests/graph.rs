@@ -49,7 +49,7 @@ fn project() -> Project {
     fs::create_dir_all(&bin).unwrap();
     let bb = std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP");
     fs::copy(&bb, bin.join("busybox")).unwrap();
-    for a in ["sh", "echo", "cat", "wc", "ls", "tr", "sleep", "nproc"] {
+    for a in ["sh", "echo", "cat", "wc", "ls", "tr", "sleep", "nproc", "wget"] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
     fs::create_dir_all(root.join("data")).unwrap();
@@ -1172,4 +1172,76 @@ fn trace_reruns_a_cached_job_once() {
     // Traced once is enough.
     let e = p.eval(&traced, &[]);
     assert_eq!(kind(status(&e, "count")), "cached");
+}
+
+/// An HTTP server on the host's loopback answering every request with what `body` holds.
+fn serve(body: std::sync::Arc<std::sync::Mutex<String>>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let b = body.lock().unwrap().clone();
+            let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+        }
+    });
+    port
+}
+
+#[test]
+fn netbuilds_are_pinned_by_their_output() {
+    // D-83: user code with network, identified by its output; the lock pins it per recipe.
+    if !scoped("netbuilds_are_pinned_by_their_output") {
+        return;
+    }
+    let p = project();
+    let upstream = std::sync::Arc::new(std::sync::Mutex::new("v1".to_owned()));
+    let port = serve(upstream.clone());
+    let graph = |script: &str, oh: Option<&str>| {
+        let oh = oh.map_or(String::new(), |o| format!(r#", "oh": "{o}""#));
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+              "tools/base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              "resolve": {{"kind": "netbuild", "drv": {{"base": "tools/base", "script": "wget -q -O got http://127.0.0.1:{port}/ {script}"{oh}}}}},
+              "use": {{"kind": "build", "drv": {{"base": "tools/base", "inputs": {{"r": "resolve"}}, "script": "cat $in_r/got > used"}}}}
+            }}}}"#
+        )
+    };
+
+    let e = p.eval(&graph("", None), &[]);
+    assert_eq!(kinds(&e), v(&[("tools/base", "ingested"), ("resolve", "built"), ("use", "built")]));
+    assert_eq!(p.result("use", "used"), "v1");
+    let Status::Built { ih, outputs, .. } = status(&e, "resolve") else { panic!() };
+    let oh = outputs["out"];
+    assert_eq!(*ih, xin_sandbox::exec::netbuild_ih(&oh));
+    let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
+    assert!(lock.contains("\"netbuild\"") && lock.contains(&oh.to_string()), "{lock}");
+    // The recipe is still at hand, for `xin job enter`.
+    assert!(xin_sandbox::stored_job(&p.store, ih).unwrap().net);
+
+    // Pinned and present: not run again, whatever upstream says now.
+    *upstream.lock().unwrap() = "v2".into();
+    let e = p.eval(&graph("", None), &[]);
+    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("cached", "cached"));
+
+    // Another recipe is a new resolution; the same answer changes nothing downstream.
+    *upstream.lock().unwrap() = "v1".into();
+    let e = p.eval(&graph("# reworded", None), &[]);
+    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("built", "cached"));
+
+    // Upstream changed under a pin whose result is gone: a mismatch, which names the way out.
+    let other = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
+    let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
+    fs::write(p.root.join("xin.lock"), lock.replace(&oh.to_string(), &other.to_string())).unwrap();
+    let e = p.eval(&graph("", None), &[]);
+    let Status::Failed { why, .. } = status(&e, "resolve") else { panic!("{:?}", status(&e, "resolve")) };
+    assert!(why.contains("not the expected one") && why.contains("xin lock update 'resolve'"), "{why}");
+    assert_eq!(kind(status(&e, "use")), "skipped");
+
+    // The output written into the graph: a cache hit for any recipe that names it.
+    let e = p.eval(&graph("# third", Some(&oh.to_string())), &[]);
+    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("cached", "cached"));
 }

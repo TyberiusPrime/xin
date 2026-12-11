@@ -172,6 +172,10 @@ pub struct BuildNode {
     pub group: Option<String>,
     /// `meta.trace` (D-57): record which files the job opens. Not hashed.
     pub trace: bool,
+    /// A `netbuild` (D-83): network in the sandbox, one output, identified by it.
+    pub net: bool,
+    /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
+    pub expect: Option<Id>,
 }
 
 /// How a `script` runs: `/bin/sh -e -o pipefail -c <script>` (D-58). It is the start of `argv`,
@@ -213,8 +217,8 @@ impl BuildNode {
 
     /// The same recipe (`drv`), whatever the hints (`meta`) say (D-53).
     pub fn same_recipe(&self, other: &BuildNode) -> bool {
-        (&self.base, &self.argv, &self.env, &self.inputs, &self.path, &self.outputs, &self.salt, self.list_env)
-            == (&other.base, &other.argv, &other.env, &other.inputs, &other.path, &other.outputs, &other.salt, other.list_env)
+        (&self.base, &self.argv, &self.env, &self.inputs, &self.path, &self.outputs, &self.salt, self.list_env, self.net, self.expect)
+            == (&other.base, &other.argv, &other.env, &other.inputs, &other.path, &other.outputs, &other.salt, other.list_env, other.net, other.expect)
     }
 }
 
@@ -736,7 +740,21 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
         }
         "fetch" => Node::Fetch(parse_fetch(&mut f)?),
         "build" => Node::Build(Box::new(parse_build(&mut f, &mut meta, defaults, stores, remotes)?)),
-        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, nix, reference)")),
+        "netbuild" => {
+            if f.get("outputs").is_some() {
+                return invalid(f.at("outputs"), "a netbuild has one output, `out`");
+            }
+            let expect = match f.str("oh")? {
+                None => None,
+                Some(s) => match Id::parse_as(HashKind::Oh, s) {
+                    Ok(oh) => Some(oh),
+                    Err(_) => return invalid(f.at("oh"), "expected an object hash, oh_<64 hex>"),
+                },
+            };
+            let b = parse_build(&mut f, &mut meta, defaults, stores, remotes)?;
+            Node::Build(Box::new(BuildNode { net: true, expect, ..b }))
+        }
+        other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, netbuild, nix, reference)")),
     };
     f.finish()?;
     meta.finish()?;
@@ -911,6 +929,8 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         store,
         group,
         trace,
+        net: false,
+        expect: None,
     })
 }
 

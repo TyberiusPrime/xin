@@ -427,6 +427,40 @@ class Builder:
 
         return _build(id, fields, export, self if self.program is not None else None)
 
+    def netbuild(
+        self,
+        id: str,
+        *,
+        script: Template | Node | Output | None = None,
+        args: Template | None = None,
+        argv: Sequence[str] | None = None,
+        inputs: Mapping[str, InputValue] | None = None,
+        path: Sequence[str | Node | Output] | None = None,
+        env: Mapping[str, str] | None = None,
+        base: Ref | Caller | None = None,
+        oh: str | None = None,
+        salt: str | None = None,
+        list_env: bool | None = None,
+        cpus: int | Literal["all", "exclusive"] | None = None,
+        memory: int | str | None = None,
+        pids: int | None = None,
+        walltime: int | str | None = None,
+        store: str | Store | None = None,
+        group: str | None = None,
+        trace: bool | None = None,
+        export: bool | str | Mapping[str, bool] = False,
+    ) -> Node:
+        """`xin.netbuild` with this builder's language and base: a job with network, identified by
+        its one output (`out`), which is pinned in `xin.lock` on first run."""
+        fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
+        if base is None and self.base is not None:
+            fields["base"] = self.base
+        if self.program is not None and (argv is not None or script is None):
+            raise XinError(f"{self!r}.netbuild({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
+        from . import _build  # pyright: ignore[reportPrivateUsage]
+
+        return _build(id, fields, export, self if self.program is not None else None, kind="netbuild")
+
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
         return Builder(SubPath(of, sub), lang, self.base)
@@ -511,6 +545,8 @@ class Fields(TypedDict, total=False):
 
 
 DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env")
+NET_DRV = tuple(k for k in DRV if k != "outputs") + ("oh",)  # D-83: one output; `oh` pins it
+BUILDS = ("build", "netbuild")
 RESOURCES = ("cpus", "memory", "pids", "walltime")
 META = ("store", "group", "trace")
 
@@ -734,7 +770,7 @@ class State:
         are fine: a library's `/qc/tools/gawk` that follows the project's flake (D-64)."""
         seen: dict[str, list[str]] = {}
         for n in self.nodes.values():
-            if n.kind != "build":
+            if n.kind not in BUILDS:
                 key = json.dumps([n.kind, emit(n, n.fields)], sort_keys=True)
                 seen.setdefault(key, []).append(n.id)
         return [
@@ -747,7 +783,7 @@ class State:
     def add_set(self, pattern: str, fields: dict[str, Any], override: bool, stack: Stack, *, exact: bool) -> None:
         conv = convert_fields(fields, f"{pattern}: ")
         op = SetOp(pattern, conv, override, stack)
-        recipe = [k for k in conv if k in DRV or (pattern in self.nodes and self.nodes[pattern].kind != "build")]
+        recipe = [k for k in conv if k in DRV + ("oh",) or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
                 f"{pattern} can't be changed: it was read before (rule 3: reading freezes)\n"
@@ -783,7 +819,7 @@ class State:
                         f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
                         f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
                     )
-        if n.kind == "build" and (isinstance(vals.get("script"), (Template, Node, Output, Code)) or "args" in vals):
+        if n.kind in BUILDS and (isinstance(vals.get("script"), (Template, Node, Output, Code)) or "args" in vals):
             vals = rerender(n, vals, [op.stack for op in ops])
         if ops:
             self.check(n, vals, ops)
@@ -791,8 +827,8 @@ class State:
         return vals
 
     def check(self, n: NodeDef, vals: dict[str, Any], ops: list[SetOp]) -> None:
-        if n.kind == "build":
-            bad = [k for k in vals if k not in DRV + RESOURCES + META]
+        if n.kind in BUILDS:
+            bad = [k for k in vals if k not in _drv(n.kind) + RESOURCES + META]
         else:
             bad = [k for k in vals if k not in KIND_FIELDS[n.kind]]
         try:
@@ -816,7 +852,7 @@ class State:
             seen.add(id)
             vals = self.effective(n)
             refs = list(_refs_in(vals.get("inputs", {})))
-            if n.kind == "build":
+            if n.kind in BUILDS:
                 refs.append(vals.get("base", ""))
             for r in refs:
                 if r and (j := _job_of(r)):
@@ -839,7 +875,7 @@ class State:
     def check_bases(self, ids: list[str]) -> None:
         for id in ids:
             n = self.nodes[id]
-            if n.kind == "build" and "base" not in self.effective(n):
+            if n.kind in BUILDS and "base" not in self.effective(n):
                 if n.caller:
                     raise XinError(
                         f"{id}: no base: it takes the caller's (xin.CALLER): declare it inside "
@@ -895,7 +931,7 @@ class State:
         for op in ops:
             for id, out in op.resolve(self):
                 n = self.nodes[id]
-                outs = self.effective(n).get("outputs", ["out"]) if n.kind == "build" else ["out"]
+                outs = self.effective(n).get("outputs", ["out"]) if n.kind in BUILDS else ["out"]
                 if out not in outs:
                     hint = ': name the outputs (`export={"pdf": True}`, or `node.out("pdf")`)' if out == "out" else ""
                     raise XinError(f"export {name!r}: {id} has no output {out!r} (it has: {', '.join(outs)}){hint}\n{where(op.stack, 'exported')}")
@@ -920,11 +956,15 @@ KIND_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _drv(kind: str) -> tuple[str, ...]:
+    return NET_DRV if kind == "netbuild" else DRV
+
+
 def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
-    if n.kind != "build":
+    if n.kind not in BUILDS:
         drv = {k: STATE.flake_url(v) if isinstance(v, Flake) else v for k, v in sorted(vals.items())}
         return {"kind": n.kind, "drv": drv}
-    drv = {k: vals[k] for k in DRV if k in vals}
+    drv = {k: vals[k] for k in _drv(n.kind) if k in vals}
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
     if isinstance(meta.get("store"), (Store, Remote)):
         meta["store"] = meta["store"].name
@@ -933,7 +973,7 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
         meta["resources"] = res
     if "group" not in meta and n.group:
         meta["group"] = n.group
-    out: dict[str, Any] = {"kind": "build", "drv": drv}
+    out: dict[str, Any] = {"kind": n.kind, "drv": drv}
     if meta:
         out["meta"] = meta
     return out
@@ -1422,7 +1462,7 @@ def check_list_env(id: str, inputs: dict[str, Any], stack: Stack) -> None:
             )
 
 
-def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None) -> Node:
+def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder | None = None, kind: str = "build") -> Node:
     conv = convert_fields(fields, f"{id}: ")
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
@@ -1466,7 +1506,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         conv["env"] = env
     if conv.get("list_env") is True:
         del conv["list_env"]  # the default: not written, so the graph doesn't change
-    node = STATE.declare(id, "build", conv, stack, group=group)
+    node = STATE.declare(id, kind, conv, stack, group=group)
     nd = STATE.nodes[node.id]
     nd.builder, nd.derived = builder, derived
     return node

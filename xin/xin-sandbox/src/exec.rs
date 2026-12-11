@@ -212,6 +212,23 @@ pub struct BuildJob {
     /// `$in_<name>` (and `_labels`) for list and labelled inputs; `false`: only in
     /// `$XIN_INPUTS` (D-71: big lists don't fit into the environment).
     pub list_env: bool,
+    /// A netbuild (D-83): the job has network, and is identified by its output. Its
+    /// recipe hash ([`BuildJob::recipe`], `kind: netbuild`) is the lock key, not the IH.
+    pub net: bool,
+}
+
+/// The identity record of a netbuild whose output is `oh` (D-83): its hash is the IH.
+pub fn netbuild_identity(oh: &Id) -> Value {
+    Value::object([
+        ("v", Value::Int(1)),
+        ("kind", Value::str("netbuild")),
+        ("outputs", Value::object([("out", Value::id(*oh))])),
+    ])
+}
+
+/// The IH of a netbuild whose output is `oh` (D-83).
+pub fn netbuild_ih(oh: &Id) -> Id {
+    netbuild_identity(oh).encode_with_id(HashKind::Ih).1
 }
 
 impl BuildJob {
@@ -221,6 +238,9 @@ impl BuildJob {
         // Only when false, so recipes from before D-71 keep their hash.
         if !self.list_env {
             m.insert("list_env".into(), Value::Bool(false));
+        }
+        if self.net {
+            m.insert("kind".into(), Value::str("netbuild"));
         }
         Value::Object(m)
     }
@@ -253,9 +273,11 @@ impl BuildJob {
     pub fn from_recipe(v: &Value) -> Result<Self> {
         let bad = |w: &str| ExecError::Invalid(format!("recipe: {w}"));
         let Value::Object(m) = v else { return Err(bad("not an object")) };
-        if m.get("kind") != Some(&Value::str("build")) {
-            return Err(bad("not a build recipe"));
-        }
+        let net = match m.get("kind") {
+            Some(k) if *k == Value::str("build") => false,
+            Some(k) if *k == Value::str("netbuild") => true,
+            _ => return Err(bad("not a build recipe")),
+        };
         let str_of = |k: &str| match m.get(k) {
             Some(Value::Str(s)) => Ok(s.clone()),
             _ => Err(bad(k)),
@@ -290,6 +312,7 @@ impl BuildJob {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(bad("list_env")),
             },
+            net,
         })
     }
 
@@ -328,6 +351,9 @@ impl BuildJob {
         if self.argv.is_empty() {
             return Err(ExecError::Invalid("empty argv".into()));
         }
+        if self.net && self.outputs != ["out"] {
+            return Err(ExecError::Invalid("a netbuild has one output, `out`".into()));
+        }
         Ok(())
     }
 
@@ -356,6 +382,9 @@ pub struct Hints {
     /// How long a process must be provably deadlocked before the job is killed (D-82);
     /// `None` is [`deadlock::AFTER`].
     pub deadlock_after: Option<Duration>,
+    /// A netbuild's expected output (D-83): from the graph or the lock. A different one
+    /// is [`Failure::Mismatch`].
+    pub expected: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -373,6 +402,8 @@ pub enum Failure {
     Commit(String),
     /// A reference it read (D-62) changed while it ran: its result can't be trusted.
     InputChanged(String),
+    /// A netbuild's output is not the expected one (D-83).
+    Mismatch { expected: Id, got: Id },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -458,8 +489,25 @@ fn prepare(
     }
     let xin_etc = etc.payload().join("xin");
     fs::create_dir(&xin_etc)?;
-
     let mut env: Vec<(OsString, OsString)> = Vec::new();
+    if job.net {
+        // D-83: name resolution and certificates of the host; its proxies.
+        if let Ok(r) = fs::read("/etc/resolv.conf") {
+            fs::write(etc.payload().join("resolv.conf"), r)?;
+        }
+        if let Some(ca) = bwrap::host_ca_bundle() {
+            let at = etc.payload().join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
+            fs::create_dir_all(at.parent().expect("a file in a directory"))?;
+            fs::copy(&ca, &at)?;
+            env.push(("SSL_CERT_FILE".into(), bwrap::CA_BUNDLE.into()));
+        }
+        for k in bwrap::PROXY_VARS {
+            if let Some(v) = std::env::var_os(k) {
+                env.push((k.into(), v));
+            }
+        }
+    }
+
     let mut described = BTreeMap::new();
     for (name, input) in &job.inputs {
         let (val, json) = input.render();
@@ -535,6 +583,7 @@ fn prepare(
         env,
         argv,
         interactive,
+        net: job.net,
     };
     Ok(Prepared {
         spec,
@@ -558,7 +607,13 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
 pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints) -> Result<Outcome> {
     job.validate()?;
     let placed = target.header().store_id != store.header().store_id;
-    let ih = store.put_recipe(&job.recipe())?;
+    // A netbuild's recipe hash is not its IH (D-83): that is known once the output is,
+    // from the graph or the lock, or after the run.
+    let recipe_ih = store.put_recipe(&job.recipe())?;
+    let mut ih = match (job.net, hints.expected) {
+        (true, Some(oh)) => netbuild_ih(&oh),
+        _ => recipe_ih,
+    };
     let nonce = random_hex(8);
 
     let out_stages: Vec<(String, Stage)> = job
@@ -691,13 +746,20 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             }
         }
     }
+    if job.net && failure.is_none() {
+        let got = outputs["out"];
+        match hints.expected {
+            Some(expected) if expected != got => failure = Some(Failure::Mismatch { expected, got }),
+            _ => ih = netbuild_ih(&got),
+        }
+    }
 
     // Keep what the failed job left behind, for `xin job enter`.
     let mut failed = None;
     if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled) {
         let attempt = format!("{}-{}", unix_now(), random_hex(4));
         for (name, st) in out_stages {
-            failed = Some(store.keep_failed(st, &ih, &attempt, &name)?);
+            failed = Some(store.keep_failed(st, &recipe_ih, &attempt, &name)?);
         }
         if let Some(rel) = &failed {
             store.link_failed_logs(rel, &stdout, &stderr)?;
@@ -720,12 +782,23 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         captures_total,
         accessed,
     });
+    let record = match record {
+        Value::Object(mut m) if job.net => {
+            m.insert("kind".into(), Value::str("netbuild"));
+            m.insert("recipe".into(), Value::id(recipe_ih));
+            Value::Object(m)
+        }
+        r => r,
+    };
     let record_path = store.put_exec_record(&ih, &record)?;
 
     let status = match failure {
         Some(f) => Status::Failed(f),
         None if placed => {
             target.put_recipe(&job.recipe())?;
+            if job.net {
+                target.put_recipe(&netbuild_identity(&outputs["out"]))?;
+            }
             let claim = target.claim(&ih, &outputs, None)?;
             let outs: Vec<Id> = outputs.values().copied().collect();
             if !store.glue_closure(target, &outs)? {
@@ -734,6 +807,9 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             Status::Built { outputs, claim }
         }
         None => {
+            if job.net {
+                store.put_recipe(&netbuild_identity(&outputs["out"]))?;
+            }
             let claim = store.claim(&ih, &outputs, Some(&record_path))?;
             Status::Built { outputs, claim }
         }
@@ -803,10 +879,26 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
 }
 
 /// The job a recipe in `d/` describes.
-fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
-    let rpath = store.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
-    let data = fs::read(&rpath)?;
-    BuildJob::from_recipe(&Value::decode_canonical(&data).map_err(StoreError::from)?)
+/// The job behind `ih`: its recipe in `d/`; for a netbuild (whose `d/` entry is its identity,
+/// D-83), the recipe its latest run here recorded.
+pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
+    let missing = || ExecError::Invalid(format!("the recipe of {ih} is not in this store"));
+    let v = store.recipe(ih)?.ok_or_else(missing)?;
+    let is_identity = matches!(&v, Value::Object(m) if m.get("kind") == Some(&Value::str("netbuild")) && !m.contains_key("builder"));
+    if !is_identity {
+        return BuildJob::from_recipe(&v);
+    }
+    let recipe = store.exec_records(ih)?.into_iter().rev().find_map(|(_, rec)| match rec {
+        Value::Object(m) => match m.get("recipe") {
+            Some(Value::Str(r)) => Id::parse_as(HashKind::Ih, r).ok(),
+            _ => None,
+        },
+        _ => None,
+    });
+    let Some(recipe) = recipe else {
+        return Err(ExecError::Invalid(format!("{ih} is a netbuild that didn't run in this store: its recipe is not known here")));
+    };
+    BuildJob::from_recipe(&store.recipe(&recipe)?.ok_or_else(missing)?)
 }
 
 /// Re-create the sandbox of a built job, with **writable copies** of its outputs in a temporary
@@ -902,6 +994,10 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Deadlock(d)) => ("deadlock", Value::str(d)),
         Some(Failure::Commit(e)) => ("commit", Value::str(e)),
         Some(Failure::InputChanged(e)) => ("input_changed", Value::str(e)),
+        Some(Failure::Mismatch { expected, got }) => (
+            "mismatch",
+            Value::object([("expected", Value::id(*expected)), ("got", Value::id(*got))]),
+        ),
     };
     let start_ms = i.start.as_millisecond();
     let (l, u) = (&i.hints.limits, i.usage);
@@ -1190,6 +1286,7 @@ mod tests {
             env: vec![],
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
+            net: false,
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;
         check_total(&bwrap::args(&spec(about))).unwrap();
@@ -1222,8 +1319,12 @@ mod tests {
             outputs: vec!["out".into(), "plots".into()],
             salt: "x".into(),
             list_env: false,
+            net: false,
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);
+        let net = BuildJob { net: true, outputs: vec!["out".into()], ..job };
+        let v = Value::decode_canonical(&net.recipe().encode()).unwrap();
+        assert_eq!(BuildJob::from_recipe(&v).unwrap(), net);
     }
 }

@@ -76,6 +76,10 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
             &["script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env"],
             &["resources", "store", "group", "trace"],
         ),
+        "netbuild" => (
+            &["script", "argv", "base", "inputs", "path", "oh", "env", "salt", "list_env"],
+            &["resources", "store", "group", "trace"],
+        ),
         "ingest" | "reference" => (&["path"], &[]),
         "nix" => (&["flake", "attr", "expr"], &[]),
         "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
@@ -87,7 +91,7 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
         fields("meta", meta, m)?;
     }
     match kind {
-        "build" => {
+        "build" | "netbuild" => {
             if get(drv, "script").is_none() == get(drv, "argv").is_none() {
                 return Err("a build needs exactly one of `script` and `argv`".into());
             }

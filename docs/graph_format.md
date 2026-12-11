@@ -162,7 +162,7 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 | `submodules` | optional, git | `true` to check out submodules too |
 
 - Output: `out`. A git checkout has no `.git` directory.
-- Fetches run outside the sandbox, with network. Build jobs never have network.
+- Fetches run outside the sandbox, with network. Build jobs never have network (netbuilds do, D-83).
 - Identity is the content (sha256 or commit), not the URL: a mirror with the same hash is a cache
   hit, and a known fetch never touches the network.
 - Without `sha256` (or with a branch or tag), the first build pins what it got in `xin.lock`
@@ -170,6 +170,26 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
   `xin lock update <job id>` forgets the pin; `xin lock list` shows the pins.
 
 The fields in this section's tables are those of `drv`. These kinds have no `meta` fields yet.
+
+### `netbuild`: a computation with network (D-83)
+```json
+{"kind": "netbuild", "drv": {"base": "tools/base", "inputs": {"uv": "tools/uv", "spec": "spec"}, "path": ["uv"],
+                             "script": "cp $in_spec/pyproject.toml . && uv lock --exclude-newer 2025-11-01"}}
+```
+For what the fetchers can't download: other version control systems, or a resolution that
+looks things up. It is a `build` (same `drv` fields and `meta`), with two differences:
+- **Network:** it runs in the sandbox with the host's network, `/etc/resolv.conf` and CA
+  bundle (`$SSL_CERT_FILE`), and xin's proxy variables (`http_proxy`, `https_proxy`,
+  `all_proxy`, `no_proxy`, upper case too). None of these are part of the recipe.
+- **Identity is the output:** it has one output, `out` (no `outputs` field). The first run pins
+  its OH in `xin.lock`, keyed by the recipe; later builds use the pinned result without running.
+  A new recipe (a new date, a new tool) runs it again and pins anew; the same output rebuilds
+  nothing downstream. A run whose output differs from the pin fails (`xin lock update <job id>`
+  accepts the new one).
+
+| Field | | |
+|---|---|---|
+| `oh` | optional | the expected output, `oh_<64 hex>`: the pin in the graph instead of the lock |
 
 ### `build`: a computation in the sandbox
 `drv`, all of it part of the node's identity (IH):
@@ -230,7 +250,7 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 An export names the jobs a build is for, and which of their outputs it shows. A job that
 exports only `out` appears at `<job id>`, otherwise each exported output at
 `<job id>/<output>`: `xin-results/report`, `xin-results/plot/pdf`. Output lists are non-empty
-and name declared outputs; nix, fetch and ingest nodes have only `out`.
+and name declared outputs; nix, fetch, ingest and netbuild nodes have only `out`.
 
 Within one export no job id may be a `prefix/` of another (`a` and `a/b`). Export names share
 the namespace of job ids (a node and an export can't have the same id) and can't be `adhoc` or

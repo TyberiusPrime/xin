@@ -2491,7 +2491,8 @@ treated as a FOD: what identifies it is its output, not how it was made.
     is cached and touches no network.
   - A miss, or no pin yet: the job runs. Its output must be the expected OH; otherwise it
     fails with its own failure class, `mismatch`, naming the pin and `xin lock update <job>`
-    (upstream changed, or the resolution isn't reproducible). The attempt is kept (D-79).
+    (upstream changed, or the resolution isn't reproducible). The output is committed by
+    then, so the message names the object (its path in the store) for comparison.
   - Unpinned (TOFU): the result is pinned under R. The date, the package list and the tools'
     OHs are all in R, so moving the date forward is a new key: a new resolution and pin. The
     date works like a version.
