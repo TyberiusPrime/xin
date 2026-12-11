@@ -5,13 +5,12 @@ import asyncio
 import xin
 from xin import Node
 
-NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 
 
-base = xin.nix(
+base = nixpkgs.expr(
     "tools/base",
-    flake=NIXPKGS,
-    expr='pkgs: pkgs.buildEnv { name = "xin-base"; '
+    'pkgs: pkgs.buildEnv { name = "xin-base"; '
     + "paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnugrep pkgs.gawk ]; }",
 )
 sh = xin.with_base(base)  # every build names its base (D-16): bind it once

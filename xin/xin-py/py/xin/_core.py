@@ -355,6 +355,208 @@ class Flake:
     def __repr__(self) -> str:
         return f"flake({self.name!r}, {self.url!r})"
 
+    def pkg(self, attr: str, *, id: str | None = None) -> Node:
+        """One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here
+        `/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`."""
+        return Packages(self).pkg(attr, id=id)
+
+    def expr(self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None) -> Node:
+        """A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
+        pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`."""
+        return Packages(self).expr(id, expr, inputs=inputs)
+
+    def with_(
+        self,
+        *,
+        under: str | None = None,
+        config: Mapping[str, Any] | None = None,
+        allow_unfree: bool | None = None,
+        overlays: Sequence[str | Template] = (),
+        inputs: Mapping[str, Node | Output] | None = None,
+    ) -> Packages:
+        """The flake's packages, configured: see `Packages.with_`."""
+        return Packages(self).with_(under=under, config=config, allow_unfree=allow_unfree, overlays=overlays, inputs=inputs)
+
+
+# D-89: lowered to `nix` nodes; Python only.
+class Packages:
+    """A flake's package set, perhaps configured (nixpkgs' `config`, overlays): from
+    `flake.with_(…)`. Declares nix nodes with `pkg` and `expr`, as the flake does.
+
+        unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+        unfree.pkg("ipmiview")          # /unfree/ipmiview
+
+    Config and overlays are part of each node's expression, so changing them rebuilds what
+    uses them. Which flakes take them:
+    - `config` (and `allow_unfree`) needs a nixpkgs package set (nixpkgs, a fork, or a flake
+      that re-exports `import nixpkgs { … }`): it is imported again with the flake's config and
+      yours over it, and its overlays followed by yours;
+    - `overlays` alone need an extensible set: nixpkgs' (`appendOverlays`), or one made with
+      `lib.makeExtensible` (`extend`) or `lib.makeScope` (`overrideScope`);
+    - a plain attribute set takes neither (Nix reports it when it evaluates the node).
+    """
+
+    __slots__ = ("config", "flake", "inputs", "overlays", "under")
+    flake: Flake
+    under: str
+    """The prefix of default ids, as `xin.under`'s: absolute with a leading `/`."""
+    config: dict[str, Any]
+    overlays: tuple[str, ...]
+    """Each rendered to Nix code."""
+    inputs: dict[str, Node | Output]
+
+    def __init__(
+        self,
+        flake: Flake,
+        under: str | None = None,
+        config: dict[str, Any] | None = None,
+        overlays: tuple[str, ...] = (),
+        inputs: dict[str, Node | Output] | None = None,
+    ) -> None:
+        self.flake, self.under = flake, under or f"/{flake.name}"
+        self.config, self.overlays, self.inputs = config or {}, overlays, inputs or {}
+
+    def __repr__(self) -> str:
+        parts = [repr(self.flake), f"under={self.under!r}"]
+        if self.config:
+            parts.append(f"config={self.config!r}")
+        if self.overlays:
+            parts.append(f"{len(self.overlays)} overlay(s)")
+        return f"Packages({', '.join(parts)})"
+
+    def with_(
+        self,
+        *,
+        under: str | None = None,
+        config: Mapping[str, Any] | None = None,
+        allow_unfree: bool | None = None,
+        overlays: Sequence[str | Template] = (),
+        inputs: Mapping[str, Node | Output] | None = None,
+    ) -> Packages:
+        """These packages, changed (this set stays as it is):
+        - `under`: the prefix of default ids (`/unfree` → `/unfree/<attr>`), as `xin.under`'s
+          (relative: under the `xin.under` where a package is declared). Only ids change:
+          `xin.follow` still matches the flake's name;
+        - `config`: nixpkgs' config, over this set's (`{"cudaSupport": True}`);
+          `allow_unfree=True` is `config={"allowUnfree": True}`;
+        - `overlays`: Nix code, `final: prev: { … }`, after this set's. A t-string's values become
+          Nix values; sources go in by name with `inputs`, as `inputs.<name>`:
+          `with_(overlays=[t"final: prev: {{ tool = prev.tool.overrideAttrs {{ src = inputs.src; }}; }}"],
+          inputs={"src": xin.fetch(…)})`.
+        """
+        if under is None and config is None and allow_unfree is None and not overlays and inputs is None:
+            raise XinError("with_(): give under=, config=, allow_unfree=, overlays= or inputs=")
+        if under is not None:
+            segs = under.removeprefix("/").split("/")
+            if not isinstance(under, str) or not all(re.fullmatch(r"[A-Za-z0-9._+-]+", x) for x in segs):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(f"with_(under={under!r}): a job id prefix, segments of [A-Za-z0-9._+-] (absolute with a leading /)")
+        cfg = dict(self.config)
+        if config is not None:
+            if not isinstance(config, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(f"with_(config=…): a dict of nixpkgs config, not {type(config).__name__}")
+            nix_value(config, "with_(config=…)")  # checked here, where it's written
+            cfg.update(config)
+        if allow_unfree is not None:
+            if not isinstance(allow_unfree, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(f"with_(allow_unfree={allow_unfree!r}): True or False")
+            if config is not None and "allowUnfree" in config and config["allowUnfree"] != allow_unfree:
+                raise XinError("with_(): allow_unfree= and config['allowUnfree'] disagree")
+            cfg["allowUnfree"] = allow_unfree
+        if isinstance(overlays, (str, Template)):
+            overlays = [overlays]
+        ovs = list(self.overlays)
+        for i, o in enumerate(overlays):
+            if isinstance(o, Template):
+                ovs.append(render_nix(o))
+            elif isinstance(o, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+                ovs.append(o)
+            else:
+                raise XinError(f"with_(overlays=…)[{i}]: Nix code (a str or t-string: final: prev: {{ … }}), not {type(o).__name__}")
+        ins = _merge_inputs(self.inputs, inputs, "with_(inputs=…)")
+        return Packages(self.flake, under or self.under, cfg, tuple(ovs), ins)
+
+    def pkg(self, attr: str, *, id: str | None = None) -> Node:
+        """One package: `pkgs.pkg("python3")` is `<under>/python3`, or `id=`. `attr` may be a
+        path, `"python3Packages.numpy"`, and pick outputs as Nix does: `"perl^out"`,
+        `"openssl^out,dev"`, `"openssl^*"` (the id leaves them out: `<under>/perl`)."""
+        path, hat, outs = attr.partition("^") if isinstance(attr, str) else ("", "", "")  # pyright: ignore[reportUnnecessaryIsInstance]
+        names = outs.split(",")
+        if not path or not all(path.split(".")) or (hat and outs != "*" and not all(re.fullmatch(r"[A-Za-z0-9_-]+", o) for o in names)):
+            raise XinError(
+                f"pkg({attr!r}): an attribute (path) of the package set, like 'python3' or 'python3Packages.numpy', "
+                "perhaps with outputs: 'perl^out', 'openssl^out,dev', 'openssl^*'"
+            )
+        id = id if id is not None else f"{self.under}/{path}"
+        if not self._configured():
+            return STATE.declare(id, "nix", {"flake": self.flake, "attr": attr}, user_stack())
+        sel = "xin_pkgs" + "".join("." + nix_value(a, "attr") for a in path.split("."))
+        if outs == "*":
+            sel = f"map (o: ({sel}).${{o}}) ({sel}).outputs"
+        elif hat:
+            sel = "[ " + "".join(f"({sel}).{nix_value(o, 'attr')} " for o in names) + "]"
+        return self._declare(id, f"xin_pkgs: {sel}", None)
+
+    def expr(self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None) -> Node:
+        """A Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
+        `xin.nix`): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`."""
+        if isinstance(expr, Template):
+            expr = render_nix(expr)
+        if not isinstance(expr, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"expr({id!r}, …): Nix code (a str or t-string), not {type(expr).__name__}")
+        return self._declare(id, expr, inputs)
+
+    def _configured(self) -> bool:
+        return bool(self.config or self.overlays)
+
+    def _declare(self, id: str, expr: str, inputs: Mapping[str, Node | Output] | None) -> Node:
+        ins = _merge_inputs(self.inputs, inputs, f"{id}: inputs")
+        if self._configured():
+            expr = f"xin_base: let xin_pkgs = {self._pkgs()}; in ({expr}) xin_pkgs"
+        conv = convert_fields({"inputs": ins}, f"{id}: ") if ins else {}
+        return STATE.declare(id, "nix", {"flake": self.flake, "expr": expr, **conv}, user_stack())
+
+    def _pkgs(self) -> str:
+        """Nix: the configured package set, from the flake's (`xin_base`)."""
+        ovs = "[ " + "".join(f"({o}) " for o in self.overlays) + "]"
+        if self.config:
+            cfg = nix_value(self.config, "config")
+            why = nix_value(f"flake {self.flake.name!r}: its package set isn't nixpkgs' (no path, config, overlays), so it takes no config", "")
+            return (
+                "if xin_base ? path && xin_base ? config && xin_base ? overlays "
+                f"then import xin_base.path {{ system = s; config = xin_base.config // {cfg}; overlays = xin_base.overlays ++ {ovs}; }} "
+                f"else throw {why}"
+            )
+        why = nix_value(
+            f"flake {self.flake.name!r}: its package set takes no overlays (no appendOverlays, extend or overrideScope)", ""
+        )
+        return (
+            f"let xin_ovs = {ovs}; in if xin_base ? appendOverlays then xin_base.appendOverlays xin_ovs "
+            "else if xin_base ? extend then builtins.foldl' (p: o: p.extend o) xin_base xin_ovs "
+            "else if xin_base ? overrideScope then builtins.foldl' (p: o: p.overrideScope o) xin_base xin_ovs "
+            f"else throw {why}"
+        )
+
+
+def _ref_key(v: Node | Output) -> tuple[str, str]:
+    return (v.id, v.name if isinstance(v, Output) else "out")
+
+
+def _merge_inputs(
+    have: Mapping[str, Node | Output], more: Mapping[str, Node | Output] | None, at: str
+) -> dict[str, Node | Output]:
+    out = dict(have)
+    if more is None:
+        return out
+    if not isinstance(more, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"{at}: a dict of names to nodes, not {type(more).__name__}")
+    for k, v in more.items():
+        if not isinstance(v, (Node, Output)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"{at}[{k!r}]: a node (xin.fetch, xin.ingest, …), not {type(v).__name__}")
+        if k in out and _ref_key(out[k]) != _ref_key(v):
+            raise XinError(f"{at}: {k!r} is already an input of these packages, another node")
+        out[k] = v
+    return out
+
 
 class Store:
     """One of the project's other stores, from `xin.store(name, path)`: lookup for

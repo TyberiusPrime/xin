@@ -2618,6 +2618,45 @@ later (a new store, a GC'd object) must find the file where it is now. Nix's `fe
 - **Identity and lock:** the identity is the content (D-17), as before. The lock key is the
   first URL only: adding or reordering mirrors keeps the pin.
 
+**D-89. A flake is a package set: `pkg`, `expr`, and configured sets with `with_`** (refines
+D-64, D-87). Every tool used to repeat `flake=nixpkgs`. Unfree packages, nixpkgs config and
+overlays had no place to go: a flake's `legacyPackages` is nixpkgs evaluated with the default
+config.
+- **Form:** `nixpkgs.pkg("python3")` is `xin.nix("/nixpkgs/python3", flake=nixpkgs,
+  attr="python3")`, and `nixpkgs.expr(id, expr, inputs=)` is `xin.nix(id, flake=nixpkgs,
+  expr=, inputs=)`: the same node and the same lock key. A default id is
+  `/<flake name>/<attr path>`, without any `^outputs`; `id=` overrides it. `xin.nix` stays,
+  for flakes and expressions that need none of this.
+- **Configured sets:** `flake.with_(under=, config=, allow_unfree=, overlays=, inputs=)`
+  returns a `xin.Packages` with the same `pkg`, `expr` and `with_`. Each `with_` adds to the
+  set's settings: config keys are laid over, overlays appended, inputs merged (the same name
+  for another node is an error). The original set is unchanged.
+  - `under`: the prefix of default ids, with the rules of `xin.under` (absolute with a
+    leading `/`, otherwise relative to the `xin.under` where the package is declared). It is
+    not called `name`, because the flake's name is what `xin.follow` matches; `follow` still
+    applies to every configured set.
+  - `allow_unfree=True` is `config={"allowUnfree": True}`.
+  - Overlays are Nix code (a str, or a t-string whose values become Nix values). Sources
+    reach them as `inputs.<name>`, through D-87's inputs.
+- **Lowering (Python only, no graph format change):** a configured set's nodes are
+  `expr` nodes. The set is built from the flake's own set (`xin_base`), and the user's
+  function is applied to the result:
+  - with config: `import xin_base.path { system; config = xin_base.config // cfg;
+    overlays = xin_base.overlays ++ ovs; }`. This needs a nixpkgs package set (nixpkgs, a
+    fork, or a flake that re-exports `import nixpkgs { … }`), and keeps that flake's own
+    config and overlays;
+  - overlays only: `appendOverlays` (nixpkgs), `extend` (`lib.makeExtensible`) or
+    `overrideScope` (`lib.makeScope`), with no second import;
+  - otherwise a Nix `throw` names the flake and what its set lacks. Python can't see into
+    the flake, so this is checked when Nix evaluates the node.
+  Config and overlays are part of the expression, and so of the node's identity and lock
+  key: changing them evaluates again. A configured nixpkgs is imported a second time, which
+  costs a few seconds of evaluation for each such node.
+- **Hint:** when nixpkgs refuses a package (unfree, insecure, broken), Nix's advice
+  (`NIXPKGS_ALLOW_UNFREE`, `~/.config/nixpkgs`) doesn't reach a xin node. xin adds a line
+  that names the `with_` call to use instead.
+- `xin.nix(flake=<a Packages>)` is an error that points to the set's own `pkg` and `expr`.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)

@@ -8,12 +8,11 @@ import xin
 from xin import Node
 
 # The library's own pin; a project can make it its own with `xin.follow("nixpkgs", …)` (D-64).
-NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 sh = xin.with_base(
-    xin.nix(
+    nixpkgs.expr(
         "/stats/tools/base",
-        flake=NIXPKGS,
-        expr='pkgs: pkgs.buildEnv { name = "stats-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gawk ]; }',
+        'pkgs: pkgs.buildEnv { name = "stats-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gawk ]; }',
     )
 )
 

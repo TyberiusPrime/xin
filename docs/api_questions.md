@@ -693,3 +693,31 @@ Format per entry:
   The name must be a Python identifier. A node's output that is a directory needs an
   `__init__.py` (a package) or a `<name>.py` inside it (that module).
 - **Refs:** D-59 (imports are `xin.use`), D-75 (how the code reaches the program), `xin.use` in `xin/xin-py/py/xin/__init__.py`.
+
+## Which flakes can `with_` configure ("nixpkgs-shaped")?
+
+- **Q:** What does "nixpkgs-shaped" mean? Would a flake that only takes overlays, and no
+  config, still work, and what would it look like?
+- **A:** It depends on the flake's package set, the one `pkg` and
+  `expr` use (`legacyPackages.<system>`, or else `packages.<system>`). The flake doesn't
+  have to be nixpkgs.
+  - **Config** (`allow_unfree=`, `config=`) needs a package set that is a nixpkgs instance:
+    one made by importing nixpkgs. Such a set knows its source (`pkgs.path`), its
+    `overlays` and its `config`, so xin imports that nixpkgs again with your config and
+    with the flake's overlays followed by yours. That covers nixpkgs, its forks, and
+    flakes that re-export `import nixpkgs { overlays = [ … ]; }`.
+  - **Overlays alone** need only an extensible package set. xin uses `appendOverlays` on a
+    nixpkgs instance, and `extend` (`lib.makeExtensible`) or `overrideScope`
+    (`lib.makeScope`) on a set built by hand. The flake's set is extended without
+    importing anything again:
+    ```nix
+    legacyPackages.${system} = lib.makeExtensible (self: {
+      tool = …; report = … self.tool …;
+    });
+    ```
+    `f.with_(overlays=[t"final: prev: {{ tool = prev.tool.override {{ … }}; }}"])`
+    then rebuilds `report` against the new `tool`.
+  - **A plain set** (`packages.<system> = { a = …; b = …; }`) can't be configured or
+    overlaid. `with_` on it fails with an error that names the flake; `pkg` and `expr`
+    still work.
+- **Refs:** D-89; `Packages` in `xin/xin-py/py/xin/_core.py`; test `package_sets` in `xin/xin-cli/tests/program.rs`.

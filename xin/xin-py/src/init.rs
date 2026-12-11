@@ -328,6 +328,6 @@ python-version = "3.12"
             }
         };
         let rev = rev(&lock).expect("flake.lock has nixpkgs' rev");
-        assert!(EXAMPLE.contains(&format!("NIXPKGS_REV = \"{rev}\"")), "update the example's nixpkgs to {rev}");
+        assert!(EXAMPLE.contains(&format!("github:NixOS/nixpkgs/{rev}\"")), "update the example's nixpkgs to {rev}");
     }
 }

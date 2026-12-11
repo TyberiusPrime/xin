@@ -12,17 +12,17 @@ Results are kept by content: a job runs again only when its script or its inputs
 import xin
 
 # Tools come from Nix, from one pinned nixpkgs (resolved once, then recorded in xin.lock).
-NIXPKGS_REV = "6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
-NIXPKGS = xin.flake("nixpkgs", f"github:NixOS/nixpkgs/{NIXPKGS_REV}")
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+# Unfree packages, nixpkgs config or overlays: a configured set of its own, e.g.
+# unfree = nixpkgs.with_(under="/unfree", allow_unfree=True); unfree.pkg("…")
 
 # Every job names its base environment: /bin/sh, and the tools at the end of its PATH.
-base = xin.nix(
+base = nixpkgs.expr(
     "/tools/base",
-    flake=NIXPKGS,
-    expr='pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnugrep gnused ]; }',
+    'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnugrep gnused ]; }',
 )
 sh = xin.with_base(base)  # builds shell scripts on this base
-python3 = xin.nix("/tools/python", flake=NIXPKGS, attr="python3")
+python3 = nixpkgs.pkg("python3")  # the job /nixpkgs/python3
 python = sh.builder(python3, "bin/python3")  # builds Python scripts, same base
 
 # Data from the internet, downloaded by xin (jobs have no network). Without a sha256, the

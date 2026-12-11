@@ -54,6 +54,7 @@ from ._core import (
     NixValue,
     Node,
     Output,
+    Packages,
     Read,
     Ref,
     Remote,
@@ -82,6 +83,7 @@ __all__ = [
     "NixValue",
     "Node",
     "Output",
+    "Packages",
     "Read",
     "Ref",
     "Remote",
@@ -108,8 +110,8 @@ __all__ = [
     "read_text",
     "read_toml",
     "read_tsv",
-    "remote",
     "reference",
+    "remote",
     "store",
     "tree",
     "under",
@@ -122,8 +124,10 @@ _ID_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
 
 
 def flake(name: str, url: str) -> Flake:
-    """A named flake with this pin, for `xin.nix(…, flake=)`: `NIXPKGS =
-    xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`. A library pins its own this way and
+    """A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`.
+    Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/python3`), `nixpkgs.expr(id, "pkgs: …")`,
+    configured with `nixpkgs.with_(under="/unfree", allow_unfree=True, overlays=[…])`
+    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. A library pins its own this way and
     works on its own; the project can make every flake of a name one with `xin.follow`.
     One name with several pins (and no `follow`) is a warning."""
     return STATE.flake(name, url, user_stack())
@@ -197,6 +201,8 @@ def nix(
     package set: sources xin fetched (and pinned) for the flake's functions, e.g.
     `expr="pkgs: f.buildTool { src = inputs.src; }", inputs={"src": xin.fetch(…)}`.
     """
+    if isinstance(flake, Packages):
+        raise XinError(f"xin.nix({id!r}, flake=…): that's a package set; use its own .pkg(attr) or .expr(id, expr)")
     if isinstance(expr, Template):
         expr = _core.render_nix(expr)
     if flake is None and expr is None:

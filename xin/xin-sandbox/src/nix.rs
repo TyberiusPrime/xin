@@ -451,6 +451,20 @@ fn shell_quote(a: &str) -> String {
     }
 }
 
+/// nixpkgs refused a package for its config: Nix's advice (environment variables,
+/// `~/.config/nixpkgs`) doesn't reach a xin node, so say what does (D-89).
+fn config_hint(stderr: &str) -> Option<&'static str> {
+    if stderr.contains("has an unfree license") {
+        Some("In xin, take it from a package set that allows it: `nixpkgs.with_(under=\"/unfree\", allow_unfree=True).pkg(…)`.")
+    } else if stderr.contains("is marked as insecure") {
+        Some("In xin, allow it in a package set: `nixpkgs.with_(config={\"permittedInsecurePackages\": [\"<name>-<version>\"]})`.")
+    } else if stderr.contains("is marked as broken") {
+        Some("In xin, allow it in a package set: `nixpkgs.with_(config={\"allowBroken\": True})`.")
+    } else {
+        None
+    }
+}
+
 /// Run a Nix command; stdout on success, stderr (tail) in the error otherwise.
 fn nix(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output().map_err(|source| NixError::Spawn {
@@ -460,10 +474,12 @@ fn nix(cmd: &mut Command) -> Result<Vec<u8>> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let lines: Vec<&str> = err.lines().collect();
-        return Err(NixError::Failed {
-            cmd: describe(cmd),
-            stderr: lines[lines.len().saturating_sub(25)..].join("\n"),
-        });
+        let mut stderr = lines[lines.len().saturating_sub(25)..].join("\n");
+        if let Some(hint) = config_hint(&err) {
+            stderr.push_str("\n\n");
+            stderr.push_str(hint);
+        }
+        return Err(NixError::Failed { cmd: describe(cmd), stderr });
     }
     Ok(out.stdout)
 }

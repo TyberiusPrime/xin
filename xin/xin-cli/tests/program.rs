@@ -260,6 +260,109 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     }
 }
 
+/// A flake whose package set is extensible (as `lib.makeExtensible` makes it), and a plain one;
+/// both without inputs. Packages are files (`builtins.toFile`): no builder needed.
+const EXT_FLAKE: &str = r#"{
+  outputs = { self }: let
+    ext = rattrs: let s = rattrs s // { extend = f: ext (final: let prev = rattrs final; in prev // f final prev); }; in s;
+  in {
+    legacyPackages.x86_64-linux = ext (self: { msg = "base"; tool = builtins.toFile "tool" self.msg; });
+  };
+}
+"#;
+const PLAIN_FLAKE: &str = r#"{ outputs = { self }: { packages.x86_64-linux.tool = builtins.toFile "tool" "plain"; }; }
+"#;
+
+/// Package sets (D-89): `flake.pkg/expr`, `with_(under=, config=, overlays=, inputs=)`.
+#[test]
+fn package_sets() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for bad in [
+        ("p = xin.flake('ext', 'github:a/b')\np.with_()", "give under=, config=, allow_unfree=, overlays= or inputs="),
+        ("p = xin.flake('ext', 'github:a/b')\np.with_(under='a//b')", "with_(under='a//b'): a job id prefix"),
+        ("p = xin.flake('ext', 'github:a/b')\np.with_(overlays=[1])", "with_(overlays=…)[0]: Nix code"),
+        ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True, config={'allowUnfree': False})", "disagree"),
+        ("p = xin.flake('ext', 'github:a/b')\np.with_(config={'x': xin.ingest('f')})", "a node can't go into a Nix expression"),
+        ("p = xin.flake('ext', 'github:a/b')\nq = p.with_(inputs={'s': xin.ingest('f')})\nq.expr('t', 'p: 1', inputs={'s': xin.ingest('g')})", "'s' is already an input"),
+        ("p = xin.flake('ext', 'github:a/b')\nxin.nix('t', flake=p.with_(allow_unfree=True), attr='x')", "that's a package set; use its own .pkg"),
+        ("p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')", "pkg('a..b'): an attribute (path)"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{}\n", bad.0)).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(bad.1), "{}: {}", bad.0, text(&o));
+    }
+
+    // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`.
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+p = xin.flake("ext", "github:a/b")
+p.pkg("tool")
+p.with_(under="/mine").pkg("a.b")
+with xin.under("lib"):
+    p.with_(under="rel", config={"x": 1}).pkg("tool")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    for id in [r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
+        assert!(graph.contains(id), "{id}: {graph}");
+    }
+    assert!(graph.contains(r#""attr": "a.b""#), "an unconfigured set is `attr`, as xin.nix's: {graph}");
+
+    let nix = Command::new("nix").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !nix || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+        eprintln!("skipped the builds: needs Nix");
+        return;
+    }
+    for (name, text) in [("ext", EXT_FLAKE), ("plain", PLAIN_FLAKE)] {
+        let flake = dir.join("flakes").join(name);
+        fs::create_dir_all(&flake).unwrap();
+        fs::write(flake.join("flake.nix"), text).unwrap();
+        let st = Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+            .current_dir(&flake)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    fs::write(dir.join("msg"), "from xin").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+p = xin.flake("ext", "./flakes/ext")
+xin.export("default", p.pkg("tool"))
+patched = p.with_(under="/patched", overlays=[t"final: prev: {{ msg = {'patched, '} + builtins.readFile inputs.msg; }}"],
+                  inputs={"msg": xin.ingest("msg")})
+xin.export("default", patched.pkg("tool"))
+xin.export("config", p.with_(under="/c", config={"x": True}).pkg("tool"))
+plain = xin.flake("plain", "./flakes/plain")
+xin.export("plain", plain.pkg("tool"))
+xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(dir.join("xin-results").join(p)).unwrap();
+    assert_eq!(read("ext/tool"), "base");
+    assert_eq!(read("patched/tool"), "patched, from xin", "an overlay, with an input");
+    let o = xin(dir, &["build", "plain"]);
+    assert!(o.status.success(), "a plain set's packages: {}", text(&o));
+
+    // Config needs a nixpkgs package set; overlays an extensible one (the default is `packages`).
+    let o = xin(dir, &["build", "config"]);
+    assert!(!o.status.success() && text(&o).contains("flake 'ext': its package set isn't nixpkgs'"), "{}", text(&o));
+    let o = xin(dir, &["build", "plain-ov"]);
+    assert!(!o.status.success() && text(&o).contains("flake 'plain': its package set takes no overlays"), "{}", text(&o));
+}
+
 /// `xin.literal` (D-85): a str as written, a t-string rendered and de-indented; no nodes.
 #[test]
 fn literal_nodes() {

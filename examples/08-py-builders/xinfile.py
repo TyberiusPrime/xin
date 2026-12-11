@@ -2,18 +2,17 @@
 
 import xin
 
-NIXPKGS = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
 
-base = xin.nix(
+base = nixpkgs.expr(
     "tools/base",
-    flake=NIXPKGS,
-    expr='pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnused ]; }',
+    'pkgs: pkgs.buildEnv { name = "xin-base"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnused ]; }',
 )
 sh = xin.with_base(base)  # shell scripts; the builders below get the same base
 
-py = sh.builder(xin.nix("tools/python", flake=NIXPKGS, attr="python3"), "bin/python3")
-perl = xin.nix("tools/perl", flake=NIXPKGS, attr="perl^out").builder("bin/perl", base=base)
-# R: `xin.nix(…, expr="pkgs: pkgs.rWrapper.override { packages = [ pkgs.rPackages.jsonlite ]; }")
+py = sh.builder(nixpkgs.pkg("python3", id="tools/python"), "bin/python3")
+perl = nixpkgs.pkg("perl^out", id="tools/perl").builder("bin/perl", base=base)
+# R: `nixpkgs.expr(…, "pkgs: pkgs.rWrapper.override { packages = [ pkgs.rPackages.jsonlite ]; }")
 # .builder("bin/Rscript", base=base)`; inputs are read with jsonlite.
 
 samples = xin.ingest("data/samples.tsv")  # the job id is the path

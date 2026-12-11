@@ -9,7 +9,6 @@ import count
 import tools
 
 
-NIXPKGS = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
 xin = xin.with_base(tools.base())
 
 counts = []
