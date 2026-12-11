@@ -2806,8 +2806,12 @@ for each job.
   Traced jobs (D-57) run cold for now.
 - **A job's execution record** gets `"fork": {"host": <identity>, "outcome": "forked" | "cold:
   <reason>"}`.
-- **`xin check --cold <job>`** rebuilds a job without a host and compares its outputs with the
-  forked run's, like a nondeterminism check (§3.5). Nothing is checked cold automatically; that
+- **`xin check --cold <job>`** rebuilds a job without a host (its record says `cold: checked
+  cold (xin check --cold)`) and claims its outputs as any rebuild does (§3.5): the same, or a
+  conflict (D-4), which blocks the job's dependents until it is acknowledged (D-22). It says
+  how the job's latest run ran (forked, or cold and why). A prelude that writes files fails in
+  the host (its cwd is read-only), so its jobs run cold; one that reads the body's inputs or
+  variables differs, and this check finds it. Nothing is checked cold automatically; that
   comes with verification.
 
 ## 9. Parked topics

@@ -3,6 +3,7 @@
 mod snapshot;
 mod accessed;
 mod style;
+mod check;
 mod job;
 mod log;
 mod watch;
@@ -117,6 +118,22 @@ enum Cmd {
     /// One job: what it is, its logs, a shell in its sandbox, what it used, its history.
     #[command(subcommand)]
     Job(JobCmd),
+    // D-91
+    /// Rebuild a job to check its result.
+    ///
+    /// `--cold`: a job with a prelude, without a fork host (its prelude runs in its own
+    /// sandbox, as its recipe says). Different outputs are a conflict, as for any rebuild that
+    /// differs: jobs that use it wait until it is acknowledged.
+    Check {
+        /// Rebuild without a fork host (the only check for now).
+        #[arg(long, required = true)]
+        cold: bool,
+        /// A job id.
+        job: String,
+        /// Look it up in this snapshot instead of the latest one that has it.
+        #[arg(long)]
+        snap: Option<String>,
+    },
     // D-72
     /// Snapshots (every build is one): list, show, diff, link, clone, bookmark.
     #[command(subcommand, visible_alias = "snap")]
@@ -555,6 +572,13 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             job::show(&s, &job, snap.as_ref(), script)?;
+        }
+        Cmd::Check { cold: _, job, snap } => {
+            // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
+            let sup = supervisor()?;
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+            return check::cold(&s, &sup, &job, snap.as_ref());
         }
         Cmd::Job(JobCmd::Enter { job, snap }) => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.

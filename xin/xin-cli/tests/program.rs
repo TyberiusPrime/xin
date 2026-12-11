@@ -852,41 +852,43 @@ fn fork_host_lines_and_logs() {
     drop(store);
     // The graph as a program writes it (`py.prelude(…)`), with a Nix path as the interpreter:
     // the script is what `meta.fork` renders to.
-    let prelude = "import sys\nprint('prelude ran', file=sys.stderr)\nN = 42\n";
     let body = "import sys\nopen('f', 'w').write(str(N) + open(sys.argv[1]).read())\n";
-    let fork = xin_sandbox::fork::Fork {
-        host: "align/prelude".into(),
-        lang: "python".into(),
-        interpreter: "$in_py/bin/python3".into(),
-        prelude: vec![xin_sandbox::fork::Part::Text(prelude.into())],
-        body: xin_sandbox::fork::Part::Text(body.into()),
-        args: "$in_reads".into(),
-        inputs: vec!["py".into()],
-        env: vec![],
+    let write_graph = |prelude: &str| {
+        let fork = xin_sandbox::fork::Fork {
+            host: "align/prelude".into(),
+            lang: "python".into(),
+            interpreter: "$in_py/bin/python3".into(),
+            prelude: vec![xin_sandbox::fork::Part::Text(prelude.into())],
+            body: xin_sandbox::fork::Part::Text(body.into()),
+            args: "$in_reads".into(),
+            inputs: vec!["py".into()],
+            env: vec![],
+        };
+        let obj = |pairs: Vec<(&str, Value)>| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+        let ingest = |p: &str| obj(vec![("kind", Value::str("ingest")), ("drv", obj(vec![("path", Value::str(p))]))]);
+        let mut nodes = vec![("base".to_owned(), ingest("base"))];
+        for n in ["r1", "r2", "r3"] {
+            nodes.push((n.to_owned(), ingest(n)));
+            let meta_fork = obj(vec![
+                ("host", Value::str("align/prelude")),
+                ("lang", Value::str("python")),
+                ("interpreter", Value::str("$in_py/bin/python3")),
+                ("prelude", Value::Array(vec![obj(vec![("text", Value::str(prelude))])])),
+                ("body", obj(vec![("text", Value::str(body))])),
+                ("args", Value::str("$in_reads")),
+                ("inputs", Value::Array(vec![Value::str("py")])),
+            ]);
+            let drv = obj(vec![
+                ("base", Value::str("base")),
+                ("script", Value::str(fork.script(true))),
+                ("inputs", obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))])),
+            ]);
+            nodes.push((format!("align/{n}"), obj(vec![("kind", Value::str("build")), ("drv", drv), ("meta", obj(vec![("fork", meta_fork)]))])));
+        }
+        let graph = obj(vec![("xin", Value::Int(1)), ("nodes", Value::Object(nodes.into_iter().collect()))]);
+        fs::write(dir.join("xin.json"), graph.pretty()).unwrap();
     };
-    let obj = |pairs: Vec<(&str, Value)>| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-    let ingest = |p: &str| obj(vec![("kind", Value::str("ingest")), ("drv", obj(vec![("path", Value::str(p))]))]);
-    let mut nodes = vec![("base".to_owned(), ingest("base"))];
-    for n in ["r1", "r2", "r3"] {
-        nodes.push((n.to_owned(), ingest(n)));
-        let meta_fork = obj(vec![
-            ("host", Value::str("align/prelude")),
-            ("lang", Value::str("python")),
-            ("interpreter", Value::str("$in_py/bin/python3")),
-            ("prelude", Value::Array(vec![obj(vec![("text", Value::str(prelude))])])),
-            ("body", obj(vec![("text", Value::str(body))])),
-            ("args", Value::str("$in_reads")),
-            ("inputs", Value::Array(vec![Value::str("py")])),
-        ]);
-        let drv = obj(vec![
-            ("base", Value::str("base")),
-            ("script", Value::str(fork.script(true))),
-            ("inputs", obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))])),
-        ]);
-        nodes.push((format!("align/{n}"), obj(vec![("kind", Value::str("build")), ("drv", drv), ("meta", obj(vec![("fork", meta_fork)]))])));
-    }
-    let graph = obj(vec![("xin", Value::Int(1)), ("nodes", Value::Object(nodes.into_iter().collect()))]);
-    fs::write(dir.join("xin.json"), graph.pretty()).unwrap();
+    write_graph("import sys\nprint('prelude ran', file=sys.stderr)\nN = 42\n");
 
     let o = xin(dir, &["build"]);
     let out = text(&o);
@@ -905,4 +907,20 @@ fn fork_host_lines_and_logs() {
     assert!(o.status.success(), "{out}");
     assert!(out.contains("host     align/prelude") && out.contains("ok; prelude ") && out.contains("3 job(s) forked"), "{out}");
     assert!(out.contains("/tmp/xin-run.py /tmp/xin-prelude-1.py --"), "{out}");
+
+    // Rebuilt cold: the same.
+    let o = xin(dir, &["check", "--cold", "align/r2"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("rebuilding without a fork host (its latest run: forked)") && out.contains("same      align/r2"), "{out}");
+
+    // A prelude that reads the body's inputs: in the host, they aren't there.
+    write_graph("import json\nN = len(json.load(open('/etc/xin/inputs.json')))\n");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["check", "--cold", "align/r1"]);
+    let out = text(&o);
+    assert!(!o.status.success() && out.contains("DIFFERS   align/r1"), "{out}");
+    let o = xin(dir, &["check", "--cold", "r1"]);
+    assert!(!o.status.success() && text(&o).contains("r1 is not a build job"), "{}", text(&o));
 }

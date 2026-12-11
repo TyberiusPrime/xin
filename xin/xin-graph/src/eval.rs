@@ -1779,7 +1779,8 @@ fn critical_paths(graph: &Graph, order: &[String], learned: &Estimates) -> HashM
     out
 }
 
-fn describe_failure(f: &xin_sandbox::Failure) -> String {
+/// A failed run, in words.
+pub fn describe_failure(f: &xin_sandbox::Failure) -> String {
     use xin_sandbox::Failure::*;
     match f {
         Exit(c) => format!("exit code {c}"),
