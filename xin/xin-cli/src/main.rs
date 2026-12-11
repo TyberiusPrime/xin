@@ -119,22 +119,15 @@ enum Cmd {
     /// One job: what it is, its logs, a shell in its sandbox, what it used, its history.
     #[command(subcommand)]
     Job(JobCmd),
-    // D-91
-    /// Rebuild a job to check its result.
+    // D-93
+    /// Run jobs again and compare their outputs with their result (reproducibility).
     ///
-    /// `--cold`: a job with a prelude, without a fork host (its prelude runs in its own
-    /// sandbox, as its recipe says). Different outputs are a conflict, as for any rebuild that
-    /// differs: jobs that use it wait until it is acknowledged.
-    Check {
-        /// Rebuild without a fork host (the only check for now).
-        #[arg(long, required = true)]
-        cold: bool,
-        /// A job id.
-        job: String,
-        /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(long)]
-        snap: Option<String>,
-    },
+    /// The jobs reproduced least go first, and one of each group before the rest of it. Each
+    /// job is run until its result was reproduced `--times` times; an interrupted check goes on
+    /// next time. Different outputs are a conflict: the jobs that use it wait until the job is
+    /// made deterministic. `xin check report`: how far a tree is checked; `xin check diff
+    /// <job>`: which files differ.
+    Check(Box<CheckArgs>),
     // D-72
     /// Snapshots (every build is one): list, show, diff, link, clone, bookmark.
     #[command(subcommand, visible_alias = "snap")]
@@ -213,6 +206,92 @@ enum Cmd {
         remote: String,
         /// Job ids or globs, quoted (`'align/*'`; default: every job with a result).
         jobs: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct CheckArgs {
+    #[command(subcommand)]
+    cmd: Option<CheckCmd>,
+    /// Exports, job ids or globs (quoted: `'align/*'`), with the jobs they need, as for `build`
+    /// (default: every job of the build checked).
+    targets: Vec<String>,
+    /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
+    /// latest].
+    #[arg(long)]
+    snap: Option<String>,
+    /// How many times each result must have been reproduced.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    times: u64,
+    /// Run with another CPU count than the run compared with (half, or 2 instead of 1): a
+    /// result that depends on it differs.
+    #[arg(long)]
+    vary_cores: bool,
+    /// Run jobs with a prelude without their fork host.
+    #[arg(long)]
+    cold: bool,
+    /// Check at most this many jobs of each group (the least checked, the cheapest).
+    #[arg(long, value_name = "K")]
+    per_group: Option<usize>,
+    /// Start no job after this long, e.g. `90m`, `2h`; what isn't started stays unchecked.
+    #[arg(long, value_parser = parse_duration)]
+    budget: Option<std::time::Duration>,
+    /// Leave out the jobs this glob or job id matches (repeatable). It is written into the
+    /// check's record.
+    #[arg(long, value_name = "GLOB")]
+    skip: Vec<String>,
+    #[command(flatten)]
+    kinds: KindArgs,
+    /// Use at most this many CPUs for builds (default: all this process may use).
+    #[arg(short = 'j', long)]
+    cores: Option<usize>,
+    /// Reserve at most this much memory for builds, e.g. `16G`.
+    #[arg(long, value_parser = parse_memory)]
+    memory: Option<u64>,
+}
+
+/// Which kinds of job a check (or its report) is about.
+#[derive(clap::Args, Clone)]
+struct KindArgs {
+    /// Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
+    /// gave), `builds`, `placed` (jobs whose outputs are in another store). Repeatable or
+    /// comma-separated. Default: builds and placed.
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    include: Vec<check::Kind>,
+    /// Leave these kinds of job out (as for --include).
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    exclude: Vec<check::Kind>,
+}
+
+impl KindArgs {
+    fn kinds(&self) -> check::Kinds {
+        check::Kinds::new(&self.include, &self.exclude)
+    }
+}
+
+#[derive(Subcommand)]
+enum CheckCmd {
+    /// How far the jobs are checked: per group, reproduced, unchecked, differing.
+    Report {
+        /// Exports, job ids or globs, as for `xin check` (default: every job of the build).
+        targets: Vec<String>,
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
+        #[arg(long)]
+        snap: Option<String>,
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        kinds: KindArgs,
+    },
+    /// Which files differ between a job's result and the other outputs its runs gave.
+    Diff {
+        /// A job id.
+        job: String,
+        /// Look it up in this snapshot instead of the latest one that has it.
+        #[arg(long)]
+        snap: Option<String>,
     },
 }
 
@@ -591,13 +670,26 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             job::show(&s, &job, snap.as_ref(), script)?;
         }
-        Cmd::Check { cold: _, job, snap } => {
+        Cmd::Check(c) => match *c {
+            CheckArgs { cmd: Some(CheckCmd::Report { targets, snap, json, kinds }), .. } => {
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+            return check::report(&s, &store_path, snap.as_ref(), &targets, &kinds.kinds(), json);
+        }
+            CheckArgs { cmd: Some(CheckCmd::Diff { job, snap }), .. } => {
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+            return check::diff(&s, &store_path, &job, snap.as_ref());
+        }
+            CheckArgs { cmd: None, targets, snap, times, vary_cores, cold, per_group, budget, skip, kinds, cores, memory } => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
             let sup = supervisor()?;
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            return check::cold(&s, &sup, &job, snap.as_ref());
+            let args = check::RunArgs { targets, snap, cold, vary_cores, times: times as usize, per_group, budget, skip, kinds: kinds.kinds(), cores, memory };
+            return check::run(&s, &store_path, &sup, &args);
         }
+        },
         Cmd::Job(JobCmd::Enter { job, snap }) => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
             let sup = supervisor()?;
@@ -1040,18 +1132,6 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         }
     }
     let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
-    // A line per fork host (D-91): when its prelude has run, or why its jobs run cold.
-    let host_line = |e: &xin_graph::hosts::HostEvent| {
-        let cpus = if e.cpus > 1 { format!(" ({} cpus)", e.cpus) } else { String::new() };
-        let line = match &e.what {
-            xin_graph::hosts::HostWhat::Started(after) => format!("host      {}{cpus}  started in {:.1}s", e.id, after.as_secs_f64()),
-            xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
-                let log = stderr.lines().map(|l| format!("\n          {l}")).collect::<String>();
-                format!("host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}", e.id)
-            }
-        };
-        println!("{}", style::status(&line));
-    };
     let cx = xin_graph::Context {
         store: &store,
         sup: &sup,
@@ -1060,6 +1140,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         attached: &attached,
         remotes: &remotes,
         hosts: Some(&host_line),
+        check: None,
     };
     let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
@@ -1182,6 +1263,8 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
                 format!("skipped   {id}{declared}: {because}")
             }
+            // Only a check (`xin check`) runs a pinned netbuild or fetch again to compare.
+            Status::Differs { .. } => format!("DIFFERS   {id}: the network gave other content than its pin"),
             Status::Superseded { .. } => return,
         };
         if !(quiet && unremarkable(st)) {
@@ -1273,6 +1356,19 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
+/// A line per fork host (D-91): when its prelude has run, or why its jobs run cold.
+pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
+    let cpus = if e.cpus > 1 { format!(" ({} cpus)", e.cpus) } else { String::new() };
+    let line = match &e.what {
+        xin_graph::hosts::HostWhat::Started(after) => format!("host      {}{cpus}  started in {:.1}s", e.id, after.as_secs_f64()),
+        xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
+            let log = stderr.lines().map(|l| format!("\n          {l}")).collect::<String>();
+            format!("host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}", e.id)
+        }
+    };
+    println!("{}", style::status(&line));
+}
+
 /// Take over our delegated cgroup scope, re-executing via systemd-run if we're not in
 /// one yet (D-32).
 pub(crate) fn supervisor() -> Res<Supervisor> {
@@ -1353,7 +1449,7 @@ fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
 
 /// The project root of a store at `<root>/.xin/store`. In a clone, `.xin/store` is a symlink
 /// to the project's store: its root is the clone, not where the link leads (D-68).
-fn project_of(store: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn project_of(store: &std::path::Path) -> Option<PathBuf> {
     xin_graph::results::project_root(store)
 }
 
@@ -1737,6 +1833,10 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
             Ok(if done.skipped.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
     }
+}
+
+fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    xin_graph::format::parse_duration(s).ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h)"))
 }
 
 fn parse_memory(s: &str) -> Result<u64, String> {

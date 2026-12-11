@@ -937,6 +937,25 @@ impl Store {
         Ok(out)
     }
 
+    /// The alternate claims of `ih` (§4.5, D-4): the different outputs later builds gave,
+    /// in no particular order.
+    pub fn alternates(&self, ih: &Id) -> Result<Vec<BTreeMap<String, Id>>> {
+        let dir = self.claim_path(ih).with_extension("alt");
+        let it = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = vec![];
+        for e in it {
+            let path = e?.path();
+            if path.extension().is_some_and(|x| x == "json") {
+                out.push(parse_claim_outputs(&path, &fs::read(&path)?)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Look up the canonical realisation of `ih`.
     pub fn lookup(&self, ih: &Id) -> Result<Option<Realisation>> {
         let path = self.claim_path(ih);

@@ -82,6 +82,7 @@ impl Project {
             attached: &self.attached,
             remotes: &self.remotes,
             hosts: None,
+            check: None,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = g.target(&targets).unwrap();
@@ -152,6 +153,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Placed { .. } => "placed",
         Status::Failed { .. } => "failed",
         Status::Blocked { .. } => "blocked",
+        Status::Differs { .. } => "differs",
         Status::Skipped { .. } => "skipped",
         Status::Superseded { .. } => "superseded",
     }
@@ -964,6 +966,7 @@ fn independent_jobs_run_in_parallel() {
             attached: &p.attached,
             remotes: &[],
             hosts: None,
+            check: None,
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
@@ -996,7 +999,7 @@ fn independent_jobs_run_in_parallel() {
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
     let ok = parse(&sleepers("4", "c")).unwrap();
-    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None };
+    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None, check: None };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
     assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
     assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
@@ -1125,6 +1128,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         attached: &p.attached,
         remotes: &[],
         hosts: None,
+        check: None,
     };
     let (feed, versions) = std::sync::mpsc::channel();
     let (events, seen) = std::sync::mpsc::channel::<String>();
@@ -1452,6 +1456,7 @@ fn jobs_with_a_prelude_share_a_host() {
         attached: &p.attached,
         remotes: &[],
         hosts: Some(&on_host),
+        check: None,
     };
     let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 << 30 };
     // Statuses of the last evaluation, by id.

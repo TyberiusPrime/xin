@@ -290,6 +290,24 @@ impl InputExpr {
 }
 
 impl Graph {
+    /// The job group (D-53) of node `id`: a build's, or for other nodes their kind under the
+    /// parent path (`data/*fetch`).
+    pub fn group_of(&self, id: &str) -> String {
+        match self.nodes.get(id) {
+            Some(Node::Build(b)) => b.group(id),
+            n => {
+                let kind = match n {
+                    Some(Node::Fetch(_)) => "fetch",
+                    _ => "leaf",
+                };
+                match id.rsplit_once('/') {
+                    Some((p, _)) => format!("{p}/*{kind}"),
+                    None => format!("*{kind}"),
+                }
+            }
+        }
+    }
+
     /// Where the graph program declared node `id`, for messages: `"lib.py:10, called from
     /// xinfile.py:58"` (innermost call first), if the graph says.
     pub fn declared(&self, id: &str) -> Option<String> {

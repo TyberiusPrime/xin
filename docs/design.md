@@ -203,14 +203,15 @@ One IH can be realised to different OHs (an unseeded RNG, timestamps, thread rac
 - **D-22: a conflict blocks downstream jobs** (decided, Q-12). Consumers of a conflicted IH
   are not run until the conflict is **acknowledged**. Independent parts of the graph keep
   building. An acknowledgement is a precious, project-local record,
-  `acks/<sh>/<ih>.json` = {who, when, choice}. The choice is one of:
+  `acks/<sh>/<ih>.json` = {who, when, choice} (**replaced by D-93: there are no
+  acknowledgements; the job must be made deterministic**). The choice was one of:
   - `accept`: use the canonical claim,
   - `rebuild-and-compare`: gather more evidence first,
   - `declare-nondeterministic`: this also sets the flag on the job.
   Acknowledgements are per project, not per store: a conflict found in a shared store blocks every
   project that uses that IH, and each of them decides for itself. (→ Q-15)
-- A job can be declared `nondeterministic = true`. This is only metadata: it suppresses the
-  warnings and changes how the reproducibility report reads.
+- ~~A job can be declared `nondeterministic = true`.~~ Dropped by D-93: tools that cannot be made
+  deterministic are not supported.
 - A nondeterministic node defeats early cutoff for everything downstream. The tool should report
   these "cutoff breakers" prominently, because they are what make iteration slow.
 
@@ -2834,6 +2835,82 @@ followed: a reference's or glue stub's link counts). A commit of an object whose
 there but whose entry isn't puts the object back (step 5 places it; step 6 keeps the
 manifest), so such a store repairs itself on the next build.
 
+**D-93. Reproducibility checks: `xin check [targets…]`** (implements D-4's "`xin check`
+rebuilds on purpose to compare"; generalizes D-91's `xin check --cold`; implemented:
+`xin-cli/src/check.rs`, `Check` in `xin-graph/src/eval.rs`). A check reruns jobs whose result
+exists, skipping the lookup, and claims their outputs as any rebuild does (§3.5): the same, or
+a conflict (D-22). `xin verify` stays the name for rehashing objects (§6.2): "are the bytes
+intact?", not "does it reproduce?".
+- **What is checked:** the jobs of a snapshot (HEAD, or `--snap`): the targets as `xin build`
+  takes them (exports, job ids, globs) with the jobs they need, or without targets every job
+  that build evaluated. Which kinds: `--include`/`--exclude` with `builds`, `placed`,
+  `netbuilds`, `fetches` (repeatable or comma-separated). The default is builds and placed
+  builds; netbuilds and fetches only on request, as their result is what the network gave, and
+  so a difference there says more about a source than about the project. `ingest`, `literal`
+  and `nix` nodes run nothing to check (a Nix rebuild check is for later).
+  - *Placed jobs* (`meta.store`, D-43) are compared with their claim in the store they are
+    placed in; a rerun claims there, so a difference is a conflict in that store. Their
+    execution records are the project store's, as for any placed build.
+  - *Netbuilds* run again with their pin as the expected output (D-83); *fetches* are
+    downloaded again and checked against their pin (sha256, commit). Other content is not a
+    conflict: no claim is made for it, and the pin stays what the project builds with. The run's
+    execution record says `status: "mismatch"` with `detail: {expected, got}` (a fetch's are
+    hashes, a netbuild's OHs; a netbuild's other output stays in the store for `xin check
+    diff` until collected, a fetch's isn't kept). That record is the evidence: the job
+    *differs*, and the user decides whether to take the new content (`xin lock update`). A git
+    fetch whose commit checks out to another tree does conflict (same commit, other content).
+  - Jobs are left out by name on the command line only (`--skip <glob>`, repeatable), never in
+    the job's definition: what goes unchecked is the checker's decision, written into the
+    session record (`kinds`, `skip`), not a property a job can give itself.
+- **It runs the snapshot's graph**, evaluated as a build would be (the scheduler, `-j`,
+  `--memory`, fork hosts, downloads), with a copy of that build's lock. A job to check runs if
+  its IH is the snapshot's. Nothing new is built: a job whose recipe changed (an ingested file
+  changed since) is skipped, and so is anything without a claim. Forgotten inputs (`gc`,
+  `forget`) are built again, which compares them too.
+- **The evidence is the execution records** (§4.6), no new format: a result is *reproduced*
+  when two or more successful runs gave its outputs, *unchecked* with one, *differs* with a
+  conflict, a run that gave others, or a mismatch record. A claim that came from a push or a
+  remote without its records counts as unchecked. A check's records (builds' and fetches')
+  carry `check`: its session.
+- **Order:** the least-checked first; within that, one job per group (D-53) before the
+  second of any group, each group's cheapest (by its last run's wall time) first, since a
+  nondeterministic script is so for all its samples. Once a job differs, the rest of its group
+  goes last. The goal is `--times n` reproductions (default 1); a job that needs more runs gets
+  them in later rounds (each round runs every job once). `--per-group k` checks only k per
+  group (a smoke test), `--budget 2h` starts no job after that long (the rest stay unchecked).
+  An interrupted check resumes by itself next time, as the least-checked come first.
+- **Downstream of a difference nothing is checked:** fixing the job gives everything that uses
+  it new recipes, so their checks would be wasted. A job known to differ is reported, not run
+  again.
+- **Fork hosts:** a check runs a job as a build would (forked, if it has a prelude). `--cold`
+  runs prelude jobs without a host, as before (D-91), and says how the result's run ran.
+- **`--vary-cores`:** run with another CPU count than the run compared against (n > 1: n/2,
+  rounded up; n = 1: 2), so a job whose result depends on its thread count shows up as a
+  conflict. That is D-2's rule tested: resources are not hashed, so a resource that changes
+  the result must become a hashed parameter. The idea is reprotest's (Debian's reproducible
+  builds tool, which varies time, locale, uid, paths, CPU count, file order between two builds);
+  the sandbox profile already fixes most of those (D-29). Other variations (file order) later.
+- **A session record:** `refs/checks/<ms, 15 digits>-<session>.json` (precious; layout in
+  `store_structure.md`), written when the check starts (jobs `pending`) and when it is done: its
+  arguments, the snapshot, and per job the outcome (same, differs, failed, unchecked, skipped).
+  A rerun that fails says nothing either way and is reported as failed. Exit status 1 if
+  anything differs or failed.
+- **Viewing:** one line per job as it settles (`same`, `DIFFERS`, `FAILED`, `unchecked`,
+  `skipped`); `xin check report [targets]`, a table by group (reproduced, unchecked, differ, no
+  result), the jobs that differ, the last session, `--json`; `xin check diff <job>`, per other
+  result the files that differ (from the manifests), and a `diff`/`diffoscope` command for the
+  first one. Later: `xin job show` saying "reproduced ×n (hosts …)".
+- **The only way out of a conflict is a deterministic job** (resolves Q-19; replaces D-22's
+  acknowledgements and D-4's `nondeterministic` flag, neither of which was implemented). The
+  user fixes the recipe (a seed, the thread count as a hashed parameter, a sorted listing), which
+  gives a new IH and leaves the conflict behind. There is no command to accept a conflict, and
+  tools that cannot be made deterministic are not supported. A `salt` also makes a new IH; it
+  fixes nothing, and the next check of the job finds the same. What remains for a result that
+  can't be made again is to stop calling it a job: copy one result out (`xin snapshot link
+  --jobs`) and ingest it. The ingested tree is the same object (an ingest and a build commit
+  through the same scan), so the jobs that use it keep their recipes and results; the data is
+  then an input, with no claim to reproduce (`docs/api_questions.md`).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -2878,8 +2955,7 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   exported jobs (D-61).
 - **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
-- **Q-15** Should acknowledgements be per project (current proposal) or also shareable via a store, so a lab
-  can acknowledge a known-nondeterministic tool once?
+- ~~Q-15~~ Moot: there are no acknowledgements (D-93).
 - **Q-16** (partly resolved by D-83: user code with network, proxies) Credentials for downloads
   (tokens for data portals): how they reach a fetch or netbuild without entering IH, logs and records.
 - **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or

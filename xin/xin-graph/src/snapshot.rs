@@ -141,6 +141,10 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("kept", opt_str(kept)));
         }
         Status::Blocked { ih } => m.push(("ih", Value::id(*ih))),
+        Status::Differs { ih, record, .. } => {
+            m.push(("ih", Value::id(*ih)));
+            m.push(("record", opt_str(record)));
+        }
         Status::Superseded { ih } => m.push(("ih", ih.map_or(Value::Null, Value::id))),
         Status::Skipped { because } => m.push(("why", Value::str(because))),
     }

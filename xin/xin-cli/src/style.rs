@@ -134,7 +134,9 @@ pub fn quiet(text: &str) -> String {
 pub fn status(line: &str) -> String {
     let (word, rest) = line.split_at(line.find(' ').unwrap_or(line.len()));
     let sgr = match word {
-        "built" => GREEN,
+        "built" | "same" => GREEN,
+        "DIFFERS" => RED,
+        "unchecked" => YELLOW,
         "cached" => DIM,
         "FAILED" | "BLOCKED" => RED,
         "skipped" => YELLOW,

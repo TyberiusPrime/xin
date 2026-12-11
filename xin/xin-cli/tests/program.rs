@@ -912,7 +912,7 @@ fn fork_host_lines_and_logs() {
     let o = xin(dir, &["check", "--cold", "align/r2"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("rebuilding without a fork host (its latest run: forked)") && out.contains("same      align/r2"), "{out}");
+    assert!(out.contains("same      align/r2") && out.contains("its result's run: forked"), "{out}");
 
     // A forgotten output: the job runs again.
     let o = xin(dir, &["store", "forget", "align/r3"]);
@@ -940,6 +940,6 @@ fn fork_host_lines_and_logs() {
     let out = text(&o);
     assert!(!o.status.success() && out.contains("DIFFERS   align/r1"), "{out}");
     let o = xin(dir, &["check", "--cold", "r1"]);
-    assert!(!o.status.success() && text(&o).contains("r1 is not a build job"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("r1: no job to check"), "{}", text(&o));
 
 }

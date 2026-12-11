@@ -50,9 +50,9 @@ fn url_tofu_pin_and_mismatch() {
         Err(FetchError::Mismatch { pinned: true, expected, .. }) => assert_eq!(expected, first.pin),
         other => panic!("{other:?}"),
     }
-    // The failed attempt is on record, with curl's log.
+    // The failed attempt is on record, with curl's log: other content than the pin.
     let ih = first.ih;
-    assert!(s2.exec_records(&ih).unwrap().iter().any(|(_, r)| r.encode().windows(8).any(|w| w == b"\"failed\"")));
+    assert!(s2.exec_records(&ih).unwrap().iter().any(|(_, r)| r.encode().windows(10).any(|w| w == b"\"mismatch\"")));
 
     // Unpinning re-pins the new content.
     assert_eq!(lock.unpin_job("raw/data"), 1);

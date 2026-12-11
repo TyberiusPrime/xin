@@ -721,3 +721,42 @@ Format per entry:
     overlaid. `with_` on it fails with an error that names the flake; `pkg` and `expr`
     still work.
 - **Refs:** D-89; `Packages` in `xin/xin-py/py/xin/_core.py`; test `package_sets` in `xin/xin-cli/tests/program.rs`.
+
+## How do I say which jobs are alike (job groups) from `xinfile.py`?
+
+- **Q:** Is there a Python API for job groups (`meta.group`), or only the JSON format?
+- **A:** Both. `xin.build`, `xin.netbuild` and a builder's `.build`/`.netbuild` take
+  `group="align"` (job id syntax), written as `meta.group`. Without it, a job made from a
+  t-string template gets an automatic group from the template's shape and inputs, not from
+  the values filled in: `<parent>/t-<12 hex>`, so `align/s01..s96` from one template are one
+  group however their parameters differ. A job with neither (e.g. hand-written JSON) gets the
+  graph's own automatic group, `<parent>/*~<12 hex>` of the recipe's shape. Execution
+  records carry the group; estimates (time, memory) use it.
+  ```python
+  for s in samples:
+      xin.build(f"align/{s}", script=t"bwa mem {ref} {reads[s]} > $out/out.bam", group="align")
+  ```
+- **Refs:** D-53; `build_node` in `xin/xin-py/py/xin/_core.py`; `BuildNode::group` in
+  `xin/xin/xin-graph/src/format.rs`.
+
+## A job can't be made deterministic. What now?
+
+- **Q:** `xin check` says a job differs, and the tool can't be fixed (no seed, nondeterministic
+  threading I can't turn off). There is no way to accept the conflict. What can I do?
+- **A:** Stop treating that result as something to compute: keep one result and make it data.
+  1. Copy a result out of the store, ideally the one the rest of the project was built with:
+     `xin snapshot link --jobs HEAD kept` links every job's outputs at `kept/<job>/<output>`,
+     then `cp -rL kept/<job>/out data/<job>`. (Run this before a build that is blocked by the
+     conflict. That build doesn't link the job any more; `--jobs` on an older snapshot
+     (`HEAD~1`) still does.)
+  2. Replace the job with an ingest of that copy: `xin.ingest("<job>", "data/<job>")`, or
+     `{"kind": "ingest", "drv": {"path": "data/<job>"}}`. Keep the id and the jobs that use it
+     don't change.
+  An ingest commits through the same scan as a build's output, so the copy is the **same
+  object** (OH). The jobs that use it have the same inputs, so the same recipes (IHs): their
+  results are kept, nothing downstream runs again, and `xin check` can check them. A job with
+  several outputs becomes one ingest per output (its users' recipes name OHs, not job ids, so
+  they still don't change). Commit the copy, or keep it where the project's data lives: it is a
+  source now, with no claim to be reproducible.
+- **Refs:** D-93; test `a_kept_result_ingested_replaces_a_nondeterministic_job` in
+  `xin/xin-cli/tests/check.rs`.

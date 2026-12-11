@@ -17,7 +17,7 @@ pub fn shell_word(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-pub use eval::{Context, EvalError, Evaluation, Status, evaluate, evaluate_with};
+pub use eval::{Check, CheckJob, Context, EvalError, Evaluation, Status, evaluate, evaluate_with};
 pub use sched::Budget;
 pub use format::{BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Leaf, Node, RefExpr, RemoteDecl, Resources, StoreDecl, Target, parse, topo_order};
 

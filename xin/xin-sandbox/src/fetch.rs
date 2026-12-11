@@ -251,14 +251,14 @@ pub fn fetch_from(
         Err(e) => {
             if let Some(pin) = &known {
                 let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
-                record(store, &ih, job_id, spec, start, t0, stderr, Err(&e))?;
+                record(store, &ih, job_id, None, spec, start, t0, stderr, Err(&e))?;
             }
             return Err(e);
         }
     };
     let ih = spec.identity(&pin).encode_with_id(HashKind::Ih).1;
     store.put_recipe(&spec.identity(&pin))?;
-    let rec = record(store, &ih, job_id, spec, start, t0, stderr, Ok(&oh))?;
+    let rec = record(store, &ih, job_id, None, spec, start, t0, stderr, Ok(&oh))?;
     store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec))?;
     if explicit.is_none() {
         lock.pin(&key, pin_value(spec, &pin), job_id);
@@ -270,6 +270,56 @@ pub fn fetch_from(
         pin,
         from: None,
     })
+}
+
+/// The pin of `spec`: in the graph, or in `lock`. `None` if it was never fetched.
+pub fn pin_of(lock: &LockFile, spec: &FetchSpec) -> Result<Option<String>> {
+    if let Some(p) = spec.explicit_pin()? {
+        return Ok(Some(p));
+    }
+    lock.get(&spec.lock_key()).map(|e| parse_pin(spec, &e.pin)).transpose()
+}
+
+/// The IH of `spec`'s content pinned as `pin`.
+pub fn ih_of(spec: &FetchSpec, pin: &str) -> Id {
+    spec.identity(pin).encode_with_id(HashKind::Ih).1
+}
+
+/// A fetch done again by `xin check` (D-93).
+#[derive(Clone, Debug)]
+pub struct Refetched {
+    pub ih: Id,
+    pub oh: Id,
+    pub claim: xin_store::ClaimOutcome,
+    pub wall: std::time::Duration,
+}
+
+/// Why a fetch done again failed; `record` is its execution record. A `Mismatch` means the
+/// source served other content than the pin.
+#[derive(Debug)]
+pub struct RefetchError {
+    pub error: FetchError,
+    pub record: Option<String>,
+}
+
+/// Download `spec` again although its content (pinned as `pin`) is in the store, and claim
+/// it: a reproducibility check (D-93) of the source. The record names the check `session`.
+pub fn refetch(store: &Store, spec: &FetchSpec, pin: &str, job_id: Option<&str>, session: &str) -> Result<Refetched, RefetchError> {
+    let ih = ih_of(spec, pin);
+    let start = Timestamp::now();
+    let t0 = Instant::now();
+    let plain = |error: FetchError| RefetchError { error, record: None };
+    let st = store.stage().map_err(|e| plain(e.into()))?;
+    let mut log = Vec::new();
+    let res = download(store, &st, spec, Some(pin), false, &mut log);
+    let log_path = st.payload().with_file_name("stderr");
+    fs::write(&log_path, &log).map_err(|e| plain(e.into()))?;
+    let stderr = store.put_log_file(&log_path).map_err(|e| plain(e.into()))?;
+    let rec = record(store, &ih, job_id, Some(session), spec, start, t0, stderr, res.as_ref().map(|(_, oh)| oh)).map_err(plain)?;
+    let (_, oh) = res.map_err(|error| RefetchError { error, record: Some(rec.clone()) })?;
+    store.put_recipe(&spec.identity(pin)).map_err(|e| plain(e.into()))?;
+    let claim = store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec)).map_err(|e| plain(e.into()))?;
+    Ok(Refetched { ih, oh, claim, wall: t0.elapsed() })
 }
 
 fn pin_value(spec: &FetchSpec, pin: &str) -> Value {
@@ -298,6 +348,7 @@ fn record(
     store: &Store,
     ih: &Id,
     job_id: Option<&str>,
+    check: Option<&str>,
     spec: &FetchSpec,
     start: Timestamp,
     t0: Instant,
@@ -307,6 +358,13 @@ fn record(
     let ms = |d: u128| Value::Int(d.min(xin_store::canon::MAX_SAFE_INT as u128) as i64);
     let (status, detail, outputs) = match result {
         Ok(oh) => ("ok", Value::Null, Value::object([("out", Value::id(*oh))])),
+        // The source served other content than the pin (D-93: evidence of a source that
+        // doesn't reproduce).
+        Err(FetchError::Mismatch { expected, got, .. }) => (
+            "mismatch",
+            Value::object([("expected", Value::str(expected)), ("got", Value::str(got))]),
+            Value::Null,
+        ),
         Err(e) => ("failed", Value::str(e.to_string()), Value::Null),
     };
     let rec = Value::object([
@@ -314,6 +372,7 @@ fn record(
         ("ih", Value::id(*ih)),
         ("kind", Value::str("fetch")),
         ("job_id", job_id.map_or(Value::Null, Value::str)),
+        ("check", check.map_or(Value::Null, Value::str)),
         ("source", Value::str(spec.source())),
         ("start_ms", Value::Int(start.as_millisecond())),
         ("wall_ms", ms(t0.elapsed().as_millis())),

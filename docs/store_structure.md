@@ -35,6 +35,7 @@ design doc or the code, those win.
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
 ├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
 ├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
+├── refs/checks/<ms>-<session>.json      reproducibility checks: one record per `xin check` (D-93)
 │
 ├── failed/<ih-prefix>/<ts>-<rand>/<output> outputs of failed attempts, writable, for inspection
 ├── failed/<ih-prefix>/<ts>-<rand>/stdout.log, stderr.log   its logs: symlinks into l/ (D-79)
@@ -142,11 +143,17 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   ```
 - **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
   The first writer wins (`link(2)`). A later build with *different* outputs goes to
-  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs until it is acknowledged (D-4, D-22).
+  `<ih>.alt/<hash>.json` and creates `<ih>.conflict`, which blocks downstream jobs (D-4, D-22).
+  There are no acknowledgements: the job must be made deterministic, which gives it a new IH (D-93).
 - **`x/<sh>/<ih>/<ts>-<rand>.json`** has one record per attempt: status (`ok`, `exit`, `signal`,
-  `oom`, `timeout`, `commit`), host, uid, xin version, requested and used resources (cgroup v2: CPU,
+  `oom`, `timeout`, `commit`, `mismatch`: a netbuild's output wasn't its pin, `detail: {expected,
+  got}`), host, uid, xin version, requested and used resources (cgroup v2: CPU,
   peak memory, IO, pids, OOM kills), log ids, outputs, the `failed/` location, and captured
-  absolute paths (up to 100 with excerpts, plus a total).
+  absolute paths (up to 100 with excerpts, plus a total). `snapshot` names the build it was started
+  for, `check` the `xin check` session that ran it again (D-93), else `null`. A result's
+  reproducibility is read from these: the successful runs whose outputs are the canonical claim's,
+  and those (or `mismatch` records) that gave others. A placed job's records are in the project
+  store, its claim in the store it is placed in.
 - **`l/<sh>/<hex>`** holds stdout and stderr, content-addressed. Uncompressed for now (zstd is planned).
 - **`p/<sh>/<oh>/`** is the way back from an object to where it came from (D-37). There is one empty
   file per producing job, named by IH and written right after the claim, plus `ingest-<h>.json`
@@ -174,6 +181,9 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
 **Fetches** (D-39) are jobs too: their recipe in `d/` is the content identity
 (`{kind: fetch, type: url, sha256, unpack}` or `{…, type: git, commit, submodules}`), they get a
 realisation, and every download writes an `x/` record (`kind: fetch`) with the stderr of curl/git/tar.
+Its `status` is `ok`, `failed` (`detail`: the error), or `mismatch` when the content isn't the pin
+(`detail: {expected, got}`, sha256 hashes or commits); `check` names the check session (D-93)
+that downloaded it again, else `null`.
 
 ## Snapshots and history — `s/`, `refs/` (D-38)
 
@@ -201,6 +211,23 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
 A snapshot without a result was interrupted (or is still running). Readers see both merged.
 Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookmark` and
 `xin job history <job>`; `xin job log <job id>` uses them to find failed jobs.
+
+A **check session** (D-93) is `refs/checks/<ms, 15 digits>-<session>.json` (pretty JSON), written
+when `xin check` starts running jobs (every job `pending`) and again when it is done (`end_ms`
+set; still `null`: interrupted). Precious, like the rest of `refs/`:
+```json
+{"v":1,"session":"9f3c…","start_ms":…,"end_ms":…,"snapshot":"snap_…","argv":["check","--times","2"],
+ "host":"…","times":2,"cold":false,"vary_cores":false,"kinds":["builds","placed"],
+ "skip":["qc/**"],"skipped":["qc/fastqc"],
+ "jobs":{"align/s1":{"ih":"ih_…","group":"align","outcome":"same"},
+         "rand":{"ih":"ih_…","group":"…","outcome":"differs","before":{"out":"oh_…"},"outputs":{"out":"oh_…"}},
+         "slow":{"ih":"ih_…","group":"…","outcome":"unchecked","why":"the time budget (--budget) was used up","cpus":2}}}
+```
+`outcome` is `same`, `differs`, `failed`, `unchecked`, `skipped` or `pending`; `cpus` is set when
+`--vary-cores` changed the count. A netbuild or fetch that differs has `before` and `outputs` as
+`{"out": "oh_…"}` (netbuild) or `{"sha256": "<hex>"}` (fetch): the pin and what came. `kinds`
+are the kinds of job checked (`--include`, `--exclude`). `xin check report` and `xin check diff` read these and the
+execution records.
 
 ## Process state — `roots/tmp/`, `tmp/`, `failed/`
 
@@ -278,7 +305,7 @@ These directories are created by `xin store init` but nothing writes to them yet
 | Dir | Planned for |
 |---|---|
 | `glue/` | registry of glue stubs (the stubs themselves live in `o/`) (§5.3) |
-| `acks/` | conflict acknowledgements (D-22) |
+| `acks/` | nothing: conflict acknowledgements were dropped (D-93) |
 | `b/` | blob representation for remote stores (§6.3) |
 
 ## Removing things

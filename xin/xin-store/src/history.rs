@@ -294,6 +294,35 @@ impl Store {
         Ok(out)
     }
 
+    /// Write a reproducibility check's session record (D-93), `refs/checks/<ms, 15
+    /// digits>-<session>.json`, pretty: once when it starts, again when it is done.
+    pub fn write_check_session(&self, time_ms: i64, session: &str, record: &Value) -> Result<()> {
+        let dir = self.root().join("refs/checks");
+        self.ensure_dirs(&dir)?;
+        let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
+        write_file(&tmp, &record.pretty(), 0o640)?;
+        fs::rename(&tmp, dir.join(format!("{time_ms:015}-{session}.json")))?;
+        Ok(())
+    }
+
+    /// The check sessions (D-93), oldest first: their session id and record.
+    pub fn check_sessions(&self) -> Result<Vec<(String, Value)>> {
+        let dir = self.root().join("refs/checks");
+        let mut names: Vec<String> = match fs::read_dir(&dir) {
+            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        names.retain(|n| !n.starts_with('.') && n.ends_with(".json"));
+        names.sort();
+        let mut out = vec![];
+        for n in names {
+            let session = n.trim_end_matches(".json").split_once('-').map_or("", |(_, s)| s).to_owned();
+            out.push((session, Value::decode_lenient(&fs::read(dir.join(&n))?)?));
+        }
+        Ok(out)
+    }
+
     fn set_ref(&self, rel: &Path, snap: &Id) -> Result<()> {
         let path = self.root().join("refs").join(rel);
         let parent = path.parent().expect("ref has a parent");

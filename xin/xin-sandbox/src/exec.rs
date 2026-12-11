@@ -389,6 +389,9 @@ pub struct Hints {
     pub expected: Option<Id>,
     /// A job with a prelude (D-91): its parts, and the host to fork it from.
     pub fork: Option<ForkHint>,
+    /// The reproducibility check that runs it again (D-93): its session, `check` in the
+    /// record.
+    pub check: Option<String>,
 }
 
 /// A job with a prelude (D-91): what `meta.fork` says, and the fork host to run it in. Without
@@ -1169,6 +1172,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         ("job_id", i.hints.job_id.as_deref().map_or(Value::Null, Value::str)),
         ("group", i.hints.group.as_deref().map_or(Value::Null, Value::str)),
         ("snapshot", i.hints.snapshot.map_or(Value::Null, Value::id)),
+        ("check", i.hints.check.as_deref().map_or(Value::Null, Value::str)),
         ("start_ms", Value::Int(start_ms)),
         ("wall_ms", int(i.wall.as_millis() as u64)),
         ("status", Value::str(status)),

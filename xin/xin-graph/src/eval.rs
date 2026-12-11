@@ -51,6 +51,10 @@ pub enum Status {
     Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked { ih: Id },
+    /// A check (D-93) ran a netbuild or fetch again, and the network gave other content than
+    /// its pin: `before` the pin, `now` what came (output names, or `sha256`/`commit`, to an
+    /// `oh_…` or a hash). Not a conflict: the pin stays. `record`: the run's execution record.
+    Differs { ih: Id, before: BTreeMap<String, String>, now: BTreeMap<String, String>, record: Option<String> },
     /// A dependency did not succeed.
     Skipped { because: String },
     /// Not finished when a new version of the graph was taken (D-53): cancelled, or
@@ -97,6 +101,7 @@ impl Status {
             Status::Placed { .. } => "placed",
             Status::Failed { .. } => "failed",
             Status::Blocked { .. } => "blocked",
+            Status::Differs { .. } => "differs",
             Status::Skipped { .. } => "skipped",
             Status::Superseded { .. } => "superseded",
         }
@@ -144,7 +149,43 @@ pub struct Context<'a> {
     pub remotes: &'a [Remote],
     /// Told when a fork host started or can't be used (D-91), from the evaluating thread.
     pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
+    /// A reproducibility check (D-93): run these jobs again although their result exists.
+    pub check: Option<&'a Check>,
 }
+
+/// A reproducibility check (D-93). Its jobs run again, skipping the lookup, and claim their
+/// outputs as any rebuild does: [`Status::Built`] with [`ClaimOutcome::Same`] or
+/// [`ClaimOutcome::Conflict`]. Nothing new is built: a job whose IH has no claim (its inputs
+/// changed since the snapshot checked) is [`Status::Skipped`], and so is a job to check whose
+/// IH isn't the one given. A job whose outputs were forgotten is rebuilt (that checks it too).
+#[derive(Clone, Debug, Default)]
+pub struct Check {
+    pub jobs: HashMap<String, CheckJob>,
+    /// The session (`refs/checks/…`), in the execution records.
+    pub session: String,
+    /// Jobs with a prelude run without a fork host (D-91).
+    pub cold: bool,
+    /// No job to check starts after this; those not started yet keep their result
+    /// ([`Status::Cached`]).
+    pub deadline: Option<std::time::Instant>,
+}
+
+/// A job to check.
+#[derive(Clone, Debug)]
+pub struct CheckJob {
+    /// The IH whose result is checked (the snapshot's).
+    pub ih: Id,
+    /// The attached store its result is placed in (D-43), whose claim it is checked against.
+    pub placed: Option<String>,
+    /// The order: lower first, when CPUs are short. A job of a group in which a check found a
+    /// difference goes after every job of other groups.
+    pub rank: u64,
+    /// Run with these CPUs instead of the declared ones (`--vary-cores`).
+    pub cpus: Option<Cpus>,
+}
+
+/// Why `xin check` started a job with a prelude without a host (D-91).
+pub const CHECKED_COLD: &str = "checked cold (xin check --cold)";
 
 /// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
 /// against the budget (D-46).
@@ -183,6 +224,9 @@ struct Ready {
     host: Option<Id>,
     /// Its fork host, or why it runs cold, once it is admitted.
     fork: Option<xin_sandbox::ForkHint>,
+    /// A job to check (D-93) that runs although it has a result: that result, kept if the
+    /// check's deadline passes before it starts.
+    checked: Option<Box<Settled>>,
 }
 
 impl Ready {
@@ -402,6 +446,8 @@ struct Run {
     /// The jobs of each fork host id (D-91), latest in the order first, and the host's
     /// memory limit.
     host_jobs: HashMap<String, (Vec<String>, Option<u64>)>,
+    /// Groups in which a check found a difference (D-93): their other jobs go last.
+    demoted: HashSet<String>,
 }
 
 impl Run {
@@ -410,7 +456,10 @@ impl Run {
         let targets = version.targets.as_deref();
         let order = topo_order(&graph, targets)?;
         *estimates = learn(cx.store, &graph, &order);
-        let priority = critical_paths(&graph, &order, estimates);
+        let mut priority = critical_paths(&graph, &order, estimates);
+        if let Some(c) = cx.check {
+            check_priorities(&mut priority, c);
+        }
         let wanted = wanted(&graph, &order, targets);
         let mut host_jobs: HashMap<String, (Vec<String>, Option<Option<u64>>)> = HashMap::new();
         for id in order.iter().rev() {
@@ -433,6 +482,7 @@ impl Run {
             wanted,
             tasks: HashMap::new(),
             reported: false,
+            demoted: HashSet::new(),
         })
     }
 
@@ -652,7 +702,10 @@ pub fn evaluate_versions(
                     next_task += 1;
                     run.tasks.insert(task, id.clone());
                     scope.spawn(move || {
-                        let result = eval_leaf(cx, &mut task_lock, &id, &node, None);
+                        let result = match cx.check.filter(|c| c.jobs.contains_key(&id)) {
+                            Some(c) => check_fetch(cx, c, &mut task_lock, &id, &node),
+                            None => eval_leaf(cx, &mut task_lock, &id, &node, None),
+                        };
                         let _ = tx.send(Done::Leaf { task, id, token: None, result, lock: task_lock });
                     });
                 }
@@ -694,6 +747,17 @@ pub fn evaluate_versions(
                         Err(e) => fatal = Some(e),
                         Ok(results) => {
                             for (ready, hit) in results.into_iter().chain(unpinned) {
+                                let (ready, hit) = match check_lookup(cx, ready, hit) {
+                                    Ok(Ok(go)) => go,
+                                    Ok(Err((id, s))) => {
+                                        run.sched.finish(id, s, None, progress);
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        fatal.get_or_insert(e);
+                                        continue;
+                                    }
+                                };
                                 let (id, after) = match hit {
                                     Some((s, v)) => {
                                         // A remote hit: its outputs are only fetched for a target.
@@ -710,17 +774,19 @@ pub fn evaluate_versions(
                                     None => {
                                         let Node::Build(b) = &run.graph().nodes[&ready.id] else { unreachable!() };
                                         let mut ready = ready;
+                                        let cpus = job_cpus(cx, &ready.id, b);
                                         if let Some(f) = &b.fork
                                             && b.store.is_none()
                                             && !b.trace
+                                            && !checked_cold(cx, &ready.id)
                                         {
-                                            let cpus = cpu_count(b.resources.cpus, admission.budget());
+                                            let cpus = cpu_count(cpus, admission.budget());
                                             ready.host = Some(Candidate { job: &ready.job, fork: f, cpus }.identity());
                                         }
                                         let missing = absent(cx, job_objects(&ready.job).iter());
                                         let id = ready.id.clone();
                                         let q = Queued {
-                                            cpus: b.resources.cpus,
+                                            cpus,
                                             reserve: reservation(b, estimates.get(&ready.id, &b.group(&ready.id))),
                                             priority: run.priority[&ready.id],
                                             alone: false,
@@ -746,6 +812,20 @@ pub fn evaluate_versions(
                         && let Node::Build(b) = &run.graph().nodes[&r.id]
                     {
                         q.reserve = reservation(b, estimates.get(&r.id, &b.group(&r.id)));
+                    }
+                }
+                // A group a check found a difference in: its other jobs go last (D-93).
+                if let Some(c) = cx.check
+                    && !run.demoted.is_empty()
+                {
+                    for q in &mut queue {
+                        if let Work::Build(r) = &q.work
+                            && let Some(j) = c.jobs.get(&r.id)
+                            && let Node::Build(b) = &run.graph().nodes[&r.id]
+                            && run.demoted.contains(&b.group(&r.id))
+                        {
+                            q.priority = DEMOTED.saturating_sub(j.rank);
+                        }
                     }
                 }
                 queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
@@ -774,6 +854,15 @@ pub fn evaluate_versions(
                     next_task += 1;
                     match queue.remove(0).work {
                         Work::Build(mut r) => {
+                            // The check's time is up: it keeps its result, unchecked (D-93).
+                            if cx.check.and_then(|c| c.deadline).is_some_and(|d| std::time::Instant::now() >= d)
+                                && let Some(kept) = r.checked.take()
+                            {
+                                admission.release(token);
+                                let (s, v) = *kept;
+                                run.sched.finish(r.id.clone(), s, v, progress);
+                                continue;
+                            }
                             let Node::Build(b) = run.graph().nodes[&r.id].clone() else { unreachable!() };
                             if let Some(f) = &b.fork {
                                 r.fork = Some(match r.host {
@@ -783,7 +872,11 @@ pub fn evaluate_versions(
                                         hosts.assign(cx.store, cx.sup, &mut admission, task, c, ih, &cpus, plan, &mut report_host)
                                     }
                                     // Placed or traced: `run_build_into` says why it runs cold.
-                                    None => xin_sandbox::ForkHint { fork: f.clone(), host: None, cold: None },
+                                    None => xin_sandbox::ForkHint {
+                                        fork: f.clone(),
+                                        host: None,
+                                        cold: checked_cold(cx, &r.id).then(|| CHECKED_COLD.to_owned()),
+                                    },
                                 });
                             }
                             let forbidden = &forbidden;
@@ -935,7 +1028,7 @@ pub fn evaluate_versions(
                         {
                             let Node::Build(b) = &run.graph().nodes[&id] else { unreachable!() };
                             queue.push(Queued {
-                                cpus: b.resources.cpus,
+                                cpus: job_cpus(cx, &id, b),
                                 reserve: admission.budget().memory_bytes,
                                 priority: run.priority[&id],
                                 work: Work::Build(r),
@@ -988,6 +1081,17 @@ pub fn evaluate_versions(
                         }
                         continue;
                     }
+                };
+                // A check that differs (D-93): its group's other jobs go last, and the jobs
+                // that use it are not checked: fixing it gives them new recipes.
+                let result = match result {
+                    Ok((s @ (Status::Built { claim: ClaimOutcome::Conflict { .. }, .. } | Status::Differs { .. }), _))
+                        if cx.check.is_some_and(|c| c.jobs.contains_key(&id)) =>
+                    {
+                        run.demoted.insert(run.graph().group_of(&id));
+                        Ok((s, None))
+                    }
+                    r => r,
                 };
                 match result {
                     Ok((s, v)) => run.sched.finish(id, s, v, progress),
@@ -1100,6 +1204,7 @@ impl Sched {
         for d in missing {
             let state = self.statuses.get(*d).map_or("did not succeed", |s| match s {
                 Status::Failed { .. } => "failed",
+                Status::Built { claim: ClaimOutcome::Conflict { .. }, .. } | Status::Differs { .. } => "differs",
                 Status::Blocked { .. } => "blocked",
                 Status::Skipped { .. } => "skipped",
                 _ => "did not succeed",
@@ -1123,6 +1228,8 @@ impl Sched {
                     ("blocked", 1) => "is blocked",
                     ("blocked", _) => "are blocked",
                     ("skipped", 1) => "was skipped",
+                    ("differs", 1) => "differs",
+                    ("differs", _) => "differ",
                     ("skipped", _) => "were skipped",
                     (s, _) => s,
                 };
@@ -1148,7 +1255,7 @@ impl Sched {
                     None => job.recipe().encode_with_id(HashKind::Ih).1,
                 };
                 self.ihs.insert(id.to_owned(), ih);
-                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect, host: None, fork: None });
+                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect, host: None, fork: None, checked: None });
             }
             Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
                 let resolved = inputs
@@ -1213,8 +1320,10 @@ impl Sched {
 }
 
 type NodeResult = Result<(Status, Option<BTreeMap<String, Ref>>), EvalError>;
+/// A node's status and value (its outputs), once it is settled.
+type Settled = (Status, Option<BTreeMap<String, Ref>>);
 /// A lookup's answer for one build: its status and value if it needs no run.
-type Hit = Option<(Status, Option<BTreeMap<String, Ref>>)>;
+type Hit = Option<Settled>;
 
 fn out(r: Ref) -> Option<BTreeMap<String, Ref>> {
     Some([("out".to_owned(), r)].into())
@@ -1540,6 +1649,7 @@ fn run_build_node(
         deadlock_after: None,
         fork: r.fork.clone(),
         expected: r.expected,
+        check: cx.check.filter(|c| c.jobs.contains_key(&r.id)).map(|c| c.session.clone()),
     };
     // A host still running its prelude: wait for it (or run cold if the job is cancelled).
     if let Some(h) = r.fork.as_ref().and_then(|f| f.host.as_ref()) {
@@ -1569,6 +1679,7 @@ fn run_build_inner(
             None => return failed_ih(Some(ih), format!("store {name} is not open (is it in the graph's `stores`?)")),
         },
     };
+    let hints_check = hints.check.is_some();
     let o = match xin_sandbox::run_build_into(cx.store, target, cx.sup, &r.job, &hints) {
         Ok(o) => o,
         Err(xin_sandbox::exec::ExecError::Store(e)) => return Err(e.into()),
@@ -1596,6 +1707,15 @@ fn run_build_inner(
                 Some(value),
             )
         }
+        BuildStatus::Failed(xin_sandbox::Failure::Mismatch { expected, got }) if hints_check => (
+            Status::Differs {
+                ih: o.ih,
+                before: [("out".to_owned(), expected.to_string())].into(),
+                now: [("out".to_owned(), got.to_string())].into(),
+                record: Some(o.record),
+            },
+            None,
+        ),
         BuildStatus::Failed(f) => {
             oom.set(matches!(f, xin_sandbox::Failure::OutOfMemory) && b.resources.memory_bytes.is_none());
             let why = match f {
@@ -1630,6 +1750,112 @@ fn run_build_inner(
 }
 
 /// How many CPUs a job with `req` gets from `budget`.
+/// Check priorities (D-93): the jobs to check by rank, after what they need (a forgotten input
+/// that must be built again unblocks them).
+const CHECKED: u64 = 1 << 50;
+const NEEDED: u64 = 1 << 52;
+/// A job of a group in which a check found a difference: after every other job to check.
+const DEMOTED: u64 = 1 << 49;
+
+fn check_priorities(priority: &mut HashMap<String, u64>, c: &Check) {
+    for (id, p) in priority.iter_mut() {
+        *p = match c.jobs.get(id) {
+            Some(j) => CHECKED.saturating_sub(j.rank),
+            None => NEEDED.saturating_add(*p),
+        };
+    }
+}
+
+/// The CPUs a build runs with: declared, or another count for a check (`--vary-cores`, D-93).
+fn job_cpus(cx: &Context, id: &str, b: &BuildNode) -> Cpus {
+    cx.check.and_then(|c| c.jobs.get(id)?.cpus).unwrap_or(b.resources.cpus)
+}
+
+/// A job `xin check --cold` checks: it runs without a fork host.
+fn checked_cold(cx: &Context, id: &str) -> bool {
+    cx.check.is_some_and(|c| c.cold && c.jobs.contains_key(id))
+}
+
+/// A lookup's answer in a check (D-93): `Ok` to go on as usual (a job to check that has its
+/// result now misses, keeping that result in `checked`), or `Err` with the job's final status.
+#[allow(clippy::type_complexity)]
+fn check_lookup(cx: &Context, mut ready: Ready, hit: Hit) -> Result<Result<(Ready, Hit), (String, Status)>, EvalError> {
+    let Some(c) = cx.check else { return Ok(Ok((ready, hit))) };
+    match (c.jobs.get(&ready.id), hit) {
+        (Some(j), _) if j.ih != ready.ih => {
+            let because = "not checked: its recipe isn't the one checked (its inputs changed since that build?)".to_owned();
+            Ok(Err((ready.id, Status::Skipped { because })))
+        }
+        // Its result, here or in the store it is placed in: it runs again.
+        (Some(j), Some((s @ Status::Cached { .. }, v))) if matches!(&s, Status::Cached { from, .. } if *from == j.placed) => {
+            ready.checked = Some(Box::new((s, v)));
+            Ok(Ok((ready, None)))
+        }
+        // A known conflict (blocked), a result found in another store: as it is. Forgotten
+        // outputs: it runs.
+        (Some(_), hit) => Ok(Ok((ready, hit))),
+        (None, None) if !has_claim(cx, &ready.ih)? => {
+            let because = "not built: nothing was built from its recipe (changed since that build?), and a check builds nothing new".to_owned();
+            Ok(Err((ready.id, Status::Skipped { because })))
+        }
+        (None, hit) => Ok(Ok((ready, hit))),
+    }
+}
+
+/// A fetch a check (D-93) downloads again, its pin from the snapshot's lock. Past the check's
+/// deadline it is answered as usual (from the store).
+fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
+    let Node::Fetch(spec) = node else { return eval_leaf(cx, lock, id, node, None) };
+    if c.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        return eval_leaf(cx, lock, id, node, None);
+    }
+    let skipped = |because: &str| Ok((Status::Skipped { because: because.to_owned() }, None));
+    let pin = match xin_sandbox::fetch::pin_of(lock, spec) {
+        Ok(Some(p)) => p,
+        Ok(None) => return skipped("not checked: it isn't pinned (was it ever fetched?)"),
+        Err(e) => return failed(e.to_string()),
+    };
+    if xin_sandbox::fetch::ih_of(spec, &pin) != c.jobs[id].ih {
+        return skipped("not checked: its pin isn't the one checked (changed since that build?)");
+    }
+    match xin_sandbox::fetch::refetch(cx.store, spec, &pin, Some(id), &c.session) {
+        Ok(f) => {
+            let value = match f.claim {
+                ClaimOutcome::Conflict { .. } => None,
+                _ => out(Ref::Object(f.oh)),
+            };
+            Ok((Status::Built { ih: f.ih, outputs: [("out".to_owned(), f.oh)].into(), claim: f.claim, wall: f.wall, into: None }, value))
+        }
+        Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Store(e), .. }) => Err(e.into()),
+        Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Mismatch { what, expected, got, .. }, record }) => {
+            let key = what.split_once(' ').map_or("pin", |(k, _)| k).to_owned();
+            Ok((
+                Status::Differs {
+                    ih: xin_sandbox::fetch::ih_of(spec, &pin),
+                    before: [(key.clone(), expected)].into(),
+                    now: [(key, got)].into(),
+                    record,
+                },
+                None,
+            ))
+        }
+        Err(e) => Ok((failed_status(Some(xin_sandbox::fetch::ih_of(spec, &pin)), e.error.to_string()), None)),
+    }
+}
+
+/// Whether some store has a claim for `ih` (its outputs may be gone).
+fn has_claim(cx: &Context, ih: &Id) -> Result<bool, EvalError> {
+    if cx.store.lookup(ih)?.is_some() {
+        return Ok(true);
+    }
+    for (_, s) in cx.attached {
+        if s.lookup(ih)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn cpu_count(req: Cpus, budget: &Budget) -> usize {
     match req {
         Cpus::Count(n) => n,
