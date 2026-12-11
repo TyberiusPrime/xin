@@ -14,7 +14,7 @@ design doc or the code, those win.
 ├── o/<sh>/<oh>                          objects: a directory tree or a single file, read-only
 ├── m/<sh>/<oh>.json                     manifests; the commit marker of the object
 │
-├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH
+├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH (also fork hosts, D-91)
 ├── r/<sh>/<ih>.json                     canonical realisation claim (IH → outputs)
 ├── r/<sh>/<ih>.alt/<hash>.json          alternate claims with different outputs
 ├── r/<sh>/<ih>.conflict                 empty conflict marker (nondeterminism)
@@ -128,6 +128,16 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
              "py":"/nix/store/…-python3-env"},     // Nix path
    "path":["py"],                                  // inputs whose bin/ goes on PATH
    "outputs":["out"],"salt":""}
+  ```
+  A fork host's identity (D-91; not implemented yet) is a recipe of its own kind, with no
+  outputs and never claimed; its starts are attempts in `x/` like a job's, and its logs hold
+  the prelude's output:
+  ```json
+  {"v":1,"kind":"fork-host","platform":"x86_64-linux","sandbox":"xin-sandbox-1",
+   "base":"oh_…","lang":"python",
+   "prelude":["import pandas\n…","oh_…"],            // text, or a file input
+   "inputs":{"index":"oh_…","builder":"/nix/store/…-python3-env"},
+   "env":{},"cpus":4}
   ```
 - **`r/<sh>/<ih>.json`** is the canonical claim, `{v, ih, outputs, by, first_seen, exec, sig}`.
   The first writer wins (`link(2)`). A later build with *different* outputs goes to

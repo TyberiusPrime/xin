@@ -922,6 +922,7 @@ snapshot) and a **selector**. The selector is a union of these atoms:
     which needs the host to run inside a user namespace. This is not a format issue.
   - A host with other threads alive at the fork isn't used, and a forked job that deadlocks is
     run cold (D-82).
+  - The design of the hosts, the runner and the prelude API: D-91.
 - **Input reduction:** H-2. A traced sandbox records which input objects were used, and the
   files that were opened: seccomp user notification, opt-in per job (D-57), reported by `xin job accessed`.
 
@@ -2670,6 +2671,110 @@ config.
   are exported this way too.
 - Anything else given as `export=` is an error naming the node; an export's name must be a
   non-empty str.
+
+**D-91. Fork hosts: a prelude, a runner with a fork point, and a host per identity**
+(implements D-20; refines D-32, D-63, D-82). Many jobs of a group start the same way:
+importing pandas, or loading a genome index. A fork host does that once and forks a child
+for each job.
+- **In the program:** `fast = py.prelude("align/prelude", script)` is a builder (D-63) whose
+  jobs run `script` first and then their own. The id names the host (below), in the job-id tree. `script` is a t-string or a file node (`xin.ingest(…)`),
+  as in `build(script=…)`, and the job's script may be either, too. Interpolations in a prelude
+  work as in a body: `{index}` declares an input (data in the prelude is the point:
+  `genome = load_index({index})`), `{v:env}` an environment variable. `.prelude()` on a
+  builder that has one appends: the parts run in order. For now only Python has a runner;
+  `prelude` on other builders is an error.
+- **The recipe is the cold run** (D-20: the meaning is "prelude, then body"). The rendered
+  script writes the prelude and the body to `/tmp/xin-prelude.py` and `/tmp/xin-script.py` (or
+  names their file inputs) and executes xin's **runner**:
+  ```python
+  run(prelude, argv=[prelude])  # in __main__'s globals
+  fork_point()
+  run(body, argv=[body, *args])  # the same globals
+  ```
+  Cold, `fork_point()` returns at once. In a host it serves: it returns only in a forked
+  child, set up for its job. So a forked run executes the same code as a cold one, and file
+  names and line numbers in tracebacks are real. The runner is part of the hashed script
+  (a new runner version rebuilds these jobs, like a sandbox profile); the server code it loads
+  in a host is not.
+- **The graph says which part is which**, in an unhashed hint: `meta.fork` names the language,
+  the interpreter input, the prelude parts and the body (each text, or an input), `args`, and
+  which inputs and environment variables are the prelude's. xin renders the script from
+  `meta.fork` with the same code the program uses (a host function, D-59) and forks only if the
+  result is byte-identical to `drv.script`. A wrong hint therefore runs cold; it can't change a result.
+- **The host identity** is the hash of a `fork-host` record in `d/` (a new recipe kind) of
+  what the prelude can see: `{v, kind:"fork-host", platform, sandbox, base, lang, prelude:[text
+  or oh_], inputs:{name:oh_}, env, cpus}`. The inputs are the prelude's (the interpreter and
+  `path` entries among them); `env` is the job's without the body's variables. `cpus` is there
+  because thread pools are sized when the prelude imports them (`OMP_NUM_THREADS`, …, D-32):
+  a job forks only from a host started with its own allocation. Jobs made from one `prelude`
+  call differ in body and body inputs only, so they share a host; nothing is named or
+  declared for that.
+- **A host is a job without outputs, not a graph node.** A node would always run, and its jobs
+  would depend on it; a host runs only for 2 or more jobs, and they must be able to run without
+  it. It produces no files, so it has no OH (D-20). But it is recorded like a job: each start is
+  an attempt with an execution record in `x/<sh>/<identity>/` (start time, how long the prelude
+  took, memory, outcome) and its logs, which hold the prelude's output, once, instead of in
+  every job's log. `xin job log <id>` and `xin job show <id>` find a host by its id through the
+  current version, like a job; one id with several hosts in one version (jobs of one prelude
+  with different CPU counts) shows each, labelled by its CPU count. Each job's `meta.fork`
+  names its host's id. The build output has a line per host start (`host align/prelude:
+  started in 2.1 s`), and a failed prelude's error is shown there, once.
+- **What the prelude must not do** (D-20, now concrete): write files, depend on the body's
+  inputs or variables (it sees neither in a host, but does cold), change the cwd, start
+  threads that are alive at the fork (D-82), or start processes. `xin check --cold` finds the
+  violations that matter (they change an output).
+- **The host** is a sandbox like a job's (D-31), for the host identity's closure, with:
+  - its cwd at the depth of a job's (`/xin-<nonce>/o/_out/_host`), so relative input paths
+    resolve the same;
+  - the object directories of the stores involved, `/nix/store` and a per-host staging
+    directory for outputs, bound at a private path (`/xin-<nonce>/.host`), from which children
+    bind their own;
+  - `CAP_SYS_ADMIN` in its own user namespace (`bwrap --cap-add`, verified unprivileged),
+    **permitted but not effective**, so the prelude doesn't run with it;
+  - xin's **fork library** preloaded (`LD_PRELOAD`, removed from the environment before the
+    prelude runs): the fork guard of D-82 (it registers its `pthread_atfork` handler before any
+    library can, so it runs last), and the child setup below. It uses only long-stable glibc
+    symbols, so any nixpkgs interpreter can load it. It is an object in the store, not hashed.
+    This replaces D-82's "host stub (xin's binary)". The language part (the runner and its
+    server) stays small: R can follow with `parallel::mcfork` and the same library.
+- **A job in a host.** xin sends over the host's socket: the job's cgroup, its log files
+  (descriptors), its objects, outputs and scratch, its `/etc/xin`, environment and the body.
+  The host forks; the child, before any of the job's code runs:
+  1. moves itself into the job's cgroup (D-32);
+  2. unshares its mount, IPC and UTS namespaces;
+  3. binds its objects, outputs, `/tmp` and `/etc/xin` from the private path, at the paths a
+     cold run has, and detaches the private path;
+  4. sets its cwd and environment, makes the log files its stdout and stderr, closes every
+     other descriptor;
+  5. drops all capabilities and sets `no_new_privs`;
+  6. returns from `fork_point()`.
+
+  The host reaps the child and reports its status. Killing, walltime, the deadlock watchdog,
+  accounting and sealing work on the job's cgroup, as for a cold job.
+- **cgroups:** `host-<id>/` holds a `host/` leaf for the host and the `job-<nonce>/` cgroups of
+  its children; the host's cgroup namespace is rooted at `host-<id>/`, so a child can move into
+  its job's cgroup. Copy-on-write pages are charged to whoever touches them first (D-32).
+- **Differences from a cold run that are accepted:** the child shares the host's pid
+  namespace (other jobs of the host are visible in `/proc`, and pids differ), and the prelude
+  can see the private path.
+- **Scheduling (D-46):** a host is started when 2 or more ready jobs share an identity, or used
+  if one runs; a single job runs cold. A host's resident memory counts against the budget while
+  it lives; its children are charged their incremental memory, and their execution records
+  say they were forked, so estimates keep forked and cold runs apart. The host's own
+  memory limit is the largest one its jobs declare (none if one declares none).
+- **Lifetime:** a host lives as long as the xin process. `xin watch` keeps it across versions
+  while its identity is unchanged. An idle host is stopped after a few minutes, or earlier
+  when its memory is needed. There is no daemon shared between xin runs.
+- **Everything that goes wrong runs cold**, with a warning once per host: the host doesn't start,
+  the prelude raises (its error is the host's, in its log and its line; the jobs then run cold
+  and show it again as their own), the fork guard finds threads (D-82; the verdict is stored per identity), a child
+  deadlocks (D-82), the host dies (its running children are killed and rerun cold), `meta.fork`
+  doesn't render to `drv.script`. Traced jobs (D-57) run cold for now.
+- **A job's execution record** gets `"fork": {"host": <identity>, "outcome": "forked" | "cold:
+  <reason>"}`.
+- **`xin check --cold <job>`** rebuilds a job without a host and compares its outputs with the
+  forked run's, like a nondeterminism check (§3.5). Nothing is checked cold automatically; that
+  comes with verification.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

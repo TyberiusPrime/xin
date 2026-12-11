@@ -244,6 +244,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `store` | optional | one of `stores`: where the outputs go (default: `defaults.meta.store`, else the project store; D-43) |
 | `group` | optional | which jobs are alike (job id syntax), for time and memory estimates (D-53). Set it for the jobs one parameterized definition makes. Default: the job id's parent path plus the recipe's shape (base, script or command, input/output/env names), shown as `<parent>/*~<hex>` |
 | `trace` | optional | `true`: record which input objects the job uses and which files it opens (D-57), shown by `xin job accessed <job>`. A job already built runs once more to get a trace |
+| `fork` | optional | the parts of a job with a prelude, so that it can run in a fork host (D-91; not implemented yet): `{"host": <id>, "lang": "python", "interpreter": <input>, "prelude": [part, …], "body": part, "args": <text>, "inputs": [<the prelude's inputs>], "env": [<the prelude's variables>]}`, where a part is `{"text": …}` or `{"input": <name>}`. Written by `builder.prelude(…)`. A job forks only if the script rendered from it is byte-identical to `drv.script`; otherwise, and whenever a host isn't used, it runs cold, with the same meaning |
 
 **Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
 xin may use and 90% of the memory available at the start (`xin build -j N --memory 16G`
