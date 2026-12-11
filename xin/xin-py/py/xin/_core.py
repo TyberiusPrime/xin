@@ -291,6 +291,8 @@ class Code:
 
 type Ref = Node | Output | Code | str
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
+# What a nix node's `expr` t-string takes: data, or Nix code as a t-string (`nix_value`).
+type NixValue = None | bool | int | float | str | Template | Sequence[NixValue] | Mapping[str, NixValue]
 
 
 class Lang(NamedTuple):
@@ -1148,7 +1150,11 @@ def _holds_xin(v: object) -> bool:
 
 def nix_value(v: object, at: str) -> str:
     """A Python value as a Nix value: None, bools, ints, floats, strings, and lists, tuples and
-    dicts (str keys) of them. `at` names the value in errors."""
+    dicts (str keys) of them. A t-string is Nix code, inserted as written (its own values
+    become Nix values): `t"builtins.fetchurl {{ url = {url}; sha256 = {sha}; }}"`.
+    `at` names the value in errors."""
+    if isinstance(v, Template):
+        return "(" + render_nix(v) + ")"
     if v is None:
         return "null"
     if isinstance(v, bool):

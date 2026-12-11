@@ -509,6 +509,9 @@ fn main() -> ExitCode {
     style::init(cli.color);
     match run(cli) {
         Ok(code) => code,
+        // The graph program's error is shown already, ending with its exception (Python's
+        // order): nothing after it.
+        Err(e) if matches!(e.downcast_ref::<xin_py::PyError>(), Some(xin_py::PyError::Reported(_))) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("{} {e}", style::xin_error());
             ExitCode::FAILURE

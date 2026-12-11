@@ -56,9 +56,13 @@ pub enum PyError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Canon(#[from] xin_store::CanonError),
-    /// The program raised an error; the child has printed it.
+    /// The program failed without saying why (the child died).
     #[error("{0}: the graph program failed")]
     Failed(String),
+    /// The program raised an error and the host has shown it: callers that end with it may
+    /// stay silent, so that the error's own last line (Python's) ends the output.
+    #[error("{0}: the graph program failed")]
+    Reported(String),
     #[error("can't start the graph program's sandbox (bwrap): {0}")]
     Bwrap(io::Error),
     #[error("the graph program's child: {0}")]
@@ -125,14 +129,15 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, host, rounds: 0, served: BTreeSet::new() };
+    let mut parent = Parent { root: &root, host, rounds: 0, served: BTreeSet::new(), reported: false };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     let status = ch.wait()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
     let done = served?;
     if !status.success() {
-        return Err(PyError::Failed(program.display().to_string()));
+        let program = program.display().to_string();
+        return Err(if parent.reported { PyError::Reported(program) } else { PyError::Failed(program) });
     }
     let Some(done) = done else {
         return Err(PyError::Protocol("ended without a graph".into()));
@@ -188,6 +193,8 @@ struct Parent<'a> {
     rounds: usize,
     /// The project files sent to the program (D-75).
     served: BTreeSet<PathBuf>,
+    /// An error message was shown.
+    reported: bool,
 }
 
 impl Parent<'_> {
@@ -213,6 +220,7 @@ impl Parent<'_> {
                         "warning" => Level::Warning,
                         _ => Level::Error,
                     };
+                    self.reported |= level == Level::Error;
                     self.host.message(level, str_field(&msg, "text")?);
                 }
                 "code" => {

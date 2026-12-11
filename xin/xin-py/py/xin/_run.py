@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 from collections.abc import Sequence
 from types import ModuleType
@@ -215,6 +216,22 @@ class HintFinder(importlib.abc.MetaPathFinder):
 
     def find_spec(self, name: str, path: Sequence[str] | None, target: ModuleType | None = None) -> Any:
         if path is None:
+            from ._core import STATE
+
+            # A module of a used package, imported as if it were top-level (`from nixr import …`
+            # in `helpers/__init__.py`): Python wants it relative.
+            pkgs = sorted(
+                (m, loc) for m, loc in STATE.modules.items() if not loc.endswith(".py") and _in_project(loc) is not None
+            )
+            inside = [os.path.join(loc, f) for _, loc in pkgs for f in (f"{name}.py", f"{name}/__init__.py")]
+            for i, there in enumerate(_code.exists(inside) if inside else []):
+                if there:
+                    pkg = pkgs[i // 2][0]
+                    raise ImportError(
+                        f"no top-level module {name!r}, but package {pkg!r} has one: inside {pkg}, "
+                        f"import it relatively (`from .{name} import …`); elsewhere as `{pkg}.{name}`",
+                        name=name,
+                    )
             cands = [f"{name}.py", f"{name}/__init__.py", f"lib/{name}.py"]
             for cand, there in zip(cands, _code.exists([os.path.join(PROJECT, c) for c in cands]), strict=True):
                 if there:
@@ -290,10 +307,10 @@ def _kind(e: BaseException) -> str:
 
 
 def _traceback_short(e: BaseException) -> str:
-    """The error, then one `file:line   code` line per frame of the user's code."""
+    """One `file:line   code` line per frame of the user's code, then the error."""
     import linecache
 
-    lines = [f"{_kind(e)}{e}"]
+    lines = []
     tb = e.__traceback__
     while tb is not None:
         fn = tb.tb_frame.f_code.co_filename
@@ -301,34 +318,38 @@ def _traceback_short(e: BaseException) -> str:
             line = linecache.getline(fn, tb.tb_lineno).strip()
             lines.append(f"    {os.path.relpath(fn, PROJECT)}:{tb.tb_lineno}   {line}")
         tb = tb.tb_next
-    return "\n".join(lines)
+    return "\n".join(["Traceback (most recent call last):", *lines, f"{_kind(e)}{e}"] if lines else [f"{_kind(e)}{e}"])
+
+
+_CAUSE = "The above exception was the direct cause of the following exception:"
+_CONTEXT = "During handling of the above exception, another exception occurred:"
 
 
 def _traceback(e: BaseException) -> str:
-    """The error, then each frame of the user's code with its source around the line (`>`),
-    the failing expression underlined, and the innermost function's locals. Exceptions it
-    was raised from or while handling come first, as in Python's tracebacks."""
-    chain: list[tuple[BaseException, str]] = []
+    """As Python shows it, most recent call last and the exception at the bottom (an exception
+    it was raised from, or while handling, first): each frame of the user's code with its source
+    around the line (`>`), the failing expression underlined, the innermost function's locals."""
+    chain: list[tuple[BaseException, str]] = []  # newest first; with how the newer one followed
     seen: set[int] = set()
     cur: BaseException | None = e
-    how = ""
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        chain.append((cur, how))
         if cur.__cause__ is not None:
-            cur, how = cur.__cause__, "the above was raised from:"
+            nxt, how = cur.__cause__, _CAUSE
         elif cur.__context__ is not None and not cur.__suppress_context__:
-            cur, how = cur.__context__, "the above happened while handling:"
+            nxt, how = cur.__context__, _CONTEXT
         else:
-            cur = None
-    # The error itself first (the message's first line), then its frames; earlier ones after.
+            nxt, how = None, ""
+        chain.append((cur, how))
+        cur = nxt
     out: list[str] = []
-    for i, (x, how) in enumerate(chain):
-        if i == 0:
-            out.append(f"{_kind(x)}{x}")
-        else:
-            out += ["", f"  {how}", f"  {type(x).__name__}: {x}"]
-        out += _frames(x)
+    for i, (x, _) in enumerate(reversed(chain)):
+        if i:
+            out += ["", chain[len(chain) - 1 - i][1], ""]
+        frames = _frames(x)
+        if frames:
+            out += ["Traceback (most recent call last):", *frames]
+        out.append(f"{_kind(x)}{x}")
     return "\n".join(out)
 
 
@@ -341,7 +362,11 @@ def _frames(e: BaseException) -> list[str]:
     tbs = []
     tb = e.__traceback__
     while tb is not None:
-        if _is_user(tb.tb_frame.f_code.co_filename):
+        f = tb.tb_frame
+        # `__tracebackhide__ = True` (pytest's convention) in a function or a module: a library
+        # whose errors are about its caller's arguments keeps its own frames out.
+        hide = f.f_locals.get("__tracebackhide__") or f.f_globals.get("__tracebackhide__")
+        if _is_user(f.f_code.co_filename) and not hide:
             tbs.append(tb)
         tb = tb.tb_next
     out: list[str] = []
@@ -399,7 +424,8 @@ def _carets(tb: object, line: str) -> str:
     raw = line.encode()
     col, end_col = len(raw[:col].decode(errors="replace")), len(raw[:end_col].decode(errors="replace"))
     indent = len(line) - len(line.lstrip())
-    if col <= indent and end_col >= len(line.rstrip()):
+    code = re.sub(r"\s+#[^'\"]*$", "", line)  # without a trailing comment
+    if col <= indent and end_col >= len(code.rstrip()):
         return ""  # the whole line: nothing to point at
     return " " * col + "^" * max(1, end_col - col)
 

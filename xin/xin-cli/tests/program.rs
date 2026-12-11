@@ -75,6 +75,10 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("nix-expr-node", Some(&["{data}: a node can't go into a Nix expression", "xinfile.py:4"])),
     ("no-base", Some(&["count: no base: give base="])),
     ("open-data", Some(&["the program can't read samples.tsv: data comes in as a node"])),
+    (
+        "package-absolute-import",
+        Some(&["helpers/__init__.py:1", "ImportError: no top-level module 'nixr', but package 'helpers' has one: inside helpers, import it relatively (`from .nixr import …`)"]),
+    ),
     ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
     ("path-escapes", Some(&["want a relative path without '.', '..' or '//'"])),
     ("plain-string", Some(&["script must be a t-string", "not str"])),
@@ -89,10 +93,15 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("system", Some(&["os.system isn't allowed in the generator", "xinfile.py:5"])),
     ("tool-under-prefix", None),
     (
+        "traceback-hide",
+        Some(&["error: Traceback (most recent call last):\n  xinfile.py:4\n      2  xin.use(\"lib.py\")\n      3  import lib\n    > 4  lib.check(-1)\nValueError: n must be positive\n"]),
+    ),
+    (
         "traceback",
         Some(&[
-            "error: RuntimeError: bad row\n  xinfile.py:12\n",
-            "  the above was raised from:\n  ValueError: invalid literal for int() with base 10: 'NA'\n  xinfile.py:10\n",
+            "error: Traceback (most recent call last):\n  xinfile.py:10\n",
+            "      total = 1\nValueError: invalid literal for int() with base 10: 'NA'\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  xinfile.py:12\n",
+            "    > 12      raise RuntimeError(\"bad row\") from e\nRuntimeError: bad row\n",
             "  xinfile.py:6  in mass()\n      4  def mass(row):\n      5      total = 1\n    > 6      return total + int(row[\"m\"])\n                            ^^^^^^^^^^^^^\n",
             "    locals:\n      row = {'m': 'NA'}\n      total = 1\n",
         ]),
@@ -137,7 +146,8 @@ fn programs_and_their_messages() {
                         failures.push(format!("{case}: no {w:?} in:\n{out}"));
                     }
                 }
-                assert!(out.contains("the graph program failed"), "{case}: {out}");
+                // The error ends the output, as in Python; no line of xin's after it.
+                assert!(!out.contains("the graph program failed"), "{case}: {out}");
             }
         }
     }
@@ -161,6 +171,8 @@ date, names = "2025-11-06", ["dplyr", 'say "hi" ${x}']
 opts = {"n": -3, "x": 1e20, "on": True, "none": None, "deep": {"l": [1.5]}}
 xin.nix("tools/t", flake=F, expr=t"_: f.R {{ date = {date}; pkgs = {names:nix}; o = {opts}; }}")
 xin.nix("tools/s", flake=F, expr="pkgs: pkgs.hello")
+url = "https://example.org/a.tgz"
+xin.nix("tools/c", flake=F, expr=t"_: f.g {{ src = {t"builtins.fetchurl {{ url = {url}; }}"}; o = {[t"old: old"]}; }}")
 "#,
     )
     .unwrap();
@@ -171,6 +183,8 @@ xin.nix("tools/s", flake=F, expr="pkgs: pkgs.hello")
     let json_escaped = want.replace('\\', "\\\\").replace('"', "\\\"");
     assert!(graph.contains(&format!("\"expr\": \"{json_escaped}\"")), "{graph}");
     assert!(graph.contains(r#""expr": "pkgs: pkgs.hello""#), "{graph}");
+    // A t-string among the values is Nix code, in parentheses.
+    assert!(graph.contains(r#""expr": "_: f.g { src = (builtins.fetchurl { url = \"https://example.org/a.tgz\"; }); o = [ (old: old) ]; }""#), "{graph}");
 }
 
 /// The program loads its modules (`xin.use`), and the graph lists them as sources (D-66);

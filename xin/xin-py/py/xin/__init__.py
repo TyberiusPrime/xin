@@ -51,6 +51,7 @@ from ._core import (
     Exportable,
     Flake,
     InputValue,
+    NixValue,
     Node,
     Output,
     Ref,
@@ -77,6 +78,7 @@ __all__ = [
     "Exportable",
     "Flake",
     "InputValue",
+    "NixValue",
     "Node",
     "Output",
     "Ref",
@@ -170,6 +172,8 @@ def nix(id: str, *, flake: str | Flake, attr: str | None = None, expr: str | Tem
     `expr` may be a t-string: each `{value}` becomes a Nix value (None, bools, numbers,
     strings, and lists and dicts of them), so Python data goes in as is:
     `t"_: f.R_by_date {{ date = {date}; r_pkg_names = {names}; }}"` (Nix's own braces doubled).
+    A t-string among the values is Nix code, put in as written (in parentheses), its own values
+    again Nix values: `{"src": t"builtins.fetchurl {{ url = {url}; sha256 = {sha}; }}"}`.
     Use the node as a build's `base`, in `path=[...]`, or interpolate it (`{tool}/bin/x`).
     """
     if isinstance(expr, Template):
