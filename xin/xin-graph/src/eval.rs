@@ -440,6 +440,12 @@ impl Run {
         &self.version.graph
     }
 
+    /// Whether a job of fork host id `host` is still to run (queued, waiting for its inputs,
+    /// or running).
+    fn host_pending(&self, host: &str) -> bool {
+        self.host_jobs.get(host).is_some_and(|(jobs, _)| jobs.iter().any(|j| !self.sched.statuses.contains_key(j)))
+    }
+
     /// What is known about the jobs of fork host id `host` when job `id` of it is admitted.
     fn host_plan(&self, host: &str, id: &str) -> Plan {
         let Some((jobs, memory_bytes)) = self.host_jobs.get(host) else { return Plan { another: false, memory_bytes: None } };
@@ -842,7 +848,9 @@ pub fn evaluate_versions(
                 Some(m)
             };
             // Before what finished is reported: a host's line comes before its jobs'.
-            if let Err(e) = hosts.poll(cx.store, &mut admission, &mut report_host) {
+            let queued: HashSet<Id> = queue.iter().filter_map(|q| if let Work::Build(r) = &q.work { r.host } else { None }).collect();
+            let needed = |ih: &Id, host: &str| queued.contains(ih) || run.host_pending(host);
+            if let Err(e) = hosts.poll(cx.store, &mut admission, &needed, &mut report_host) {
                 fatal.get_or_insert(e.into());
             }
             let Some(first) = first else { continue };
@@ -992,7 +1000,7 @@ pub fn evaluate_versions(
         }
         stop.store(true, Ordering::Relaxed);
     });
-    if let Err(e) = hosts.poll(cx.store, &mut admission, &mut report_host).and_then(|()| hosts.stop_all(cx.store, &mut admission)) {
+    if let Err(e) = hosts.poll(cx.store, &mut admission, &|_, _| true, &mut report_host).and_then(|()| hosts.stop_all(cx.store, &mut admission)) {
         fatal.get_or_insert(e.into());
     }
     if let Some(e) = fatal {

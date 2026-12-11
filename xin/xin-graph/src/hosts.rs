@@ -1,7 +1,7 @@
 //! The fork hosts of an evaluation (D-91): which host a job forks from, when one starts, and
 //! when it stops. Hosts live as long as the evaluation (so across `xin watch` versions, while
-//! their identity is unchanged); an idle one stops after [`IDLE`], or earlier when its memory
-//! is needed.
+//! their identity is unchanged). An idle one that no job still to run needs stops after
+//! [`IDLE`], or earlier when its memory is needed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,8 +14,10 @@ use xin_store::{Id, Store, StoreError};
 
 use crate::sched::Admission;
 
-/// How long a host without jobs is kept.
-pub const IDLE: Duration = Duration::from_secs(180);
+/// How long a host is kept without jobs, once no job still to run needs it: mostly `xin
+/// watch` waiting for the next change. (A host some job still needs is kept however long it
+/// waits; only memory pressure stops it, see [`Hosts::free`].)
+pub const IDLE: Duration = Duration::from_secs(20 * 60);
 
 /// What the build output says about a host: a line per start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,8 +152,16 @@ impl Hosts {
     }
 
     /// Look at the hosts: report starts and failures, count a ready host's memory, stop hosts
-    /// that are idle too long or can't be used (once their jobs are done).
-    pub fn poll(&mut self, store: &Store, admission: &mut Admission, events: &mut dyn FnMut(HostEvent)) -> Result<(), StoreError> {
+    /// that are idle too long or can't be used (once their jobs are done). `needed(identity,
+    /// host id)`: a job still to run may use it (queued, or waiting for its inputs); then it
+    /// isn't stopped for being idle.
+    pub fn poll(
+        &mut self,
+        store: &Store,
+        admission: &mut Admission,
+        needed: &dyn Fn(&Id, &str) -> bool,
+        events: &mut dyn FnMut(HostEvent),
+    ) -> Result<(), StoreError> {
         let mut stop = vec![];
         for (ih, e) in &mut self.by {
             let phase = e.host.phase();
@@ -164,9 +174,9 @@ impl Hosts {
                     if !e.reported {
                         e.reported = true;
                         let after = e.host.ready_after().unwrap_or_default();
-                        events(HostEvent { id, cpus, what: HostWhat::Started(after) });
+                        events(HostEvent { id: id.clone(), cpus, what: HostWhat::Started(after) });
                     }
-                    if e.running == 0 && e.idle_since.elapsed() > IDLE {
+                    if e.running == 0 && e.idle_since.elapsed() > IDLE && !needed(ih, &id) {
                         stop.push(*ih);
                     }
                 }

@@ -2791,8 +2791,11 @@ for each job.
   while it lives, without CPUs; its children are charged their incremental memory. Estimates
   (H-3) learn from cold runs only: a forked run's record says `forked`, and is skipped.
 - **Lifetime:** a host lives as long as the evaluation (the xin process). `xin watch` keeps it
-  across versions while its identity is unchanged. An idle host is stopped after 3 minutes, or
-  earlier when a job doesn't fit and no queued job needs it. There is no daemon shared
+  across versions while its identity is unchanged. A host without running jobs is kept as
+  long as a job of its host id is still to run in the current version (queued, or waiting for
+  its inputs, which may take hours upstream); once none is, it is stopped after 20 minutes
+  (mostly `xin watch` waiting for the next edit). Earlier only when a job doesn't fit and no
+  queued job needs it: memory is the only reason to stop a host that may still be used. There is no daemon shared
   between xin runs. A host that becomes unusable (its prelude failed, threads, deadlock) is
   stopped once its jobs are done, and no other host of that identity is started in that
   evaluation; one found unsafe because of threads isn't started again later either (its
