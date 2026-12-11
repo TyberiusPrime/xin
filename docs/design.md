@@ -2426,7 +2426,7 @@ unhashed hint (D-20), xin doesn't have to fail the job when it suspects this: it
 forked child and run the job cold, which means the same thing. That makes strict
 prevention cheap.
 - **Prevent (fork hosts): no thread but the forking one may be alive when the host forks.**
-  The host stub (xin's binary) calls `pthread_atfork` at startup, before libpython or the
+  (How, in the end: D-91's server, after one throwaway fork.) The host stub (xin's binary) calls `pthread_atfork` at startup, before libpython or the
   prelude load. Prepare handlers run in reverse order of registration, so xin's runs *last*, after
   every library's own handler (OpenBLAS, for example, shuts its thread pool down in its prepare handler,
   so `import numpy` in a prelude is fine). It counts `/proc/self/task`, briefly retrying for a
@@ -2734,25 +2734,35 @@ for each job.
     bind their own;
   - `CAP_SYS_ADMIN` in its own user namespace (`bwrap --cap-add`, verified unprivileged),
     **permitted but not effective**, so the prelude doesn't run with it;
-  - xin's **fork library** preloaded (`LD_PRELOAD`, removed from the environment before the
-    prelude runs): the fork guard of D-82 (it registers its `pthread_atfork` handler before any
-    library can, so it runs last), and the child setup below. It uses only long-stable glibc
-    symbols, so any nixpkgs interpreter can load it. It is an object in the store, not hashed.
-    This replaces D-82's "host stub (xin's binary)". The language part (the runner and its
-    server) stays small: R can follow with `parallel::mcfork` and the same library.
+  - xin's **server** (Python, `fork_host.py`), which the runner loads in a host only
+    (`XIN_FORK_HOST`, removed from the environment before the prelude runs). Loading it clears the
+    ambient capabilities and leaves `CAP_SYS_ADMIN` permitted only; its own imports happen after
+    the prelude. Everything the child needs is in Python: `os.unshare`, `os.sched_setaffinity`,
+    `socket.recv_fds`, and `mount`, `pivot_root`, `capset` and `prctl` through `ctypes`. That
+    replaces a native preloaded library (and D-82's "host stub (xin's binary)"), which would have
+    had to load into whatever glibc the job's interpreter has. R would need its own server.
+  - **The fork guard of D-82, without hooking `fork`:** after the prelude, if other threads
+    are alive, the server forks once and lets that child exit at once: every library's fork
+    handlers run (OpenBLAS stops its pool then, and starts it again only when used). What still
+    runs after that is what matters: then, and before each fork, any thread but its own
+    makes the host unsafe (a throwaway child that doesn't exit within 5 s does too).
 - **A job in a host.** xin sends over the host's socket: the job's cgroup, its log files
   (descriptors), its objects, outputs and scratch, its `/etc/xin`, environment and the body.
   The host forks; the child, before any of the job's code runs:
-  1. moves itself into the job's cgroup (D-32);
-  2. unshares its mount, IPC and UTS namespaces;
-  3. binds its objects, outputs, `/tmp` and `/etc/xin` from the private path, at the paths a
-     cold run has, and detaches the private path;
-  4. sets its cwd and environment, makes the log files its stdout and stderr, closes every
-     other descriptor;
+  1. moves itself into the job's cgroup (D-32), starts a new session, dies with the host;
+  2. unshares its mount and IPC namespaces;
+  3. builds a root of its own as bwrap builds a cold job's: a tmpfs with `/proc`, `/dev`, its
+     `/etc`, `/tmp`, base, Nix paths, objects and outputs bound from the private path at the
+     paths a cold run has, read-only where bwrap's are; then `pivot_root` into it (the private
+     path stays behind);
+  4. sets its cwd and environment (the cold run's, computed by the same code), makes the log
+     files its stdout and stderr; the descriptors the prelude opened stay open, as cold;
   5. drops all capabilities and sets `no_new_privs`;
-  6. returns from `fork_point()`.
+  6. expands its body path and arguments with the base's `/bin/sh` (as the cold script's `exec`
+     line would) and returns them from `fork_point()`.
 
-  The host reaps the child and reports its status. Killing, walltime, the deadlock watchdog,
+  The child tells the host over a pipe whether its setup worked; if not, nothing of the job
+  ran, and it runs cold. The host reaps the child and reports its status. Killing, walltime, the deadlock watchdog,
   accounting and sealing work on the job's cgroup, as for a cold job.
 - **cgroups:** `host-<id>/` holds a `host/` leaf for the host and the `job-<nonce>/` cgroups of
   its children; the host's cgroup namespace is rooted at `host-<id>/`, so a child can move into

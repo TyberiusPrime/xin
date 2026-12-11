@@ -8,6 +8,9 @@
 //! renders the host's script, and checks that `meta.fork` describes `drv.script`).
 
 use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 
 use xin_store::{Digest, HashKind, Id, Value};
 
@@ -38,6 +41,86 @@ pub struct Fork {
     /// The inputs and environment variables that are the prelude's (the rest are the body's).
     pub inputs: Vec<String>,
     pub env: Vec<String>,
+}
+
+/// xin's server in a fork host (Python): loaded by the runner, it serves jobs on fd 3.
+pub const SERVER: &str = include_str!("fork_host.py");
+
+/// The environment variable that tells the runner it runs in a fork host: the server's path.
+pub const HOST_VAR: &str = "XIN_FORK_HOST";
+
+/// The fd number of the host's end of its connection to xin.
+pub const HOST_FD: i32 = 3;
+
+/// xin's end of the connection to a fork host: JSON messages with an 8-byte little-endian
+/// length in front; a message's file descriptors go with its first bytes.
+#[derive(Debug)]
+pub struct Conn {
+    sock: UnixStream,
+}
+
+impl Conn {
+    /// A connection and the host's end of it (close-on-exec: make it fd 3 with `dup2`, which
+    /// clears that).
+    pub fn pair() -> io::Result<(Conn, OwnedFd)> {
+        let (a, b) = UnixStream::pair()?;
+        Ok((Conn { sock: a }, b.into()))
+    }
+
+    pub fn send(&mut self, msg: &Value, fds: &[BorrowedFd]) -> io::Result<()> {
+        let body = msg.encode();
+        let head = (body.len() as u64).to_le_bytes();
+        let space = unsafe { libc::CMSG_SPACE((fds.len() * std::mem::size_of::<RawFd>()) as u32) } as usize;
+        let mut control = vec![0u8; space.max(1)];
+        let mut iov = libc::iovec {
+            iov_base: head.as_ptr() as *mut _,
+            iov_len: head.len(),
+        };
+        let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+        hdr.msg_iov = &mut iov;
+        hdr.msg_iovlen = 1;
+        if !fds.is_empty() {
+            hdr.msg_control = control.as_mut_ptr().cast();
+            hdr.msg_controllen = space as _;
+            // SAFETY: the control buffer has room for one header with `fds.len()` descriptors.
+            unsafe {
+                let c = libc::CMSG_FIRSTHDR(&hdr);
+                (*c).cmsg_level = libc::SOL_SOCKET;
+                (*c).cmsg_type = libc::SCM_RIGHTS;
+                (*c).cmsg_len = libc::CMSG_LEN((fds.len() * std::mem::size_of::<RawFd>()) as u32) as _;
+                let data = libc::CMSG_DATA(c).cast::<RawFd>();
+                for (i, fd) in fds.iter().enumerate() {
+                    data.add(i).write_unaligned(fd.as_raw_fd());
+                }
+            }
+        }
+        // SAFETY: `hdr` points at live buffers.
+        let n = unsafe { libc::sendmsg(self.sock.as_raw_fd(), &hdr, libc::MSG_NOSIGNAL) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let n = n as usize;
+        self.sock.write_all(&head[n..])?;
+        self.sock.write_all(&body)
+    }
+
+    /// The next message; `None` when the host has closed its end.
+    pub fn recv(&mut self) -> io::Result<Option<Value>> {
+        let mut head = [0u8; 8];
+        match self.sock.read_exact(&mut head) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let mut body = vec![0u8; u64::from_le_bytes(head) as usize];
+        self.sock.read_exact(&mut body)?;
+        Value::decode_lenient(&body).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("fork host: {e}")))
+    }
+
+    /// Another handle on the same connection (a reader thread and a writer).
+    pub fn try_clone(&self) -> io::Result<Conn> {
+        Ok(Conn { sock: self.sock.try_clone()? })
+    }
 }
 
 /// The languages with a runner.
@@ -288,5 +371,62 @@ mod tests {
         j.inputs.insert("lib".into(), Input::One(Ref::Object(Id::new(HashKind::Oh, Digest([9; 32])))));
         assert_ne!(a.identity(), HostSpec::of(&j, &f, 2).identity(), "a prelude input");
         assert!(matches!(a.recipe(), Value::Object(m) if m["kind"] == Value::str("fork-host")));
+    }
+
+    /// The server in a real Python, outside the sandbox: it says it is ready after the
+    /// prelude; a thread the prelude leaves running makes the host unsafe, unless a fork
+    /// handler stops it (as OpenBLAS does).
+    #[test]
+    fn server_guards_against_threads() {
+        use std::os::unix::process::CommandExt;
+        let Some(python) = std::env::var_os("PYO3_PYTHON") else {
+            eprintln!("server_guards_against_threads: skipped (needs PYO3_PYTHON)");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let p = tmp.path().join(name);
+            fs_err::write(&p, text).unwrap();
+            p
+        };
+        let runner = file("run.py", RUNNER);
+        let server = file("server.py", SERVER);
+        let host = |prelude: &str| {
+            let prelude = file("prelude.py", prelude);
+            let (conn, theirs) = Conn::pair().unwrap();
+            let mut cmd = std::process::Command::new(&python);
+            cmd.arg(&runner).arg(&prelude).arg("--").env(HOST_VAR, &server);
+            let fd = theirs.as_raw_fd();
+            // SAFETY: dup2(2) only.
+            unsafe {
+                cmd.pre_exec(move || if libc::dup2(fd, HOST_FD) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+            }
+            let child = cmd.spawn().unwrap();
+            drop(theirs);
+            (conn, child)
+        };
+        let t = |m: &Value| match m {
+            Value::Object(o) => o["t"].clone(),
+            _ => Value::Null,
+        };
+
+        let (mut conn, mut child) = host("import json\nX = 1\n");
+        assert_eq!(t(&conn.recv().unwrap().unwrap()), Value::str("ready"));
+        drop(conn);
+        assert!(child.wait().unwrap().success());
+
+        let worker = "import threading, time\nthreading.Thread(target=time.sleep, args=(60,), name='worker', daemon=True).start()\n";
+        let (mut conn, mut child) = host(worker);
+        let m = conn.recv().unwrap().unwrap();
+        assert_eq!(t(&m), Value::str("unsafe"), "{m:?}");
+        assert!(format!("{m:?}").contains("worker"), "{m:?}");
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+
+        let stopped_at_fork = "import os, threading\nstop = threading.Event()\nt = threading.Thread(target=stop.wait, name='pool')\nt.start()\n\
+            def quiesce():\n    stop.set()\n    t.join()\nos.register_at_fork(before=quiesce)\n";
+        let (mut conn, mut child) = host(stopped_at_fork);
+        assert_eq!(t(&conn.recv().unwrap().unwrap()), Value::str("ready"));
+        drop(conn);
+        assert!(child.wait().unwrap().success());
     }
 }
