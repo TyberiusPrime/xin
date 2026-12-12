@@ -1,0 +1,14 @@
+#baseURL = 'https://tyberiusprime@github.io/pypipegraph2'
+#canonifyURLs = true
+locale = 'en-us'
+title = 'xin documentation'
+theme = "hugo-book"
+
+[params]
+  BookSection = '/'
+  BookPortableLinks = true
+
+
+# hugo-book's shortcodes (columns, tabs, …) emit raw HTML.
+[markup.goldmark.renderer]
+  unsafe = true

@@ -369,8 +369,8 @@ Format per entry:
     checked it.
   - Ingest: a changed file is read and copied; unchanged files are neither read nor copied
     (they are hard links of the previous object's files). A `touch` is no new content.
-- **Refs:** D-18, D-62; `docs/store_structure.md` (`ext/`, `cache/ingest/`,
-  `cache/reference/`); `docs/graph_format.md` (`reference`); `xin-store/src/ingest.rs`,
+- **Refs:** D-18, D-62; `docs/content/reference/store-layout.md` (`ext/`, `cache/ingest/`,
+  `cache/reference/`); `docs/content/reference/graph-format.md` (`reference`); `xin-store/src/ingest.rs`,
   `xin-store/src/reference.rs`.
 
 ## How do I run a script file of the project?

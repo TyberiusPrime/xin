@@ -1,0 +1,36 @@
+---
+title: Reproducibility
+weight: 70
+---
+
+# Reproducibility
+
+The sandbox removes the usual reasons a job gives different results on different machines.
+What's left is in the job itself: timestamps written into files, an unseeded random number
+generator, output whose order depends on threads, file names listed in the order the file
+system gives them.
+
+## The first result wins
+
+When the same input hash produces different outputs on two runs, xin keeps the first as *the*
+result, and records the other. It doesn't pick silently and move on: it's a *conflict*, and
+the jobs that use the result wait until it's resolved. The rest of the graph goes on.
+
+Why block? Because a result that changes from run to run defeats everything else. Early cutoff
+stops working downstream of it. A shared store or a server would give different projects
+different answers to the same question. And a paper's numbers would depend on which run
+happened to finish first.
+
+There's no switch to declare a job nondeterministic. The fix is in the job: seed the
+generator, sort the output, use the tool's option for reproducible output. The new recipe gets
+a new input hash, and a clean start.
+
+## Checking on purpose
+
+Conflicts show up whenever a job happens to run twice. `xin check` runs jobs again on purpose,
+starting with the jobs checked least, and records how often each result was reproduced. It can
+change the CPU count between runs to catch results that depend on it, or run jobs without their
+fork host.
+
+Downloads and netbuilds are checked differently: what the network gives can change without
+the job being at fault. A difference there is reported, and the pin stays.

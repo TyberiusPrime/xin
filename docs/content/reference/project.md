@@ -1,0 +1,134 @@
+---
+title: Project files and names
+weight: 50
+---
+
+# Project files and names
+
+## Files of a project
+
+The *project root* is the directory of `xinfile.py` (or of the graph file given with `-f`).
+
+| Path | What | Commit it? |
+|---|---|---|
+| `xinfile.py` | the graph program | yes |
+| modules loaded with `xin.use` | its libraries | yes |
+| `xin.lock` | the pins of everything resolved on first use | **yes** |
+| `pyproject.toml` | editor and checker settings, from `xin init` | yes |
+| `xin.json` | the graph, written by every build of a program | no |
+| `.xin/store/` | the project store | no |
+| `.xin/py/` | the `xin` stubs for editors | no |
+| `xin-results/` | the `default` export's results, by job id: links into the store | no |
+| `xin-results-<export>/` | another export's results | no |
+| `xin-results-adhoc/` | what `xin build <job ids or patterns>` built | no |
+| `xin-results-partial/` | a build that didn't complete: what it could make | no |
+| `xin-results-live/` | the results as a build makes them | no |
+| `xin-results@<bookmark>/` | a bookmarked snapshot's results | no |
+| `xin-results-xin-ifd/` | what the program read (`await xin.read…`) | no |
+
+`xin init` writes the `.gitignore` entries.
+
+## The lock file
+
+`xin.lock` is JSON, one entry per pin, sorted by key:
+
+```json
+{
+  "entries": [
+    {
+      "first_pinned": 1797101941,
+      "key": "lock_d01220f2…",
+      "kind": "nix",
+      "pin": {"locked": "github:NixOS/nixpkgs/6aee2ee…?narHash=…", "paths": ["/nix/store/…-base"], "source_nar_hash": "sha256-…"},
+      "spec": {"expr": "pkgs: …", "flake": "github:NixOS/nixpkgs/6aee2ee…", "kind": "nix", "system": "x86_64-linux"},
+      "used_by": ["tools/base"]
+    }
+  ],
+  "v": 1
+}
+```
+
+- `key` is a hash of `spec`, *not* of the job id: renaming a job keeps its pin, and two jobs
+  with the same spec share one. A changed URL or expression is a new key.
+- `kind` and `pin`: `fetch` (`sha256`, or `commit` for git), `nix` (the flake's locked
+  reference and the store paths), `reference` (the data's hash, `oh`), `netbuild` (the
+  output's hash, `oh`; keyed by its recipe).
+- `used_by` lists the job ids that used the pin. It's a note for people, not part of the key.
+
+`xin lock list` shows the pins; `xin lock update <jobs>` or `--all` forgets them. Entries
+are never removed on their own: one that no job uses costs a few lines.
+
+## Job ids
+
+`/`-separated segments of `[A-Za-z0-9._+-]`: `align/sample_07`. A job id is unique within a
+graph, and names the same job across versions of the program: history, diffs and the result
+layout go by it.
+
+- An id given inside `xin.under("qc/a")` is relative to it: `count` is `qc/a/count`. A
+  leading `/` makes an id absolute.
+- `xin.ingest("data/a.tsv")` and `xin.reference(…)` with one argument use the path as the id.
+- `nixpkgs.pkg("samtools")` is `/nixpkgs/samtools`.
+- An output is `<job id>:<output>`, as in `xin job log plot:png`.
+
+## Patterns
+
+Job ids are matched as gitignore matches paths, against the whole id:
+
+| | matches |
+|---|---|
+| `*` | any characters within one segment |
+| `?` | one character, not `/` |
+| `**` | as a whole segment: zero or more segments |
+
+`align/*` matches `align/s1`, not `align/s1/bam`. `qc/**` matches everything below `qc`.
+`**/report` matches every `report`. On the command line, quote them: `xin build 'align/*'`.
+
+## Naming a snapshot
+
+| | |
+|---|---|
+| `HEAD` | the latest build |
+| `HEAD~n` | n builds before it |
+| a bookmark | `xin snapshot bookmark <name>` |
+| a hash prefix | `78c0831b` |
+
+## Hashes
+
+| Prefix | Names |
+|---|---|
+| `oh_` | an output (an object): its content |
+| `ih_` | what a job computes: its recipe, with every input given by its output hash |
+| `snap_` | a snapshot |
+| `log_` | a log |
+| `lock_` | a lock entry |
+
+xin shows the first 12 hex digits; any unique prefix works where a hash is taken.
+
+## Job states
+
+How a job ended, in a build's output, in snapshots and in `xin job history`:
+
+| State | |
+|---|---|
+| `built` | ran, and its outputs are new or the same as before |
+| `cached` | its result was already known (here, in another store or on a server) |
+| `ingested` | data copied into the store |
+| `referenced` | data used where it is, its content checked against its pin |
+| `written` | a literal's files |
+| `fetched` | downloaded, or already there with its pin |
+| `resolved` | a Nix node's store path(s) |
+| `placed` | copied into the store the graph wants it in (`xin store locations makeitso`) |
+| `failed` | the job failed |
+| `skipped` | something it needs didn't succeed |
+| `blocked` | its result has conflicting outputs from different runs: jobs that use it wait |
+| `differs` | a check downloaded again or reran a netbuild, and got something other than the pin |
+| `superseded` | `xin watch` took a newer version of the graph before it finished |
+
+## Environment variables
+
+| Variable | |
+|---|---|
+| `NO_COLOR` | no colour in the output, as `--color never` |
+| `COMPLETE` | `bash`, `zsh` or `fish`: print the shell completion script |
+| `XIN_SSH` | the command used instead of `ssh` by `xin push` |
+| `XIN_LINK_PREFIX` | `<from>=<to>[:…]`: rewrites paths in the terminal's clickable links, for a terminal that sees the files elsewhere (over sshfs, say) |

@@ -1,0 +1,47 @@
+---
+title: Pins and the lock file
+weight: 30
+---
+
+# Pins and the lock file
+
+Some inputs can't be known before they're used: the file behind a URL, the commit a branch
+points to, the store path a Nix expression gives, the content of a directory you reference, the
+answer of a netbuild. You could write their hashes into your program, but nobody does that for
+the first version of a pipeline.
+
+## Trust on first use
+
+So xin lets you leave the hash out. The first time it resolves such an input, it records what
+it got: a *pin*, in `xin.lock`. From then on, every resolution must give the same thing. If the
+server's file changed, the fetch fails. You're never silently given other data: you decide,
+with `xin lock update`, to accept the new content.
+
+Downstream jobs don't notice any of this: they see the input's output hash, which is the same
+whether its pin came from the program or from the lock.
+
+## Why not write pins into the program?
+
+Because xin can't safely rewrite your Python. A lock file is the only form that can be
+written automatically. Its known problems are each dealt with:
+
+- *Renaming a job loses its pin*: entries are keyed by what was asked for (the URL, the
+  expression), not by job id. Renames don't touch the lock, and two jobs asking for the same
+  thing share a pin.
+- *Changing the URL keeps the stale hash*: the URL is part of the key, so a changed URL is a
+  new entry, fetched and pinned anew. If the content is the same, nothing downstream changes.
+- *It hides what's going on*: every entry says which jobs used it, and every snapshot records
+  the lock before and after the build.
+
+To make a pin explicit, copy it into the program (`sha256=`, `rev=`, `oh=`): the lock entry
+is then not needed.
+
+## Why the lock is never cleaned up
+
+An entry the current graph doesn't use may still matter: a branch of the program that isn't
+built right now, a netbuild whose key is known only once its inputs are built. A pin dropped by
+mistake would be re-pinned silently to whatever the source serves then, which is exactly what
+a pin is there to prevent. Unused entries cost a few lines.
+
+What leaves the project is different: a [pruned clone](../../how-to/publish/) keeps only the
+pins its jobs used.

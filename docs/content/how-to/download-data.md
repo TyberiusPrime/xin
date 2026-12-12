@@ -1,0 +1,78 @@
+---
+title: Download data
+weight: 12
+---
+
+# Download data
+
+Jobs have no network. Downloads are `fetch` nodes: xin downloads them itself and checks
+what it got.
+
+## A file
+
+```python
+genome = xin.fetch("ref/genome", url="https://example.org/genome.fa.gz")
+```
+
+Without a hash, the first download is pinned: its SHA-256 goes into `xin.lock`, and every
+later download must match it (*trust on first use*). If the upstream file changes, the fetch
+fails instead of silently giving you other data.
+
+Better, give the hash the provider publishes:
+
+```python
+genome = xin.fetch("ref/genome", url="https://example.org/genome.fa.gz", sha256="9f86d0…")
+```
+
+Then the graph itself says what the data is, and nothing needs to be in the lock. To get a
+pin into the graph, copy it from `xin lock list`.
+
+## A file with mirrors
+
+```python
+pkg = xin.fetch("src/pkg", url=[
+    "https://cran.r-project.org/src/contrib/pkg_1.0.tar.gz",
+    "https://cran.r-project.org/src/contrib/Archive/pkg/pkg_1.0.tar.gz",
+])
+```
+
+They're tried in order until one downloads; the pin holds for all of them. The URLs aren't
+part of the data's identity: moving to another mirror with the same content changes nothing.
+
+## A tarball, unpacked
+
+```python
+src = xin.fetch("src/tool", url="https://example.org/tool-2.1.tar.gz", unpack="tar", strip=1)
+```
+
+`strip=1` drops the top directory, as `tar --strip-components=1` does.
+
+## A git repository
+
+```python
+repo = xin.fetch("src/lib", git="https://github.com/example/lib.git", rev="v1.4.0")
+repo = xin.fetch("src/lib", git="https://github.com/example/lib.git", rev="main", submodules=True)
+```
+
+A branch or tag is pinned to its commit on first use; a commit hash in `rev` pins it in the
+graph.
+
+## Get a newer version
+
+When a pinned URL or branch should be fetched again:
+
+```console
+$ xin lock update src/lib
+$ xin build
+```
+
+If the content came out the same, nothing downstream runs.
+
+## Behind the scenes
+
+- `xin job log src/lib` shows what the fetcher did (the git commands, for example).
+- Two nodes that fetch the same URL share one pin; renaming a node keeps its pin.
+- A download that something else needs is in a shared store or on a cache server is taken
+  from there, if its pin is known (see [Share results](../shared-store/)).
+- For what xin can't download (other version control systems, a lookup that needs a
+  program), use a [network job](../network-jobs/).

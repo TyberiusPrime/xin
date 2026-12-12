@@ -1,3 +1,8 @@
+---
+title: "Store layout"
+weight: 60
+---
+
 # xin store structure
 
 An overview of the on-disk layout of a xin store. The normative text is `docs/design.md`
@@ -256,13 +261,13 @@ The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pi
 the result views (D-60, D-61): `xin-results/` for the default export, `xin-results-<export>/` and
 `xin-results-adhoc/` for other targets, their `-live` and `-partial` states, all relative
 symlinks into `o/`, and views of other snapshots in `xin-results@<name>/` (D-55). None of
-them is in the store. See `docs/graph_format.md`.
+them is in the store. See `docs/content/reference/graph-format.md`.
 
 ## Shared stores (D-42)
 
 A store created with `xin store init --shared` is meant for several users and projects. A
 project uses it by declaring it in its graph's `stores` (`{name, path, id}`, in lookup order;
-see `docs/graph_format.md`). When a build node's IH has no usable realisation in the project store, the attached
+see `docs/content/reference/graph-format.md`). When a build node's IH has no usable realisation in the project store, the attached
 stores are asked in order (also for fetch nodes with a known pin, and for ingested data by its
 hash). A hit is **glued** in: a stub `o/<sh>/<oh>` → the object in the
 shared store for every object of the outputs' runtime closure, plus copies of the `n/` records

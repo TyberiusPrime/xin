@@ -1049,7 +1049,7 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   `systemd-run --user --scope -p Delegate=yes`.
 
 ### 7.4 The graph and its evaluation
-**D-36. The graph is a JSON document** (`xin.json`, specified in `docs/graph_format.md`). It is the
+**D-36. The graph is a JSON document** (`xin.json`, specified in `docs/content/reference/graph-format.md`). It is the
 interface between the layer that composes jobs (the Python generator of D-59, scripts, by hand)
 and xin. xin reads JSON, so the composition layer can change without touching xin. Generators
 pretty-print with sorted keys, so the graph diffs well. TOML was rejected: it is awkward for nested graph data and
@@ -2909,7 +2909,7 @@ intact?", not "does it reproduce?".
   seed. xinkit's `UV2Nix` requires one (`hash_seed=`): its environment's `python` sets
   PYTHONHASHSEED, so the seed is part of the recipe.
 - **A session record:** `refs/checks/<ms, 15 digits>-<session>.json` (precious; layout in
-  `store_structure.md`), written when the check starts (jobs `pending`) and when it is done: its
+  `docs/content/reference/store-layout.md`), written when the check starts (jobs `pending`) and when it is done: its
   arguments, the snapshot, and per job the outcome (same, differs, failed, unchecked, skipped).
   A rerun that fails says nothing either way and is reported as failed. Exit status 1 if
   anything differs or failed.

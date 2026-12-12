@@ -1,0 +1,42 @@
+---
+title: How-to guides
+weight: 20
+bookCollapseSection: true
+---
+
+# How-to guides
+
+Recipes for one task each. They assume you know the basics from the
+[tutorials](../tutorials/); the [reference](../reference/) has every option.
+
+**Getting going**
+- [Set up a machine](install/)
+- [Start a project](start-project/)
+
+**Inputs and tools**
+- [Use tools from Nix](nix-tools/)
+- [Run scripts in Python, R or Perl](other-languages/)
+- [Download data](download-data/)
+- [Use large data where it is](large-data/)
+- [Run a job that needs the network](network-jobs/)
+
+**Structuring a project**
+- [Write a reusable library](library/)
+- [Give jobs CPUs and memory](resources/)
+- [Speed up many small Python jobs](fork-hosts/)
+- [Pass thousands of inputs to one job](many-inputs/)
+
+**When things go wrong**
+- [Debug a failed job](debug-failed-job/)
+- [Find inputs a job doesn't use](unused-inputs/)
+- [Check that results are reproducible](check-reproducibility/)
+
+**History**
+- [Compare builds and go back to old results](history/)
+
+**Stores**
+- [Share results between projects](shared-store/)
+- [Use a cache server](cache-server/)
+- [Free disk space](free-space/)
+- [Publish the store behind your results](publish/)
+- [Move a project or a store](move/)

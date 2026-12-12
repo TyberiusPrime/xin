@@ -103,7 +103,7 @@ enum Cmd {
         #[arg(long, value_parser = parse_memory)]
         memory: Option<u64>,
         /// Show only the jobs that did something or went wrong: no cache hits, no leaves
-        /// that were already there, and no summary unless something failed (D-78).
+        /// that were already there, and no summary unless something failed.
         #[arg(short, long)]
         quiet: bool,
     },
@@ -326,7 +326,7 @@ enum SnapshotCmd {
     },
     /// Show a snapshot: its jobs, their states and outputs, and the files it keeps.
     ///
-    /// The files are the graph and the sources it was made from (D-66): print them with `--graph`
+    /// The files are the graph and the sources it was made from: print them with `--graph`
     /// and `--source`.
     Show {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
@@ -459,7 +459,7 @@ enum JobCmd {
     /// A failed job: its kept attempt, outputs writable. A built one: writable copies of its
     /// outputs, removed on exit; nothing done there changes its result.
     Enter {
-        /// A job id, or what `xin failed list` prints (`failed/<ih-prefix>/<attempt>`, D-79), the path a build prints for it, or an ih prefix.
+        /// A job id, or what `xin failed list` prints (`failed/<ih-prefix>/<attempt>`), the path a build prints for it, or an ih prefix.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look the job up in this snapshot instead of the latest one that has it.

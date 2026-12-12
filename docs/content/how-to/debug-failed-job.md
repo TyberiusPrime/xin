@@ -1,0 +1,79 @@
+---
+title: Debug a failed job
+weight: 30
+---
+
+# Debug a failed job
+
+A failed job is reported with where it was declared, the end of its stderr, and three
+commands to go further:
+
+```text
+FAILED    report (xinfile.py:30)
+          exit code 1
+          stderr:
+          │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
+          outputs: .xin/store/failed/2fc9a945/1797101951-8d553695/
+          logs: "xin job log 'report'"    script: "xin job show 'report'"    inspect: "xin job enter 'report'"
+```
+
+Jobs that need its output are *skipped*; everything else is still built. The results that
+could be made are in `xin-results-partial/`; `xin-results/` keeps the last complete ones.
+
+## Read the log
+
+```console
+$ xin job log report            # stdout, then stderr, of the latest run
+$ xin job log report --stderr   # only stderr, no header: for piping
+$ xin job log report --all      # every run, not only the latest
+```
+
+`xin job log` also takes a path in `xin-results/`, or an `oh_…` hash: it finds the run that
+made that output.
+
+## See what the job was given
+
+```console
+$ xin job show report           # state, inputs, base, script
+$ xin job show report --script  # the script as it ran, inputs filled in
+```
+
+## Open a shell in its sandbox
+
+```console
+$ xin job enter report
+```
+
+You get the job's sandbox: the same inputs at the same paths, the same environment, and the
+failed attempt's outputs as the working directory, writable. The job's command is in
+`/etc/xin/rerun`: run it with `sh /etc/xin/rerun`, change things, try again. Nothing you do
+there changes the store.
+
+`xin job enter` works for a job that succeeded too: you get writable copies of its outputs,
+removed when you leave.
+
+## Typical causes
+
+- **A file that isn't there.** Inputs are directories: `{sizes}/sizes.tsv`, not `{sizes}`,
+  unless the input is a single file (an ingested file is).
+- **A command not found.** The job has only its base and the tools in `path=[…]`: nothing of
+  your own system.
+- **No network.** Jobs never have it. Download with `xin.fetch`, or use a
+  [network job](../network-jobs/).
+- **A pipeline that hides an error.** Scripts run with `set -e -o pipefail`: a failure
+  anywhere in a pipeline fails the job.
+- **An absolute path in an output.** Outputs mustn't contain the sandbox's absolute paths:
+  the job fails and its execution record lists where they were. Write relative paths (the
+  inputs' paths already are).
+- **Killed.** `killed: memory limit 4G` means the job needs more `memory=`.
+
+## Old failures
+
+Each failed attempt keeps its outputs under `.xin/store/failed/`:
+
+```console
+$ xin failed list
+$ xin failed gc               # delete them all; --keep 1 keeps the newest per job
+```
+
+`xin gc` removes them too.

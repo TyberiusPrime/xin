@@ -1,0 +1,45 @@
+---
+title: Publish the store behind your results
+weight: 53
+---
+
+# Publish the store behind your results
+
+For a paper, you want to hand over exactly what made your figures: the data, the tools, the
+scripts, the logs, and nothing else from months of work. A pruned clone is a new store with
+only what building some targets needs, as of your latest build:
+
+```console
+$ xin build figures
+$ xin store pruned-clone ../paper-store figures
+../paper-store: snapshot fda57a0a (cut from 04a194b6), 6 of 9 job(s), what figures needs
+  6 object(s), 6.9 KiB; 31 Nix path(s); 3 execution record(s)
+  2 of 3 lock pin(s), the ones these jobs used
+```
+
+Targets are what `xin build` takes: exports, job ids, patterns. Without any, it's what a plain
+`xin build` builds. `--snap` picks an older build.
+
+Every job the targets need must have a result in that build: a job that failed, was skipped
+or wasn't part of it is an error, and nothing is written. So build the targets first.
+
+## What's in it
+
+- the results of those jobs and of everything they need, the data and the Nix tools included;
+- their recipes, execution records and logs;
+- one snapshot, cut down to those jobs, with the program and graph as they were, and a lock
+  with only the pins those jobs used.
+
+With the clone as a project's store (`.xin/store`) and the project's sources, `xin build
+figures` builds nothing: it's all there. `xin snapshot link HEAD view` lays the results out.
+
+## Referenced data
+
+Data used through `xin.reference` isn't in your store, so it isn't in the clone either:
+the clone lists where it was. To put it in:
+
+```console
+$ xin store pruned-clone ../paper-store figures --ingest-references
+```
+
+The data must still be what the build read; if it changed, build again first.

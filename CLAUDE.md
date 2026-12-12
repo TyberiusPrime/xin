@@ -10,7 +10,10 @@ Cargo workspace in `xin/`: `xin-store` (format, hashing, on-disk store),
 and its client, D-48), `xin-py` (the graph program `xinfile.py`: embedded Python 3.14 and the
 `xin` package, D-59, D-74), `xin-cli` (the `xin` binary).
 Building `xin-py` needs `PYO3_PYTHON` pointing at a Python 3.14 (the dev shell sets it).
-Overviews: `docs/store_structure.md`, `docs/graph_format.md`.
+Overviews: `docs/content/reference/store-layout.md`, `docs/content/reference/graph-format.md`.
+User docs: `docs/content/` (a Hugo site, `hugo` in `docs/`), organised by Diátaxis: tutorials,
+how-to, reference, explanation. After changing the CLI or the `xin` package, regenerate the two
+generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xin`.
 `examples/` has small projects for manual testing (each with a README).
 
 ## Ground rules for the crates

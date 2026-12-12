@@ -1,0 +1,109 @@
+---
+title: Write a reusable library
+weight: 20
+---
+
+# Write a reusable library
+
+A library is a Python module with functions that declare jobs. Load it with `xin.use`, then
+import it as usual:
+
+```python
+xin.use("lib/qc.py")        # a file or a package directory of the project
+import qc
+```
+
+Editors find these modules through `.xin/py/`.
+
+## Functions that declare jobs
+
+```python
+# lib/qc.py
+import xin
+from xin import Node
+
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<commit>")
+sh = xin.with_base(nixpkgs.expr("/qc/tools/base", "pkgs: pkgs.buildEnv { … }"))
+
+
+def qc(reads: Node) -> Node:
+    count = sh.build("count", script=t"wc -l < {reads} > n.txt")
+    return sh.build("summary", script=t"cat {count}/n.txt > summary.txt")
+```
+
+The library pins its own nixpkgs and binds its own base: it works the same in every project.
+A project that wants one nixpkgs for everything says `xin.follow("nixpkgs", …)`.
+
+## Use it more than once
+
+Job ids must be unique, so each use goes under a prefix:
+
+```python
+for name in ["a", "b"]:
+    reads = xin.ingest(f"raw/{name}", f"data/{name}.txt")
+    with xin.under(f"qc/{name}"):
+        qc.qc(reads)                  # qc/a/count, qc/a/summary, …
+```
+
+Inside `under`, job ids are relative to the prefix, and so are `xin.node(…)` and
+`xin.tree[…]`. An id starting with `/` is absolute.
+
+## Shared nodes: absolute ids
+
+A tool used by many jobs should be one node wherever it's declared. Give it an absolute id,
+and offer it through a function:
+
+```python
+def samtools() -> Node:
+    return nixpkgs.pkg("samtools", id="/tools/samtools")
+```
+
+Declaring the same id again with the same arguments returns the same node; with other
+arguments it's an error that shows the difference.
+
+## Take the caller's base
+
+A library whose scripts need only a shell can let the project choose the base:
+
+```python
+sh = xin.with_base(xin.CALLER)
+```
+
+and the project gives it:
+
+```python
+with xin.under("qc/a", base=base):
+    qc.qc(reads)
+```
+
+## Change a library's jobs from the project
+
+```python
+xin.tree["qc/*/count"].set(cpus=2)                      # every match, also ones declared later
+xin.node("qc/b/summary").set(memory="2G", override=True)
+```
+
+`set` takes the arguments of `build`. A field the library already gave can only be changed
+with `override=True`: the error names both places.
+
+## A library's exports
+
+A library can export what it makes (`export="qc"`). Where it's used, the project decides
+where those exports go:
+
+```python
+with xin.under("qc/a", export="qc_a"):          # everything it exports goes to qc_a
+    qc.qc(reads)
+with xin.under("qc/b", export={"default": "qc", "plots": False}):
+    qc.qc(reads_b)
+xin.unexport("default", xin.tree["qc/*/plot"])  # take out what you don't want
+```
+
+## A library from elsewhere
+
+`xin.use` takes a node too: a library fetched like data, pinned in `xin.lock`.
+
+```python
+xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
+from xinkit import UV2Nix
+```

@@ -136,11 +136,11 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>>
 pub enum Kind {
     /// Build jobs.
     Builds,
-    /// Netbuilds: their result is what the network gave (D-83).
+    /// Netbuilds: their result is what the network gave.
     Netbuilds,
     /// Fetches: downloaded again, compared with their pin.
     Fetches,
-    /// Jobs whose outputs are placed in another store (D-43), of any kind.
+    /// Jobs whose outputs are placed in another store, of any kind.
     Placed,
 }
 

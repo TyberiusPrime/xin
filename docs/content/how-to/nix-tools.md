@@ -1,0 +1,126 @@
+---
+title: Use tools from Nix
+weight: 10
+---
+
+# Use tools from Nix
+
+Jobs see no tools of your system. Their tools come from Nix: packages from a pinned nixpkgs,
+or anything else a flake provides.
+
+## Name your nixpkgs
+
+```python
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+```
+
+Pin a commit. A branch (`nixos-unstable`) is resolved on first use and the result is pinned
+in `xin.lock`, so it doesn't move on its own either, but the graph then doesn't say which
+commit it is.
+
+## One package
+
+```python
+samtools = nixpkgs.pkg("samtools")             # job id /nixpkgs/samtools
+numpy = nixpkgs.pkg("python3Packages.numpy")   # an attribute path
+perl = nixpkgs.pkg("perl^out", id="/tools/perl")
+```
+
+A package with several outputs (`bin`, `out`, `dev`, …) needs one picked: `"jq^bin"`, or
+several, `"openssl^out,dev"`. Nix tells you when it's needed.
+
+Give the package to a job:
+
+```python
+sh.build("sorted", script=t"samtools sort -o sorted.bam {bam}", path=[samtools])
+```
+
+`path=[…]` puts each node's `bin/` on the job's `PATH`. A tool can also go into the script
+directly: `t"{samtools}/bin/samtools sort …"`, or `samtools.path("bin/samtools")`.
+
+## An environment of several packages
+
+Use a Nix expression over the package set:
+
+```python
+py = nixpkgs.expr("/tools/python", "pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.pandas ])")
+base = nixpkgs.expr(
+    "/tools/base",
+    'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnused ]; }',
+)
+```
+
+The expression is a function of the package set. Python values go into it with a t-string;
+Nix's own braces are doubled:
+
+```python
+pkgs_list = ["numpy", "scipy"]
+py = nixpkgs.expr("/tools/python", t"pkgs: pkgs.python3.withPackages (ps: map (n: ps.${{n}}) {pkgs_list})")
+```
+
+## The base environment
+
+Every build names a *base*: it provides `/bin/sh` and the end of the job's `PATH`. Bind it
+once:
+
+```python
+sh = xin.with_base(base)
+sh.build("count", script=t"wc -l < {reads} > n.txt")
+```
+
+Keep the base small (a shell and the core utilities) and give jobs their tools with `path=`.
+Changing the base rebuilds every job that uses it.
+
+## Unfree packages, nixpkgs config, overlays
+
+```python
+unfree = nixpkgs.with_(under="/unfree", allow_unfree=True)
+tool = unfree.pkg("some-unfree-tool")          # /unfree/some-unfree-tool
+
+cuda = nixpkgs.with_(under="/cuda", config={"cudaSupport": True})
+patched = nixpkgs.with_(
+    under="/patched",
+    overlays=[t"final: prev: {{ mytool = prev.mytool.overrideAttrs {{ src = inputs.src; }}; }}"],
+    inputs={"src": xin.fetch("src/mytool", git="https://example.org/mytool.git", rev="v2.1")},
+)
+```
+
+## Another flake
+
+```python
+tools = xin.flake("labtools", "github:ourlab/tools/<commit>")
+aligner = tools.pkg("aligner")
+local = xin.nix("/tools/mine", flake="path:./nix/mytool")     # a flake in the project
+```
+
+## One nixpkgs for all libraries
+
+A library pins its own nixpkgs (`xin.flake("nixpkgs", …)`). To make every flake of that name
+use one revision, so their packages are shared, say so in the project:
+
+```python
+xin.follow("nixpkgs", "github:NixOS/nixpkgs/<commit>")
+```
+
+## A package's version in the program
+
+```python
+version = await python.version      # "3.13.11", in async def main()
+```
+
+## Update the tools
+
+Change the commit in `xin.flake`. Or, for a pin that came from the lock (a branch), forget it:
+
+```console
+$ xin lock update tools/base         # this job's pin
+$ xin lock update --all              # every pin
+```
+
+The next build resolves again. Jobs whose tools came out the same don't run.
+
+## Try an expression without a project
+
+```console
+$ xin nix resolve github:NixOS/nixpkgs/<commit> --expr 'pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])'
+```

@@ -1,0 +1,40 @@
+---
+title: Run a job that needs the network
+weight: 14
+---
+
+# Run a job that needs the network
+
+Builds have no network, ever. For what xin's fetchers can't do (another version control
+system, a resolver that looks up versions, an API), use a *netbuild*:
+
+```python
+lock = sh.netbuild(
+    "env/uv-lock",
+    script=t"""
+        cp {pyproject} pyproject.toml
+        uv lock --exclude-newer 2025-10-30
+    """,
+    path=[uv],
+)
+```
+
+It takes what `build` takes, except `outputs`: it has one output. It runs in the sandbox, with
+the host's network, DNS, certificates and proxy variables.
+
+## How it's identified
+
+A netbuild is identified by its output, not by what it computes. The first run pins its
+output in `xin.lock`, for this recipe. Later builds use the pinned result without running it,
+so the answer doesn't change because a server's did.
+
+- Change the recipe (a new date, here) and it runs again. If the answer is the same, nothing
+  downstream rebuilds.
+- To ask again with the same recipe: `xin lock update env/uv-lock`. If a later run gives
+  something other than the pin, it fails; updating the lock accepts the new output.
+- To put the expected output into the graph, pass `oh="oh_…"` (from `xin lock list`).
+
+## Write netbuilds to be repeatable
+
+Pin what you can in the recipe: a date, a version, a commit. A netbuild whose answer changes
+from day to day fails on the day the pin is checked again, which is the point: it tells you.

@@ -813,7 +813,7 @@ mod _xin {
         super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
     }
 
-    /// Validate one node of the graph format (`docs/graph_format.md`). Raises ValueError with
+    /// Validate one node of the graph format (`docs/content/reference/graph-format.md`). Raises ValueError with
     /// a message naming the field.
     #[pyfunction]
     fn check_node(id: &str, node: &str) -> PyResult<()> {

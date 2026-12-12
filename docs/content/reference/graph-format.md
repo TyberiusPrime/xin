@@ -1,4 +1,12 @@
+---
+title: "Graph format (xin.json)"
+weight: 30
+---
+
 # The xin graph format (`xin.json`)
+
+> D-n and Q-n refer to the numbered decisions and questions of the design document,
+> `docs/design.md` in xin's repository.
 
 A project is described by one JSON document: named **nodes** and the references between
 them. It is the interface between whatever generates the graph (the Python generator, D-59,

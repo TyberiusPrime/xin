@@ -1,0 +1,52 @@
+---
+title: Check that results are reproducible
+weight: 32
+---
+
+# Check that results are reproducible
+
+A job should give the same output every time it runs on the same inputs. `xin check` runs
+jobs again and compares:
+
+```console
+$ xin check                     # every job of the latest build
+$ xin check figures 'align/*'   # these, and what they need
+$ xin check --times 3           # until each result was reproduced three times
+```
+
+It starts with the jobs reproduced least, and one of each group of similar jobs before the
+rest. An interrupted check goes on where it stopped. To bound it:
+
+```console
+$ xin check --budget 2h         # start no job after two hours
+$ xin check --per-group 3       # at most three jobs per group
+$ xin check --skip 'plots/*'
+```
+
+## How far it is
+
+```console
+$ xin check report              # per group: reproduced, unchecked, differing
+```
+
+## When a job gives something else
+
+A different output is a *conflict*. The jobs that use that output wait until the job is made
+deterministic; the rest of the graph goes on. See which files differ:
+
+```console
+$ xin check diff align/s07
+```
+
+Usual causes: timestamps written into files, an unseeded random number generator, output
+whose order depends on threads, or file names listed in directory order. Fix the job (seed the
+generator, sort the output, set the tool's option for reproducible output), and its new recipe
+gets a new result.
+
+## Catch more
+
+```console
+$ xin check --vary-cores        # run with another CPU count: catches results that depend on it
+$ xin check --cold              # run jobs with a prelude without their fork host
+$ xin check --include fetches   # download again and compare with the pin
+```
