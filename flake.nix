@@ -80,6 +80,8 @@
         packages.xin =
           (naersk-lib.buildPackage {
             pname = "xin";
+            name = "xin";
+            version = (builtins.fromTOML (builtins.readFile ./xin/Cargo.toml)).workspace.package.version;
             root = ./xin;
             nativeBuildInputs = with pkgs; [ pkg-config ];
             buildInputs = with pkgs; [ hdf5 ];
