@@ -219,7 +219,7 @@ struct CheckArgs {
     targets: Vec<String>,
     /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
     /// latest].
-    #[arg(long)]
+    #[arg(long, visible_alias = "snapshot")]
     snap: Option<String>,
     /// How many times each result must have been reproduced.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
@@ -277,7 +277,7 @@ enum CheckCmd {
         /// Exports, job ids or globs, as for `xin check` (default: every job of the build).
         targets: Vec<String>,
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// As JSON.
         #[arg(long)]
@@ -290,7 +290,7 @@ enum CheckCmd {
         /// A job id.
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
 }
@@ -382,7 +382,7 @@ enum JobCmd {
         /// A job id.
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Print only the script (or command), e.g. to pipe it somewhere.
         #[arg(long)]
@@ -407,7 +407,7 @@ enum JobCmd {
         list: bool,
         /// Look the job id up in this snapshot instead of the latest one that has it:
         /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin job history <job>`).
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
@@ -433,7 +433,7 @@ enum JobCmd {
         /// A job id, or what `xin failed list` prints (`failed/<ih-prefix>/<attempt>`, D-79), the path a build prints for it, or an ih prefix.
         job: String,
         /// Look the job up in this snapshot instead of the latest one that has it.
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
     /// A job's states and outputs over the snapshots.
@@ -551,7 +551,7 @@ enum StoreCmd {
         #[arg(short = 'n', long)]
         dry_run: bool,
         /// Resolve exports and globs in this snapshot instead of the latest build.
-        #[arg(long)]
+        #[arg(long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
