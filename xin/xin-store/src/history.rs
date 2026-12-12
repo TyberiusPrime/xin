@@ -196,6 +196,15 @@ impl Store {
         Ok(HistoryEntry { time_ms, snap: *snap })
     }
 
+    /// Record `entry` (a snapshot made elsewhere, at its time) as our newest state: a history
+    /// entry, then HEAD.
+    pub(crate) fn adopt_head(&self, entry: &HistoryEntry) -> Result<()> {
+        let refs = Self::wt_refs(self.worktree());
+        let path = self.root().join("refs").join(&refs).join("history").join(format!("{:015}-{}", entry.time_ms, entry.snap.digest.to_hex()));
+        self.put_immutable(&path, b"")?;
+        self.set_ref(&refs.join("HEAD"), &entry.snap)
+    }
+
     /// Our working directory's HEAD.
     pub fn head(&self) -> Result<Option<Id>> {
         self.head_of(self.worktree())

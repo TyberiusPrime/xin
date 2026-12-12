@@ -191,7 +191,7 @@ fn job_signature(j: &BTreeMap<String, Value>) -> String {
 }
 
 /// Strings in a value that name objects or Nix paths (recipes: base and inputs).
-fn collect_refs(v: &Value, objects: &mut BTreeSet<Id>, nix: &mut BTreeSet<NixPath>) {
+pub(crate) fn collect_refs(v: &Value, objects: &mut BTreeSet<Id>, nix: &mut BTreeSet<NixPath>) {
     match v {
         Value::Str(s) => {
             if let Ok(id) = Id::parse_as(HashKind::Oh, s) {

@@ -3110,11 +3110,45 @@ functions and builder classes, plus a handful of calls that each settle one part
 **Left open, not pressing:** a library can't declare which xin or xinkit version it expects; on
 a mismatch it simply breaks. When it matters, a `requires=` on `xin.use` is the place.
 
+**D-100. A pruned clone: a new store with what one build of some targets needs**
+(`xin store pruned-clone <dir> [targets…] [--snap S]`; the first piece of making a store
+publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-cli/src/prune.rs`). The targets
+are what `xin build` takes (exports, job ids, globs; none: what a plain build builds), resolved
+in the latest build's graph (or `--snap`), and closed over what they need. Every one of those
+jobs must have a result in that snapshot; a failed, blocked or skipped one (or one the build
+didn't evaluate) is an error naming them all, and nothing is made. The new store (its own
+`store_id`, the source's `read` policy, never shared) gets:
+- per job: its recipe (`d/`), its canonical claim with alternates, conflict marker and
+  acknowledgement if any, and the execution record the claim names with that record's logs:
+  the attempt that made the result, not the other attempts;
+- objects: the jobs' outputs, what their recipes read (base, inputs), the snapshot's graph,
+  locks and source files, closed over `refs`; their Nix imports (`n/`) closed over Nix
+  references, copied imports as objects, and the GC root links of rooted ones (registered with
+  Nix afterwards, as `xin store attach` does); the `p/` entries of the kept jobs and the ingest
+  records;
+- the snapshot unchanged (so its id stays), its result cut down to these jobs and marked
+  `pruned` (the source store, the job count before), as HEAD, at its original time.
+
+Each object is copied and sealed again, and must hash the same: a clone is also a check of
+every byte it holds. Results placed in attached stores (D-43) are copied from there, so the
+clone holds no glue stubs. References (D-62) stay references (stub, manifest, `ext/` record):
+the data is not the store's, and the report lists where it is. Not copied: other snapshots,
+bookmarks, clones' histories, checks, failed attempts, project roots, caches (`cache/` is
+rebuilt; ingested data is hashed once more on the next build).
+
+Used as a project's `.xin/store`, a build of the same targets finds everything there and runs
+nothing. Known leftovers for publishing: the kept lock (`config_after`) still has entries for
+jobs the clone left out (D-23's pruning), the graph object is the whole graph, ingest records
+hold the paths data came from, and `xin snapshot link` on the clone lays out the build's
+original targets (pieces it left out show as missing).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
 - **Making a store and project publishable (later).** What to clean up before handing results
-  on; the first known item is D-23's pruning of lock entries the current graph no longer uses.
+  on. Done: a store with only what some targets need (`xin store pruned-clone`, D-100). Still
+  open: D-23's pruning of lock entries the current graph no longer uses, and the other
+  leftovers D-100 lists.
 (The graph-definition language is no longer parked: D-59.)
 
 - **Varying the order of directory listings in a check (`--vary-order`; esoteric).** Inputs

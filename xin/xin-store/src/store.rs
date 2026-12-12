@@ -416,7 +416,7 @@ impl Store {
         self.root.join("m").join(format!("{}.tree", oh.digest.sharded_path()))
     }
 
-    fn claim_path(&self, ih: &Id) -> PathBuf {
+    pub(crate) fn claim_path(&self, ih: &Id) -> PathBuf {
         self.root.join("r").join(format!("{}.json", ih.digest.sharded_path()))
     }
 

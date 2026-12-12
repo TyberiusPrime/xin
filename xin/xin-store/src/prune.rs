@@ -1,0 +1,378 @@
+//! A pruned clone (D-100): a new store holding what one snapshot's chosen jobs need, and
+//! nothing more. Per job: its recipe, its realisation (with alternates and a conflict
+//! marker, if any), the execution record its claim names and that record's logs; its
+//! outputs, what its recipe reads, and the runtime closure of both, Nix imports included;
+//! the snapshot itself with its graph, lock and source files, and its result cut down to
+//! these jobs, as HEAD. Objects are copied and sealed again (their hash is checked);
+//! references (D-62) stay references. Not copied: other snapshots, bookmarks, clones,
+//! checks, failed attempts, other attempts' records, project roots, caches.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use fs_err as fs;
+
+use crate::canon::Value;
+use crate::hash::{HashKind, Id};
+use crate::history::HistoryEntry;
+use crate::nix::{ImportMode, NixImport, NixPath};
+use crate::seal::ScanSpec;
+use crate::store::{InitOptions, Result, Store, StoreError};
+
+/// What a pruned clone holds.
+#[derive(Clone, Debug)]
+pub struct Pruned {
+    pub snapshot: Id,
+    /// Jobs kept, of how many the snapshot has.
+    pub jobs: usize,
+    pub jobs_before: usize,
+    /// Objects copied (references not counted), and their bytes.
+    pub objects: usize,
+    pub bytes: u64,
+    /// References kept (D-62): their data stays where it is, outside the store.
+    pub references: Vec<PathBuf>,
+    /// Nix paths recorded (imports), and how many of them are copies in the store.
+    pub nix: usize,
+    pub nix_copied: usize,
+    /// Nix GC root links made (Nix must be told of them: they are new paths).
+    pub nix_roots: usize,
+    pub exec_records: usize,
+}
+
+/// Job states whose result is in the store (or in Nix).
+fn ok_state(state: &str) -> bool {
+    matches!(state, "built" | "cached" | "placed" | "ingested" | "written" | "referenced" | "fetched" | "resolved")
+}
+
+fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
+    match v {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
+}
+
+fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a str> {
+    match m.get(k) {
+        Some(Value::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn sharded(dir: &str, id: &Id, ext: &str) -> String {
+    format!("{dir}/{}{ext}", id.digest.sharded_path())
+}
+
+impl Store {
+    /// Make a new store at `dest` (absent or empty) holding what `jobs` of snapshot `snap`
+    /// need (the caller closes `jobs` over dependencies). `others`: further stores to take
+    /// things from, after this one (the project's attached stores, D-42). Every job must
+    /// have a result in the snapshot. On failure, `dest` is removed again.
+    pub fn pruned_clone(&self, dest: &Path, snap: &Id, jobs: &BTreeSet<String>, others: &[&Store]) -> Result<Pruned> {
+        let plan = Plan::make(self, snap, jobs, others)?;
+        let to = Store::init(dest, InitOptions { read: self.header().read, shared: false })?;
+        match plan.write(&to) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                let _ = to.destroy(true);
+                Err(e)
+            }
+        }
+    }
+}
+
+struct Plan<'a> {
+    srcs: Vec<&'a Store>,
+    snap: Id,
+    time_ms: i64,
+    /// The snapshot's result, its jobs cut down.
+    result: Value,
+    pruned: Pruned,
+    /// Store-relative records to copy, and the store each comes from.
+    records: BTreeSet<(usize, String)>,
+    /// IHs kept: `p/` entries of other jobs are left out.
+    ihs: BTreeSet<Id>,
+    /// Objects in copy order (what one needs comes first), each with its store.
+    objects: Vec<(Id, usize)>,
+    nix: BTreeMap<NixPath, NixImport>,
+    /// Rooted Nix paths that had a GC root link.
+    nix_links: BTreeSet<NixPath>,
+}
+
+impl<'a> Plan<'a> {
+    fn make(from: &'a Store, snap: &Id, wanted: &BTreeSet<String>, others: &[&'a Store]) -> Result<Plan<'a>> {
+        let srcs: Vec<&Store> = std::iter::once(from).chain(others.iter().copied()).collect();
+        let m = from.snapshot(snap)?;
+        let m = obj(&m).ok_or_else(|| StoreError::Invalid(format!("{snap}: not an object")))?;
+        if m.get("finished") != Some(&Value::Bool(true)) {
+            return Err(StoreError::Invalid(format!("snapshot {snap} has no result (interrupted, or still running)")));
+        }
+        let all_jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
+        let mut bad = Vec::new();
+        let mut kept = BTreeMap::new();
+        let mut ihs = BTreeSet::new();
+        let mut roots: BTreeSet<Id> = BTreeSet::new();
+        let mut nix_roots: BTreeSet<NixPath> = BTreeSet::new();
+        for id in wanted {
+            let Some(j) = all_jobs.get(id).and_then(obj) else {
+                bad.push(format!("{id} (not in this build)"));
+                continue;
+            };
+            let state = str_of(j, "state").unwrap_or("?");
+            if !ok_state(state) {
+                bad.push(format!("{id} ({state})"));
+                continue;
+            }
+            crate::gc::collect_refs(j.get("outputs").unwrap_or(&Value::Null), &mut roots, &mut nix_roots);
+            if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
+                nix_roots.insert(p);
+            }
+            if let Some(ih) = str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok()) {
+                ihs.insert(ih);
+            }
+            kept.insert(id.clone(), Value::Object(j.clone()));
+        }
+        if !bad.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "no result in snapshot {} for {} job(s) the clone needs: {}",
+                &snap.digest.to_hex()[..8],
+                bad.len(),
+                bad.join(", ")
+            )));
+        }
+        // The snapshot's own objects: graph, lock before and after, source files.
+        for k in ["graph", "config_before", "config_after"] {
+            if let Some(id) = str_of(m, k).and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
+                roots.insert(id);
+            }
+        }
+        for v in m.get("sources").and_then(obj).into_iter().flat_map(|s| s.values()) {
+            if let Value::Str(s) = v
+                && let Ok(id) = Id::parse_as(HashKind::Oh, s)
+            {
+                roots.insert(id);
+            }
+        }
+
+        let mut records = BTreeSet::new();
+        let mut pruned = Pruned {
+            snapshot: *snap,
+            jobs: kept.len(),
+            jobs_before: all_jobs.len(),
+            objects: 0,
+            bytes: 0,
+            references: vec![],
+            nix: 0,
+            nix_copied: 0,
+            nix_roots: 0,
+            exec_records: 0,
+        };
+        for ih in &ihs {
+            let Some(si) = srcs.iter().position(|s| s.claim_path(ih).exists()) else {
+                return Err(StoreError::Invalid(format!("{ih}: no realisation in this store or the ones it uses")));
+            };
+            let s = srcs[si];
+            let claim = sharded("r", ih, ".json");
+            records.insert((si, claim.clone()));
+            for rel in [sharded("d", ih, ".json"), sharded("r", ih, ".conflict"), sharded("acks", ih, ".json")] {
+                if s.root().join(&rel).exists() {
+                    records.insert((si, rel));
+                }
+            }
+            let alt = sharded("r", ih, ".alt");
+            for e in read_dir_names(&s.root().join(&alt))? {
+                records.insert((si, format!("{alt}/{e}")));
+            }
+            if let Some(recipe) = s.recipe(ih)? {
+                crate::gc::collect_refs(&recipe, &mut roots, &mut nix_roots);
+            }
+            // The attempt that made the claim: its record and logs.
+            let c = Value::decode_lenient(&fs::read(s.root().join(&claim))?)?;
+            let exec = obj(&c).and_then(|c| str_of(c, "exec")).map(str::to_owned);
+            if let Some(rel) = exec.filter(|r| r.starts_with("x/") && !r.contains("..") && s.root().join(r).exists()) {
+                let rec = Value::decode_lenient(&fs::read(s.root().join(&rel))?)?;
+                for l in obj(&rec).and_then(|r| r.get("logs")).and_then(obj).into_iter().flat_map(|l| l.values()) {
+                    if let Value::Str(l) = l
+                        && let Ok(log) = Id::parse_as(HashKind::Log, l)
+                        && s.log_path(&log).exists()
+                    {
+                        records.insert((si, sharded("l", &log, "")));
+                    }
+                }
+                records.insert((si, rel));
+                pruned.exec_records += 1;
+            }
+        }
+
+        // Objects and Nix paths, closed over references; a copied Nix import is an object.
+        let find = |oh: &Id| srcs.iter().position(|s| s.has_object(oh) && !s.is_glue(oh)).or_else(|| srcs.iter().position(|s| s.available(oh)));
+        let mut nix: BTreeMap<NixPath, NixImport> = BTreeMap::new();
+        let mut src_of: BTreeMap<Id, usize> = BTreeMap::new();
+        let mut deps: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let mut todo: Vec<Id> = roots.into_iter().collect();
+        let mut nix_todo: Vec<NixPath> = nix_roots.into_iter().collect();
+        while !todo.is_empty() || !nix_todo.is_empty() {
+            while let Some(oh) = todo.pop() {
+                if src_of.contains_key(&oh) {
+                    continue;
+                }
+                let si = find(&oh).ok_or(StoreError::MissingRef(oh))?;
+                src_of.insert(oh, si);
+                let refs = srcs[si].refs(&oh)?;
+                todo.extend(refs.iter().copied());
+                deps.insert(oh, refs);
+                nix_todo.extend(srcs[si].nix_refs(&oh)?);
+            }
+            while let Some(p) = nix_todo.pop() {
+                if nix.contains_key(&p) {
+                    continue;
+                }
+                let rec = srcs
+                    .iter()
+                    .find_map(|s| s.nix_import(&p).transpose())
+                    .transpose()?
+                    .ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
+                nix_todo.extend(rec.refs.iter().cloned());
+                if let ImportMode::Copied(oh) = rec.mode {
+                    todo.push(oh);
+                }
+                nix.insert(p, rec);
+            }
+        }
+        // An object's Nix references must be imported before it is committed: a copied
+        // import's object comes first.
+        for (oh, d) in deps.iter_mut() {
+            let si = src_of[oh];
+            for p in srcs[si].nix_refs(oh)? {
+                if let Some(NixImport { mode: ImportMode::Copied(c), .. }) = nix.get(&p)
+                    && c != oh
+                {
+                    d.push(*c);
+                }
+            }
+        }
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        fn visit(oh: Id, deps: &BTreeMap<Id, Vec<Id>>, seen: &mut BTreeSet<Id>, order: &mut Vec<Id>) {
+            if !seen.insert(oh) {
+                return;
+            }
+            for d in &deps[&oh] {
+                visit(*d, deps, seen, order);
+            }
+            order.push(oh);
+        }
+        for oh in deps.keys() {
+            visit(*oh, &deps, &mut seen, &mut order);
+        }
+        let mut nix_links = BTreeSet::new();
+        for s in &srcs {
+            nix_links.extend(s.nix_root_links()?.into_iter().map(|(_, p)| p).filter(|p| matches!(nix.get(p), Some(r) if r.mode == ImportMode::Rooted)));
+        }
+
+        // The result, cut down to the kept jobs; where it came from.
+        let mut result = match from.snapshot_result(snap)? {
+            Some(Value::Object(r)) => r,
+            _ => BTreeMap::new(),
+        };
+        result.remove("view");
+        result.insert("jobs".into(), Value::Object(kept));
+        result.insert(
+            "pruned".into(),
+            Value::object([("from_store", Value::str(&from.header().store_id)), ("jobs_before", Value::Int(all_jobs.len() as i64))]),
+        );
+        let time_ms = from.history()?.into_iter().rev().find(|e| e.snap == *snap).map_or_else(
+            || match m.get("time_ms") {
+                Some(Value::Int(t)) => *t,
+                _ => 0,
+            },
+            |e| e.time_ms,
+        );
+        pruned.nix = nix.len();
+        pruned.nix_roots = nix_links.len();
+        Ok(Plan {
+            objects: order.into_iter().map(|oh| (oh, src_of[&oh])).collect(),
+            srcs,
+            snap: *snap,
+            time_ms,
+            result: Value::Object(result),
+            pruned,
+            records,
+            ihs,
+            nix,
+            nix_links,
+        })
+    }
+
+    fn write(self, to: &Store) -> Result<Pruned> {
+        let mut pruned = self.pruned;
+        let copy_rel = |si: usize, rel: &str| -> Result<()> { to.put_immutable(&to.root().join(rel), &fs::read(self.srcs[si].root().join(rel))?) };
+        // Nix imports first: committing an object checks that its Nix references are known.
+        for rec in self.nix.values() {
+            to.put_nix_import(rec)?;
+            if rec.mode != ImportMode::Rooted {
+                pruned.nix_copied += 1;
+            }
+        }
+        for p in &self.nix_links {
+            fs_err::os::unix::fs::symlink(p.as_path(), to.nix_root_link(p)?)?;
+        }
+        for (oh, si) in &self.objects {
+            let s = self.srcs[*si];
+            if let Some(data) = s.reference_path(oh) {
+                // A reference stays one: the stub, its manifest, where its data is.
+                to.ensure_dirs(to.object_path(oh).parent().expect("sharded path"))?;
+                fs_err::os::unix::fs::symlink(&data, to.object_path(oh))?;
+                for rel in [sharded("m", oh, ".json"), sharded("m", oh, ".tree"), sharded("ext", oh, ".json")] {
+                    copy_rel(*si, &rel)?;
+                }
+                pruned.references.push(data);
+                continue;
+            }
+            let st = to.stage()?;
+            crate::ingest::copy_tree(&s.mount_source(oh)?, &st.payload())?;
+            let scan = ScanSpec {
+                candidates: s.refs(oh)?.iter().map(|r| r.digest).collect(),
+                nix: s.nix_refs(oh)?.into_iter().map(|p| (p.hash_part(), p)).collect(),
+                forbidden: Vec::new(),
+            };
+            let got = to.commit(&st, &scan)?.oh;
+            if got != *oh {
+                return Err(StoreError::Invalid(format!("{oh} copied from {} hashes as {got}", s.root().display())));
+            }
+            pruned.objects += 1;
+            pruned.bytes += match s.manifest(oh)?.get("size") {
+                Some(Value::Int(n)) => *n as u64,
+                _ => 0,
+            };
+            // What produced it: the kept jobs, and where it was ingested from.
+            for (si, s) in self.srcs.iter().enumerate() {
+                let dir = sharded("p", oh, "");
+                for name in read_dir_names(&s.root().join(&dir))? {
+                    let keep = name.starts_with("ingest-")
+                        || crate::hash::Digest::from_hex(&name).is_ok_and(|d| self.ihs.contains(&Id::new(HashKind::Ih, d)));
+                    if keep {
+                        copy_rel(si, &format!("{dir}/{name}"))?;
+                    }
+                }
+            }
+        }
+        for (si, rel) in &self.records {
+            copy_rel(*si, rel)?;
+        }
+        // The snapshot as recorded (so its id stays), its result cut down, as HEAD.
+        copy_rel(0, &sharded("s", &self.snap, ".json"))?;
+        to.put_snapshot_result(&self.snap, &self.result)?;
+        to.adopt_head(&HistoryEntry { time_ms: self.time_ms, snap: self.snap })?;
+        Ok(pruned)
+    }
+}
+
+/// The names in a directory; none if it doesn't exist.
+fn read_dir_names(dir: &Path) -> Result<Vec<String>> {
+    match fs::read_dir(dir) {
+        Ok(it) => Ok(it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}

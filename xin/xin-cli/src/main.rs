@@ -6,6 +6,7 @@ mod accessed;
 mod style;
 mod check;
 mod forget;
+mod prune;
 mod job;
 mod log;
 mod watch;
@@ -585,6 +586,25 @@ enum StoreCmd {
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
+    // D-100
+    /// Make a new store with only what building some targets needs, as of the latest build.
+    ///
+    /// For each job those targets need: its recipe, realisation, the attempt that made it (record
+    /// and logs), its outputs and what its recipe reads, with their closure (Nix imports too).
+    /// Plus that build's snapshot (graph, lock, source files) as HEAD. Nothing else: no other
+    /// snapshots, bookmarks, failed attempts or caches. Every object is hashed again as it is
+    /// copied. Every job needed must have a result in that build.
+    PrunedClone {
+        /// Where the new store goes: a new or empty directory.
+        dir: PathBuf,
+        /// Exports, job ids or globs, as `xin build` takes them. Default: what a plain
+        /// `xin build` builds.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        targets: Vec<String>,
+        /// Clone from this snapshot instead of the latest build.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+    },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
     Locations(LocationsCmd),
@@ -986,6 +1006,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     String::from_utf8_lossy(&r.path)
                 );
             }
+        }
+        Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap }) => {
+            let s = Store::open(&store_path, None)?;
+            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+            prune::pruned_clone(&s, &store_path, &dir, &targets, snap.as_ref())?;
         }
         Cmd::Store(StoreCmd::Forget { what, dry_run, snap }) => {
             let s = Store::open(&store_path, None)?;
@@ -1515,7 +1540,7 @@ pub(crate) fn project_of(store: &std::path::Path) -> Option<PathBuf> {
     xin_graph::results::project_root(store)
 }
 
-fn human(bytes: u64) -> String {
+pub(crate) fn human(bytes: u64) -> String {
     let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = bytes as f64;
     let mut u = 0;

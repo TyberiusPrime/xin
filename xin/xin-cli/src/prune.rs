@@ -1,0 +1,65 @@
+//! `xin store pruned-clone` (D-100): a new store with what a build of some targets needs.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use fs_err as fs;
+use xin_store::{HashKind, Id, Store, Value};
+
+use crate::snapshot::{jobs, snap8};
+use crate::{Res, human, project_of};
+
+/// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
+/// build builds) needs in snapshot `given` (default: the latest build).
+pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>) -> Res<()> {
+    let snap = match given {
+        Some(s) => *s,
+        None => store.history()?.last().map(|e| e.snap).ok_or("no build yet: nothing to clone")?,
+    };
+    let (m, _) = jobs(store, &snap)?;
+    let graph = match m.get("graph") {
+        Some(Value::Str(g)) => {
+            let text = fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g)?))?;
+            xin_graph::parse(&text).map_err(|e| format!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
+        }
+        _ => return Err(format!("snapshot {} has no graph", snap8(&snap)).into()),
+    };
+    let target = graph.target(targets)?;
+    let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs))?.into_iter().collect();
+    // Results placed in the project's other stores (D-43) are copied from there.
+    let attached = match project_of(store_path) {
+        Some(root) if !graph.stores.is_empty() => graph.open_stores(&root, store)?,
+        _ => vec![],
+    };
+    let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
+    let p = store.pruned_clone(dest, &snap, &needed, &others)?;
+    if p.nix_roots > 0 {
+        let to = Store::open(dest, None)?;
+        if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {
+            eprintln!("xin: {}: couldn't register its Nix GC roots ({e}); `xin store attach` there does it", dest.display());
+        }
+    }
+    let what = if targets.is_empty() { "a plain build".to_owned() } else { targets.join(" ") };
+    println!(
+        "{}: snapshot {}, {} of {} job(s), what {what} needs",
+        dest.display(),
+        snap8(&snap),
+        p.jobs,
+        p.jobs_before
+    );
+    println!(
+        "  {} object(s), {}; {} Nix path(s){}; {} execution record(s)",
+        p.objects,
+        human(p.bytes),
+        p.nix,
+        if p.nix_copied > 0 { format!(" ({} copied)", p.nix_copied) } else { String::new() },
+        p.exec_records
+    );
+    if !p.references.is_empty() {
+        println!("  {} reference(s): their data is not in the store, but where it was:", p.references.len());
+        for r in &p.references {
+            println!("    {}", r.display());
+        }
+    }
+    Ok(())
+}
