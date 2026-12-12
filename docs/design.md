@@ -27,8 +27,8 @@ slot that exists now so a later feature doesn't need a format change.
 - Building general software *for now*. Toolchains come from **Nix** and are imported into
   xin stores (§6.4). Building software in xin is in scope **long term**, so the format must not
   rule it out. See the self-reference caveat in §5.1.
-- A composition story for input configurations. This is parked, but it is a known need, and flakes are
-  the cautionary example.
+- ~~A composition story for input configurations.~~ Composition is the graph program's job
+  (D-99); flakes are the cautionary example, and D-99 says why.
 - Windows. macOS is "nice to have", Linux (incl. HPC clusters without root) is the target.
 - A daemon. xin must work on HPC clusters where users have no root and can't run services.
 - Stores and projects on network file shares (NFS, SMB): D-56. A store lives on local disk
@@ -1783,7 +1783,7 @@ still work, so this decision can be reversed without touching the format.
   4. A glob mutation (`tree["align/*"].meta.cpus = 8`) applies to what matches at resolve
      time, not when the call is made.
   5. A subtree can be declared under a prefix (`with xin.under("qc/a")`) and then mutated. That is the first answer to
-     composition (Q-11), and the tree path is the job id (Q-10).
+     composition (Q-11, now D-99), and the tree path is the job id (Q-10).
 - **Strictness:**
   - Code is formatted and linted with ruff, including implicit string concatenation
     (`ISC`) and closures that capture loop variables (`B023`).
@@ -3074,6 +3074,42 @@ needs to say where a library's exports go, and to take out what it doesn't want.
   library's export usually *is* the project's result; with the mapping and nested exports,
   a prefix is one `export="qc/default"` away.
 
+**D-99. Composition is the graph program's job** (resolves Q-11). Q-11 asked how input
+configurations compose: a pipeline written elsewhere, configured and placed into a project,
+sharing what it can. The answer is not a new mechanism but the graph program (D-59): Python
+functions and builder classes, plus a handful of calls that each settle one part.
+
+| What composing needs | How |
+|---|---|
+| Reuse a pipeline written elsewhere | `xin.use(xin.fetch(…, git=…))`: its code, fetched, pinned in `xin.lock` (D-23), imported (D-59) |
+| Configure it | Python: function arguments, builder classes with defaults (D-63) |
+| Place it in the project | `with xin.under("qc/a")`: its jobs under a prefix (D-59 rule 5) |
+| Give it the project's base or store | `xin.CALLER`, `under(base=)` (D-65); `under(store=)` (D-69) |
+| Make libraries share one nixpkgs | `xin.flake(name, url)` and one `xin.follow(name, url)` (D-64) |
+| Change something inside it | Mutations through the tree until the graph is written: `tree["qc/*"].set(cpus=8)` (D-59 rules 4, 5) |
+| Share a tool or download between uses | Absolute ids (D-95 rule 4); identical content is one object anyway (D-17) |
+| Decide which of its results are the project's | `under(export=)`, `xin.exports[…]`, `xin.unexport` (D-98) |
+| Two versions of one library | `xin.use(…, name="lib_old")` |
+
+**Why flakes are the cautionary example** (the Non-goals' note): each point is a row above.
+1. **No arguments.** A flake's outputs are a function of its pinned inputs only; configuring
+   one means swapping an input (the `nix-systems` trick) or forking it. A function takes
+   arguments.
+2. **Inputs are literals,** read before any code runs, so they can't be computed. The graph
+   program decides what to `use`, as it decides everything else.
+3. **Unifying by hand at every level.** Each flake locks its own nixpkgs; the consumer must
+   know a dependency's internals to write `follows = "a/b/nixpkgs"`, or carry several
+   nixpkgs. Flake names here are global: one `follow` unifies every library.
+4. **Identity by source, not content.** Two revisions that give the same file are still two
+   inputs. Here two libraries downloading the same reference genome share one object without
+   anyone saying so; an IH or OH is what counts, not where a recipe came from.
+5. **Overriding is narrow.** Overlays and `overrideAttrs` reach what the author exposed. A
+   library's jobs here are jobs in the project's tree until the graph is written: the project
+   can change any of them, and a conflicting change is an error naming both lines.
+
+**Left open, not pressing:** a library can't declare which xin or xinkit version it expects; on
+a mismatch it simply breaks. When it matters, a `requires=` on `xin.use` is the place.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
@@ -3132,8 +3168,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   shows a captured path as a difference (§5.2).
 - ~~Q-10~~ Job ids are written or derived from a stable name, never generated; relative ids go
   under `xin.under`, absolute ones (`/`) don't (D-95).
-- **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
-  prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
+- ~~Q-11~~ Composition is the graph program's: functions, builders, `use`, `under`, `follow`,
+  tree mutations, export mapping; why not flakes is written down (D-99).
 - ~~Q-15~~ Moot: there are no acknowledgements (D-93).
 - ~~Q-16~~ Secrets are opaque inputs known by name, never stored or hashed, only for
   `fetch` (an http header) and `netbuild` (a file in `/run/secrets`), never for `build` (D-97).
