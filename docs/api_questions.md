@@ -56,9 +56,8 @@ Format per entry:
     because it goes into the script unquoted. A trailing `/` is kept: `t"{d}perl"` with
     `d = tools.path("bin/")` gives `…/bin/perl`.
   - Only usable in scripts. In `inputs=` it is an error ("as an input, pass Node(…)"), and
-    `f"…"` / `str()` are errors, as for nodes. *Open, low priority:* the user isn't sure
-    `inputs=` needs to be that strict. It could be allowed there, e.g. `$in_x` pointing at
-    the sub path, which would need a graph-format addition.
+    `f"…"` / `str()` are errors, as for nodes. Decided to keep it that strict: a sub path in
+    `inputs=` (`$in_x` pointing into a tree) isn't needed.
   - It doesn't check that the file exists; a typo shows up when the job runs.
 - **Side note:** a nixpkgs attribute with several outputs (perl has `out` and `man`) has to pick
   one: `attr="perl^out"`. Otherwise the nix node fails and lists the outputs (next entry).
@@ -146,11 +145,11 @@ Format per entry:
 
 - **Q (feature request):** We want an fzf/skim-enabled job searcher that shows the log output
   and is snapshot-aware.
-- **A:** *Open*: noted as Q-18 in `design.md` §11. The sketch: fuzzy search over the job ids of
-  HEAD (or a chosen snapshot), with a preview of state, outputs and `xin job log`, and the job's
-  changes across snapshots. To decide: built-in skim or `fzf` with xin as the preview
-  command, and what Enter does (print the id, open the log, `xin job enter`).
-- **Refs:** Q-18; §7.5 (`xin job log`), D-38 (snapshots, `xin snapshot list`/`show`/`diff`).
+- **A:** No finder of our own: the shell's Tab completion asks `xin` (D-96). Job ids come one
+  path level at a time with their state in the latest build, `job:` completes outputs, and
+  `--snap` completes `HEAD~n` and bookmarks. Fuzzy search on top is the shell's (fish's pager,
+  zsh's menu select, fzf-tab). See "How do I get Tab completion for job ids?".
+- **Refs:** D-96, Q-18; §7.5 (`xin job log`), D-38 (snapshots, `xin snapshot list`/`show`/`diff`).
 
 ## Does `xin job log` show the last run? Can I look at another snapshot?
 
@@ -292,7 +291,8 @@ Format per entry:
   itself (and the VCS that tracks it). Which content a build used is recorded per build in
   the snapshot (`outputs.out`, `changed`), and the path ↔ content history is in the store's
   ingest records (`xin job log <ingest node>` shows them).
-- **Open:** implement D-23's pruning as described above?
+- **Later:** D-23's pruning belongs to making a store publishable, not tackled yet
+  (`design.md` §9).
 - **Refs:** D-23 (lock file), D-18 (ingest), D-38 (snapshots carry the lock);
   `xin-store/src/lock.rs`, `xin-graph/src/eval.rs`.
 

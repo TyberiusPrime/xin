@@ -712,7 +712,9 @@ byte of a 100 GB BAM is read only once:
   When a tool writes "the path it was given" into its output, the path is relative automatically.
 
 Text-embedded paths are covered. Compressed or encoded paths (e.g. inside a gzipped
-header) are not; we accept that and document it. (→ Q-8: also scan known container formats?)
+header) are not; we accept that and document it. Scanning inside them is declined for now
+(Q-8): there are too many encodings to chase, and a captured path that matters shows up as a
+difference when `xin check` builds the job again elsewhere (D-93).
 
 ### 5.3 Turning the store set into one flat namespace
 Relative `../../<sh>/<oh>` references need all the referenced objects to be **physical siblings**.
@@ -1065,7 +1067,8 @@ adds nothing once a generator exists.
   worse than none. A job's links are updated as soon as it settles (D-54). Other snapshots can
   be viewed the same way, in `xin-results@<name>/` (D-55). Since D-60/D-61, views show a declared export.
 - **Later:**
-  - the lock's pruning on write (entries the current graph no longer uses);
+  - the lock's pruning on write (entries the current graph no longer uses): part of making a
+    store (and project) publishable, which is not tackled yet (§9);
   - parallel scheduling: done (D-46, D-47);
   - remote stores and runtime closures: done (D-50); downloading a remote hit's closure as soon
     as it is known, rather than when a downstream job asks, is still open;
@@ -3002,6 +3005,9 @@ from the project as it is at that moment. Set up once in the shell's startup fil
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
+
+- **Making a store and project publishable (later).** What to clean up before handing results
+  on; the first known item is D-23's pruning of lock entries the current graph no longer uses.
 (The graph-definition language is no longer parked: D-59.)
 
 - **Varying the order of directory listings in a check (`--vary-order`; esoteric).** Inputs
@@ -3051,7 +3057,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 
 ### Open
 - ~~Q-7~~ A manifest's tree is always a file of its own; no threshold (D-94).
-- **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
+- ~~Q-8~~ No scanning inside compressed outputs for now: too many encodings, and `xin check`
+  shows a captured path as a difference (§5.2).
 - ~~Q-10~~ Job ids are written or derived from a stable name, never generated; relative ids go
   under `xin.under`, absolute ones (`/`) don't (D-95).
 - **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
@@ -3059,6 +3066,6 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - ~~Q-15~~ Moot: there are no acknowledgements (D-93).
 - **Q-16** (partly resolved by D-83: user code with network, proxies) Credentials for downloads
   (tokens for data portals): how they reach a fetch or netbuild without entering IH, logs and records.
-- **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
-  SLURM integration.
+- ~~Q-17~~ Out of scope: cluster nodes without systemd/cgroup delegation (a getrusage + affinity
+  tier, SLURM integration).
 - ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).
