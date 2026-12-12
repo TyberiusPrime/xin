@@ -563,6 +563,11 @@ enum StoreCmd {
     /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the
     /// project's roots there. (A moved store: fix its path in the graph first.)
     Attach,
+    /// Convert a store of an older format to this one (at PATH, or at --store).
+    ///
+    /// Moves each manifest's file tree into a file of its own. Run it while nothing else uses
+    /// the store; an interrupted upgrade goes on when run again.
+    Upgrade { path: Option<PathBuf> },
     /// Remove a store and everything in it (at PATH, or at --store).
     Rm {
         path: Option<PathBuf>,
@@ -874,6 +879,21 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Store(StoreCmd::Attach) => reattach(&store_path)?,
+        Cmd::Store(StoreCmd::Upgrade { path }) => {
+            let path = path.unwrap_or(store_path.clone());
+            let u = xin_store::store::upgrade(&path)?;
+            if u.from == xin_store::store::STORE_FORMAT {
+                println!("{}: already of the current format ({})", path.display(), u.from);
+            } else {
+                println!(
+                    "{}: upgraded from format {} to {}: {} manifest(s) have their tree in a file of their own",
+                    path.display(),
+                    u.from,
+                    xin_store::store::STORE_FORMAT,
+                    u.manifests
+                );
+            }
+        }
         Cmd::Push { remote, jobs } => return push(&store_path, &remote, &jobs),
         Cmd::Store(StoreCmd::Receive) => {
             let s = Store::open(&store_path, None)?;

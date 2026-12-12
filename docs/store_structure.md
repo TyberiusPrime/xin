@@ -12,7 +12,8 @@ design doc or the code, those win.
 ├── xin-store.json                       header; written last, so a directory without it is not a store
 │
 ├── o/<sh>/<oh>                          objects: a directory tree or a single file, read-only
-├── m/<sh>/<oh>.json                     manifests; the commit marker of the object
+├── m/<sh>/<oh>.json                     manifests (without the tree); the commit marker of the object
+├── m/<sh>/<oh>.tree                     the manifest's tree, compact; written before the manifest (D-94)
 │
 ├── d/<sh>/<ih>.json                     resolved recipes; b3sum of the file = IH (also fork hosts, D-91)
 ├── r/<sh>/<ih>.json                     canonical realisation claim (IH → outputs)
@@ -77,7 +78,7 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
 
 ```json
 {"created":1796380200,"encoding":"hex","hash":"blake3-256","kind":"materialized",
- "read":"group","shard_chars":2,"shared":false,"store_id":"<uuid>","xin_store":1}
+ "read":"group","shard_chars":2,"shared":false,"store_id":"<uuid>","xin_store":2}
 ```
 - `store_id` identifies the store when it moves: projects keep name → id plus a path hint.
 - `read`: `group` (files 0440, dirs/executables 0550) or `world` (0444/0555) (D-26).
@@ -103,6 +104,10 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   - `nix_refs`: Nix store paths whose hash part occurs in the content (D-35).
   - `abs_refs`: allowed ambient absolute paths (D-9.4). Always empty so far.
   - Names and symlink targets that are not UTF-8 are written as `{"b64": "…"}` (D-24).
+  - **The tree is kept apart** (D-94): `m/<sh>/<oh>.json` holds everything but `tree`;
+    `m/<sh>/<oh>.tree` holds `{"v":1,"oh":"oh_…","tree":{…}}` in the compact encoding. The
+    whole manifest above is what remotes send. Format 1 stores (tree inside) are converted by
+    `xin store upgrade`.
 - **References between objects are relative**: `../../<sh>/<oh>/…` from an object's top level.
   Every object sits at the same depth, so these paths work in any store and in the sandbox.
 - **Closure invariant** (D-10): every `ref` resolves to a sibling in the same `o/`, either a real

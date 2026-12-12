@@ -242,10 +242,8 @@ fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
         }
     }
     let mut out = HashMap::new();
-    if let Ok(m) = store.manifest(oh)
-        && let Some(t) = m.get("tree")
-    {
-        walk(t, b"", &mut out);
+    if let Ok(t) = store.tree_value(oh) {
+        walk(&t, b"", &mut out);
     }
     out
 }

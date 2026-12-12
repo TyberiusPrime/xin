@@ -69,10 +69,73 @@ fn unknown_header_version_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     let h = s.root().join("xin-store.json");
-    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 1", "\"xin_store\": 2");
+    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 2", "\"xin_store\": 3");
     fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
     assert!(matches!(Store::open(s.root(), None), Err(StoreError::BadHeader { .. })));
+    assert!(matches!(store::upgrade(s.root()), Err(StoreError::BadHeader { .. })));
+}
+
+/// `s` as a format 1 store had it: each manifest with its tree inside, no tree files.
+fn as_format_1(s: &Store) {
+    for shard in fs::read_dir(s.root().join("m")).unwrap() {
+        for e in fs::read_dir(shard.unwrap().path()).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().unwrap() != "json" {
+                continue;
+            }
+            let Value::Object(mut m) = Value::decode_lenient(&fs::read(&p).unwrap()).unwrap() else { panic!() };
+            let Value::Object(t) = Value::decode_lenient(&fs::read(p.with_extension("tree")).unwrap()).unwrap() else { panic!() };
+            m.insert("tree".into(), t["tree"].clone());
+            fs::remove_file(p.with_extension("tree")).unwrap();
+            fs::remove_file(&p).unwrap();
+            fs::write(&p, Value::Object(m).pretty()).unwrap();
+        }
+    }
+    let h = s.root().join("xin-store.json");
+    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 2", "\"xin_store\": 1");
+    fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
+    fs::write(&h, text).unwrap();
+}
+
+#[test]
+fn an_old_store_is_refused_until_upgraded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let a = s.commit(&stage_dir(&s, "a"), &ScanSpec::default()).unwrap();
+    let b = s.commit(&stage_dir(&s, "b"), &ScanSpec::default()).unwrap();
+    let root = s.root().to_owned();
+    let want = (s.manifest(&a.oh).unwrap(), s.tree_value(&a.oh).unwrap());
+    drop(s);
+    as_format_1(&Store::open(&root, None).unwrap());
+
+    match Store::open(&root, None) {
+        Err(e @ StoreError::OldFormat(_)) => assert!(e.to_string().contains("xin store upgrade"), "{e}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // In use: refused.
+    let lease = root.join("roots/tmp/someone");
+    fs::write(&lease, "{}").unwrap();
+    assert!(matches!(store::upgrade(&root), Err(StoreError::UpgradeInUse(1))));
+    fs::remove_file(&lease).unwrap();
+
+    // Interrupted after one manifest: the run after it does the rest.
+    let bm = root.join("m").join(format!("{}.json", b.oh.digest.sharded_path()));
+    let Value::Object(mut full) = Value::decode_lenient(&fs::read(&bm).unwrap()).unwrap() else { panic!() };
+    let (manifest, tree) = store::split_manifest(&Value::Object(full.clone())).unwrap();
+    fs::write(bm.with_extension("tree"), tree.encode()).unwrap();
+    fs::remove_file(&bm).unwrap();
+    fs::write(&bm, manifest.pretty()).unwrap();
+    full.remove("tree");
+
+    let u = store::upgrade(&root).unwrap();
+    assert_eq!((u.from, u.manifests), (1, 1));
+    let s = Store::open(&root, None).unwrap();
+    assert_eq!((s.manifest(&a.oh).unwrap(), s.tree_value(&a.oh).unwrap()), want);
+    assert_eq!(s.manifest(&b.oh).unwrap(), full);
+    assert_eq!(s.tree(&b.oh).unwrap().oh(), b.oh);
+    assert_eq!(s.tree(&a.oh).unwrap().oh(), a.oh);
+    assert_eq!(store::upgrade(&root).unwrap(), store::Upgraded { from: 2, manifests: 0 });
 }
 
 #[test]
@@ -94,12 +157,19 @@ fn commit_directory_object() {
     for p in [&o, &o.join("sub"), &o.join("data.tsv"), &o.join("sub/link")] {
         assert_eq!(mtime(p), NORMALIZED_MTIME, "{}", p.display());
     }
-    // Manifest: deterministic (pretty-printed, D-40), names the object.
+    // Manifest: deterministic (pretty-printed, D-40), names the object; its tree is a file
+    // of its own, compact (D-94); together they are the whole manifest remotes send.
     let m = fs::read(s.manifest_path(&c.oh)).unwrap();
     let v = Value::decode_lenient(&m).unwrap();
     let Value::Object(map) = &v else { panic!() };
     assert_eq!(map["oh"], Value::str(c.oh.to_string()));
-    assert_eq!(m, store::manifest_value(&c.node, &c.refs, &c.nix_refs).pretty());
+    assert!(!map.contains_key("tree"));
+    let full = store::manifest_value(&c.node, &c.refs, &c.nix_refs);
+    let (manifest, tree) = store::split_manifest(&full).unwrap();
+    assert_eq!(m, manifest.pretty());
+    assert_eq!(fs::read(s.tree_path(&c.oh)).unwrap(), tree.encode());
+    assert_eq!(Value::Object(s.wire_manifest(&c.oh).unwrap()), full);
+    assert_eq!(s.tree(&c.oh).unwrap(), c.node);
     assert!(tmp_is_empty(&s));
 }
 
@@ -326,6 +396,7 @@ fn trash_and_owner_sweep() {
     assert!(s.trash(&c.oh).unwrap());
     assert!(!s.has_object(&c.oh));
     assert!(!s.object_path(&c.oh).exists());
+    assert!(!s.manifest_path(&c.oh).exists() && !s.tree_path(&c.oh).exists());
     let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 1, "trash entry present");
     drop(s);

@@ -183,13 +183,13 @@ impl Server {
         Ok(oh)
     }
 
-    /// `GET /v1/m/<oh>`: its manifest.
+    /// `GET /v1/m/<oh>`: its manifest, the tree included (D-94: one document on the wire).
     fn manifest(&self, method: &tiny_http::Method, oh: &str) -> Reply {
         let oh = match self.object(method, oh) {
             Ok(oh) => oh,
             Err(r) => return r,
         };
-        match self.store.manifest(&oh) {
+        match self.store.wire_manifest(&oh) {
             Ok(m) => json(Value::Object(m)),
             Err(e) => err(500, e.to_string()),
         }
@@ -212,8 +212,7 @@ impl Server {
                 _ => return err(400, format!("unknown parameter {kv:?}")),
             }
         }
-        let opened = self.store.manifest(&oh).map_err(|e| e.to_string()).and_then(|m| {
-            let node = archive::tree_from_manifest(&Value::Object(m)).map_err(|e| e.to_string())?;
+        let opened = self.store.tree(&oh).map_err(|e| e.to_string()).and_then(|node| {
             let root = self.store.mount_source(&oh).map_err(|e| e.to_string())?;
             Ok((node, root))
         });

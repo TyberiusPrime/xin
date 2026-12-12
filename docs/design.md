@@ -312,7 +312,8 @@ identity.
 <store-root>/
   xin-store.json            store header (D-5)
   o/<sh>/<oh>               objects: materialized trees or single files (D-6).
-  m/<sh>/<oh>.json          manifests: Merkle tree, sizes, references. Commit marker for o/<sh>/<oh>.
+  m/<sh>/<oh>.json          manifests: sizes, references. Commit marker for o/<sh>/<oh>.
+  m/<sh>/<oh>.tree          the manifest's Merkle tree, compact (D-94); written before the manifest
   d/<sh>/<ih>.json          resolved recipes: the exact hashed bytes (D-24), b3sum = IH
   r/<sh>/<ih>.json          canonical realisation claim
   r/<sh>/<ih>.alt/<hash>.json   alternate (differing) claims
@@ -444,8 +445,8 @@ object. Symlink targets (`"to"`) are bytes values too.
 with no timestamps or tool versions (those go into the execution record). Any two writers of
 the same object therefore produce byte-identical manifests, which is what makes the commit
 protocol (§4.10) race-free.
-Recursive outputs can make the `tree` huge, so above a threshold it is moved to a separate blob.
-(→ Q-7)
+The store keeps the `tree` in a file of its own, `m/<sh>/<oh>.tree`, for every object (D-94):
+what is shown above is the whole manifest as remotes send it.
 
 How an object and its manifest get committed is described in §4.10 (D-28).
 
@@ -2917,6 +2918,28 @@ intact?", not "does it reproduce?".
   through the same scan), so the jobs that use it keep their recipes and results; the data is
   then an input, with no claim to reproduce (`docs/api_questions.md`).
 
+**D-94. A manifest's tree is a file of its own, always** (resolves Q-7; store format 2;
+implemented: `Store::write_manifest`, `Store::tree`, `store::upgrade`). The tree grows with the
+file count (in the pretty form about 550 bytes a file: 14 MB for a 26k-file source tree), and
+most readers don't need it: closures, GC, `forget` and a server's lookups want `refs`,
+`nix_refs` and `size`, and decoded every tree to get them. Only sending an object (push, a
+server's `/v1/o`, a fetch), `xin check diff` and an ingest's reuse of known file hashes read
+the tree.
+- **Layout:** `m/<sh>/<hex>.json` is the manifest without `tree` (pretty, D-40), still the commit
+  marker; `m/<sh>/<hex>.tree` is `{"v": 1, "oh", "tree"}`, compact (`Value::encode`): the OH is
+  the Merkle hash of that tree, so the file is named by what it holds, as recipes and
+  snapshots are (D-40). The tree file is written (and its directory synced) before the
+  manifest; both are deterministic, so §4.10's commit stays race-free. Trash removes the
+  manifest, then the tree file, then moves the object.
+- **No threshold:** one layout for every object. A threshold would give every tree reader two
+  layouts, chosen by size, and a line nothing tests crossing. The price is a second small file
+  per object.
+- **The wire is unchanged:** a remote still sends one manifest with its tree (D-49), assembled
+  when sent (`Store::wire_manifest`), so servers and clients of either format talk.
+- **Format 1 stores** are refused with a pointer to `xin store upgrade`, which moves each
+  manifest's tree out (tree file, then manifest, each by rename), then writes the header. It is
+  refused while another process holds a lease, and an interrupted run goes on where it stopped.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -2967,7 +2990,7 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - ~~Hash prefixes~~ Typed `oh_`/`ih_`/`blob_`/`snap_`/`log_`/`lock_` in values, bare hex in paths (D-25).
 
 ### Open
-- **Q-7** At what size should a manifest's tree move to a separate blob?
+- ~~Q-7~~ A manifest's tree is always a file of its own; no threshold (D-94).
 - **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
 - **Q-10** How are job ids assigned by default? With D-59 the answer is the path in the declared
   tree: a subtree declared under a prefix gets that prefix. They are result paths again for

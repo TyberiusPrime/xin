@@ -208,7 +208,7 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
         let rec = project.nix_import(p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
         let mut stream = match rec.mode {
             ImportMode::Copied(oh) => {
-                let manifest = project.manifest(&oh)?;
+                let manifest = project.wire_manifest(&oh)?;
                 let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
                 write_msg(w, &Value::object([("nix", rec.to_value()), ("manifest", Value::Object(manifest))]))?;
                 ContentReader::new(&project.mount_source(&oh)?, &node, 0)
@@ -243,7 +243,7 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
         visit(project, *oh, &missing_objects, &mut seen, &mut order)?;
     }
     for oh in order {
-        let manifest = project.manifest(&oh)?;
+        let manifest = project.wire_manifest(&oh)?;
         let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
         let src = project.mount_source(&oh)?;
         write_msg(w, &Value::object([("object", Value::id(oh)), ("manifest", Value::Object(manifest))]))?;

@@ -903,8 +903,7 @@ fn files(n: &xin_store::tree::Node, prefix: &str, out: &mut BTreeMap<String, Fil
 }
 
 fn tree_of(store: &Store, oh: &Id) -> Option<BTreeMap<String, FileInfo>> {
-    let m = store.manifest(oh).ok()?;
-    let node = xin_store::archive::tree_from_manifest(&Value::Object(m)).ok()?;
+    let node = store.tree(oh).ok()?;
     let mut out = BTreeMap::new();
     files(&node, "", &mut out);
     Some(out)

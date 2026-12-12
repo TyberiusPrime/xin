@@ -232,7 +232,11 @@ impl Store {
         if fs::read(&ext).ok().as_deref() != Some(&rec.pretty()[..]) {
             self.write_cache_entry(&ext, &rec.pretty())?;
         }
-        self.put_immutable(&self.manifest_path(&oh), &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()).pretty())
+        if self.manifest_path(&oh).exists() {
+            return Ok(());
+        }
+        let tmp = self.lease_dir().ok_or(StoreError::ReadOnly)?;
+        self.write_manifest(&oh, &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()), tmp)
     }
 
     /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points

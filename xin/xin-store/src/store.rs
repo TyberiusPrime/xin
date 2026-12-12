@@ -17,7 +17,9 @@ use crate::nix::{ImportMode, NixImport, NixPath};
 use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
 
-pub const STORE_FORMAT: i64 = 1;
+/// 2: a manifest's tree is a file of its own, `m/<sh>/<hex>.tree` (D-94). Format 1 stores
+/// are converted by [`upgrade`].
+pub const STORE_FORMAT: i64 = 2;
 pub const HEADER: &str = "xin-store.json";
 
 /// Directories created by `init`. Shard directories below them are created lazily.
@@ -48,6 +50,10 @@ pub enum StoreError {
     ReadOnly,
     #[error("store is in use by {0} other process(es); refusing to remove it")]
     InUse(usize),
+    #[error("{0}: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`")]
+    OldFormat(PathBuf),
+    #[error("store is in use by {0} other process(es); upgrade it when nothing else uses it")]
+    UpgradeInUse(usize),
     #[error(transparent)]
     Seal(#[from] SealError),
     #[error(
@@ -111,6 +117,14 @@ impl Header {
     }
 
     fn from_bytes(path: &Path, data: &[u8]) -> Result<Self> {
+        match Self::from_bytes_any(path, data)? {
+            (STORE_FORMAT, h) => Ok(h),
+            _ => Err(StoreError::OldFormat(path.parent().unwrap_or(path).to_owned())),
+        }
+    }
+
+    /// The header of a store of this format or of format 1 (for [`upgrade`]), and its format.
+    fn from_bytes_any(path: &Path, data: &[u8]) -> Result<(i64, Self)> {
         let bad = |why: &str| StoreError::BadHeader {
             path: path.to_owned(),
             why: why.to_owned(),
@@ -123,10 +137,10 @@ impl Header {
             Some(Value::Str(s)) => Ok(s.as_str()),
             _ => Err(bad(&format!("missing or invalid {k:?}"))),
         };
-        match m.get("xin_store") {
-            Some(Value::Int(STORE_FORMAT)) => {}
+        let format = match m.get("xin_store") {
+            Some(Value::Int(v @ (1 | STORE_FORMAT))) => *v,
             other => return Err(bad(&format!("unknown format version {other:?}"))),
-        }
+        };
         for (k, want) in [("kind", "materialized"), ("hash", "blake3-256"), ("encoding", "hex")] {
             if get_str(k)? != want {
                 return Err(bad(&format!("{k} must be {want:?}")));
@@ -144,12 +158,15 @@ impl Header {
             Some(Value::Int(i)) => *i,
             _ => return Err(bad("missing created")),
         };
-        Ok(Header {
-            store_id: get_str("store_id")?.to_owned(),
-            read,
-            shared,
-            created,
-        })
+        Ok((
+            format,
+            Header {
+                store_id: get_str("store_id")?.to_owned(),
+                read,
+                shared,
+                created,
+            },
+        ))
     }
 }
 
@@ -375,6 +392,11 @@ impl Store {
         self.root.join("m").join(format!("{}.json", oh.digest.sharded_path()))
     }
 
+    /// The file holding the tree of `oh`'s manifest (D-94).
+    pub fn tree_path(&self, oh: &Id) -> PathBuf {
+        self.root.join("m").join(format!("{}.tree", oh.digest.sharded_path()))
+    }
+
     fn claim_path(&self, ih: &Id) -> PathBuf {
         self.root.join("r").join(format!("{}.json", ih.digest.sharded_path()))
     }
@@ -530,15 +552,8 @@ impl Store {
 
         // 6. Commit: the manifest is deterministic, so writing it again is harmless
         // (it repairs a crash between steps 5 and 6).
-        let mpath = self.manifest_path(&oh);
-        if !mpath.exists() {
-            let manifest = manifest_value(&node, &refs, &nix_refs);
-            let tmp = stage.dir.join("manifest.json");
-            write_file(&tmp, &manifest.pretty(), policy.file_mode())?;
-            let mdir = mpath.parent().expect("sharded path");
-            self.ensure_dir(mdir)?;
-            fs::rename(&tmp, &mpath)?;
-            fsync_dir(mdir)?;
+        if !self.manifest_path(&oh).exists() {
+            self.write_manifest(&oh, &manifest_value(&node, &refs, &nix_refs), &stage.dir)?;
         }
         Ok(Committed {
             oh,
@@ -974,11 +989,12 @@ impl Store {
     /// aside within its shard directory. Works for any user with write access.
     pub fn trash(&self, oh: &Id) -> Result<bool> {
         self.drop_reference_record(oh)?;
-        let m = self.manifest_path(oh);
-        match fs::remove_file(&m) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        for m in [self.manifest_path(oh), self.tree_path(oh)] {
+            match fs::remove_file(&m) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         let o = self.object_path(oh);
         let t = o.with_file_name(format!(".trash-{}-{}", oh.digest.to_hex(), random_hex(4)));
@@ -1052,12 +1068,7 @@ impl Store {
     /// A committed object's manifest. For a glue stub, it is read from the store the
     /// stub points into.
     fn read_manifest(&self, oh: &Id) -> Result<(PathBuf, BTreeMap<String, Value>)> {
-        let mut path = self.manifest_path(oh);
-        if !path.exists()
-            && let Some(other) = self.glue_store_root(oh)
-        {
-            path = other.join("m").join(format!("{}.json", oh.digest.sharded_path()));
-        }
+        let path = self.meta_path(oh, "json");
         let data = fs::read(&path)?;
         let Value::Object(m) = Value::decode_lenient(&data)? else {
             return Err(StoreError::Corrupt {
@@ -1068,9 +1079,69 @@ impl Store {
         Ok((path, m))
     }
 
-    /// A committed object's manifest (§4.4), also through a glue stub.
+    /// `m/<sh>/<hex>.<ext>` of `oh`: here, or in the store a glue stub points into.
+    fn meta_path(&self, oh: &Id, ext: &str) -> PathBuf {
+        let path = self.root.join("m").join(format!("{}.{ext}", oh.digest.sharded_path()));
+        if !self.manifest_path(oh).exists()
+            && let Some(other) = self.glue_store_root(oh)
+        {
+            return other.join("m").join(format!("{}.{ext}", oh.digest.sharded_path()));
+        }
+        path
+    }
+
+    /// A committed object's manifest (§4.4) without its tree: size, file count, references.
+    /// Also through a glue stub. The tree: [`Store::tree`].
     pub fn manifest(&self, oh: &Id) -> Result<BTreeMap<String, Value>> {
         Ok(self.read_manifest(oh)?.1)
+    }
+
+    /// A committed object's tree as its manifest describes it (`t`/`e`/`h` nodes, §4.4), read
+    /// from its own file (D-94). Also through a glue stub.
+    pub fn tree_value(&self, oh: &Id) -> Result<Value> {
+        let path = self.meta_path(oh, "tree");
+        let corrupt = |why: &str| StoreError::Corrupt { path: path.clone(), why: why.into() };
+        let Value::Object(mut m) = Value::decode_lenient(&fs::read(&path)?)? else { return Err(corrupt("not an object")) };
+        if m.get("v") != Some(&Value::Int(1)) {
+            return Err(corrupt("unknown version"));
+        }
+        if m.get("oh") != Some(&Value::id(*oh)) {
+            return Err(corrupt("the tree of another object"));
+        }
+        m.remove("tree").ok_or_else(|| corrupt("no tree"))
+    }
+
+    /// A committed object's tree (D-94). Its OH is not checked here: the file names it.
+    pub fn tree(&self, oh: &Id) -> Result<Node> {
+        crate::archive::tree_from_value(&self.tree_value(oh)?).map_err(|e| StoreError::Corrupt {
+            path: self.meta_path(oh, "tree"),
+            why: e.to_string(),
+        })
+    }
+
+    /// The whole manifest, tree included, as remotes send it (D-49).
+    pub fn wire_manifest(&self, oh: &Id) -> Result<BTreeMap<String, Value>> {
+        let mut m = self.manifest(oh)?;
+        m.insert("tree".into(), self.tree_value(oh)?);
+        Ok(m)
+    }
+
+    /// Commit `full` (a [`manifest_value`]) as `oh`'s manifest: the tree's file first, then
+    /// the manifest, the commit marker (D-28, D-94). Both are deterministic, so a writer that
+    /// finds either already there writes the same bytes. `tmp`: a directory of ours on the
+    /// store's filesystem.
+    pub(crate) fn write_manifest(&self, oh: &Id, full: &Value, tmp: &Path) -> Result<()> {
+        let (manifest, tree) = split_manifest(full)?;
+        let mpath = self.manifest_path(oh);
+        let mdir = mpath.parent().expect("sharded path");
+        self.ensure_dirs(mdir)?;
+        for (dst, bytes) in [(self.tree_path(oh), tree.encode()), (mpath.clone(), manifest.pretty())] {
+            let t = tmp.join(format!("manifest-{}", random_hex(8)));
+            write_file(&t, &bytes, self.header.read.file_mode())?;
+            fs::rename(&t, &dst)?;
+            fsync_dir(mdir)?;
+        }
+        Ok(())
     }
 
     /// The direct xin references of a committed object (its manifest's `refs`).
@@ -1295,18 +1366,7 @@ impl Store {
     /// Leases of other processes that may still be alive: all leases of other hosts
     /// (we can't check them) and live ones of this host.
     pub fn other_leases(&self) -> usize {
-        let ours = self.lease.as_ref().map(|l| l.file.clone());
-        let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) else { return 0 };
-        it.flatten()
-            .filter(|e| Some(e.path()) != ours)
-            .filter(|e| {
-                let Ok(Value::Object(m)) = fs::read(e.path()).map_err(drop).and_then(|d| Value::decode_lenient(&d).map_err(drop))
-                else {
-                    return true;
-                };
-                !lease_is_dead(&m)
-            })
-            .count()
+        live_leases(&self.root, self.lease.as_ref().map(|l| l.file.as_path()))
     }
 
     fn drop_lease(&mut self) {
@@ -1398,7 +1458,9 @@ fn manifest_strings(path: &Path, m: &BTreeMap<String, Value>, key: &str) -> Resu
         .collect()
 }
 
-/// The manifest (§4.4): a pure function of the object and its references.
+/// The manifest (§4.4): a pure function of the object and its references. This is the
+/// whole of it, as remotes send it; the store keeps the tree in a file of its own
+/// ([`split_manifest`], D-94).
 pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<NixPath>) -> Value {
     fn tree(n: &Node) -> Value {
         match n {
@@ -1438,6 +1500,101 @@ pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<
         ("nix_refs", Value::Array(nix_refs.iter().map(|p| Value::str(p.as_str())).collect())),
         ("abs_refs", Value::Array(vec![])),
     ])
+}
+
+/// A whole manifest as the store keeps it (D-94): the manifest without `tree`, and the tree's
+/// file, `{"v": 1, "oh", "tree"}`.
+pub fn split_manifest(full: &Value) -> Result<(Value, Value)> {
+    let bad = |why: &str| StoreError::Invalid(format!("manifest: {why}"));
+    let Value::Object(m) = full else { return Err(bad("not an object")) };
+    let mut m = m.clone();
+    let tree = m.remove("tree").ok_or_else(|| bad("no tree"))?;
+    let oh = m.get("oh").cloned().ok_or_else(|| bad("no oh"))?;
+    Ok((Value::Object(m), Value::object([("v", Value::Int(1)), ("oh", oh), ("tree", tree)])))
+}
+
+/// What [`upgrade`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upgraded {
+    /// The format the store had.
+    pub from: i64,
+    /// Manifests whose tree moved to a file of its own.
+    pub manifests: usize,
+}
+
+/// Convert a store of format 1 to this one (`xin store upgrade`): each manifest's tree moves
+/// to its own file (D-94), then the header says so. Safe to run again after an interruption;
+/// a store of this format is left as it is. Refused while other processes use the store.
+pub fn upgrade(root: &Path) -> Result<Upgraded> {
+    let hpath = root.join(HEADER);
+    let data = match fs::read(&hpath) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::NotAStore(root.to_owned())),
+        Err(e) => return Err(e.into()),
+    };
+    let (from, header) = Header::from_bytes_any(&hpath, &data)?;
+    if from == STORE_FORMAT {
+        return Ok(Upgraded { from, manifests: 0 });
+    }
+    let others = live_leases(root, None);
+    if others > 0 {
+        return Err(StoreError::UpgradeInUse(others));
+    }
+    let tmp = root.join("tmp");
+    let mut manifests = 0;
+    let shards = match fs::read_dir(root.join("m")) {
+        Ok(it) => it.collect::<io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    for shard in shards {
+        let mut changed = false;
+        for e in fs::read_dir(shard.path())? {
+            let path = e?.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let full = Value::decode_lenient(&fs::read(&path)?)?;
+            let Value::Object(m) = &full else {
+                return Err(StoreError::Corrupt { path, why: "not an object".into() });
+            };
+            if !m.contains_key("tree") {
+                continue; // done before an interruption
+            }
+            let (manifest, tree) = split_manifest(&full)?;
+            for (dst, bytes) in [(path.with_extension("tree"), tree.encode()), (path.clone(), manifest.pretty())] {
+                let t = tmp.join(format!(".upgrade-{}", random_hex(8)));
+                write_file(&t, &bytes, header.read.file_mode())?;
+                fs::rename(&t, &dst)?;
+            }
+            manifests += 1;
+            changed = true;
+        }
+        if changed {
+            fsync_dir(&shard.path())?;
+        }
+    }
+    let t = tmp.join(format!(".header-{}", random_hex(8)));
+    write_file(&t, &header.to_value().pretty(), header.read.file_mode())?;
+    fs::rename(&t, &hpath)?;
+    fsync_dir(root)?;
+    Ok(Upgraded { from, manifests })
+}
+
+/// Leases in `root` other than `ours` that may still be alive: all of other hosts (we can't
+/// check them) and live ones of this host.
+fn live_leases(root: &Path, ours: Option<&Path>) -> usize {
+    let Ok(it) = fs::read_dir(root.join("roots/tmp")) else { return 0 };
+    it.flatten()
+        .filter(|e| Some(e.path().as_path()) != ours)
+        .filter(|e| {
+            let Ok(Value::Object(m)) = fs::read(e.path()).map_err(drop).and_then(|d| Value::decode_lenient(&d).map_err(drop))
+            else {
+                return true;
+            };
+            !lease_is_dead(&m)
+        })
+        .count()
 }
 
 fn meta_dir_mode(h: &Header) -> u32 {

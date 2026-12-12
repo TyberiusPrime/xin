@@ -30,12 +30,19 @@ pub enum ArchiveError {
 
 type Result<T, E = ArchiveError> = std::result::Result<T, E>;
 
-/// The tree a manifest describes (the inverse of `manifest_value`). Its OH is computed,
-/// not read: compare it with the one you asked for.
+fn bad(why: impl Into<String>) -> ArchiveError {
+    ArchiveError::Manifest(why.into())
+}
+
+/// The tree a manifest describes (the inverse of `manifest_value`), from a whole manifest as
+/// remotes send it. Its OH is computed, not read: compare it with the one you asked for.
 pub fn tree_from_manifest(m: &Value) -> Result<Node> {
-    fn bad(why: impl Into<String>) -> ArchiveError {
-        ArchiveError::Manifest(why.into())
-    }
+    let Value::Object(m) = m else { return Err(bad("expected an object")) };
+    tree_from_value(m.get("tree").ok_or_else(|| bad("no tree"))?)
+}
+
+/// The tree a manifest's `tree` describes (`Store::tree_value`). Its OH is computed.
+pub fn tree_from_value(v: &Value) -> Result<Node> {
     fn node(v: &Value) -> Result<Node> {
         let Value::Object(m) = v else { return Err(bad("node: expected an object")) };
         match m.get("t") {
@@ -66,8 +73,7 @@ pub fn tree_from_manifest(m: &Value) -> Result<Node> {
             _ => Err(bad("node: unknown type")),
         }
     }
-    let Value::Object(m) = m else { return Err(bad("expected an object")) };
-    node(m.get("tree").ok_or_else(|| bad("no tree"))?)
+    node(v)
 }
 
 /// A file of the stream: its path relative to the object root (empty for a single-file
