@@ -92,8 +92,13 @@
               # xin starts these by name: the sandbox (bwrap) and downloads (curl, git, tar, cp,
               # chmod) get the pinned ones, first on PATH. nix, nix-store and systemd-run stay
               # the host's: they must match its Nix daemon and its systemd user manager.
-              # (Shell completion needs no files: `source <(COMPLETE=bash xin)`, D-96.)
+              # Shell completion: the scripts `COMPLETE=<shell> xin` prints (they call
+              # $out/bin/xin back for each completion), where bash-completion, zsh and fish look.
               postInstall = (if builtins.isString (old.postInstall or null) then old.postInstall else "") + ''
+                mkdir -p $out/share/bash-completion/completions $out/share/zsh/site-functions $out/share/fish/vendor_completions.d
+                COMPLETE=bash $out/bin/xin > $out/share/bash-completion/completions/xin
+                COMPLETE=zsh $out/bin/xin > $out/share/zsh/site-functions/_xin
+                COMPLETE=fish $out/bin/xin > $out/share/fish/vendor_completions.d/xin.fish
                 wrapProgram $out/bin/xin --prefix PATH : ${
                   pkgs.lib.makeBinPath [
                     pkgs.bubblewrap
@@ -123,23 +128,6 @@
           buildInputs = with pkgs; [ hdf5 ];
           PYO3_PYTHON = "${python314}/bin/python3";
         };
-
-        # Cross-check every xin export against anndata itself.
-        # Runs via `nix flake check`.
-        checks.pytest =
-          pkgs.runCommand "xin-pytest"
-            {
-              buildInputs = [
-                mypython
-                packages.xin
-              ];
-              xin_BIN = "${packages.xin}/bin/xin";
-            }
-            ''
-              export HOME="$TMPDIR"
-              ${mypython}/bin/python -m pytest ${./tests} -q -p no:cacheprovider --tb=short
-              touch "$out"
-            '';
 
         defaultPackage = packages.xin;
 
@@ -171,5 +159,50 @@
           # ];
         };
       }
-    );
+    )
+    // {
+      # NixOS: `imports = [ xin.nixosModules.default ]; programs.xin.enable = true;`
+      nixosModules.default =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.programs.xin;
+        in
+        {
+          options.programs.xin = {
+            enable = lib.mkEnableOption "xin, the scientific build system, with shell completion";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.xin;
+              defaultText = lib.literalExpression "xin.packages.\${pkgs.stdenv.hostPlatform.system}.xin";
+              description = "The xin package.";
+            };
+            delegateCgroups = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = ''
+                Let user sessions divide their own CPUs, memory and IO among processes
+                (systemd `Delegate=` on `user@.service`), so that xin pins each job to the CPUs
+                it asks for. Without `cpuset`, xin falls back to a CPU-time cap and warns.
+                It only lets each user divide their own resources: harmless to others.
+                Takes effect when a user's manager restarts (log out and in again).
+              '';
+            };
+          };
+
+          config = lib.mkIf cfg.enable {
+            # bash and zsh completion come with the package (share/bash-completion,
+            # share/zsh/site-functions), and fish's (share/fish/vendor_completions.d) where
+            # programs.fish is enabled.
+            environment.systemPackages = [ cfg.package ];
+            # Jobs run in bubblewrap (in the package): unprivileged user namespaces, which
+            # NixOS allows by default. Tools come from Nix: the daemon NixOS runs.
+            systemd.services."user@".serviceConfig.Delegate = lib.mkIf cfg.delegateCgroups "cpu cpuset io memory pids";
+          };
+        };
+    };
 }

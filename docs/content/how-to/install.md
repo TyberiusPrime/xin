@@ -26,10 +26,43 @@ $ nix profile install github:TyberiusPrime/xin#xin
 
 In a checkout of the repository, `nix build .#xin` does the same.
 
+## On NixOS
+
+The flake has a NixOS module. It installs xin with its shell completion and lets user sessions
+divide their CPUs (the next section), all in one:
+
+```nix
+{
+  inputs.xin.url = "github:TyberiusPrime/xin";
+
+  outputs = { nixpkgs, xin, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        xin.nixosModules.default
+        { programs.xin.enable = true; }
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+Options:
+
+- `programs.xin.package`: another build of xin;
+- `programs.xin.delegateCgroups`: `false` leaves systemd's delegation as it is.
+
+Completion works in bash and zsh (with `programs.zsh.enable`), and in fish with
+`programs.fish.enable`. NixOS already allows unprivileged user namespaces and runs the Nix
+daemon.
+
 The package brings its own bubblewrap and core tools. `nix` and `systemd-run` come from the
 system.
 
 ## Let jobs have exactly the CPUs they ask for
+
+(The NixOS module does this for you.)
 
 By default, systemd doesn't let a user divide their CPUs among processes (`cpuset`). xin then
 falls back to a CPU-time cap and warns once per run. To fix it, root allows it for all user
@@ -52,8 +85,9 @@ user divide their own CPU time, so it's harmless to others.
 
 ## Shell completion
 
-xin completes commands, job ids, exports and snapshots. Add one line to your shell's startup
-file:
+xin completes commands, job ids, exports and snapshots. The package installs completion files
+for bash, zsh and fish (`share/`), which a Nix profile or the NixOS module puts where shells
+look. Otherwise, add one line to your shell's startup file:
 
 ```sh
 source <(COMPLETE=bash xin)      # bash
