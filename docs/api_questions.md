@@ -273,16 +273,14 @@ Format per entry:
 
 - **Q:** Do we ever remove entries from the lock file? And why don't I see ingested nodes in
   the lock file?
-- **A (removal, current behaviour):** Only by hand, with `xin lock update <job>`, which drops
-  the entries that job used so the next build pins them again. D-23 says that "entries that
-  the current graph doesn't use are pruned on write", but **that isn't implemented**: a
-  build only adds or changes entries, and `used_by` only grows. Renaming a job or dropping a
-  tool leaves its entry, and the old job id stays in `used_by`.
-  - Nothing is lost by pruning: every snapshot stores the lock before and after the run.
-  - Watch out when implementing: `xin build <target>` evaluates only part of the graph, so
-    "used" has to mean *declared in the whole graph* (every nix/fetch node's lock key), not
-    "evaluated in this run". `used_by` should be rewritten from the graph the same way. IFD
-    rounds (the graph grows during the build) count the final graph.
+- **A (removal):** Only by hand, with `xin lock update <job>`, which drops the entries that
+  job used so the next build pins them again. A build only adds or changes entries, and
+  `used_by` only grows. **Decided: the project's lock is never pruned** (D-23 corrected).
+  Which entries the graph still uses can't be told from the graph alone (a netbuild's key is
+  its recipe, known only once its inputs are built), and a pin dropped by mistake is silently
+  re-pinned to whatever the source serves then. What leaves the project is cut down instead:
+  `xin store pruned-clone` keeps only the pins the cloned jobs used, which each build's
+  snapshot result now records per job (D-100).
 - **A (ingest):** The lock holds **TOFU pins**: answers that can drift upstream without anything
   in the project changing (a URL's content, what a nixpkgs revision's attribute evaluates
   to). They are pinned on first use so later builds get the same answer. An ingest node has

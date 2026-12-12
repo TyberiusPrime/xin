@@ -30,7 +30,7 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     assert!(out.contains(": snapshot ") && out.contains(", 4 of 6 job(s), what c needs"), "{out}");
     assert!(out.contains("2 execution record(s)"), "{out}");
 
-    // One snapshot, the latest build's.
+    // One snapshot, cut from the latest build's.
     let o = xin(dir, &["--store", "pruned", "snapshot", "list"]);
     let list = text(&o);
     assert!(o.status.success(), "{list}");
@@ -38,7 +38,7 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     // `TIME (UTC)  SNAPSHOT …`: the time is two words.
     let snap = |t: &str| t.lines().last().unwrap().split_whitespace().nth(2).unwrap().to_owned();
     assert_eq!(list.lines().count(), 2, "{list}");
-    assert_eq!(snap(&list), snap(&head), "{list}\n{head}");
+    assert!(out.contains(&format!("snapshot {} (cut from {})", snap(&list), snap(&head))), "{out}\n{list}\n{head}");
 
     // As the project's store: `c` is all there (nothing runs), `b` is not (it runs).
     fs::rename(dir.join(".xin/store"), dir.join("full")).unwrap();
@@ -84,11 +84,14 @@ fn references_stay_references_unless_ingested() {
     project(dir, &[]);
     fs::create_dir(dir.join("data")).unwrap();
     fs::write(dir.join("data/x"), "1").unwrap();
+    fs::write(dir.join("more"), "m").unwrap();
     fs::write(
         dir.join("xin.json"),
         r#"{"xin": 1, "nodes": {"base": {"kind": "ingest", "drv": {"path": "base"}},
             "raw": {"kind": "reference", "drv": {"path": "data"}},
-            "c": {"kind": "build", "drv": {"base": "base", "inputs": {"r": "raw"}, "script": "cat $in_r/x > f"}}}}"#,
+            "more": {"kind": "reference", "drv": {"path": "more"}},
+            "c": {"kind": "build", "drv": {"base": "base", "inputs": {"r": "raw"}, "script": "cat $in_r/x > f"}},
+            "d": {"kind": "build", "drv": {"base": "base", "inputs": {"r": "more"}, "script": "cat $in_r > f"}}}}"#,
     )
     .unwrap();
     let o = xin(dir, &["build"]);
@@ -104,14 +107,23 @@ fn references_stay_references_unless_ingested() {
     };
 
     // Kept as a reference: the stub, and the report says where the data is.
-    let o = xin(dir, &["store", "pruned-clone", "kept"]);
+    let o = xin(dir, &["store", "pruned-clone", "kept", "c"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
+    // Of the two pins, the one `c` used: in the lock the clone's snapshot keeps.
+    assert!(out.contains("1 of 2 lock pin(s), the ones these jobs used"), "{out}");
+    let result = fs::read_dir(dir.join("kept/s")).unwrap().flat_map(|sh| fs::read_dir(sh.unwrap().path()).unwrap()).map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(".result.json")).unwrap();
+    let result = fs::read_to_string(result).unwrap();
+    let at = result.find("\"config_after\": \"oh_").expect(&result) + "\"config_after\": \"oh_".len();
+    let hex = &result[at..at + 64];
+    let lock = fs::read_to_string(dir.join("kept/o").join(&hex[..2]).join(hex)).unwrap();
+    assert_eq!(lock.matches("\"key\"").count(), 1, "{lock}");
+    assert!(lock.contains("\"path\": \"data\"") && !lock.contains("\"more\""), "{lock}");
     assert!(out.contains("1 reference(s): their data is not in the store") && out.contains("/data\n"), "{out}");
     assert_eq!(stubs("kept"), 1);
 
     // Ingested: the data is in the store.
-    let o = xin(dir, &["store", "pruned-clone", "whole", "--ingest-references"]);
+    let o = xin(dir, &["store", "pruned-clone", "whole", "c", "--ingest-references"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("1 reference(s) ingested"), "{out}");
@@ -119,7 +131,7 @@ fn references_stay_references_unless_ingested() {
 
     // Only the content the build read.
     fs::write(dir.join("data/x"), "2").unwrap();
-    let o = xin(dir, &["store", "pruned-clone", "late", "--ingest-references"]);
+    let o = xin(dir, &["store", "pruned-clone", "late", "c", "--ingest-references"]);
     let out = text(&o);
     assert!(!o.status.success() && out.contains("the data changed since the build read it"), "{out}");
     assert!(!dir.join("late").exists());

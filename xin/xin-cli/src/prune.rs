@@ -41,8 +41,9 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
     }
     let what = if targets.is_empty() { "a plain build".to_owned() } else { targets.join(" ") };
     println!(
-        "{}: snapshot {}, {} of {} job(s), what {what} needs",
+        "{}: snapshot {} (cut from {}), {} of {} job(s), what {what} needs",
         dest.display(),
+        snap8(&p.snapshot),
         snap8(&snap),
         p.jobs,
         p.jobs_before
@@ -55,6 +56,14 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         if p.nix_copied > 0 { format!(" ({} copied)", p.nix_copied) } else { String::new() },
         p.exec_records
     );
+    if p.pins_before > 0 {
+        println!(
+            "  {} of {} lock pin(s){}",
+            p.pins,
+            p.pins_before,
+            if p.pins_by_name { ": by the jobs named in them (the build doesn't say which it used)" } else { ", the ones these jobs used" }
+        );
+    }
     if !p.references.is_empty() {
         println!("  {} reference(s): their data is not in the store, but where it was:", p.references.len());
         for r in &p.references {

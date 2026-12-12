@@ -23,7 +23,16 @@ use crate::store::{InitOptions, Result, Store, StoreError};
 /// What a pruned clone holds.
 #[derive(Clone, Debug)]
 pub struct Pruned {
+    /// The clone's snapshot, and the one it was cut from (its locks differ: only the pins
+    /// the kept jobs used).
     pub snapshot: Id,
+    pub from_snapshot: Id,
+    /// Lock entries kept, of how many (in the lock after the build, else the one before).
+    pub pins: usize,
+    pub pins_before: usize,
+    /// The snapshot doesn't say which pins its jobs used (made by an older xin): the pins
+    /// kept are those whose `used_by` names a kept job, stale ones included.
+    pub pins_by_name: bool,
     /// Jobs kept, of how many the snapshot has.
     pub jobs: usize,
     pub jobs_before: usize,
@@ -90,6 +99,10 @@ struct Plan<'a> {
     srcs: Vec<&'a Store>,
     snap: Id,
     time_ms: i64,
+    /// The snapshot's record, and its locks (before and after the build) cut down.
+    record: BTreeMap<String, Value>,
+    lock_before: Option<Vec<u8>>,
+    lock_after: Option<Vec<u8>>,
     /// The snapshot's result, its jobs cut down.
     result: Value,
     pruned: Pruned,
@@ -147,11 +160,9 @@ impl<'a> Plan<'a> {
                 bad.join(", ")
             )));
         }
-        // The snapshot's own objects: graph, lock before and after, source files.
-        for k in ["graph", "config_before", "config_after"] {
-            if let Some(id) = str_of(m, k).and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
-                roots.insert(id);
-            }
+        // The snapshot's own objects: graph, source files. The locks are cut down below.
+        if let Some(id) = str_of(m, "graph").and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
+            roots.insert(id);
         }
         for v in m.get("sources").and_then(obj).into_iter().flat_map(|s| s.values()) {
             if let Value::Str(s) = v
@@ -164,6 +175,10 @@ impl<'a> Plan<'a> {
         let mut records = BTreeSet::new();
         let mut pruned = Pruned {
             snapshot: *snap,
+            from_snapshot: *snap,
+            pins: 0,
+            pins_before: 0,
+            pins_by_name: false,
             jobs: kept.len(),
             jobs_before: all_jobs.len(),
             objects: 0,
@@ -283,11 +298,68 @@ impl<'a> Plan<'a> {
             Some(Value::Object(r)) => r,
             _ => BTreeMap::new(),
         };
+        // The locks, with only the pins the kept jobs used.
+        let keep = match result.get("lock_per_job") {
+            Some(Value::Bool(true)) => {
+                let mut keys = BTreeSet::new();
+                for j in kept.values().filter_map(obj) {
+                    for k in j.get("lock").into_iter().flat_map(|l| match l {
+                        Value::Array(a) => a.as_slice(),
+                        _ => &[],
+                    }) {
+                        if let Value::Str(k) = k
+                            && let Ok(k) = Id::parse_as(HashKind::Lock, k)
+                        {
+                            keys.insert(k);
+                        }
+                    }
+                }
+                KeepPins::Keys(keys)
+            }
+            _ => KeepPins::UsedBy(kept.keys().cloned().collect()),
+        };
+        pruned.pins_by_name = matches!(keep, KeepPins::UsedBy(_));
+        let record = match from.snapshot_record(snap)? {
+            Value::Object(r) => r,
+            _ => return Err(StoreError::Invalid(format!("{snap}: not an object"))),
+        };
+        let lock = |v: Option<&Value>| -> Result<Option<(Vec<u8>, usize, usize)>> {
+            let Some(oh) = v.and_then(|v| match v {
+                Value::Str(s) => Id::parse_as(HashKind::Oh, s).ok(),
+                _ => None,
+            }) else {
+                return Ok(None);
+            };
+            let si = find(&oh).ok_or(StoreError::MissingRef(oh))?;
+            let path = srcs[si].mount_source(&oh)?;
+            let mut l = crate::lock::LockFile::parse(Path::new("xin.lock"), &fs::read(&path)?)
+                .map_err(|e| StoreError::Invalid(format!("snapshot {snap}: its lock: {e}")))?;
+            let before = l.entries().count();
+            match &keep {
+                KeepPins::Keys(k) => {
+                    l.retain_keys(k);
+                }
+                KeepPins::UsedBy(jobs) => {
+                    let k: BTreeSet<Id> = l.entries().filter(|(_, e)| !e.used_by.is_disjoint(jobs)).map(|(k, _)| *k).collect();
+                    l.retain_keys(&k);
+                }
+            }
+            Ok(Some((l.render(), l.entries().count(), before)))
+        };
+        let lock_before = lock(record.get("config_before"))?;
+        let lock_after = lock(result.get("config_after"))?;
+        if let Some((_, n, before)) = lock_after.as_ref().or(lock_before.as_ref()) {
+            (pruned.pins, pruned.pins_before) = (*n, *before);
+        }
         result.remove("view");
         result.insert("jobs".into(), Value::Object(kept));
         result.insert(
             "pruned".into(),
-            Value::object([("from_store", Value::str(&from.header().store_id)), ("jobs_before", Value::Int(all_jobs.len() as i64))]),
+            Value::object([
+                ("from_store", Value::str(&from.header().store_id)),
+                ("from_snapshot", Value::id(*snap)),
+                ("jobs_before", Value::Int(all_jobs.len() as i64)),
+            ]),
         );
         let time_ms = from.history()?.into_iter().rev().find(|e| e.snap == *snap).map_or_else(
             || match m.get("time_ms") {
@@ -303,6 +375,9 @@ impl<'a> Plan<'a> {
             srcs,
             snap: *snap,
             time_ms,
+            record,
+            lock_before: lock_before.map(|l| l.0),
+            lock_after: lock_after.map(|l| l.0),
             result: Value::Object(result),
             pruned,
             records,
@@ -379,12 +454,31 @@ impl<'a> Plan<'a> {
         for (si, rel) in &self.records {
             copy_rel(*si, rel)?;
         }
-        // The snapshot as recorded (so its id stays), its result cut down, as HEAD.
-        copy_rel(0, &sharded("s", &self.snap, ".json"))?;
-        to.put_snapshot_result(&self.snap, &self.result)?;
-        to.adopt_head(&HistoryEntry { time_ms: self.time_ms, snap: self.snap })?;
+        // The snapshot with the cut-down locks, saying which one it was cut from; its
+        // result cut down too; as HEAD.
+        let mut record = self.record;
+        if let Some(b) = &self.lock_before {
+            record.insert("config_before".into(), Value::id(to.put_bytes_object(b)?));
+        }
+        record.insert("pruned_from".into(), Value::id(self.snap));
+        let snap = to.put_snapshot(&Value::Object(record))?;
+        let mut result = self.result;
+        if let (Some(a), Value::Object(r)) = (&self.lock_after, &mut result) {
+            r.insert("config_after".into(), Value::id(to.put_bytes_object(a)?));
+        }
+        to.put_snapshot_result(&snap, &result)?;
+        to.adopt_head(&HistoryEntry { time_ms: self.time_ms, snap })?;
+        pruned.snapshot = snap;
         Ok(pruned)
     }
+}
+
+/// Which lock entries a pruned clone keeps.
+enum KeepPins {
+    /// The ones the kept jobs used, as the snapshot recorded.
+    Keys(BTreeSet<Id>),
+    /// Older snapshots don't say: the ones whose `used_by` names a kept job.
+    UsedBy(BTreeSet<String>),
 }
 
 /// The names in a directory; none if it doesn't exist.

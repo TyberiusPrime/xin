@@ -67,9 +67,22 @@ pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evalua
 
 /// [`finish`], also recording the result view (D-60): where it went and what it left out.
 pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation, view: Option<&ViewOutcome>) -> Result<(), StoreError> {
-    let jobs: BTreeMap<String, Value> = eval.nodes.iter().map(|(id, st)| (id.clone(), job_entry(st))).collect();
+    let jobs: BTreeMap<String, Value> = eval
+        .nodes
+        .iter()
+        .map(|(id, st)| {
+            let mut e = job_entry(st);
+            // The lock entries it used (D-100).
+            if let (Value::Object(m), Some(keys)) = (&mut e, eval.lock_used.get(id)) {
+                m.insert("lock".into(), Value::Array(keys.iter().map(|k| Value::id(*k)).collect()));
+            }
+            (id.clone(), e)
+        })
+        .collect();
     let mut result = vec![
         ("v", Value::Int(1)),
+        // Jobs name the lock entries they used: a job without `lock` used none.
+        ("lock_per_job", Value::Bool(true)),
         ("end_ms", Value::Int(now_ms())),
         ("config_after", bytes_object(store, lock_after)?),
         ("jobs", Value::object(jobs)),

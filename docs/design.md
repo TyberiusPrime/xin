@@ -555,9 +555,13 @@ A lock file has known problems, and each one is addressed:
   - the navigator shows the pin next to every unpinned input;
   - `xin lock promote <job>` prints the pinned spec, ready to paste into the source and make it explicit.
 - **Format:** entries sorted by key, one self-contained block per entry, deterministic
-  serialization. That keeps diffs minimal and makes VCS merge conflicts rare and local. Entries
-  that the current graph doesn't use are pruned on write. They are not lost, because every snapshot holds the
-  lock state (below).
+  serialization. That keeps diffs minimal and makes VCS merge conflicts rare and local.
+- **The project's lock is never pruned** (corrected; this said "pruned on write" before). Which
+  entries the graph still uses isn't knowable from the graph alone (a netbuild's key is its
+  recipe, known only once its inputs are built; a partial build never asks most nodes), and a
+  pin dropped by mistake is silently re-pinned to whatever the source serves then: exactly what
+  the pin is there to catch. Unused entries cost a few lines. What leaves the project is cut
+  down instead: a pruned clone keeps only the pins its jobs used (D-100).
 - A lock entry is generic: `{key, kind, spec, pin, used_by, first_pinned}`. Downloads are
   the first kind. Others (e.g. resolving "latest" versions, Nix flake-like inputs) can come later.
   Netbuilds (D-83) are one: the key is their recipe, the pin their output's OH.
@@ -1067,8 +1071,6 @@ adds nothing once a generator exists.
   worse than none. A job's links are updated as soon as it settles (D-54). Other snapshots can
   be viewed the same way, in `xin-results@<name>/` (D-55). Since D-60/D-61, views show a declared export.
 - **Later:**
-  - the lock's pruning on write (entries the current graph no longer uses): part of making a
-    store (and project) publishable, which is not tackled yet (§9);
   - parallel scheduling: done (D-46, D-47);
   - remote stores and runtime closures: done (D-50); downloading a remote hit's closure as soon
     as it is known, rather than when a downstream job asks, is still open;
@@ -3126,8 +3128,14 @@ didn't evaluate) is an error naming them all, and nothing is made. The new store
   references, copied imports as objects, and the GC root links of rooted ones (registered with
   Nix afterwards, as `xin store attach` does); the `p/` entries of the kept jobs and the ingest
   records;
-- the snapshot unchanged (so its id stays), its result cut down to these jobs and marked
-  `pruned` (the source store, the job count before), as HEAD, at its original time.
+- the snapshot, its locks (`config_before`, `config_after`) cut down to the pins these jobs
+  used, so it is a new snapshot with `pruned_from` naming the original; its result cut down to
+  these jobs and marked `pruned` (the source store and snapshot, the job count before); as
+  HEAD, at the original's time. Which pins a job used is in the snapshot result: each job
+  entry lists the lock keys it pinned or found pinned (`lock`; every use of a pin goes through
+  `LockFile::pin`), and `lock_per_job: true` says the result has them. A result from before
+  that keeps the pins whose `used_by` names a kept job (stale pins of those jobs included),
+  and the report says so.
 
 Each object is copied and sealed again, and must hash the same: a clone is also a check of
 every byte it holds. Results placed in attached stores (D-43) are copied from there, so the
@@ -3140,18 +3148,17 @@ bookmarks, clones' histories, checks, failed attempts, project roots, caches (`c
 rebuilt; ingested data is hashed once more on the next build).
 
 Used as a project's `.xin/store`, a build of the same targets finds everything there and runs
-nothing. Known leftovers for publishing: the kept lock (`config_after`) still has entries for
-jobs the clone left out (D-23's pruning), the graph object is the whole graph, ingest records
-hold the paths data came from, and `xin snapshot link` on the clone lays out the build's
-original targets (pieces it left out show as missing).
+nothing; `xin snapshot clone` from it writes the cut-down lock as `xin.lock`. Known
+leftovers: the graph object is the whole graph, and `xin snapshot link` on the clone lays out
+the build's original targets (pieces it left out show as missing). Ingest records keep the
+paths data came from (decided: provenance).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
 - **Making a store and project publishable (later).** What to clean up before handing results
-  on. Done: a store with only what some targets need (`xin store pruned-clone`, D-100). Still
-  open: D-23's pruning of lock entries the current graph no longer uses, and the other
-  leftovers D-100 lists.
+  on. Done: a store with only what some targets need, and only the pins they used
+  (`xin store pruned-clone`, D-100). Still open: the other leftovers D-100 lists.
 (The graph-definition language is no longer parked: D-59.)
 
 - **Varying the order of directory listings in a check (`--vary-order`; esoteric).** Inputs

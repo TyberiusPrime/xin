@@ -121,6 +121,10 @@ pub struct Evaluation {
     pub superseded: bool,
     /// The running builds that were cancelled then.
     pub cancelled: Vec<String>,
+    /// The lock keys each job used (D-100): recorded in the snapshot result, so a pruned
+    /// clone keeps only the pins its jobs need. Over a watch session, a job's keys of every
+    /// version so far.
+    pub lock_used: BTreeMap<String, BTreeSet<Id>>,
 }
 
 /// A remote was down during a lookup: why, and the jobs that missed everywhere else.
@@ -537,6 +541,7 @@ impl Run {
             soft_misses: std::mem::take(&mut transfers.soft_misses),
             superseded,
             cancelled: vec![],
+            lock_used: BTreeMap::new(),
         }
     }
 }
@@ -915,7 +920,8 @@ pub fn evaluate_versions(
             }
             if fatal.is_none() && !run.reported && run.done() {
                 run.reported = true;
-                let e = run.evaluation(&mut transfers, false);
+                let mut e = run.evaluation(&mut transfers, false);
+                e.lock_used = lock.used().clone();
                 if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&run.version, e)) {
                     fatal = Some(e);
                 }
@@ -974,6 +980,7 @@ pub fn evaluate_versions(
                         if !old.reported {
                             let mut e = old.evaluation(&mut transfers, true);
                             e.cancelled = cancelled;
+                            e.lock_used = lock.used().clone();
                             if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&old.version, e)) {
                                 fatal = Some(e);
                                 continue;

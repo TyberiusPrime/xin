@@ -43,25 +43,33 @@ pub struct LockEntry {
 pub struct LockFile {
     path: PathBuf,
     entries: BTreeMap<Id, LockEntry>,
+    /// What this process used: job id → the keys it pinned or found pinned. Not written to
+    /// the file; the snapshot result records it per job (D-100).
+    used: BTreeMap<String, BTreeSet<Id>>,
 }
 
 impl LockFile {
     /// Load `path`; a missing file is an empty lock.
     pub fn load(path: &Path) -> Result<Self, LockError> {
+        match fs::read(path) {
+            Ok(d) => Self::parse(path, &d),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LockFile { path: path.to_owned(), entries: BTreeMap::new(), used: BTreeMap::new() }),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A lock file's content (`path`: where it belongs, for messages and [`LockFile::save`]).
+    pub fn parse(path: &Path, data: &[u8]) -> Result<Self, LockError> {
         let mut lock = LockFile {
             path: path.to_owned(),
             entries: BTreeMap::new(),
-        };
-        let data = match fs::read(path) {
-            Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(lock),
-            Err(e) => return Err(e.into()),
+            used: BTreeMap::new(),
         };
         let corrupt = |why: &str| LockError::Corrupt {
             path: path.to_owned(),
             why: why.to_owned(),
         };
-        let doc = Value::decode_lenient(&data).map_err(|source| LockError::Canon {
+        let doc = Value::decode_lenient(data).map_err(|source| LockError::Canon {
             path: path.to_owned(),
             source,
         })?;
@@ -138,12 +146,29 @@ impl LockFile {
         }
         if let Some(j) = used_by {
             e.used_by.insert(j.to_owned());
+            self.used.entry(j.to_owned()).or_default().insert(Self::key(spec));
         }
+    }
+
+    /// The keys each job used in this process: pinned, or found pinned (every use of a pin
+    /// goes through [`LockFile::pin`]).
+    pub fn used(&self) -> &BTreeMap<String, BTreeSet<Id>> {
+        &self.used
+    }
+
+    /// Keep only the entries with these keys. Returns how many were dropped.
+    pub fn retain_keys(&mut self, keep: &BTreeSet<Id>) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|k, _| keep.contains(k));
+        before - self.entries.len()
     }
 
     /// Take over the pins `other` (a copy of this lock a parallel task worked on) made:
     /// new entries, and changed pins if newer than ours; job ids are merged.
     pub fn merge(&mut self, other: LockFile) {
+        for (job, keys) in other.used {
+            self.used.entry(job).or_default().extend(keys);
+        }
         for (k, e) in other.entries {
             match self.entries.get_mut(&k) {
                 None => {
