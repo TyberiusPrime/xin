@@ -13,6 +13,9 @@ What a build is for is an export: a named list of jobs, shown by job id.
 
 Every node can be exported where it is declared (`export=True`, or `export="qc"`) or later:
 `samtools.export()`, `plot.out("pdf").export("figures")`, `xin.export("qc", xin.tree["qc/*"])`.
+An export can take in another (`xin.export("default", xin.exports["qc"])`), and
+`xin.unexport` takes out what was added, a library's exports too. A library's exports can be
+sent elsewhere or dropped where it is used: `with xin.under("qc", export="qc"): …`.
 
 `xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
 `xin-results/` (`xin-results/count`); `xin build qc` builds the export `qc`, into
@@ -52,6 +55,9 @@ from ._core import (
     Caller,
     Code,
     Exportable,
+    ExportMap,
+    ExportRef,
+    Exports,
     Flake,
     InputValue,
     NixValue,
@@ -67,9 +73,11 @@ from ._core import (
     Tree,
     XinError,
     export,
+    exports,
     node,
     tree,
     under,
+    unexport,
     user_stack,
     where,
 )
@@ -80,7 +88,10 @@ __all__ = [
     "Builder",
     "Caller",
     "Code",
+    "ExportMap",
+    "ExportRef",
     "Exportable",
+    "Exports",
     "Flake",
     "InputValue",
     "NixValue",
@@ -97,6 +108,7 @@ __all__ = [
     "XinError",
     "build",
     "export",
+    "exports",
     "fetch",
     "flake",
     "follow",
@@ -118,6 +130,7 @@ __all__ = [
     "store",
     "tree",
     "under",
+    "unexport",
     "use",
     "with_base",
 ]
@@ -586,4 +599,5 @@ for _name in __all__:
     if _name not in ("build", "netbuild") and callable(_obj) and not isinstance(_obj, type) and not hasattr(Builder, _name):
         setattr(Builder, _name, staticmethod(_obj))
 Builder.tree = tree  # pyright: ignore[reportAttributeAccessIssue]
+Builder.exports = exports  # pyright: ignore[reportAttributeAccessIssue]
 del _name, _obj

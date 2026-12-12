@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 VALUE_DOCS = {
     "tree": 'All nodes, by job id: `xin.tree["align/*"].set(cpus=4)`.',
+    "exports": 'All exports, by name: `xin.export("default", xin.exports["qc"])`.',
     "CALLER": "`xin.with_base(xin.CALLER)`: a library's jobs take the caller's base, from `under(base=)`.",
 }
 

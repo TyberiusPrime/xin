@@ -1038,6 +1038,7 @@ class State:
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
         self.exports: dict[str, list[ExportOp]] = {}  # D-61
+        self.unexports: dict[str, list[ExportOp]] = {}  # D-98: applied after all additions
         self.flakes: dict[str, list[Flake]] = {}  # D-64: by name, one per pin
         self.follows: dict[str, tuple[str, Stack]] = {}  # D-64: name → (url, where)
         self.stores: dict[str, Store | Remote] = {}  # D-69: in declaration order
@@ -1309,6 +1310,9 @@ class State:
                 raise XinError(f"xin.follow({name!r}): no flake has this name (declared: {known})\n{where(stack, 'followed')}")
         self.closure(sorted(self.nodes))  # every reference must name a declared node
         g = self.graph()
+        for name, ops in self.unexports.items():
+            if name not in self.exports:
+                raise XinError(f"xin.unexport({name!r}): there is no such export{known_exports(self)}\n{where(ops[0].stack, 'unexported')}")
         if self.exports:
             g["exports"] = {name: self._export(name) for name in sorted(self.exports)}
         for op in self.sets:
@@ -1329,6 +1333,25 @@ class State:
         return g
 
 
+    def export_jobs(self, name: str, chain: tuple[str, ...]) -> dict[str, tuple[set[str], Stack]]:
+        """Export `name`'s jobs: job id → (outputs, where it was added). Its additions (other
+        exports, `xin.exports[...]`, taken in whole), then its removals (`xin.unexport`).
+        `chain`: the exports that take this one in, to find cycles."""
+        if name in chain:
+            raise XinError(f"exports take each other in: {' → '.join((*chain, name))}\n{where(self.exports[name][0].stack, 'exported')}")
+        jobs: dict[str, tuple[set[str], Stack]] = {}
+        for op in self.exports[name]:
+            for id, out in op.resolve(self, (*chain, name)):
+                n = self.nodes[id]
+                outs = self.effective(n).get("outputs", ["out"]) if n.kind in BUILDS else ["out"]
+                if out not in outs:
+                    hint = ': name the outputs (`export={"pdf": True}`, or `node.out("pdf")`)' if out == "out" else ""
+                    raise XinError(f"export {name!r}: {id} has no output {out!r} (it has: {', '.join(outs)}){hint}\n{where(op.stack, 'exported')}")
+                jobs.setdefault(id, (set(), op.stack))[0].add(out)
+        for op in self.unexports.get(name, []):
+            op.remove(self, name, jobs, (*chain, name))
+        return jobs
+
     def _export(self, name: str) -> dict[str, list[str]]:
         """An export as the graph writes it, checked as xin checks it, with stacks."""
         ops = self.exports[name]
@@ -1336,15 +1359,7 @@ class State:
             raise XinError(f"export {name!r}: a node has this id too\n{self.nodes[name].declared()}\n{where(ops[0].stack, 'exported')}")
         if name == "adhoc" or name.endswith(("-live", "-partial")):
             raise XinError(f"export {name!r}: names can't be `adhoc` or end in `-live` or `-partial`\n{where(ops[0].stack, 'exported')}")
-        jobs: dict[str, tuple[set[str], Stack]] = {}
-        for op in ops:
-            for id, out in op.resolve(self):
-                n = self.nodes[id]
-                outs = self.effective(n).get("outputs", ["out"]) if n.kind in BUILDS else ["out"]
-                if out not in outs:
-                    hint = ': name the outputs (`export={"pdf": True}`, or `node.out("pdf")`)' if out == "out" else ""
-                    raise XinError(f"export {name!r}: {id} has no output {out!r} (it has: {', '.join(outs)}){hint}\n{where(op.stack, 'exported')}")
-                jobs.setdefault(id, (set(), op.stack))[0].add(out)
+        jobs = self.export_jobs(name, ())
         for id, (_, st) in sorted(jobs.items()):
             parent = id
             while "/" in parent:
@@ -1398,6 +1413,61 @@ _prefix: contextvars.ContextVar[str] = contextvars.ContextVar("xin_prefix", defa
 _under_base: contextvars.ContextVar[Ref | None] = contextvars.ContextVar("xin_under_base", default=None)  # D-65
 _under_store: contextvars.ContextVar[str | Store | None] = contextvars.ContextVar("xin_under_store", default=None)
 
+type ExportMap = Literal[False] | str | Mapping[str, bool | str]
+"""`under(export=)` (D-98): `False` drops the exports made inside, a name sends them all there,
+a dict maps them by name (`"*"`: every name it doesn't mention; `True` keeps the name)."""
+
+
+class _Mapping(NamedTuple):
+    map: ExportMap
+    stack: Stack
+    used: set[str]
+
+
+_under_export: contextvars.ContextVar[tuple[_Mapping, ...]] = contextvars.ContextVar("xin_under_export", default=())
+
+
+def mapped_export(name: str, stack: Stack) -> str | None:
+    """The export `name` becomes under the enclosing `under(export=…)`s, innermost first;
+    `None` if one drops it."""
+    for m in reversed(_under_export.get()):
+        if m.map is False:
+            return None
+        if isinstance(m.map, str):
+            name = m.map
+            continue
+        key = name if name in m.map else "*" if "*" in m.map else None
+        if key is None:
+            raise XinError(
+                f"export {name!r} is made inside `under(export=…)`, which doesn't say where it goes: "
+                f"add {name!r}: \"<name>\" (or False), or \"*\" for every other name\n{where(stack, 'exported')}\n{where(m.stack, 'under')}"
+            )
+        m.used.add(key)
+        v = m.map[key]
+        if v is False:
+            return None
+        if isinstance(v, str):
+            name = v.lstrip("/")
+    return name
+
+
+def _check_export_map(m: object, stack: Stack) -> ExportMap:
+    def name_ok(v: object) -> bool:
+        return isinstance(v, str) and bool(v.strip("/"))
+
+    if m is False:
+        return False
+    if isinstance(m, str) and name_ok(m):
+        return m.lstrip("/")
+    if isinstance(m, Mapping):
+        bad = [(k, v) for k, v in m.items() if not name_ok(k) or not (v is True or v is False or name_ok(v))]  # pyright: ignore[reportUnknownVariableType]
+        if not bad:
+            return {k.lstrip("/") if k != "*" else k: v.lstrip("/") if isinstance(v, str) else v for k, v in m.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    raise XinError(
+        "xin.under(export=…): False (no exports), an export's name (all go there), or a dict "
+        f"export name → new name, True or False (\"*\" for the rest), not {m!r}\n{where(stack, 'called')}"
+    )
+
 
 def absolute_id(id: str) -> str:
     """`id` under the current prefix (`under`); an id starting with `/` is absolute (for shared nodes such
@@ -1409,13 +1479,19 @@ def absolute_id(id: str) -> str:
 
 
 @contextlib.contextmanager
-def under(prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None) -> Iterator[None]:
+def under(
+    prefix: str | None = None, *, base: Ref | None = None, store: str | Store | None = None, export: ExportMap | None = None
+) -> Iterator[None]:
     """Defaults for what is declared inside:
     - `prefix`: put it under `prefix/`;
     - `base`: the base of the jobs of libraries that take the caller's
       (`xin.with_base(xin.CALLER)`). Other jobs keep theirs: a plain `xin.build` without a
       base stays an error;
-    - `store`: where builds that don't name a store put their outputs (`xin.store`).
+    - `store`: where builds that don't name a store put their outputs (`xin.store`);
+    - `export`: where the exports made inside go, a library's included: `False` nowhere,
+      `"qc"` all into the export `qc`, or by name, `{"default": "qc", "plots": False}`. A
+      name the dict doesn't mention is an error, unless it has `"*"` (`"*": True` keeps the
+      rest as they are); a key nothing inside exported to is an error too.
 
     This is how a library's jobs are used more than once:
 
@@ -1428,8 +1504,9 @@ def under(prefix: str | None = None, *, base: Ref | None = None, store: str | St
     Job ids given to `build`, `node` and `tree[...]` inside are relative to the prefix, unless
     they start with `/`. `under` nests; the innermost value of each wins.
     """
-    if prefix is None and base is None and store is None:
-        raise XinError(f"xin.under(): give a prefix, base= or store=\n{where(user_stack(), 'called')}")
+    if prefix is None and base is None and store is None and export is None:
+        raise XinError(f"xin.under(): give a prefix, base=, store= or export=\n{where(user_stack(), 'called')}")
+    mapping = _Mapping(_check_export_map(export, user_stack()), user_stack(), set()) if export is not None else None
     if base is not None:
         _ref(base)  # a reference, checked now
     if isinstance(store, Remote):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -1437,9 +1514,16 @@ def under(prefix: str | None = None, *, base: Ref | None = None, store: str | St
     tok = _prefix.set(absolute_id(prefix)) if prefix is not None else None
     btok = _under_base.set(base) if base is not None else None
     stok = _under_store.set(store) if store is not None else None
+    etok = _under_export.set((*_under_export.get(), mapping)) if mapping is not None else None
     try:
         yield
+        if mapping is not None and isinstance(mapping.map, Mapping):
+            unused = sorted(k for k in mapping.map if k != "*" and k not in mapping.used)
+            if unused:
+                raise XinError(f"xin.under(export=…) maps {', '.join(map(repr, unused))}, but nothing inside exported to it\n{where(mapping.stack, 'under')}")
     finally:
+        if etok is not None:
+            _under_export.reset(etok)
         if stok is not None:
             _under_store.reset(stok)
         if btok is not None:
@@ -1494,7 +1578,7 @@ tree = Tree()
 # ---------------------------------------------------------------- exports (D-61)
 
 
-type Exportable = Node | Output | Selection | str
+type Exportable = Node | Output | Selection | ExportRef | str
 
 
 class ExportOp:
@@ -1503,9 +1587,15 @@ class ExportOp:
     def __init__(self, what: Exportable, stack: Stack) -> None:
         self.what, self.stack = what, stack
 
-    def resolve(self, state: State) -> list[tuple[str, str]]:
-        """(job id, output) pairs; globs and ids are matched now, when the graph is written."""
+    def resolve(self, state: State, chain: tuple[str, ...]) -> list[tuple[str, str]]:
+        """(job id, output) pairs; globs, ids and other exports are matched now, when the graph
+        is written."""
         match self.what:
+            case ExportRef():
+                if self.what.name not in state.exports:
+                    raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'exported')}")
+                jobs = state.export_jobs(self.what.name, chain)
+                return [(id, out) for id, (outs, _) in sorted(jobs.items()) for out in sorted(outs)]
             case Node():
                 pairs = [(self.what.id, "out")]
             case Output():
@@ -1522,6 +1612,76 @@ class ExportOp:
                 raise XinError(f"exports {id!r}, which is never declared\n{where(self.stack, 'exported')}")
         return pairs
 
+    def remove(self, state: State, name: str, jobs: dict[str, tuple[set[str], Stack]], chain: tuple[str, ...]) -> None:
+        """Take this out of export `name`'s `jobs` (`xin.unexport`): a node, id or glob the whole
+        job, an output that output, an export what it has. What isn't in it is an error."""
+        def missing(what: str) -> XinError:
+            return XinError(f"xin.unexport({name!r}): {what} isn't in the export\n{where(self.stack, 'unexported')}")
+
+        match self.what:
+            case Output():
+                outs = jobs.get(self.what.id, (set[str](), ()))[0]
+                if self.what.name not in outs:
+                    raise missing(f"{self.what.id}:{self.what.name}")
+                outs.discard(self.what.name)
+                if not outs:
+                    del jobs[self.what.id]
+            case Selection():
+                rx = _glob(self.what.pattern)
+                ids = [id for id in jobs if rx.fullmatch(id)]
+                if not ids:
+                    raise missing(f"nothing that {self.what.pattern!r} matches")
+                for id in ids:
+                    del jobs[id]
+            case ExportRef():
+                if self.what.name not in state.exports:
+                    raise XinError(f"xin.exports[{self.what.name!r}]: there is no such export{known_exports(state)}\n{where(self.stack, 'unexported')}")
+                pairs = [(id, out) for id, (outs, _) in state.export_jobs(self.what.name, chain).items() for out in outs]
+                if not any(out in jobs.get(id, (set[str](), ()))[0] for id, out in pairs):
+                    raise missing(f"nothing of export {self.what.name!r}")
+                for id, out in pairs:
+                    if id in jobs:
+                        jobs[id][0].discard(out)
+                        if not jobs[id][0]:
+                            del jobs[id]
+            case Node() | str():
+                id = self.what.id if isinstance(self.what, Node) else self.what
+                if id not in jobs:
+                    raise missing(id)
+                del jobs[id]
+
+
+class ExportRef:
+    """An export, to take into another (`xin.export("default", xin.exports["qc"])`) or take out
+    of one (`xin.unexport`). Use `xin.exports[name]`."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"xin.exports[{self.name!r}]"
+
+
+class Exports:
+    """All exports, by name: `xin.exports["qc"]`. Use the instance `xin.exports`."""
+
+    def __getitem__(self, name: str) -> ExportRef:
+        """The export `name`, to take in whole: `xin.export("default", xin.exports["qc"])`.
+        Export names are global: `under` neither prefixes nor maps them here. It must exist
+        when the graph is written."""
+        if not isinstance(name, str) or not name.strip("/"):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.exports[...]: an export's name is a non-empty str, not {name!r}\n{where(user_stack(), 'used')}")
+        return ExportRef(name.lstrip("/"))
+
+
+exports = Exports()
+
+
+def known_exports(state: State) -> str:
+    return f" (exports: {', '.join(sorted(state.exports))})" if state.exports else " (there are none)"
+
 
 def export(name: str, *what: Exportable) -> None:
     """Add to the export `name`: what `xin build <name>` builds, and shows in
@@ -1537,15 +1697,38 @@ def export(name: str, *what: Exportable) -> None:
         xin.export("default", plot.out("pdf"), report)
     """
     stack = user_stack()
+    _export_ops(STATE.exports, "export", name, what, stack)
+
+
+def unexport(name: str, *what: Exportable) -> None:
+    """Take out of the export `name` what was added to it, here or by a library: the escape
+    hatch for a library's exports you don't want.
+
+    Each of `what` is a node or job id (the whole job), an output (that output), a glob
+    `xin.tree["qc/*"]` (every job of the export it matches) or `xin.exports["other"]` (what
+    that export has). Removals apply after all additions, when the graph is written, so it
+    doesn't matter whether the library is called before or after. Taking out what isn't in
+    the export is an error.
+
+        xin.unexport("default", xin.tree["qc/*/plot"])
+    """
+    _export_ops(STATE.unexports, "unexport", name, what, user_stack())
+
+
+def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Sequence[Exportable], stack: Stack) -> None:
     if not isinstance(name, str) or not name.strip("/"):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise XinError(f"export: the export's name is a non-empty str (\"default\", \"qc\"), not {name!r}\n{where(stack, 'exported')}")
-    name = name.lstrip("/")
-    ops = STATE.exports.setdefault(name, [])
+        raise XinError(f"{verb}: the export's name is a non-empty str (\"default\", \"qc\"), not {name!r}\n{where(stack, verb + 'ed')}")
+    mapped = mapped_export(name.lstrip("/"), stack)
+    if mapped is None:  # `under(export=…)` drops it
+        return
+    ops = into.setdefault(mapped, [])
     for w in what:
         if isinstance(w, str):
             w = absolute_id(w)
-        elif not isinstance(w, (Node, Output, Selection)):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise XinError(f"export {name!r}: can't export {w!r} (a node, an output, a job id or xin.tree[...])\n{where(stack, 'exported')}")
+        elif not isinstance(w, (Node, Output, Selection, ExportRef)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(
+                f"{verb} {mapped!r}: can't {verb} {w!r} (a node, an output, a job id, xin.tree[...] or xin.exports[...])\n{where(stack, verb + 'ed')}"
+            )
         ops.append(ExportOp(w, stack))
 
 

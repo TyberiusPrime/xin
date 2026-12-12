@@ -1907,6 +1907,8 @@ outputs of each.
     an output (`job.output["dev"]`). Globs and ids are resolved when the graph is written.
   - The same job exported twice into one list gets the union of the outputs. A prefix
     collision is an error with the stack of both exports.
+  - An export can take in another (`xin.exports["qc"]`), `xin.unexport` takes out, and
+    `under(export=)` says where a library's exports go (D-98).
   ```python
   plot = xin.build("plot", outputs=["pdf", "png"], …, export={"pdf": True, "png": True})
   xin.export("qc", xin.tree["qc/*"])
@@ -2045,7 +2047,7 @@ functions stay plain functions. The caller provides the base where it uses the l
 - **The prefix is optional:** `with xin.under(store=lab):` keeps the ids. The prefix names
   (ids that don't collide, a group in views, something for `tree` globs to match); `base=`
   and `store=` are defaults for what is built inside. One context manager, not two that nest
-  in confusing ways. `under()` with none of the three is an error.
+  in confusing ways. `under()` with none of the three (or `export=`, D-98) is an error.
 
 **D-66. A snapshot keeps the program it was made from; jj states are recorded as jj states**
 (refines D-38, D-53). A snapshot recorded the graph and the project's git commit with a dirty
@@ -3037,6 +3039,40 @@ is not tracked, not hashed, not copied into the store.
   - remotes and pushes carry names only; a server that runs jobs needs its own sources.
 - **Proxies** stay as D-83 has them: xin's own proxy variables, host configuration, passed
   in and not recorded. A proxy that needs credentials is the host's to configure.
+
+**D-98. A library's exports where it is used: `under(export=)`, nested exports, `unexport`**
+(refines D-61, D-65, D-90; implemented in `xin-py/py/xin/_core.py`). Export names are global:
+`under` doesn't prefix them, so a library's `export=True` lands in the project's `default`,
+and once there is a `default` export a plain `xin build` builds only that (D-61). The project
+needs to say where a library's exports go, and to take out what it doesn't want.
+- **`under(…, export=)`** maps the export calls made inside the block (a library's
+  `export=`, `node.export()`, `xin.export`), not the nodes declared there: the project
+  exporting a library's node from outside is untouched.
+  - `export=False`: nothing made inside is exported.
+  - `export="qc"`: everything made inside goes to the export `qc`, whatever the library named
+    it; its split is merged.
+  - `export={"default": "qc", "plots": False}`: by name, to a new name, `False` (dropped) or
+    `True` (kept as it is). A name the dict doesn't mention is an error naming it and both
+    places, unless the dict has `"*"` (the rest: `"*": True` keeps them, `"*": False` drops
+    them). A library that adds an export in a new version so fails loudly instead of landing
+    in the project's `default`. A key nothing inside exported to is an error too (a typo).
+  - Nested `under`s map from the inside out, each level knowing only its own names.
+- **Nested exports.** `xin.exports["qc"]` is an export, taken in whole:
+  `xin.export("default", xin.exports["qc"])` adds its jobs and outputs (after its own
+  removals). Resolved when the graph is written; the graph format keeps flat lists. A name
+  that doesn't exist and a cycle (`x → y → x`) are errors. The explicit `xin.exports[…]`,
+  not a bare string, because a string is a job id.
+- **`xin.unexport(name, *what)`**, the escape hatch: takes out of an export what was added to
+  it. A node or job id takes out the whole job, an output that output, a glob
+  (`xin.tree["qc/*"]`) every job of the export it matches, `xin.exports[…]` what that export
+  has. Removals apply after all additions, when the graph is written, so it doesn't matter
+  whether the library is called before or after; taking out what isn't there, or from an
+  export that doesn't exist, is an error. An export left empty stays, empty (it doesn't fall
+  back to the implicit `default`). Inside `under(export=…)` its name is mapped like an
+  export's.
+- **Not done:** prefixing a library's export names under `under("qc")` (`qc/default`). A
+  library's export usually *is* the project's result; with the mapping and nested exports,
+  a prefix is one `export="qc/default"` away.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

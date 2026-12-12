@@ -855,3 +855,30 @@ Format per entry:
   from the project in the current directory, not from a `--store` given on the line.
 - **Refs:** D-96, Q-18; `xin/xin-cli/src/complete.rs`; test
   `tab_completes_job_ids_and_snapshots_from_the_store` in `xin/xin-cli/tests/snapshot.rs`.
+
+## Can I unexport what a library exported?
+
+- **Q:** A library exports nodes I don't want among my results. Can I unexport them?
+- **A:** Yes, three ways, from fine to coarse:
+  - `xin.unexport(name, *what)` takes out of an export what was added to it: a node or job
+    id (the whole job), an output, a glob, or another export. It applies after all additions,
+    so it can come before the library call. Taking out what isn't there is an error.
+    ```python
+    xin.unexport("default", xin.tree["qc/*/plot"])
+    ```
+  - `under(…, export=)` says where the exports made inside go: `False` nowhere, `"qc"` all
+    into `qc`, or by name, `{"default": "qc", "plots": False}`. A name the dict doesn't
+    mention is an error unless it has `"*"` (`"*": True` keeps the rest), so a library's new
+    export doesn't slip into yours.
+    ```python
+    with xin.under("qc", export={"default": "qc", "*": False}):
+        qclib.run(reads)
+    ```
+  - An export can take in another: `xin.export("default", xin.exports["qc"])`.
+
+  Watch out without any of these: export names aren't prefixed by `under`, so a library's
+  `export=True` goes into your `default`, and once a `default` export exists, a plain
+  `xin build` builds only what is in it.
+- **Refs:** D-98, D-61, D-65; `xin/xin-py/py/xin/_core.py` (`under`, `unexport`,
+  `ExportOp.remove`, `export_jobs`); test `library_exports_mapped_nested_and_removed` in
+  `xin/xin-cli/tests/program.rs`.

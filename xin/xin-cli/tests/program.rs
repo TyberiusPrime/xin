@@ -308,6 +308,66 @@ b.out("two").export("figures")
     }
 }
 
+/// A library's exports where it is used: `under(export=)`, `xin.exports[...]` taken into
+/// another export, and `xin.unexport` (D-98).
+#[test]
+fn library_exports_mapped_nested_and_removed() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+def lib():
+    xin.literal("a", "a\n", export=True)
+    xin.literal("b", "b\n", export="plots")
+    xin.literal("c", "c\n", export="extra")
+xin.unexport("default", xin.tree["one/c"])  # before what it removes: applied last
+with xin.under("one", export="qc"):
+    lib()
+with xin.under("two", export={"default": "qc2", "plots": False, "*": True}):
+    lib()
+with xin.under("three", export=False):
+    lib()
+xin.literal("top", "t\n", export=True)
+xin.export("default", xin.exports["qc"])
+xin.unexport("qc", "one/b")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let exports: String = graph[graph.find(r#""exports""#).unwrap()..graph.find(r#""locations""#).unwrap()].split_whitespace().collect();
+    for want in [
+        r#""default":{"one/a":["out"],"top":["out"]}"#,
+        r#""extra":{"two/c":["out"]}"#,
+        r#""qc":{"one/a":["out"],"one/c":["out"]}"#,
+        r#""qc2":{"two/a":["out"]}"#,
+    ] {
+        assert!(exports.contains(want), "{want}: {exports}");
+    }
+    assert!(!exports.contains(r#""plots""#) && !exports.contains("three/"), "{exports}");
+
+    let lib = "def lib():\n    xin.literal(\"a\", \"a\\n\", export=True)\n    xin.literal(\"b\", \"b\\n\", export=\"plots\")\n";
+    for (bad, want) in [
+        (r#"with xin.under("q", export={"default": "qc"}): lib()"#, "export 'plots' is made inside `under(export=…)`, which doesn't say where it goes"),
+        (r#"with xin.under("q", export={"default": "qc", "plots": False, "figs": "f"}): lib()"#, "maps 'figs', but nothing inside exported to it"),
+        (r#"with xin.under("q", export=True): lib()"#, "xin.under(export=…): False (no exports)"),
+        ("lib()\nxin.unexport(\"default\", \"b\")", "xin.unexport('default'): b isn't in the export"),
+        ("lib()\nxin.unexport(\"default\", xin.node(\"a\").out(\"dev\"))", "a:dev isn't in the export"),
+        ("lib()\nxin.unexport(\"figures\", \"a\")", "xin.unexport('figures'): there is no such export (exports: default, plots)"),
+        ("lib()\nxin.export(\"default\", xin.exports[\"qc\"])", "xin.exports['qc']: there is no such export"),
+        ("lib()\nxin.export(\"x\", xin.exports[\"y\"])\nxin.export(\"y\", xin.exports[\"x\"])", "exports take each other in: x → y → x"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{lib}{bad}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+    }
+}
+
 /// A flake whose package set is extensible (as `lib.makeExtensible` makes it), and a plain one;
 /// both without inputs. Packages are files (`builtins.toFile`): no builder needed.
 const EXT_FLAKE: &str = r#"{
