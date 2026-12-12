@@ -23,6 +23,9 @@ use xin_sandbox::{NixSpec, Supervisor};
 use xin_sandbox::cgroup::CgroupError;
 use xin_store::{Id, InitOptions, LockFile, Store, Value};
 
+/// How many lines of a failed run's stderr its FAILED line shows.
+const STDERR_TAIL: usize = 10;
+
 #[derive(Parser)]
 #[command(
     name = "xin",
@@ -1285,7 +1288,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
                 format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
             }
-            Status::Failed { why, ih, kept, .. } => {
+            Status::Failed { why, ih, kept, record } => {
                 // The job and where it was declared, then the error on lines of its own, under
                 // the job id (a command xin ran first, on one line), then where to look.
                 let why = why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("          {l}") }).collect::<Vec<_>>().join("\n");
@@ -1302,7 +1305,16 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 let hints = if ih.is_some() { format!("\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}") } else { String::new() };
                 // Where the graph program declared it: innermost call first.
                 let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
-                format!("FAILED    {id}{declared}\n{why}{outputs}{hints}")
+                // The end of its stderr, which usually says what went wrong.
+                let tail = match record.as_deref().and_then(|r| log::stderr_tail(&store, r, STDERR_TAIL)) {
+                    Some((lines, more)) => format!(
+                        "\n          stderr{}:\n{}",
+                        if more { format!(", last {} lines", lines.len()) } else { String::new() },
+                        lines.iter().map(|l| format!("          │ {l}")).collect::<Vec<_>>().join("\n")
+                    ),
+                    None => String::new(),
+                };
+                format!("FAILED    {id}{declared}\n{why}{tail}{outputs}{hints}")
             }
             Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)", short(ih)),
             Status::Skipped { because } => {

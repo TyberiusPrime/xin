@@ -352,6 +352,45 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     Ok(true)
 }
 
+/// The last lines of a run's stderr, for the `FAILED` line of a build: `(lines, more)`, where
+/// `more` says the log has lines before them. Reads at most the last 64 KiB. `None` without a
+/// record or an stderr log, or when it is empty.
+pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<String>, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    const WINDOW: u64 = 64 * 1024;
+    const WIDTH: usize = 200;
+    let Value::Object(rec) = Value::decode_lenient(&fs::read(store.root().join(record)).ok()?).ok()? else { return None };
+    let Some(Value::Object(logs)) = rec.get("logs") else { return None };
+    let Some(Value::Str(id)) = logs.get("stderr") else { return None };
+    let mut f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
+    let size = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(size.saturating_sub(WINDOW))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    // A progress bar's line is what its last carriage return left.
+    let mut lines: Vec<&str> = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l)).collect();
+    // A partial first line of the window, and blank lines at the end, aren't worth showing.
+    if size > WINDOW && !lines.is_empty() {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let more = size > WINDOW || lines.len() > n;
+    let tail = lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| match l.char_indices().nth(WIDTH) {
+            Some((i, _)) => format!("{}…", &l[..i]),
+            None => (*l).to_owned(),
+        })
+        .collect();
+    Some((tail, more))
+}
+
 fn short(id: &Id) -> String {
     id.digest.to_hex()[..12].to_owned()
 }

@@ -31,8 +31,8 @@ Format per entry:
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
     `<store>/failed/<ih-prefix>/<ts>-<rand>/<output>`, with `stdout.log` and `stderr.log` beside them (D-79). `xin job enter` reopens the sandbox on them.
-- **Open:** print the tail of stderr directly under the `FAILED` line, so the common case
-  needs no second command?
+  - The `FAILED` line itself shows the end of the run's stderr (up to 10 lines, under
+    `stderr:` or `stderr, last 10 lines:`), so the common case needs no second command.
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,
   §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/main.rs` (FAILED line).
 
