@@ -176,8 +176,10 @@ Format per entry:
   with `--list`, `--all`, `--stdout`/`--stderr`.
   - It lists all runs of the IH the job had in that snapshot, including any later rerun of the
     same IH (e.g. after its output was garbage-collected).
-- **Open:** a flag that lists every run of the job id across IHs, newest first (the job's
-  "last run" in the literal sense).
+  - `--history` lists the runs of every version the job id had (each IH over the
+    snapshots), oldest first like the other lists, and shows the log of the last one: the
+    job's last run in the literal sense. It takes a job id only, not `--snap` or `:output`.
+    A renamed job starts over (D-95): the old id's runs are under the old id.
 - **Refs:** §7.5 (`xin job log`), D-38 (`xin snapshot list`); `xin-cli/src/log.rs` (`find`),
   `xin-cli/src/snapshot.rs` (`latest_job`).
 

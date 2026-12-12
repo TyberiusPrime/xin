@@ -166,6 +166,26 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     }
 }
 
+/// Every IH job `job` had in the snapshots of the history, in the order they first appear.
+/// A renamed job (D-95) starts over: the old id's runs are under the old id.
+fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ihs = Vec::new();
+    for e in store.history()? {
+        if !seen.insert(e.snap) {
+            continue;
+        }
+        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else { continue };
+        if let Some(Value::Str(ih)) = jobs.get(job).and_then(|j| j.get("ih"))
+            && let Some(ih) = crate::snapshot::parse_id(HashKind::Ih, ih)
+            && !ihs.contains(&ih)
+        {
+            ihs.push(ih);
+        }
+    }
+    Ok(ihs)
+}
+
 struct Run {
     ih: Id,
     rel: String,
@@ -200,11 +220,26 @@ impl Run {
 
 /// `streams`: which logs to print, in order (`stdout`, `stderr`). With both (or `all`), each
 /// gets a header on stderr, and an empty one is only named; one stream alone is printed bare.
-pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool) -> Res<bool> {
-    let target = find(store, results, what, snap)?;
+/// `history`: the runs of every version of job id `what` (each IH it had over the snapshots),
+/// not only of the one in the latest (or chosen) snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool, history: bool) -> Res<bool> {
     let mut runs = Vec::new();
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
+    let target = if history {
+        if let Some((job, _)) = what.split_once(':') {
+            return Err(format!("--history takes a job id, not an output: {job}").into());
+        }
+        let ihs = versions(store, what)?;
+        if ihs.is_empty() {
+            return Err(format!("{what}: no snapshot has a job with this id that ran (see `xin job history {}`)", xin_graph::shell_word(what)).into());
+        }
+        writeln!(err, "{what}: {} version(s) over the history", ihs.len())?;
+        Target::Hosts(ihs)
+    } else {
+        find(store, results, what, snap)?
+    };
     match target {
         Target::Ingested { oh, snap, time_ms, changed, reference: true } => {
             writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.")?;
@@ -273,8 +308,9 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 writeln!(err, "ih_{}: no runs recorded", short(&ih))?;
             }
         }
+        // All runs of these IHs: a fork host's (D-91; its log is its prelude's output), or with
+        // `history` a job id's versions.
         Target::Hosts(ids) => {
-            // Its log is its prelude's output (D-91).
             for ih in &ids {
                 for (rel, rec) in store.exec_records(ih)? {
                     if let Value::Object(rec) = rec {
@@ -282,7 +318,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                     }
                 }
             }
-            if runs.is_empty() {
+            if runs.is_empty() && !history {
                 writeln!(err, "{what} is a fork host; none was started for its jobs yet (they ran cold, or not here)")?;
             }
         }

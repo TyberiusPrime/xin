@@ -435,6 +435,10 @@ enum JobCmd {
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
         all: bool,
+        /// The runs of every version the job id had (each ih over the snapshots), not only
+        /// of its current one: its literal last run, whatever its inputs were then.
+        #[arg(long, conflicts_with = "snap")]
+        history: bool,
     },
     // D-57
     /// What the latest traced run of a job used, per input.
@@ -872,7 +876,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             l.save()?;
             println!("removed {n} pin(s); the next build pins again");
         }
-        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all }) => {
+        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all, history }) => {
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             let streams: &[&str] = match (stdout, stderr) {
@@ -880,7 +884,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 (_, true) => &["stderr"],
                 _ => &["stdout", "stderr"],
             };
-            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all)?;
+            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all, history)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Cmd::Job(JobCmd::Accessed { what, paths }) => {

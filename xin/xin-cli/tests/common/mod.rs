@@ -22,7 +22,7 @@ pub fn project(dir: &Path, jobs: &[(&str, &str, &str)]) {
     if !bin.exists() {
         fs::create_dir_all(&bin).unwrap();
         fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
-        for a in ["sh", "cat", "seq"] {
+        for a in ["sh", "cat", "seq", "echo"] {
             fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
         }
     }
