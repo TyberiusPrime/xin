@@ -423,7 +423,7 @@ fn download(
             let mut url = url;
             for u in std::iter::once(url).chain(mirrors) {
                 let mut curl = Command::new("curl");
-                curl.args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"])
+                curl.args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--user-agent", xin_store::USER_AGENT, "--output"])
                     .arg(&file)
                     .arg("--")
                     .arg(u);
@@ -488,6 +488,8 @@ fn download(
                 c.arg("-C")
                     .arg(&dir)
                     .args(["-c", "core.autocrlf=false", "-c", "advice.detachedHead=false"])
+                    .arg("-c")
+                    .arg(format!("http.userAgent={}", xin_store::USER_AGENT))
                     .args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"])
                     .args(args)
                     .env("GIT_TERMINAL_PROMPT", "0")
@@ -529,6 +531,8 @@ fn ls_remote(url: &str, rev: Option<&str>, log: &mut Vec<u8>) -> Result<String> 
     let out = run(
         // `<tag>^{}` must be asked for explicitly to get an annotated tag's commit.
         Command::new("git")
+            .arg("-c")
+            .arg(format!("http.userAgent={}", xin_store::USER_AGENT))
             .args(["ls-remote", "--", url, want, &format!("{want}^{{}}")])
             .env("GIT_TERMINAL_PROMPT", "0"),
         log,

@@ -225,3 +225,36 @@ fn git_branch_tofu_and_explicit_commit() {
     let e2 = fetch(&s2, &mut empty, &explicit, None).unwrap();
     assert_eq!((e2.how, e2.oh), (How::Downloaded, f.oh));
 }
+
+/// Downloads say they are xin: `xin/<version>`, nothing about the user or the machine.
+#[test]
+fn downloads_say_they_are_xin() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (conn, _) = listener.accept().unwrap();
+        let mut agent = String::new();
+        let mut r = BufReader::new(&conn);
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("user-agent")
+            {
+                agent = v.trim().to_owned();
+            }
+        }
+        (&conn).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nhi\n").unwrap();
+        agent
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let spec = FetchSpec::Url { url: format!("http://127.0.0.1:{port}/x"), mirrors: vec![], sha256: None, unpack: Unpack::None };
+    fetch(&s, &mut lock, &spec, None).unwrap();
+    assert_eq!(server.join().unwrap(), format!("xin/{}", env!("CARGO_PKG_VERSION")));
+}

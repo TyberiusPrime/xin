@@ -54,6 +54,7 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .user_agent(xin_store::USER_AGENT)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
@@ -113,6 +114,7 @@ impl Remote {
     pub fn new(name: &str, url: &str, trusted: Vec<PublicKey>, marks: &Path) -> Remote {
         let agent = agent(LOOKUP_TIMEOUT);
         let transfer = ureq::Agent::config_builder()
+            .user_agent(xin_store::USER_AGENT)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(STALL_TIMEOUT))
             .http_status_as_error(false)

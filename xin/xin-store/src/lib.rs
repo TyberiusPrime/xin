@@ -17,6 +17,10 @@ pub mod shared;
 pub mod store;
 pub mod tree;
 
+/// What xin says it is to servers it downloads from (curl, git, remotes): its name and
+/// version, nothing about the user or the machine.
+pub const USER_AGENT: &str = concat!("xin/", env!("CARGO_PKG_VERSION"));
+
 pub use canon::{CanonError, Value};
 pub use gc::{GcLock, GcOptions, GcReport, Keep, RootStatus, SweepReport};
 pub use hash::{Digest, HashKind, Id, IdError};

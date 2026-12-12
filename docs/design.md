@@ -1093,6 +1093,10 @@ are well-tested tools, and the fetchers stay declarative (no user code).
   first download leaves no exec record. Its error is reported in the build output.
 - Every download that knows its IH writes an exec record (`kind: fetch`, source, the stderr of
   the commands as a log), failed ones included, so `xin job log <job>` works for fetches too.
+- Downloads say they are xin: user agent `xin/<version>` for curl, git over http(s) and the
+  remote client (`xin_store::USER_AGENT`), nothing about the user or the machine. Data portals
+  ask tools to identify themselves, and the request no longer depends on the host's curl. It
+  is not part of the IH; no per-fetch override yet (that would come with Q-16's headers).
 - Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
   content-defined resumable downloads, fetching through a remote store first.
 
