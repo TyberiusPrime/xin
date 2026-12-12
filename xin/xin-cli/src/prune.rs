@@ -11,7 +11,7 @@ use crate::{Res, human, project_of};
 
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
 /// build builds) needs in snapshot `given` (default: the latest build).
-pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>) -> Res<()> {
+pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>, ingest_references: bool) -> Res<()> {
     let snap = match given {
         Some(s) => *s,
         None => store.history()?.last().map(|e| e.snap).ok_or("no build yet: nothing to clone")?,
@@ -32,7 +32,7 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         _ => vec![],
     };
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
-    let p = store.pruned_clone(dest, &snap, &needed, &others)?;
+    let p = store.pruned_clone(dest, &snap, &needed, &others, ingest_references)?;
     if p.nix_roots > 0 {
         let to = Store::open(dest, None)?;
         if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {
@@ -60,6 +60,9 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         for r in &p.references {
             println!("    {}", r.display());
         }
+    }
+    if !p.ingested.is_empty() {
+        println!("  {} reference(s) ingested: their data is in the store now", p.ingested.len());
     }
     Ok(())
 }

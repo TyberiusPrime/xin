@@ -32,6 +32,8 @@ pub struct Pruned {
     pub bytes: u64,
     /// References kept (D-62): their data stays where it is, outside the store.
     pub references: Vec<PathBuf>,
+    /// References whose data was copied in (`ingest_references`): ingested objects now.
+    pub ingested: Vec<PathBuf>,
     /// Nix paths recorded (imports), and how many of them are copies in the store.
     pub nix: usize,
     pub nix_copied: usize,
@@ -67,9 +69,12 @@ impl Store {
     /// Make a new store at `dest` (absent or empty) holding what `jobs` of snapshot `snap`
     /// need (the caller closes `jobs` over dependencies). `others`: further stores to take
     /// things from, after this one (the project's attached stores, D-42). Every job must
-    /// have a result in the snapshot. On failure, `dest` is removed again.
-    pub fn pruned_clone(&self, dest: &Path, snap: &Id, jobs: &BTreeSet<String>, others: &[&Store]) -> Result<Pruned> {
-        let plan = Plan::make(self, snap, jobs, others)?;
+    /// have a result in the snapshot. With `ingest_references`, references (D-62) become
+    /// ingested objects: their data is copied in, and must still have the content the build
+    /// used. On failure, `dest` is removed again.
+    pub fn pruned_clone(&self, dest: &Path, snap: &Id, jobs: &BTreeSet<String>, others: &[&Store], ingest_references: bool) -> Result<Pruned> {
+        let mut plan = Plan::make(self, snap, jobs, others)?;
+        plan.ingest_references = ingest_references;
         let to = Store::init(dest, InitOptions { read: self.header().read, shared: false })?;
         match plan.write(&to) {
             Ok(p) => Ok(p),
@@ -97,6 +102,8 @@ struct Plan<'a> {
     nix: BTreeMap<NixPath, NixImport>,
     /// Rooted Nix paths that had a GC root link.
     nix_links: BTreeSet<NixPath>,
+    /// Copy references' data in, as ingested objects.
+    ingest_references: bool,
 }
 
 impl<'a> Plan<'a> {
@@ -162,6 +169,7 @@ impl<'a> Plan<'a> {
             objects: 0,
             bytes: 0,
             references: vec![],
+            ingested: vec![],
             nix: 0,
             nix_copied: 0,
             nix_roots: 0,
@@ -301,6 +309,7 @@ impl<'a> Plan<'a> {
             ihs,
             nix,
             nix_links,
+            ingest_references: false,
         })
     }
 
@@ -319,7 +328,8 @@ impl<'a> Plan<'a> {
         }
         for (oh, si) in &self.objects {
             let s = self.srcs[*si];
-            if let Some(data) = s.reference_path(oh) {
+            let reference = s.reference_path(oh);
+            if let Some(data) = reference.clone().filter(|_| !self.ingest_references) {
                 // A reference stays one: the stub, its manifest, where its data is.
                 to.ensure_dirs(to.object_path(oh).parent().expect("sharded path"))?;
                 fs_err::os::unix::fs::symlink(&data, to.object_path(oh))?;
@@ -337,7 +347,16 @@ impl<'a> Plan<'a> {
                 forbidden: Vec::new(),
             };
             let got = to.commit(&st, &scan)?.oh;
-            if got != *oh {
+            if let Some(data) = reference {
+                if got != *oh {
+                    return Err(StoreError::Invalid(format!(
+                        "{}: the data changed since the build read it (it was {oh}, it is {got} now); build again first",
+                        data.display()
+                    )));
+                }
+                to.index_ingest(oh, &data)?;
+                pruned.ingested.push(data);
+            } else if got != *oh {
                 return Err(StoreError::Invalid(format!("{oh} copied from {} hashes as {got}", s.root().display())));
             }
             pruned.objects += 1;

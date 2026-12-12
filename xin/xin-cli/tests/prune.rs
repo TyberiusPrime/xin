@@ -73,3 +73,54 @@ fn a_pruned_clone_needs_every_result() {
     let o = xin(dir, &["store", "pruned-clone", "pruned", "ok"]);
     assert!(o.status.success(), "{}", text(&o));
 }
+
+#[test]
+fn references_stay_references_unless_ingested() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::write(dir.join("data/x"), "1").unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        r#"{"xin": 1, "nodes": {"base": {"kind": "ingest", "drv": {"path": "base"}},
+            "raw": {"kind": "reference", "drv": {"path": "data"}},
+            "c": {"kind": "build", "drv": {"base": "base", "inputs": {"r": "raw"}, "script": "cat $in_r/x > f"}}}}"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let stubs = |store: &str| -> usize {
+        let mut n = 0;
+        for sh in fs::read_dir(dir.join(store).join("o")).unwrap() {
+            for e in fs::read_dir(sh.unwrap().path()).unwrap() {
+                n += usize::from(e.unwrap().file_type().unwrap().is_symlink());
+            }
+        }
+        n
+    };
+
+    // Kept as a reference: the stub, and the report says where the data is.
+    let o = xin(dir, &["store", "pruned-clone", "kept"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("1 reference(s): their data is not in the store") && out.contains("/data\n"), "{out}");
+    assert_eq!(stubs("kept"), 1);
+
+    // Ingested: the data is in the store.
+    let o = xin(dir, &["store", "pruned-clone", "whole", "--ingest-references"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("1 reference(s) ingested"), "{out}");
+    assert_eq!(stubs("whole"), 0);
+
+    // Only the content the build read.
+    fs::write(dir.join("data/x"), "2").unwrap();
+    let o = xin(dir, &["store", "pruned-clone", "late", "--ingest-references"]);
+    let out = text(&o);
+    assert!(!o.status.success() && out.contains("the data changed since the build read it"), "{out}");
+    assert!(!dir.join("late").exists());
+}

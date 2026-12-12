@@ -3111,7 +3111,7 @@ functions and builder classes, plus a handful of calls that each settle one part
 a mismatch it simply breaks. When it matters, a `requires=` on `xin.use` is the place.
 
 **D-100. A pruned clone: a new store with what one build of some targets needs**
-(`xin store pruned-clone <dir> [targets…] [--snap S]`; the first piece of making a store
+(`xin store pruned-clone <dir> [targets…] [--snap S] [--ingest-references]`; the first piece of making a store
 publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-cli/src/prune.rs`). The targets
 are what `xin build` takes (exports, job ids, globs; none: what a plain build builds), resolved
 in the latest build's graph (or `--snap`), and closed over what they need. Every one of those
@@ -3132,7 +3132,10 @@ didn't evaluate) is an error naming them all, and nothing is made. The new store
 Each object is copied and sealed again, and must hash the same: a clone is also a check of
 every byte it holds. Results placed in attached stores (D-43) are copied from there, so the
 clone holds no glue stubs. References (D-62) stay references (stub, manifest, `ext/` record):
-the data is not the store's, and the report lists where it is. Not copied: other snapshots,
+the data is not the store's, and the report lists where it is. With `--ingest-references`
+their data is copied in and they become ingested objects (an ingest record with the data's
+path): the store then holds everything. The data must still be what the build read, or the
+clone fails and says to build again. Not copied: other snapshots,
 bookmarks, clones' histories, checks, failed attempts, project roots, caches (`cache/` is
 rebuilt; ingested data is hashed once more on the next build).
 

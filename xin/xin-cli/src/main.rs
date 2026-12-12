@@ -604,6 +604,10 @@ enum StoreCmd {
         /// Clone from this snapshot instead of the latest build.
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
+        /// Copy the data of references into the new store, as ingested inputs: the store holds
+        /// everything then. Their data must still be what the build read.
+        #[arg(long)]
+        ingest_references: bool,
     },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
@@ -1007,10 +1011,10 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 );
             }
         }
-        Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap }) => {
+        Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap, ingest_references }) => {
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            prune::pruned_clone(&s, &store_path, &dir, &targets, snap.as_ref())?;
+            prune::pruned_clone(&s, &store_path, &dir, &targets, snap.as_ref(), ingest_references)?;
         }
         Cmd::Store(StoreCmd::Forget { what, dry_run, snap }) => {
             let s = Store::open(&store_path, None)?;
