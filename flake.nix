@@ -87,12 +87,24 @@
             release = true;
             CARGO_PROFILE_RELEASE_debug = "0";
           }).overrideAttrs
-            {
-              # postInstall = ''
-              #   install -Dm644 ${./xin/completions/xin.fish} \
-              #     $out/share/fish/vendor_completions.d/xin.fish
-              # '';
-            };
+            (old: {
+              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeBinaryWrapper ];
+              # xin starts these by name: the sandbox (bwrap) and downloads (curl, git, tar, cp,
+              # chmod) get the pinned ones, first on PATH. nix, nix-store and systemd-run stay
+              # the host's: they must match its Nix daemon and its systemd user manager.
+              # (Shell completion needs no files: `source <(COMPLETE=bash xin)`, D-96.)
+              postInstall = (if builtins.isString (old.postInstall or null) then old.postInstall else "") + ''
+                wrapProgram $out/bin/xin --prefix PATH : ${
+                  pkgs.lib.makeBinPath [
+                    pkgs.bubblewrap
+                    pkgs.curl
+                    pkgs.git
+                    pkgs.gnutar
+                    pkgs.coreutils
+                  ]
+                }
+              '';
+            });
 
         packages.check = naersk-lib.buildPackage {
           src = ./xin;
