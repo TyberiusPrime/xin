@@ -745,7 +745,26 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
     Ok(())
 }
 
-/// `xin snapshot diff a b`: by job id (§4.7).
+/// What changed for one job between two snapshots: its state, outputs, recipe, Nix path.
+fn changes(x: &BTreeMap<String, Value>, y: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut what = Vec::new();
+    if s(x, "state") != s(y, "state") && !(is_ok(x) && is_ok(y)) {
+        what.push(format!("{} → {}", s(x, "state"), s(y, "state")));
+    }
+    let (ox, oy) = (outputs_str(x), outputs_str(y));
+    if ox != oy && !oy.is_empty() && !ox.is_empty() {
+        what.push(format!("outputs {ox} → {oy}"));
+    } else if ox == oy && !ox.is_empty() && s(x, "ih") != s(y, "ih") && !s(y, "ih").is_empty() && !s(x, "ih").is_empty() {
+        what.push("recipe changed, same outputs (early cutoff)".into());
+    }
+    if s(x, "nix_path") != s(y, "nix_path") {
+        what.push(format!("{} → {}", s(x, "nix_path"), s(y, "nix_path")));
+    }
+    what
+}
+
+/// `xin snapshot diff a b`: by job id (§4.7); a job whose id changed and whose recipe didn't
+/// is shown once, renamed.
 /// `given` is how each was named on the command line.
 pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str)) -> Res<()> {
     let (ma, ja) = jobs(store, a)?;
@@ -763,26 +782,38 @@ pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str))
     if s(&ma, "config_after") != s(&mb, "config_after") {
         println!("~ the lock file changed");
     }
+    // A job gone from `a` and one new in `b` with the same IH, the only such pair for that IH:
+    // renamed (its result is found by IH, so it ran nothing).
+    let gone: Vec<&String> = ja.keys().filter(|id| !jb.contains_key(*id)).collect();
+    let new: Vec<&String> = jb.keys().filter(|id| !ja.contains_key(*id)).collect();
+    let mut by_ih: BTreeMap<&str, (Vec<&String>, Vec<&String>)> = BTreeMap::new();
+    for id in &gone {
+        by_ih.entry(s(&ja[*id], "ih")).or_default().0.push(id);
+    }
+    for id in &new {
+        by_ih.entry(s(&jb[*id], "ih")).or_default().1.push(id);
+    }
+    let renamed: BTreeMap<&String, &String> = by_ih
+        .into_iter()
+        .filter_map(|(ih, (g, n))| (!ih.is_empty() && g.len() == 1 && n.len() == 1).then(|| (n[0], g[0])))
+        .collect();
+    let was: std::collections::BTreeSet<&String> = renamed.values().copied().collect();
+
     let mut same = 0;
     let ids: std::collections::BTreeSet<&String> = ja.keys().chain(jb.keys()).collect();
     for id in ids {
         match (ja.get(id), jb.get(id)) {
+            (Some(_), None) if was.contains(id) => {}
+            (None, Some(y)) if renamed.contains_key(id) => {
+                let old = renamed[id];
+                let mut what = vec![format!("renamed from {old}")];
+                what.extend(changes(&ja[old], y));
+                println!("~ {id:<24} {}", what.join("; "));
+            }
             (None, Some(j)) => println!("+ {id:<24} {}", job_line(j)),
             (Some(j), None) => println!("- {id:<24} {}", job_line(j)),
             (Some(x), Some(y)) => {
-                let mut what = Vec::new();
-                if s(x, "state") != s(y, "state") && !(is_ok(x) && is_ok(y)) {
-                    what.push(format!("{} → {}", s(x, "state"), s(y, "state")));
-                }
-                let (ox, oy) = (outputs_str(x), outputs_str(y));
-                if ox != oy && !oy.is_empty() && !ox.is_empty() {
-                    what.push(format!("outputs {ox} → {oy}"));
-                } else if ox == oy && !ox.is_empty() && s(x, "ih") != s(y, "ih") && !s(y, "ih").is_empty() && !s(x, "ih").is_empty() {
-                    what.push("recipe changed, same outputs (early cutoff)".into());
-                }
-                if s(x, "nix_path") != s(y, "nix_path") {
-                    what.push(format!("{} → {}", s(x, "nix_path"), s(y, "nix_path")));
-                }
+                let what = changes(x, y);
                 if what.is_empty() {
                     same += 1;
                 } else {

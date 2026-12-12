@@ -262,7 +262,7 @@ because every edit changes it.
   project's result view**: the job's outputs appear at `<result-view>/<job id>/<output name>`.
   Scientists think in "where is my output", so one string serves as both the node name and the
   navigation path. D-60 dropped that for declared trees; D-61's exports bring it back for
-  the exported jobs only: an export lays its jobs out by job id. (→ Q-10)
+  the exported jobs only: an export lays its jobs out by job id. How ids are assigned: D-95.
 - **What uses it:** history and diff ("what changed for `align/sample_07` between
   run 3 and run 4"), the interactive mode (matching a running job to a node of the new graph),
   resource learning (the last max RSS of the same job id), GC weighting, and the execution records.
@@ -2940,6 +2940,37 @@ the tree.
   manifest's tree out (tree file, then manifest, each by rename), then writes the header. It is
   refused while another process holds a lease, and an interrupted run goes on where it stopped.
 
+**D-95. Job ids are written or derived, never generated** (resolves Q-10; implemented:
+`absolute_id`, `under`, `same_leaves` in `xin-py/py/xin/_core.py`, `_data` in
+`xin-py/py/xin/__init__.py`; the rename line in `xin-cli/src/snapshot.rs`; for users:
+`docs/api_questions.md`, "Relative and absolute job ids" and "What do I lose when I rename a job?").
+1. **Every id is written by the user or derived from a stable name; none is generated.** A
+   counter, a hash or a position in the program would change with unrelated edits, and ids
+   exist for what lasts across edits: history (`xin job history`, `xin snapshot diff`),
+   resource estimates (D-46, D-53), matching running jobs in `xin watch`, the layout of exports
+   (D-61). So there are no anonymous jobs: every declaring call takes an id.
+2. **Relative and absolute.** An id is relative unless it starts with `/`. A relative id goes
+   under the innermost `xin.under` prefix; prefixes nest. An absolute id ignores every prefix,
+   as does an absolute prefix (`under("/top")`). Names that refer to jobs are relative too:
+   `xin.node`, `xin.tree[…]`, `xin.export`'s ids.
+3. **Derived defaults are absolute**, because what they name is one thing wherever it is used:
+   - `ingest` and `reference` with one argument: the path, which must be relative and inside
+     the project (anything else needs an id). The `/` of the two-argument form's id makes the
+     *id* absolute; with one argument a leading `/` is a filesystem path, and refused.
+   - `flake.pkg(attr)`: `/<flake name>/<attr>`, or `<prefix>/<attr>` with `with_(under=…)`,
+     whose prefix is relative or absolute as written.
+   - A written id (`id=`, the two-argument form) is relative like any other.
+4. **Libraries:** what a library shares across uses (tools, downloads) gets absolute ids under
+   the library's name (`/uv2nix/tools/uv`, `/src/pypi/<name>/<version>`); jobs that exist once
+   per use get relative ids, so the caller's `under` places them.
+5. **The safety net:** one leaf recipe under several ids, one of them relative under a prefix,
+   is a warning; it is almost always a shared thing declared with a relative id.
+6. **Renames cost no compute** (results are found by IH). `xin snapshot diff` shows a rename as
+   one line (`~ new   renamed from old`) when exactly one gone and one new job share an IH.
+   Resource estimates survive a plain rename (the next snapshot records the new id with the
+   same IH); a rename and a recipe change in one edit lose them to the group's (D-53).
+   `xin job history` stays by id.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -2992,9 +3023,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 ### Open
 - ~~Q-7~~ A manifest's tree is always a file of its own; no threshold (D-94).
 - **Q-8** Should we scan inside compressed outputs (gz/bgzf/zstd) for captured paths?
-- **Q-10** How are job ids assigned by default? With D-59 the answer is the path in the declared
-  tree: a subtree declared under a prefix gets that prefix. They are result paths again for
-  exported jobs (D-61).
+- ~~Q-10~~ Job ids are written or derived from a stable name, never generated; relative ids go
+  under `xin.under`, absolute ones (`/`) don't (D-95).
 - **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
 - ~~Q-15~~ Moot: there are no acknowledgements (D-93).

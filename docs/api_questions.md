@@ -760,3 +760,79 @@ Format per entry:
   source now, with no claim to be reproducible.
 - **Refs:** D-93; test `a_kept_result_ingested_replaces_a_nondeterministic_job` in
   `xin/xin-cli/tests/check.rs`.
+
+## Relative and absolute job ids: what does `xin.under` change?
+
+- **Q:** Inside `with xin.under("qc/a"):`, which ids get the prefix and which don't? Some
+  helpers' nodes end up under it and others don't.
+- **A:** An id is **relative** unless it starts with `/`. A relative id is put under the
+  innermost `under` prefix; an absolute one ignores every prefix (the `/` is dropped). What
+  catches people out is the nodes whose id you don't write yourself. Inside
+  `with xin.under("qc/a"):`:
+
+  | declared | job id |
+  |---|---|
+  | `sh.build("count", …)` | `qc/a/count` |
+  | `sh.build("/shared/x", …)` | `shared/x` |
+  | `with xin.under("b"): sh.build("z", …)` | `qc/a/b/z` (prefixes nest) |
+  | `with xin.under("/top"): sh.build("y", …)` | `top/y` (an absolute prefix starts over) |
+  | `xin.ingest("data/r.txt")` (one argument) | `data/r.txt`: **not** prefixed |
+  | `xin.ingest("raw", "data/r.txt")` (an id given) | `qc/a/raw` |
+  | `xin.ingest("/data/hg38.fa")`, `xin.ingest("../x")` | an error: only a relative path inside the project can be its own id; name it |
+  | `xin.ingest("hg38", "/data/hg38.fa")` | `qc/a/hg38` |
+  | `xin.ingest("/ref/hg38", "/data/hg38.fa")` | `ref/hg38` |
+  | `xin.reference(…)` | the same as `ingest`, case for case |
+  | `nixpkgs.pkg("gawk")` (no `id=`) | `nixpkgs/gawk`: **not** prefixed |
+  | `nixpkgs.pkg("jq", id="myjq")` | `qc/a/myjq` |
+  | `nixpkgs.with_(under="mytools").pkg("sed")` | `qc/a/mytools/sed`: a relative `with_(under=)` is relative to the `under` where the package is declared |
+  | `xin.literal("cfg.txt", …)`, `xin.fetch("src/x", …)` | `qc/a/cfg.txt`, `qc/a/src/x` |
+
+  Note the two meanings of a leading `/` in `ingest` and `reference`: with one argument it
+  starts a filesystem path (an error: a path outside the project needs an id), with two it
+  makes the *id* absolute. Data from outside the project, such as a reference genome, is
+  usually the same for every use, so give it an absolute id: `xin.ingest("/ref/hg38",
+  "/data/hg38.fa")`. With a relative one, each `under` that declares it makes another node.
+
+  Ids you *name things by* are relative too: `xin.node("count")`, `xin.tree["co*"]` and
+  `xin.export("qc", "count")` all mean `qc/a/count` there.
+
+  The rule behind the exceptions: `under` is for things that exist once per use (a library's
+  jobs, run for sample a and again for sample b). Things that are the same wherever they are
+  used should be one node, so their default ids are absolute: a file of the project
+  (`ingest`/`reference` named by their path) and a package (`/<flake name>/<attr>`). Give
+  them an id of your own and it is relative like any other. Libraries follow the same rule:
+  xinkit puts its tools and downloads at absolute ids (`/uv2nix/tools/uv`,
+  `/src/pypi/<name>/<version>`) and the environment itself at a relative one
+  (`uv2nix/<date>/env`).
+
+  If one recipe ends up under several ids and one of them is a relative id under a prefix, xin
+  warns: ``warning: one ingest recipe under 2 job ids: data/r.txt, qc/a/raw (called inside
+  `under`? an absolute id starts with `/`)``. The usual cause is a helper declaring a shared
+  tool with a relative id, called inside `under`.
+- **Refs:** D-59 (the tree path is the job id; `under`), D-64, Q-10; `absolute_id`, `under` and
+  `same_leaves` in `xin/xin-py/py/xin/_core.py`, `_data` in `xin/xin-py/py/xin/__init__.py`.
+
+## What do I lose when I rename a job?
+
+- **Q:** If I rename a job (change its id, nothing else), does it run again? What history is
+  tied to the old name?
+- **A:** It doesn't run again: results are found by the recipe (IH), not by the id. What is
+  keyed by job id:
+  - **`xin snapshot diff`** pairs it up: a job gone and a job new with the same IH (the only
+    such pair for that IH) is one line, `~ tally   renamed from count`.
+  - **`xin job history <id>`** lists a job's states over the snapshots by id: the runs before
+    the rename stay under the old id (`xin job history count`).
+  - **Resource estimates** (the memory a run reserves, the wall time for scheduling) come from
+    the latest snapshot that has the job's id: its IH, then that IH's execution records. After
+    a rename the next snapshot records the new id with the same IH, so nothing is lost. Only a
+    rename *and* a recipe change in one edit lose the link; then the estimate comes from the
+    job's group (same parent path and the same kind of script, D-53), and if the parent path
+    changed too, from the default until it has run once.
+  - **The result view** lays exported jobs out by id, so the link moves (`xin-results/tally`).
+  - **`xin watch`** keeps a running job only if its id and recipe are both unchanged: a job
+    renamed while it runs is cancelled and evaluated again under its new id.
+  Not keyed by id: results and claims, execution records and `xin check`'s evidence (all by
+  IH), and lock pins (by what is downloaded).
+- **Refs:** Q-10, D-46, D-53, D-61; `diff` in `xin/xin-cli/src/snapshot.rs`, `learn` in
+  `xin/xin-graph/src/eval.rs`; test `a_renamed_job_is_one_line_in_a_diff` in
+  `xin/xin-cli/tests/snapshot.rs`.
