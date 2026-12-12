@@ -152,4 +152,6 @@ Change a weight, save, and watch the summaries update. Stop it with Ctrl-C.
 
 That's the core of xin. The [how-to guides](../../how-to/) cover the rest by task: tools
 from Nix, downloads, big data that stays where it is, stores shared between projects, and
-more.
+more. When you need more Python or R packages than nixpkgs offers in one version, look at
+[xinkit](../../how-to/xinkit/): environments as PyPI, CRAN and Bioconductor had them on a
+date.

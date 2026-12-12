@@ -16,6 +16,7 @@ Recipes for one task each. They assume you know the basics from the
 **Inputs and tools**
 - [Use tools from Nix](nix-tools/)
 - [Run scripts in Python, R or Perl](other-languages/)
+- [Python and R environments as of a date (xinkit)](xinkit/)
 - [Download data](download-data/)
 - [Use large data where it is](large-data/)
 - [Run a job that needs the network](network-jobs/)

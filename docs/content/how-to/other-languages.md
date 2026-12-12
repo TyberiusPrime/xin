@@ -19,7 +19,10 @@ r = sh.builder(
 ```
 
 The language comes from the program's name (`python*`, `Rscript`, `perl*`, `sh`, `bash`):
-pass `lang="python"` if it can't be told. R needs `jsonlite` in its environment: that's how
+pass `lang="python"` if it can't be told.
+
+For a Python or R with the packages of a given date (PyPI, CRAN, Bioconductor), make the
+environment with [xinkit](../xinkit/) and a builder from it the same way. R needs `jsonlite` in its environment: that's how
 scripts find their inputs.
 
 ## Inline scripts

@@ -1,0 +1,85 @@
+---
+title: Python and R environments as of a date (xinkit)
+weight: 15
+---
+
+# Python and R environments as of a date (xinkit)
+
+nixpkgs has one version of each Python and R package, and a set of packages that fits a
+pinned commit may not be the set you need. [xinkit](https://github.com/TyberiusPrime/xinkit)
+is a xin library that builds whole environments the way the package indexes had them on a
+given day:
+
+- `UV2Nix`: Python packages from PyPI, resolved by uv as of a date, built with uv2nix on your
+  nixpkgs' Python;
+- `NixR`: R with CRAN and Bioconductor as of a date, from
+  [nixR](https://github.com/TyberiusPrime/nixR).
+
+Same date and packages, same environment: on your machine, on a colleague's, in a year.
+
+## Load it
+
+xinkit is fetched like data, pinned in `xin.lock` on first use, and loaded with `xin.use`:
+
+```python
+xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
+from xinkit import NixR, UV2Nix, fetch_cran
+```
+
+Use a commit in `rev` to pin it in the program instead.
+
+## A Python environment
+
+```python
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<commit>")
+sh = xin.with_base(base)
+
+
+async def main() -> None:
+    py_env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas", "scipy>=1.14"])
+    pandas = sh.builder(py_env, "bin/python3")
+    pandas.build("table", script=t"import pandas; pandas.read_csv({penguins}).describe().to_csv('table.csv')")
+```
+
+`env` is awaited: it reads the Python version first. The resolution is a
+[netbuild](../network-jobs/), so its result is pinned in `xin.lock`: the same date gives the
+same lock, even if PyPI changes.
+
+`hash_seed` is required: the environment's Python runs with `PYTHONHASHSEED` set to it, so
+that anything iterated in hash order (a set of strings) comes out the same every run. Any
+number does; another one is another environment.
+
+## An R environment
+
+```python
+async def main() -> None:
+    r_env = await NixR().env("2025-10-30", ["dplyr", "ggplot2", "DESeq2"])
+    r = sh.builder(r_env, "bin/Rscript")
+    r.build("plots", script=xin.ingest("plots.R"))
+```
+
+`"cran"` or `"bioc_software"` instead of a list gives all of the repository.
+
+## When a package needs help
+
+Each builder takes per-package changes, in one place:
+
+```python
+py = UV2Nix(nixpkgs, hash_seed=0, overrides={
+    "dppd": {
+        "source": xin.fetch("src/dppd", git="https://github.com/TyberiusPrime/dppd", rev="<commit>"),
+        "build_systems": ["setuptools"],
+        "attrs": {"doCheck": False},
+    },
+})
+r = NixR(overrides={
+    "AsyK": {"version": "1.5.3", "source": fetch_cran("AsyK", "1.5.3"), "deps": ["ks", "locfit"]},
+    "Rcpp": {"attrs": {"doCheck": False}},
+})
+```
+
+A package from another date than the rest: `UV2Nix(…).env(date, packages, newer={"pandas": "2024-10-01"})`.
+Another Python: `UV2Nix(nixpkgs, python="python312", hash_seed=0)`.
+
+Each method returns a new builder, so a configured one can be shared between projects and
+refined. xinkit's own documentation (the docstrings of `UV2Nix` and `NixR`) has the rest.

@@ -71,6 +71,12 @@ sh.build("count", script=t"wc -l < {reads} > n.txt")
 Keep the base small (a shell and the core utilities) and give jobs their tools with `path=`.
 Changing the base rebuilds every job that uses it.
 
+## Python or R packages of a given date
+
+nixpkgs has one version of each package. For Python packages from PyPI, or R packages from
+CRAN and Bioconductor, as they were on a date, use
+[xinkit](../xinkit/).
+
 ## Unfree packages, nixpkgs config, overlays
 
 ```python

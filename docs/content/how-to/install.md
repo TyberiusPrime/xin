@@ -16,13 +16,15 @@ refuses to run jobs without them, so the machine needs:
 
 ## Install xin
 
-xin is a Nix flake. In a checkout of its repository, build it and put `result/bin` on your
-`PATH`, or install it into your profile:
+xin is a Nix flake, at [github.com/TyberiusPrime/xin](https://github.com/TyberiusPrime/xin).
+Build it and put `result/bin` on your `PATH`, or install it into your profile:
 
 ```console
-$ nix build .#xin
-$ nix profile install .#xin
+$ nix build github:TyberiusPrime/xin#xin
+$ nix profile install github:TyberiusPrime/xin#xin
 ```
+
+In a checkout of the repository, `nix build .#xin` does the same.
 
 The package brings its own bubblewrap and core tools. `nix` and `systemd-run` come from the
 system.

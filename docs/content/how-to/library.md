@@ -101,7 +101,8 @@ xin.unexport("default", xin.tree["qc/*/plot"])  # take out what you don't want
 
 ## A library from elsewhere
 
-`xin.use` takes a node too: a library fetched like data, pinned in `xin.lock`.
+`xin.use` takes a node too: a library fetched like data, pinned in `xin.lock`. This is how
+[xinkit](../xinkit/) is loaded:
 
 ```python
 xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
