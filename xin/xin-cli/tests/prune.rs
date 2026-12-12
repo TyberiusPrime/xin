@@ -50,6 +50,9 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     let o = xin(dir, &["build", "b"]);
     let out = text(&o);
     assert!(o.status.success() && out.contains("built ") && out.contains(" b"), "{out}");
+    // Its snapshot's view is what was cloned: `c`, not the plain build's `b` and `c`.
+    let o = xin(dir, &["snapshot", "link", "HEAD~1", "view"]);
+    assert!(text(&o).contains("view/: 1 entry of snapshot"), "{}", text(&o));
     // The log of `a`'s run came along.
     let o = xin(dir, &["job", "log", "a", "--stdout"]);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "new\n", "{}", text(&o));

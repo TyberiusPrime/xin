@@ -32,7 +32,7 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         _ => vec![],
     };
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
-    let p = store.pruned_clone(dest, &snap, &needed, &others, ingest_references)?;
+    let p = store.pruned_clone(dest, &snap, targets, &needed, &others, ingest_references)?;
     if p.nix_roots > 0 {
         let to = Store::open(dest, None)?;
         if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {

@@ -81,9 +81,12 @@ impl Store {
     /// have a result in the snapshot. With `ingest_references`, references (D-62) become
     /// ingested objects: their data is copied in, and must still have the content the build
     /// used. On failure, `dest` is removed again.
-    pub fn pruned_clone(&self, dest: &Path, snap: &Id, jobs: &BTreeSet<String>, others: &[&Store], ingest_references: bool) -> Result<Pruned> {
+    /// `targets`: what the clone is for (as `xin build` takes them), recorded as its
+    /// snapshot's targets, so that its view (`xin snapshot link`) is what was cloned.
+    pub fn pruned_clone(&self, dest: &Path, snap: &Id, targets: &[String], jobs: &BTreeSet<String>, others: &[&Store], ingest_references: bool) -> Result<Pruned> {
         let mut plan = Plan::make(self, snap, jobs, others)?;
         plan.ingest_references = ingest_references;
+        plan.record.insert("targets".into(), Value::Array(targets.iter().map(Value::str).collect()));
         let to = Store::init(dest, InitOptions { read: self.header().read, shared: false })?;
         match plan.write(&to) {
             Ok(p) => Ok(p),

@@ -3129,7 +3129,8 @@ didn't evaluate) is an error naming them all, and nothing is made. The new store
   Nix afterwards, as `xin store attach` does); the `p/` entries of the kept jobs and the ingest
   records;
 - the snapshot, its locks (`config_before`, `config_after`) cut down to the pins these jobs
-  used, so it is a new snapshot with `pruned_from` naming the original; its result cut down to
+  used, and its `targets` the clone's (so its view, `xin snapshot link`, is what was
+  cloned), so it is a new snapshot with `pruned_from` naming the original; its result cut down to
   these jobs and marked `pruned` (the source store and snapshot, the job count before); as
   HEAD, at the original's time. Which pins a job used is in the snapshot result: each job
   entry lists the lock keys it pinned or found pinned (`lock`; every use of a pin goes through
@@ -3148,17 +3149,16 @@ bookmarks, clones' histories, checks, failed attempts, project roots, caches (`c
 rebuilt; ingested data is hashed once more on the next build).
 
 Used as a project's `.xin/store`, a build of the same targets finds everything there and runs
-nothing; `xin snapshot clone` from it writes the cut-down lock as `xin.lock`. Known
-leftovers: the graph object is the whole graph, and `xin snapshot link` on the clone lays out
-the build's original targets (pieces it left out show as missing). Ingest records keep the
-paths data came from (decided: provenance).
+nothing; `xin snapshot clone` from it writes the cut-down lock as `xin.lock`. Decided: the
+graph object stays whole (the program that wrote it, `xinfile.py`, can't be cut down either),
+and ingest records keep the paths data came from (provenance).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
 - **Making a store and project publishable (later).** What to clean up before handing results
   on. Done: a store with only what some targets need, and only the pins they used
-  (`xin store pruned-clone`, D-100). Still open: the other leftovers D-100 lists.
+  (`xin store pruned-clone`, D-100).
 (The graph-definition language is no longer parked: D-59.)
 
 - **Varying the order of directory listings in a check (`--vary-order`; esoteric).** Inputs
