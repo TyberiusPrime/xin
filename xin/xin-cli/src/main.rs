@@ -1,5 +1,6 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
+mod complete;
 mod snapshot;
 mod accessed;
 mod style;
@@ -15,14 +16,20 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
 use xin_sandbox::{NixSpec, Supervisor};
 use xin_sandbox::cgroup::CgroupError;
 use xin_store::{Id, InitOptions, LockFile, Store, Value};
 
 #[derive(Parser)]
-#[command(name = "xin", version, about = "A scientific build & workflow system")]
+#[command(
+    name = "xin",
+    version,
+    about = "A scientific build & workflow system",
+    after_help = "Tab completion of commands, job ids, exports and snapshots, in your shell's startup file:\n  bash: source <(COMPLETE=bash xin)\n  zsh:  source <(COMPLETE=zsh xin)\n  fish: COMPLETE=fish xin | source"
+)]
 struct Cli {
     /// The store to operate on [default: `.xin/store` in the project root (for
     /// `build`) or in the current directory].
@@ -82,6 +89,7 @@ enum Cmd {
         /// build, with what they need. Default: the `default` export (without one, every node
         /// nothing uses), in `xin-results/`. One export: `xin-results-<name>/`; else their
         /// union, in `xin-results-adhoc/`.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -107,6 +115,7 @@ enum Cmd {
         #[arg(short, long)]
         file: Option<PathBuf>,
         /// Exports or job ids to build (with what they need), as for `build`.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         targets: Vec<String>,
         /// Use at most this many CPUs for builds (default: all this process may use).
         #[arg(short = 'j', long)]
@@ -203,8 +212,10 @@ enum Cmd {
     /// command.
     Push {
         /// One of the graph's `remotes`.
+        #[arg(add = ArgValueCompleter::new(complete::remotes))]
         remote: String,
         /// Job ids or globs, quoted (`'align/*'`; default: every job with a result).
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         jobs: Vec<String>,
     },
 }
@@ -216,10 +227,11 @@ struct CheckArgs {
     cmd: Option<CheckCmd>,
     /// Exports, job ids or globs (quoted: `'align/*'`), with the jobs they need, as for `build`
     /// (default: every job of the build checked).
+    #[arg(add = ArgValueCompleter::new(complete::jobs))]
     targets: Vec<String>,
     /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
     /// latest].
-    #[arg(long, visible_alias = "snapshot")]
+    #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
     snap: Option<String>,
     /// How many times each result must have been reproduced.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
@@ -239,7 +251,7 @@ struct CheckArgs {
     budget: Option<std::time::Duration>,
     /// Leave out the jobs this glob or job id matches (repeatable). It is written into the
     /// check's record.
-    #[arg(long, value_name = "GLOB")]
+    #[arg(add = ArgValueCompleter::new(complete::jobs), long, value_name = "GLOB")]
     skip: Vec<String>,
     #[command(flatten)]
     kinds: KindArgs,
@@ -275,9 +287,10 @@ enum CheckCmd {
     /// How far the jobs are checked: per group, reproduced, unchecked, differing.
     Report {
         /// Exports, job ids or globs, as for `xin check` (default: every job of the build).
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         targets: Vec<String>,
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// As JSON.
         #[arg(long)]
@@ -288,9 +301,10 @@ enum CheckCmd {
     /// Which files differ between a job's result and the other outputs its runs gave.
     Diff {
         /// A job id.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
 }
@@ -312,7 +326,7 @@ enum SnapshotCmd {
     /// and `--source`.
     Show {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
-        #[arg(default_value = "HEAD")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
         snapshot: String,
         /// Print this source file as it was (e.g. `main.py`).
         #[arg(long, value_name = "PATH", conflicts_with = "graph")]
@@ -330,6 +344,7 @@ enum SnapshotCmd {
     /// inside the project. Delete it with `rm -rf`.
     Clone {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
         snapshot: String,
         dir: PathBuf,
     },
@@ -342,6 +357,7 @@ enum SnapshotCmd {
     /// are left alone.
     Link {
         /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
         snapshot: String,
         dir: Option<PathBuf>,
         /// Every job's outputs at `<job id>/<output>` instead.
@@ -352,8 +368,9 @@ enum SnapshotCmd {
     ///
     /// The header says when each was built and what names it has (HEAD, `HEAD~n`, bookmarks).
     Diff {
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
         from: String,
-        #[arg(default_value = "HEAD")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
         to: String,
     },
     // D-55
@@ -363,6 +380,7 @@ enum SnapshotCmd {
     /// linked in `xin-results@<name>/`; deleting the bookmark removes that view.
     Bookmark {
         name: Option<String>,
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
         snapshot: Option<String>,
         /// Delete the bookmark instead.
         #[arg(short, long)]
@@ -380,9 +398,10 @@ enum JobCmd {
     /// State, outputs, base, inputs (by job), env, its latest run, and its script.
     Show {
         /// A job id.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Print only the script (or command), e.g. to pipe it somewhere.
         #[arg(long)]
@@ -394,6 +413,7 @@ enum JobCmd {
     Log {
         /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
         /// job (`oh_…`, `ih_…`, or bare hex).
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         what: String,
         /// Show only stdout, without a header (default: stdout, then stderr, each under a
         /// header).
@@ -407,7 +427,7 @@ enum JobCmd {
         list: bool,
         /// Look the job id up in this snapshot instead of the latest one that has it:
         /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin job history <job>`).
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
@@ -420,6 +440,7 @@ enum JobCmd {
     /// unneeded. Tracing is enabled with `"trace": true` in a job's `meta`.
     Accessed {
         /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         what: String,
         /// List the paths, too.
         #[arg(long, short)]
@@ -431,15 +452,17 @@ enum JobCmd {
     /// outputs, removed on exit; nothing done there changes its result.
     Enter {
         /// A job id, or what `xin failed list` prints (`failed/<ih-prefix>/<attempt>`, D-79), the path a build prints for it, or an ih prefix.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look the job up in this snapshot instead of the latest one that has it.
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
     /// A job's states and outputs over the snapshots.
     ///
     /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// How many snapshots to look at.
         #[arg(short = 'n', long, default_value_t = 20)]
@@ -496,6 +519,7 @@ enum LockCmd {
     #[command(group(clap::ArgGroup::new("which").required(true).args(["jobs", "all"])))]
     Update {
         /// Job ids whose pins to forget.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
         jobs: Vec<String>,
         /// Forget every pin instead.
         #[arg(long)]
@@ -545,13 +569,13 @@ enum StoreCmd {
     /// result view, a hash prefix. An object that another object staying in the store refers
     /// to is kept (that one would break); ones given together go together.
     Forget {
-        #[arg(required = true)]
+        #[arg(add = ArgValueCompleter::new(complete::jobs), required = true)]
         what: Vec<String>,
         /// Only say what would be removed.
         #[arg(short = 'n', long)]
         dry_run: bool,
         /// Resolve exports and globs in this snapshot instead of the latest build.
-        #[arg(long, visible_alias = "snapshot")]
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
@@ -620,6 +644,8 @@ enum FailedCmd {
 pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
+    // Shell completion (D-96): with COMPLETE=<shell> set, answer the shell and exit.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     // `xin snapshot list | head`: die quietly on a closed pipe like other command line tools,
     // instead of Rust's default of ignoring SIGPIPE and panicking in println!.
     // SAFETY: called before any threads are started; SIG_DFL is always a valid handler.

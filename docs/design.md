@@ -2971,6 +2971,31 @@ the tree.
    same IH); a rename and a recipe change in one edit lose them to the group's (D-53).
    `xin job history` stays by id.
 
+**D-96. Finding jobs is shell completion** (resolves Q-18; implemented: `xin-cli/src/complete.rs`
+with `clap_complete`'s dynamic engine, `Store::open_unleased`). Q-18 wanted a fuzzy finder
+(skim or fzf) over job ids with a preview. The shells already have a finder: on Tab, bash, zsh
+and fish (also elvish, PowerShell) run `xin` itself with `COMPLETE=<shell>`, and it answers
+from the project as it is at that moment. Set up once in the shell's startup file: `source
+<(COMPLETE=bash xin)`, `source <(COMPLETE=zsh xin)`, `COMPLETE=fish xin | source` (said under
+`xin --help`).
+- **What completes:** job ids and export names wherever a command takes jobs (`build`,
+  `watch`, `check` and its `--skip`, `check report`/`diff`, `job …`, `store forget`, `push`,
+  `lock update`); `job:output` after a colon; snapshots (`HEAD`, `HEAD~1`…`HEAD~9`, bookmarks)
+  for `--snap` and the `snapshot` commands; remotes for `push`.
+- **Descriptions** are the preview: a job's state in the latest build (`built`, `cached`,
+  `failed`, `not built yet` for a node of `xin.json` without one), an export, a directory's
+  job count, a snapshot's hash and time. fish and zsh show them; bash shows values only.
+- **One level at a time, like paths:** below what is typed, ids deeper down are offered as their
+  next directory (`align/`, "12 jobs"), so a large graph lists a screenful.
+- **Where from:** a completer sees only the word being completed, so it reads the project in
+  the current directory (`xin.json`, `.xin/store`), as commands without `--store` do, and the
+  latest build (not a `--snap` given earlier on the line). It opens the store without a lease,
+  recovery or waiting for GC, and leaves nothing behind; anything unreadable (no project, a
+  store of an older format) gives no candidates, not an error.
+- What Q-18 also asked is covered elsewhere: a job's log `xin job log`, its states over the
+  snapshots `xin job history`, two snapshots `xin snapshot diff`. Interactive selection
+  beyond that is the shell's (fish's pager, zsh's menu select, fzf-tab).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
@@ -3032,9 +3057,4 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
   (tokens for data portals): how they reach a fetch or netbuild without entering IH, logs and records.
 - **Q-17** (parked) Cluster nodes without systemd/cgroup delegation: a getrusage + affinity tier, or
   SLURM integration.
-- **Q-18** (wanted) An interactive job finder: fuzzy search (fzf/skim) over job ids, with a
-  preview of the selected job's state and log (`xin job log`), snapshot-aware. It searches the jobs
-  of HEAD by default, can switch to another snapshot (`xin snapshot list`), and shows how a job's state
-  and outputs changed between snapshots. Open: embed skim as a library or shell out to `fzf`
-  with `xin job log`/`xin snapshot show` as the preview command; what is selected (job, run, snapshot) and
-  what Enter does (print the id, open the log in a pager, `xin job enter`).
+- ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).

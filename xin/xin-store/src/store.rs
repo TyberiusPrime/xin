@@ -367,6 +367,25 @@ impl Store {
         Ok(store)
     }
 
+    /// Open a store to read a few records, leaving no trace: no lease, no recovery, no wait
+    /// for a running GC (shell completion reads the history this way on every Tab). Writing
+    /// through it fails as for a read-only store.
+    pub fn open_unleased(root: &Path) -> Result<Store> {
+        let hpath = root.join(HEADER);
+        let data = match fs::read(&hpath) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::NotAStore(root.to_owned())),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Store {
+            root: root.to_owned(),
+            header: Header::from_bytes(&hpath, &data)?,
+            lease: None,
+            worktree: crate::history::worktree_of(root)?,
+            protected: Default::default(),
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

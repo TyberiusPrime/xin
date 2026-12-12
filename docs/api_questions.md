@@ -836,3 +836,20 @@ Format per entry:
 - **Refs:** Q-10, D-46, D-53, D-61; `diff` in `xin/xin-cli/src/snapshot.rs`, `learn` in
   `xin/xin-graph/src/eval.rs`; test `a_renamed_job_is_one_line_in_a_diff` in
   `xin/xin-cli/tests/snapshot.rs`.
+
+## How do I get Tab completion for job ids?
+
+- **Q:** Can the shell complete job ids, exports and snapshots for me?
+- **A:** Yes, in bash, zsh and fish. Add one line to the shell's startup file (`xin --help`
+  shows them):
+  - bash (`~/.bashrc`): `source <(COMPLETE=bash xin)`
+  - zsh (`~/.zshrc`): `source <(COMPLETE=zsh xin)`
+  - fish (`~/.config/fish/config.fish`): `COMPLETE=fish xin | source`
+
+  On Tab the shell asks `xin`, which reads the project in the current directory: job ids
+  (with their state in the latest build, in fish and zsh), exports, `job:output` after a
+  colon, `HEAD`, `HEAD~n` and bookmarks for `--snap`, remotes for `push`. Ids come one level at
+  a time like paths: `xin job log al<Tab>` gives `align/`, then the jobs in it. It completes
+  from the project in the current directory, not from a `--store` given on the line.
+- **Refs:** D-96, Q-18; `xin/xin-cli/src/complete.rs`; test
+  `tab_completes_job_ids_and_snapshots_from_the_store` in `xin/xin-cli/tests/snapshot.rs`.

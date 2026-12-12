@@ -85,3 +85,36 @@ fn a_renamed_job_is_one_line_in_a_diff() {
         assert!(has("+", id), "{out}");
     }
 }
+
+/// What the shell gets on a Tab: `xin` asked as fish asks it (`COMPLETE=fish xin -- <words>`).
+fn complete(dir: &Path, words: &[&str]) -> Vec<String> {
+    let o = Command::new(XIN).env("COMPLETE", "fish").arg("--").arg("xin").args(words).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn tab_completes_job_ids_and_snapshots_from_the_store() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("count", "r1", "cat $in_r > f"), ("qc/a", "r1", "cat $in_r $in_r > f"), ("qc/b", "r2", "cat $in_r > f")]);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // One level at a time, each job with its state in the latest build.
+    let got = complete(dir, &["job", "log", ""]);
+    assert!(got.contains(&"count\tbuilt".to_owned()), "{got:?}");
+    assert!(got.contains(&"qc/\t2 jobs".to_owned()), "{got:?}");
+    assert!(!got.iter().any(|l| l.starts_with("qc/a")), "{got:?}");
+    assert_eq!(complete(dir, &["job", "log", "qc/"]), ["qc/a\tbuilt", "qc/b\tbuilt"]);
+    // A job's outputs after a colon.
+    assert_eq!(complete(dir, &["job", "log", "count:"]), ["count:out\toutput"]);
+    // Snapshots: HEAD and the ones before it, with hash and time.
+    let snaps = complete(dir, &["check", "--snapshot", "HEAD"]);
+    assert!(snaps.first().is_some_and(|l| l.starts_with("HEAD\t")), "{snaps:?}");
+    // Asking leaves nothing behind in the store (no lease).
+    assert_eq!(fs::read_dir(dir.join(".xin/store/roots/tmp")).unwrap().count(), 0);
+}
