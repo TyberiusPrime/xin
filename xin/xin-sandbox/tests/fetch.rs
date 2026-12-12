@@ -61,6 +61,46 @@ fn url_tofu_pin_and_mismatch() {
     assert_ne!(repinned.pin, first.pin);
 }
 
+/// A pin belongs to the URL it was made for (D-23: the lock key is the spec, URL included):
+/// another URL is fetched and pinned anew, and the old pin is used again only for the old URL.
+/// A sha256 in the graph is the identity itself (D-17): another URL for it is a cache hit, like
+/// a mirror, and nothing is downloaded.
+#[test]
+fn a_changed_url_is_fetched_again_unless_the_graph_names_the_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+    fs::write(&a, "from a\n").unwrap();
+    fs::write(&b, "from b\n").unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+
+    // Pinned in the lock: the new URL is downloaded and gets its own pin.
+    let first = fetch(&s, &mut lock, &url_spec(&a, None, Unpack::None), Some("src")).unwrap();
+    let moved = fetch(&s, &mut lock, &url_spec(&b, None, Unpack::None), Some("src")).unwrap();
+    assert_eq!(moved.how, How::Pinned, "a new URL is not answered by the old URL's pin");
+    assert_ne!(moved.pin, first.pin);
+    assert_eq!(fs::read_to_string(s.object_path(&moved.oh)).unwrap(), "from b\n");
+    assert_eq!(lock.entries().count(), 2, "one pin per URL");
+    // Back to the first URL: its own pin, from the store.
+    let back = fetch(&s, &mut lock, &url_spec(&a, None, Unpack::None), Some("src")).unwrap();
+    assert_eq!((back.how, back.oh), (How::Cached, first.oh));
+
+    // The hash in the graph: the content is known, whatever URL serves it now; even one that
+    // serves something else, or nothing, isn't asked.
+    let sha = first.pin.clone();
+    let named = fetch(&s, &mut lock, &url_spec(&b, Some(&sha), Unpack::None), Some("src")).unwrap();
+    assert_eq!((named.how, named.oh), (How::Cached, first.oh));
+    let nowhere = tmp.path().join("gone.txt");
+    let named = fetch(&s, &mut lock, &url_spec(&nowhere, Some(&sha), Unpack::None), Some("src")).unwrap();
+    assert_eq!((named.how, named.oh), (How::Cached, first.oh));
+    // Without that content in the store, the URL is asked, and must give the hash's bytes.
+    let s2 = store(tmp.path(), "store2");
+    match fetch(&s2, &mut lock, &url_spec(&b, Some(&sha), Unpack::None), Some("src")) {
+        Err(FetchError::Mismatch { pinned: false, expected, .. }) => assert_eq!(expected, sha),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn url_mirrors_are_tried_in_order() {
     // D-88: the first URL that downloads; the pin holds for all of them.
