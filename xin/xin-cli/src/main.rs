@@ -1270,6 +1270,8 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     let live: std::cell::RefCell<Option<xin_graph::results::Live>> = std::cell::RefCell::new(None);
     // The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
     let current = std::cell::RefCell::new(first.graph.clone());
+    // What each job gave before, to say when a job that ran gave the same outputs again.
+    let before = std::cell::RefCell::new(snapshot::Before::new(&store));
     let result = xin_graph::eval::evaluate_versions(
         &cx,
         first,
@@ -1319,7 +1321,21 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                     _ => String::new(),
                 };
                 let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
-                format!("built     {id}  {}  {:.1}s{into}{conflict}", outs(outputs), wall.as_secs_f64())
+                // An early cutoff as it happens: the job ran (its recipe is new) and gave what
+                // it gave the last time, so what uses it stays cached.
+                let same = match before.borrow_mut().outputs(id) {
+                    Some(prev) if conflict.is_empty() => {
+                        let same: Vec<&str> = outputs.iter().filter(|(n, oh)| prev.get(*n).is_some_and(|p| *p == oh.to_string())).map(|(n, _)| n.as_str()).collect();
+                        match (same.len(), outputs.len()) {
+                            (0, _) => String::new(),
+                            (k, n) if k == n && n == 1 => "  (same output as before)".to_owned(),
+                            (k, n) if k == n => "  (same outputs as before)".to_owned(),
+                            _ => format!("  (same as before: {})", same.join(", ")),
+                        }
+                    }
+                    _ => String::new(),
+                };
+                format!("built     {id}  {}  {:.1}s{into}{same}{conflict}", outs(outputs), wall.as_secs_f64())
             }
             Status::Failed { why, ih, kept, record } => {
                 // The job and where it was declared, then the error on lines of its own, under
@@ -1370,6 +1386,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         },
         &mut |version, carried| {
             current.replace(version.graph.clone());
+            before.borrow_mut().refresh();
             let mut live = live.borrow_mut();
             *live = None;
             let t = match version.graph.target(targets) {

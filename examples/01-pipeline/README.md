@@ -14,7 +14,8 @@ Now change the data in a way that doesn't change the results: write `7.40` inste
 ```sh
 sed -i 's/7\.4$/7.40/' data/samples.tsv
 xin build                           # raw/samples changed → groups and means rebuild,
-                                    # their outputs are identical → report is cached (early cutoff)
+                                    # their outputs are identical ("same output as before")
+                                    # → report is cached (early cutoff)
 xin snapshot diff HEAD~1            # what changed between the last two builds, by job
 xin job history means               # the job over time: new recipe, same output
 xin job log report                  # the stderr of the run that made report's output

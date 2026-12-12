@@ -116,8 +116,8 @@ and build the export again:
 $ xin build groups
 ingested  data/samples.tsv  e58b63881626
 …
-built     groups/control/summary  f15d53a8c7e3  0.1s
-built     groups/treated/summary  20fa1979307b  0.1s
+built     groups/control/summary  f15d53a8c7e3  0.1s  (same output as before)
+built     groups/treated/summary  20fa1979307b  0.1s  (same output as before)
 built     groups/placebo/summary  aad6ba7aba4c  0.1s
 --- graph done: 6 node(s), 0 failed; snapshot 04a194b6
     xin-results-groups/: 3 entries
@@ -129,8 +129,8 @@ treated 3 7.1
 
 The program read the new table, found a third group and declared
 `groups/placebo/summary`. The two other summaries ran again too: their input, the table,
-changed. Their outputs didn't, though, and anything that used only them would have stayed
-cached.
+changed. Their outputs didn't, though (`same output as before`), and anything that used
+only them would have stayed cached.
 
 ## Build while you work
 

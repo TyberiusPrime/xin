@@ -177,17 +177,16 @@ Change the weight of `s5` from `7.4` to `7.43`, and build:
 $ xin build
 ingested  data/samples.tsv  0b13b1010a61
 nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
-built     sizes  088e2facb9ee  0.0s
-built     means  e9c52915563a  0.0s
+built     sizes  088e2facb9ee  0.0s  (same output as before)
+built     means  e9c52915563a  0.0s  (same output as before)
 cached    report  f39f8b06a2a0
 --- graph done: 5 node(s), 0 failed; snapshot 99d430f3
     xin-results/: 1 entry
 ```
 
-The table has a new hash, so both jobs that read it ran again. But look at their output
-hashes: they're the same as before. The group sizes didn't change, and the mean of the
-treated group is still `7.1` to one decimal. So `report`, whose inputs are those two outputs,
-was cached.
+The table has a new hash, so both jobs that read it ran again. But they gave the same output
+as before, and xin says so: the group sizes didn't change, and the mean of the treated group
+is still `7.1` to one decimal. So `report`, whose inputs are those two outputs, was cached.
 
 This is the heart of xin: a job is identified by the *content* of its inputs, not by what
 happened upstream. A change that doesn't change a result stops there.
@@ -200,7 +199,7 @@ Now change `s2` from `3.9` to `5.9`:
 $ xin build
 ingested  data/samples.tsv  8a4b51ab9065
 nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
-built     sizes  088e2facb9ee  0.0s
+built     sizes  088e2facb9ee  0.0s  (same output as before)
 built     means  e29be97667bb  0.0s
 built     report  e3bb0fa8acea  0.0s
 --- graph done: 5 node(s), 0 failed; snapshot f62b87d8

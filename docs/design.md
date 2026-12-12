@@ -3153,6 +3153,17 @@ nothing; `xin snapshot clone` from it writes the cut-down lock as `xin.lock`. De
 graph object stays whole (the program that wrote it, `xinfile.py`, can't be cut down either),
 and ingest records keep the paths data came from (provenance).
 
+**D-101. A `built` line says when the outputs came out as before** (refines D-78; implemented:
+`xin-cli/src/snapshot.rs` `Before`, `xin-cli/src/main.rs`). Early cutoff was visible only
+afterwards (`xin snapshot diff`: "recipe changed, same outputs"). Now the build's own line says
+it: `built  means  e9c52915563a  0.0s  (same output as before)`; with several outputs, `(same
+outputs as before)` or `(same as before: pdf)` for some. "Before" is the job id's outputs in
+the latest *finished* snapshot of this working directory's history in which it had outputs
+(a failed or untargeted build in between is passed over; the running build is unfinished).
+Each snapshot is read once per build; `xin watch` re-reads the history per version, so a
+version compares with the last one. A job built for the first time, or whose claim conflicts,
+gets no remark. It is a remark only: unreadable snapshots are passed over, never an error.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

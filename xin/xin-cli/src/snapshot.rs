@@ -857,6 +857,60 @@ fn is_ok(j: &BTreeMap<String, Value>) -> bool {
     matches!(s(j, "state"), "built" | "cached" | "ingested" | "referenced" | "fetched" | "resolved")
 }
 
+/// What jobs gave the last time they gave something, in the finished builds of the history:
+/// so that `xin build` can say when a job ran again and its outputs came out the same (an early
+/// cutoff, seen as it happens). Each snapshot is read once.
+pub struct Before<'s> {
+    store: &'s Store,
+    /// Newest first; read again by `refresh` (a new version in `xin watch`).
+    history: Vec<Id>,
+    /// Per finished snapshot: job id → its outputs (name → `oh_…`), for jobs that had some.
+    read: std::collections::HashMap<Id, BTreeMap<String, BTreeMap<String, String>>>,
+}
+
+impl<'s> Before<'s> {
+    pub fn new(store: &'s Store) -> Self {
+        let mut b = Before { store, history: Vec::new(), read: Default::default() };
+        b.refresh();
+        b
+    }
+
+    /// Take the builds finished since: the next version's "before" includes the last one.
+    pub fn refresh(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        self.history = self.store.history().map(|h| h.iter().rev().map(|e| e.snap).filter(|s| seen.insert(*s)).collect()).unwrap_or_default();
+    }
+
+    /// `job`'s outputs in the latest finished build in which it had outputs. A snapshot that
+    /// can't be read is passed over: this is a remark, never an error.
+    pub fn outputs(&mut self, job: &str) -> Option<&BTreeMap<String, String>> {
+        for i in 0..self.history.len() {
+            let snap = self.history[i];
+            if !self.read.contains_key(&snap) {
+                let Ok(v) = self.store.snapshot(&snap) else { continue };
+                // Unfinished (the build being run, or one that died): its jobs aren't known.
+                if !matches!(obj(&v).and_then(|m| m.get("finished")), Some(Value::Bool(true))) {
+                    continue;
+                }
+                let jobs = obj(&v).and_then(|m| m.get("jobs")).and_then(obj);
+                let outs = jobs
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(id, j)| {
+                        let o: BTreeMap<String, String> = obj(j)?.get("outputs").and_then(obj)?.iter().filter_map(|(n, oh)| match oh { Value::Str(s) => Some((n.clone(), s.clone())), _ => None }).collect();
+                        (!o.is_empty()).then(|| (id.clone(), o))
+                    })
+                    .collect();
+                self.read.insert(snap, outs);
+            }
+            if self.read[&snap].contains_key(job) {
+                return self.read[&snap].get(job);
+            }
+        }
+        None
+    }
+}
+
 /// The most recent snapshot entry for `job`: (snapshot, entry).
 pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Id, BTreeMap<String, Value>)>> {
     let mut seen = std::collections::BTreeSet::new();

@@ -90,3 +90,29 @@ fn tab_completes_job_ids_and_snapshots_from_the_store() {
     // Asking leaves nothing behind in the store (no lease).
     assert_eq!(fs::read_dir(dir.join(".xin/store/roots/tmp")).unwrap().count(), 0);
 }
+
+#[test]
+fn a_job_that_gives_the_same_output_again_says_so() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // `same` reads r1 but writes a constant, `copy` writes what r1 holds; `after` uses `same`.
+    let jobs = [("same", "r1", "cat $in_r > /dev/null; echo x > f"), ("copy", "r1", "cat $in_r > f"), ("after", "same", "cat $in_r/f > g")];
+    project(dir, &jobs);
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // The first time there is nothing to compare with.
+    assert!(!out.contains("as before"), "{out}");
+
+    fs::write(dir.join("r1"), "changed").unwrap();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = |id: &str| out.lines().find(|l| l.split_whitespace().nth(1) == Some(id)).unwrap_or_else(|| panic!("no line for {id}:\n{out}")).to_owned();
+    assert!(line("same").starts_with("built") && line("same").ends_with("(same output as before)"), "{out}");
+    assert!(line("copy").starts_with("built") && !line("copy").contains("as before"), "{out}");
+    assert!(line("after").starts_with("cached"), "{out}");
+}
