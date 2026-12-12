@@ -246,8 +246,8 @@ declaration, with its own record schema, identity rule and execution path:
   the back door for computing with network access. Computing with network access is the
   separate, explicitly impure kind `netbuild` (D-83): user code in the sandbox, with network,
   identified by its output alone.
-- **Credentials** (tokens for data portals) are still deferred (Q-16): a network impurity that
-  must stay out of IH, logs and execution records. Proxy variables are passed to netbuilds
+- **Credentials** (tokens for data portals) are secrets (D-97): opaque inputs known by name,
+  only for fetches (as an http header) and netbuilds. Proxy variables are passed to netbuilds
   (D-83). Today's built-in fetchers run in the xin process with the user's environment.
 - The leaves of every build graph are `fetch`, `ingest` and `nix` nodes. (A `nix` node with
   inputs, D-84, and a `netbuild` are not leaves: they consume objects.)
@@ -1099,7 +1099,7 @@ are well-tested tools, and the fetchers stay declarative (no user code).
 - Downloads say they are xin: user agent `xin/<version>` for curl, git over http(s) and the
   remote client (`xin_store::USER_AGENT`), nothing about the user or the machine. Data portals
   ask tools to identify themselves, and the request no longer depends on the host's curl. It
-  is not part of the IH; no per-fetch override yet (that would come with Q-16's headers).
+  is not part of the IH; no per-fetch override yet (that would come with D-97's headers).
 - Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
   content-defined resumable downloads, fetching through a remote store first.
 
@@ -2517,7 +2517,7 @@ treated as a FOD: what identifies it is its output, not how it was made.
   hash like any download: rebuilding from scratch needs the network only if no store or
   remote has the object. The push selectors of §6.5 (not implemented yet) count netbuilds with the FODs.
 - **Not yet:** `oh` written by `xin lock promote`; checking a netbuild by running it again;
-  credentials (Q-16).
+  credentials (D-97).
 
 **D-84. `nix` nodes over store objects: a plain expression, evaluated purely** (refines
 D-35). uv2nix and similar tools read a lock file *while Nix evaluates*, so the lock (a
@@ -3003,6 +3003,41 @@ from the project as it is at that moment. Set up once in the shell's startup fil
   snapshots `xin job history`, two snapshots `xin snapshot diff`. Interactive selection
   beyond that is the shell's (fish's pager, zsh's menu select, fzf-tab).
 
+**D-97. Secrets: opaque inputs, only for jobs identified by their output** (resolves Q-16;
+refines D-17, D-83; not implemented yet). A secret is an input xin knows by name and must
+never hold: a token for a data portal, an API key for a service a netbuild asks. Its content
+is not tracked, not hashed, not copied into the store.
+- **Only `fetch` and `netbuild` take secrets.** Both are identified by their output and
+  pinned (D-17, D-83), so a secret that changed what comes back (another account, other data)
+  shows as a pin mismatch, not as a silently different cache entry. A `build` never gets one:
+  its output would depend on an input outside its IH.
+- **Declared by name.** The graph holds the name only (`xin.secret("zenodo")` in the
+  xinfile), so `xinfile.py` and `xin.json` can be shared and committed. The name is part of
+  the recipe (a netbuild's recipe hash R, a fetch's spec): renaming the secret is a new
+  recipe, a new value is not.
+- **The value comes from outside the project**, from a per-user configuration mapping names
+  to a source: an environment variable of xin's process, a file, or a command (`pass show …`,
+  `secret-tool lookup …`). A missing one is an error naming the secret and where to set it.
+- **Resolved only when the job runs.** A cache hit, an attached store's or a remote's, never
+  asks for it: whoever lacks the token can still rebuild from a store that has the object.
+  `xin check` running a fetch or netbuild again (D-93) needs it.
+- **How it is used.** A fetch sets an http(s) header from a secret (e.g. `Authorization:
+  Bearer <secret>`), handed to curl through a file (`-H @file`), never on its command line. A
+  netbuild sees each secret as a read-only file `/run/secrets/<name>` on a tmpfs, not as an
+  environment variable (those leak into `/proc`, child processes and error messages).
+- **Where its content must not end up:**
+  - records: an execution record names the secrets a run used; no hash of the value (a hash
+    confirms a guess);
+  - logs: before a log is stored, the value (and its URL- and base64-encoded forms) is
+    replaced by `[secret <name>]`;
+  - outputs: the value in an output fails the job (redacting would change the content), by
+    the same scan as captured paths (§5.2);
+  - kept failed attempts (D-79) and `xin job enter`: the secret is not kept; entering mounts
+    it again from its source, or leaves it out;
+  - remotes and pushes carry names only; a server that runs jobs needs its own sources.
+- **Proxies** stay as D-83 has them: xin's own proxy variables, host configuration, passed
+  in and not recorded. A proxy that needs credentials is the host's to configure.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
@@ -3064,8 +3099,8 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **Q-11** How do input configurations compose? The first answer is D-59's subtree declared under a
   prefix and then mutated. Flakes are the negative example; write down *why* before designing more.
 - ~~Q-15~~ Moot: there are no acknowledgements (D-93).
-- **Q-16** (partly resolved by D-83: user code with network, proxies) Credentials for downloads
-  (tokens for data portals): how they reach a fetch or netbuild without entering IH, logs and records.
+- ~~Q-16~~ Secrets are opaque inputs known by name, never stored or hashed, only for
+  `fetch` (an http header) and `netbuild` (a file in `/run/secrets`), never for `build` (D-97).
 - ~~Q-17~~ Out of scope: cluster nodes without systemd/cgroup delegation (a getrusage + affinity
   tier, SLURM integration).
 - ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).
