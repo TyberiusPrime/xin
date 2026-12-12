@@ -2889,7 +2889,13 @@ intact?", not "does it reproduce?".
   conflict. That is D-2's rule tested: resources are not hashed, so a resource that changes
   the result must become a hashed parameter. The idea is reprotest's (Debian's reproducible
   builds tool, which varies time, locale, uid, paths, CPU count, file order between two builds);
-  the sandbox profile already fixes most of those (D-29). Other variations (file order) later.
+  the sandbox profile already fixes most of those (D-29). Varying the order inputs are listed
+  in is parked (§9).
+- **Python's hash seed is not fixed by the sandbox:** each Python process picks a random one,
+  so a job whose result depends on the order of a set or dict of strings (str hashes) differs
+  between runs, and a check finds it. That is what a check is for; the fix is the job's, a
+  seed. xinkit's `UV2Nix` requires one (`hash_seed=`): its environment's `python` sets
+  PYTHONHASHSEED, so the seed is part of the recipe.
 - **A session record:** `refs/checks/<ms, 15 digits>-<session>.json` (precious; layout in
   `store_structure.md`), written when the check starts (jobs `pending`) and when it is done: its
   arguments, the snapshot, and per job the outcome (same, differs, failed, unchecked, skipped).
@@ -2914,6 +2920,19 @@ intact?", not "does it reproduce?".
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 (The graph-definition language is no longer parked: D-59.)
+
+- **Varying the order of directory listings in a check (`--vary-order`; esoteric).** Inputs
+  are store objects mounted read-only from the store, so a job lists a directory in the order
+  the store's filesystem gives: hash order on ext4 (keyed by a seed per filesystem) and XFS,
+  creation order on btrfs and tmpfs. That order is the same on every rerun on one store, so a
+  check can't see a job that depends on it (`os.listdir`, `find`, `glob.glob` unsorted); it
+  shows only when another machine's store builds the job. Shell globs are sorted (`LC_ALL=C`),
+  outputs' order doesn't matter (manifests are sorted), argument order is in the recipe. Ways,
+  cheapest first: (1) copy the inputs for a check run in reversed or shuffled creation order:
+  changes btrfs/tmpfs/short XFS directories, not ext4, so unreliable; (2) a FUSE layer over
+  the input mounts returning entries reversed or shuffled (Debian's disorderfs, which reprotest
+  uses): works on any filesystem, needs FUSE in or beside the sandbox; (3) an LD_PRELOAD
+  shuffling `readdir`: light, but static binaries and Go don't see it. If ever: (2).
 
 - **A web viewer for results (todo, mostly UI work).** A browser view of `xin-results/` that
   refreshes a job's outputs as `xin watch` settles them (D-54). A variant is a notebook-like

@@ -80,12 +80,12 @@ async def main() -> None:
 
     # With xinkit (above): environments as PyPI and CRAN had them on a day. `env` is awaited
     # (it reads the Python version first); the result is a node, like any tool.
-    # py_env = await UV2Nix(nixpkgs).env("2025-10-30", ["pandas"])
+    # py_env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
     # r_env = await NixR().env("2025-10-30", ["dplyr"])
     # pandas = sh.builder(py_env, "bin/python3")  # builds Python scripts with pandas
     # pandas.build("table", script=t"import pandas; pandas.read_csv({penguins}).describe().to_csv('table.csv')")
     # R packages get options the same way: `NixR(overrides={"glue": {"version": …, "source": …}})`,
-    # Python ones `UV2Nix(nixpkgs, overrides={"dppd": {"attrs": {…}}})`.
+    # Python ones `UV2Nix(nixpkgs, hash_seed=0, overrides={"dppd": {"attrs": {…}}})`.
 
     # A Python job. A dict of nodes is an input too: in Python, a dict of label → path.
     # `export=True`: part of the `default` export, which `xin build` builds.
