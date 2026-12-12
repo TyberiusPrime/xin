@@ -117,7 +117,7 @@ FAILED    report (xinfile.py:30)
           │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
           outputs: .xin/store/failed/2fc9a945/1797101951-8d553695/
           logs: "xin job log 'report'"    script: "xin job show 'report'"    inspect: "xin job enter 'report'"
---- graph done: 5 node(s), 1 failed; snapshot e45bccee
+--- graph done: ✘ 5 nodes (1 failed) in 0.4s; snapshot e45bccee
     xin-results-partial/: 0 of 1 entries; left out:
       report: failed
 ```
@@ -178,7 +178,7 @@ $ xin build
 cached    means  e29be97667bb
 cached    sizes  088e2facb9ee
 cached    report  e3bb0fa8acea
---- graph done: 5 node(s), 0 failed; snapshot 78c0831b
+--- graph done: ✔ 5 nodes in 0.4s; snapshot 78c0831b
     xin-results/: 1 entry
 ```
 

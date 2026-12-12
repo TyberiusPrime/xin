@@ -57,6 +57,7 @@ pub fn child_arg() -> &'static str {
 pub const RED: &str = "1;31";
 pub const YELLOW: &str = "1;33";
 pub const GREEN: &str = "32";
+pub const BOLD_GREEN: &str = "1;32";
 pub const CYAN: &str = "36";
 pub const BLUE: &str = "34";
 pub const DIM: &str = "2";

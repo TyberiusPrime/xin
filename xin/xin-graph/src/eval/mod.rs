@@ -254,8 +254,10 @@ pub struct Load {
     pub total: usize,
     /// …with a status (cache hits included).
     pub done: usize,
-    /// …of them failed (or were blocked).
+    /// …of them failed (or were blocked, or differ from their pin).
     pub failed: usize,
+    /// …of them skipped because an input went wrong.
+    pub skipped: usize,
     /// Builds, ingests, fetches and Nix evaluations running.
     pub running: usize,
     /// Waiting for CPUs or memory.

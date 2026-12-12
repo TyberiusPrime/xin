@@ -73,7 +73,7 @@ A plain `xin build` still builds the `default` export, which is only `report`:
 $ xin build
 …
 cached    report  e3bb0fa8acea
---- graph done: 5 node(s), 0 failed; snapshot 511582ff
+--- graph done: ✔ 5 nodes in 0.4s; snapshot 511582ff
     xin-results/: 1 entry
 ```
 
@@ -87,7 +87,7 @@ nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
 nix       nixpkgs/python3  /nix/store/cdaifv92znxy5ai4sawricjl0p5b9sgf-python3-3.13.11 (Resolved)
 built     groups/control/summary  f15d53a8c7e3  0.1s
 built     groups/treated/summary  20fa1979307b  0.0s
---- graph done: 5 node(s), 0 failed; snapshot fae8c6cf
+--- graph done: ✔ 5 nodes in 0.4s; snapshot fae8c6cf
     xin-results-groups/: 2 entries
 $ cat xin-results-groups/groups/*/summary/summary.txt
 control 2 5.05
@@ -119,7 +119,7 @@ ingested  data/samples.tsv  e58b63881626
 built     groups/control/summary  f15d53a8c7e3  0.1s  (same output as before)
 built     groups/treated/summary  20fa1979307b  0.1s  (same output as before)
 built     groups/placebo/summary  aad6ba7aba4c  0.1s
---- graph done: 6 node(s), 0 failed; snapshot 04a194b6
+--- graph done: ✔ 6 nodes in 0.4s; snapshot 04a194b6
     xin-results-groups/: 3 entries
 $ cat xin-results-groups/groups/*/summary/summary.txt
 control 2 5.05

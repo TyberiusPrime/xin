@@ -37,6 +37,8 @@ struct State {
     broken: Option<String>,
     /// When the current version's evaluation started.
     since: Option<Instant>,
+    /// When the current version was done: how long it took, and the local time then.
+    finished: Option<(Duration, String)>,
     /// The current version's jobs that went wrong, with the first line of why (`f`).
     failed: std::collections::BTreeMap<String, String>,
     /// …and how many were skipped because an input went wrong.
@@ -81,9 +83,22 @@ impl Status {
     pub fn version_started(&self) {
         self.update(|st| {
             st.since = Some(Instant::now());
+            st.finished = None;
             st.failed.clear();
             st.skipped = 0;
         });
+    }
+
+    /// The current version is done: how long it took (since [`Self::version_started`]), and
+    /// the local time now.
+    pub fn version_done(&self) -> (Duration, String) {
+        let done = (
+            self.read(|st| st.since.map(|s| s.elapsed()))
+                .unwrap_or_default(),
+            crate::watch::now(),
+        );
+        self.update(|st| st.finished = Some(done.clone()));
+        done
     }
 
     /// Job `id` of the current version settled as `s`: remember it if it went wrong.
@@ -283,13 +298,20 @@ impl Status {
                     } else {
                         String::new()
                     };
-                    if l.draining {
+                    if !l.draining {
+                        let (mark, rest) = summary(
+                            l.total,
+                            l.failed,
+                            l.skipped,
+                            st.finished.as_ref().map(|(took, at)| (*took, at.as_str())),
+                        );
+                        out.push((format!(" {} done:", mark.0), mark.1));
+                        out.extend(rest);
+                    } else {
                         out.push((
                             format!(" stopped (x): {}/{} done{failed}", l.done, l.total),
                             None,
                         ));
-                    } else {
-                        out.push((format!(" done: {} node(s){failed}", l.total), None));
                     }
                     if st.watching && st.phase.is_none() {
                         out.push((" · watching for changes".to_owned(), Some(style::DIM)));
@@ -317,6 +339,66 @@ fn busy(l: &Load) -> bool {
         return l.running + l.stopping > 0;
     }
     l.done < l.total || l.running + l.queued + l.deciding + l.downloading + l.stopping > 0
+}
+
+/// A version's end, in parts (text, colour): the mark (`✔`, or `✘` when a node went wrong),
+/// then ` 42 nodes (1 failed, 1 skipped) in 3.2s at 14:03:12`; the time if known, the time
+/// of day unless empty.
+#[allow(clippy::type_complexity)]
+pub fn summary(
+    total: usize,
+    failed: usize,
+    skipped: usize,
+    finished: Option<(Duration, &str)>,
+) -> (
+    (&'static str, Option<&'static str>),
+    Vec<(String, Option<&'static str>)>,
+) {
+    let mark = if failed + skipped == 0 {
+        ("✔", Some(style::BOLD_GREEN))
+    } else {
+        ("✘", Some(style::RED))
+    };
+    let mut rest = vec![(format!(" {}", plural(total, "node", "nodes")), None)];
+    let bad: Vec<(String, Option<&'static str>)> = [
+        (failed, "failed", style::RED),
+        (skipped, "skipped", style::YELLOW),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, what, sgr)| (format!("{n} {what}"), Some(sgr)))
+    .collect();
+    for (i, b) in bad.into_iter().enumerate() {
+        rest.push((if i == 0 { " (" } else { ", " }.to_owned(), None));
+        rest.push(b);
+    }
+    if failed + skipped > 0 {
+        rest.push((")".to_owned(), None));
+    }
+    if let Some((took, at)) = finished {
+        let at = if at.is_empty() {
+            String::new()
+        } else {
+            format!(" at {at}")
+        };
+        rest.push((format!(" in {}{at}", duration(took)), None));
+    }
+    (mark, rest)
+}
+
+/// `1 node`, `2 nodes`.
+pub fn plural(n: usize, one: &str, more: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { more })
+}
+
+/// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`.
+pub fn duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{:.1}s", d.as_secs_f64()),
+        60..3600 => format!("{}m{:02}s", s / 60, s % 60),
+        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// `m:ss`, or `h:mm:ss`.
@@ -519,6 +601,7 @@ mod tests {
             total: 10,
             done: 3,
             failed: 1,
+            skipped: 1,
             running: 2,
             queued: 1,
             deciding: 0,
@@ -588,7 +671,7 @@ mod tests {
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
         assert_eq!(
             line(&s, None),
-            "· done: 10 node(s), 1 failed · watching for changes"
+            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching for changes"
         );
         // `x` (D-122): what runs finishes, what waits counts as nothing to do.
         s.load(&Load {
@@ -628,8 +711,44 @@ mod tests {
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(
             line(&s, None),
-            "· done: 10 node(s), 1 failed · watching for changes · xinfile.py failed"
+            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching for changes · xinfile.py failed"
         );
+        s.load(&Load {
+            failed: 0,
+            skipped: 0,
+            total: 1,
+            ..s.read(|st| st.load.clone()).unwrap()
+        });
+        s.broken(None);
+        let (took, at) = s.version_done();
+        assert_eq!(at.len(), 8, "{at}");
+        assert_eq!(
+            line(&s, None),
+            format!(
+                "· ✔ done: 1 node in {} at {at} · watching for changes",
+                duration(took)
+            )
+        );
+    }
+
+    #[test]
+    fn summaries() {
+        let text = |((mark, _), rest): ((&str, _), Vec<(String, _)>)| {
+            mark.to_owned() + &rest.into_iter().map(|(t, _)| t).collect::<String>()
+        };
+        let d = Duration::from_millis(3_250);
+        assert_eq!(text(summary(42, 0, 0, Some((d, "")))), "✔ 42 nodes in 3.2s");
+        assert_eq!(
+            text(summary(42, 1, 0, Some((d, "14:03:12")))),
+            "✘ 42 nodes (1 failed) in 3.2s at 14:03:12"
+        );
+        assert_eq!(
+            text(summary(2, 1, 1, None)),
+            "✘ 2 nodes (1 failed, 1 skipped)"
+        );
+        assert_eq!(text(summary(1, 0, 1, None)), "✘ 1 node (1 skipped)");
+        assert_eq!(duration(Duration::from_secs(125)), "2m05s");
+        assert_eq!(duration(Duration::from_secs(7_380)), "2h03m");
     }
 
     #[test]

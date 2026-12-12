@@ -1,0 +1,10 @@
+should xin.node support [] to get an already defined node?
+instead of the nonsentical xin.node('name')
+
+
+Should we inject a xin helper into the python nrocess?
+
+
+
+
+

@@ -122,7 +122,7 @@ nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Resolved
 built     means  e9c52915563a  0.0s
 built     sizes  088e2facb9ee  0.0s
 built     report  f39f8b06a2a0  0.0s
---- graph done: 5 node(s), 0 failed; snapshot ec4fceda
+--- graph done: ✔ 5 nodes in 0.4s; snapshot ec4fceda
     xin-results/: 1 entry
 ```
 
@@ -161,7 +161,7 @@ nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
 cached    means  e9c52915563a
 cached    sizes  088e2facb9ee
 cached    report  f39f8b06a2a0
---- graph done: 5 node(s), 0 failed; snapshot 06f01bfa
+--- graph done: ✔ 5 nodes in 0.4s; snapshot 06f01bfa
     xin-results/: 1 entry
 ```
 
@@ -180,7 +180,7 @@ nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
 built     sizes  088e2facb9ee  0.0s  (same output as before)
 built     means  e9c52915563a  0.0s  (same output as before)
 cached    report  f39f8b06a2a0
---- graph done: 5 node(s), 0 failed; snapshot 99d430f3
+--- graph done: ✔ 5 nodes in 0.4s; snapshot 99d430f3
     xin-results/: 1 entry
 ```
 
@@ -202,7 +202,7 @@ nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
 built     sizes  088e2facb9ee  0.0s  (same output as before)
 built     means  e29be97667bb  0.0s
 built     report  e3bb0fa8acea  0.0s
---- graph done: 5 node(s), 0 failed; snapshot f62b87d8
+--- graph done: ✔ 5 nodes in 0.4s; snapshot f62b87d8
     xin-results/: 1 entry
 $ cat xin-results/report/report.md
 # Group sizes

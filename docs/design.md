@@ -2430,10 +2430,15 @@ edit that didn't change the graph (a `print`) ended in silence.
   rounds and the program's lines follow it.
 - **After it:** `--- new version, snapshot <snap>` and the build, or `--- the same graph:
   nothing to do`.
-- **A build ends in `--- graph done: <n> node(s), <k> failed; snapshot <snap>`** (the label
-  bold, marked like the `--- IFD round` lines; the result tree's line and what it left out
-  follow, indented), and in `xin watch` then `watching for changes`, dim: it says what xin is doing,
-  not what happened. A failed run is its error, then what happens meanwhile (D-107).
+- **A build ends in `--- graph done: ✔ <n> nodes in 3.2s; snapshot <snap>`**, or
+  `✘ <n> nodes (<f> failed, <s> skipped) in …` when a node went wrong (the label bold, marked
+  like the `--- IFD round` lines; the mark bold green or red; the result tree's line and what it
+  left out follow, indented). Failed (or blocked, or differing) and skipped nodes are counted
+  apart: a skip is a consequence, not a second failure. The time is the version's evaluation's;
+  in `xin watch` the local time it ended follows (`in 3.2s at 16:07:09`), and the status line
+  (D-107) says the same while it waits. Counts are pluralized (`1 node`, `2 nodes`). In
+  `xin watch` then `watching for changes`, dim: it says what xin is doing, not what happened.
+  A failed run is its error, then what happens meanwhile (D-107).
 - Without a program (a graph file), a change is one line, also with the time:
   `--- 16:07:04 xin.json changed: new version, snapshot <snap>`.
 - The program runs on the watcher's thread: when it is changed while a build runs, its lines

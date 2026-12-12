@@ -1,0 +1,799 @@
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+⚠ Your login expires in 1 day · run /login to renew
+
+❯ I got a couple of todos related to 'graph done',                              
+  - the final 'done' in watch should be green (on success of all nodes) and     
+  nice,                                                                         
+    and maybe have a pretty unicode check mark                                  
+  - graph done: '42 node(s), 2 failed' a) correctly pluralize. b) 2 failed is   
+  wrong when one was failed and the other one was skipped                       
+  - graph done: report how long it took total.and when it happend (in watch at  
+  least).                                                                       
+
+  Listed 2 directories, ran 3 shell commands (ctrl+o to expand)
+
+● I'm reading the summary-line code in xin-cli/src/main.rs and how the CLI
+  formats times; edits come next.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Plan: add a taken: Instant to Version (so each watch version can report how
+  long it took), then rewrite the summary line in the CLI.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿      };
+         if watching {
+             println!("--- watching {} and the sources of its ingest nodes
+     … +36 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/watch.rs +1
+      157              graph: Arc::new(graph),
+      158              snapshot: Some(snapshot),
+      159              changed,
+      160 +            taken: Instant::now(),                            
+      161          })
+      162      }
+      163  }
+  ⎿  Updated xin/xin-graph/src/eval.rs +3
+      305      /// Ingest nodes (and Nix nodes of project-local flakes) w
+           hose sources changed since the
+      306      /// previous version: they are evaluated anew.
+      307      pub changed: BTreeSet<String>,
+      308 +    /// When it was taken: how long it took is reported from t
+          +hen.                                                          
+      309 +    pub taken: std::time::Instant,                            
+      310  }
+      311 
+      312  impl Version {
+     ...
+      315              graph: Arc::new(graph),
+      316              snapshot: None,
+      317              changed: BTreeSet::new(),
+      318 +            taken: std::time::Instant::now(),                 
+      319          }
+      320      }
+      321  }
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'; s=open(p).read()…)
+  ⎿          }
+         }
+     }
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +61 -4
+      630 
+      631  fn build(store: Option<PathBuf>, file: &std::path::Path, targe
+           ts: &[String], budget: xin_graph::Budget, watching: bool) -> R
+           es<ExitCode> {
+      632      use xin_graph::Status;
+      633 +    let started = std::time::Instant::now();                  
+      634      let text = fs::read_to_string(file)?;
+      635      let graph = xin_graph::parse(&text).map_err(|e| format!("{
+           }: {e}", file.display()))?;
+      636      let root = fs::canonicalize(file)?.parent().expect("file h
+           as a parent").to_owned();
+     ...
+      694          graph: std::sync::Arc::new(graph.clone()),
+      695          snapshot: Some(snap),
+      696          changed: Default::default(),
+      697 +        taken: started,                                       
+      698      };
+      699      let mut failed_nodes = 0;
+      700      let result = xin_graph::eval::evaluate_versions(
+     ...
+      787              }
+      788              failed_nodes = eval.nodes.iter().filter(|(_, s)| !
+           s.ok()).count();
+      789              println!(
+      788 -                "{} node(s), {} failed; {} result link(s) in {
+          -}/; snapshot {}",                                             
+      789 -                eval.nodes.len(),                             
+      790 -                failed_nodes,                                 
+      791 -                upd.linked,                                   
+      790 +                "{}; {} in {}/; snapshot {}",                 
+      791 +                graph_done(&eval.nodes, version.taken.elapsed(
+          +), watching.then(local_hms), std::io::stdout().is_terminal()),
+      792 +                plural(upd.linked, "result link", "result link
+          +s"),                                                          
+      793                  xin_graph::results::RESULTS_DIR,
+      794                  watch::short(&snap)
+      795              );
+     ...
+      878      (abs.file_name()? == "store" && xin.file_name()? == ".xin"
+           ).then(|| xin.parent().map(PathBuf::from)).flatten()
+      879  }
+      880 
+      881 +/// The head of the line that ends a graph's evaluation: `✔ do
+          +ne in 3.2s at 14:03:12 · 42                                   
+      882 +/// nodes`, or with `✘` and what did not succeed (`1 failed, 1
+          + skipped`); green or red                                      
+      883 +/// when `color`.                                             
+      884 +fn graph_done(nodes: &[(String, xin_graph::Status)], took: std
+          +::time::Duration, at: Option<String>, color: bool) -> String {
+      885 +    use xin_graph::Status;                                    
+      886 +    let count = |f: fn(&Status) -> bool| nodes.iter().filter(|
+          +(_, s)| f(s)).count();                                        
+      887 +    let bad: Vec<String> = [                                  
+      888 +        (count(|s| matches!(s, Status::Failed { .. })), "faile
+          +d"),                                                          
+      889 +        (count(|s| matches!(s, Status::Blocked { .. })), "bloc
+          +ked"),                                                        
+      890 +        (count(|s| matches!(s, Status::Skipped { .. })), "skip
+          +ped"),                                                        
+     … +49 lines (ctrl+o to expand)
+
+● Now a few unit tests, then build/test/clippy.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'; s=open(p).read()…)
+  ⎿  xin-store/src/hash.rs:172:impl FromStr for Id {
+     xin-cli/src/accessed.rs:134:    match Id::parse_as(HashKind::Oh, k) {
+     xin-cli/src/log.rs:34:                Some(Value::Str(oh)) => Ok(Targe
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +22
+      925 
+      926  /// The local time of day now, `14:03:12`.
+      927  fn local_hms() -> String {
+      928 +    // SAFETY: time(2) with a null pointer only returns the ti
+          +me.                                                           
+      929      let t = unsafe { libc::time(std::ptr::null_mut()) };
+      930      let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+      931      // SAFETY: valid pointers to a local time_t and tm.
+     ...
+      1305      fn cli_is_consistent() {
+      1306          Cli::command().debug_assert();
+      1307      }
+      1308 +                                                             
+      1309 +    #[test]                                                  
+      1310 +    fn graph_done_line() {                                   
+      1311 +        use std::time::Duration;                             
+      1312 +        use xin_graph::Status;                               
+      1313 +        let ok = || Status::Ingested { oh: Id::parse(&format!
+           +("blake3:{}", "0".repeat(64))).unwrap(), how: xin_store::Inge
+           +sted::Cached };                                              
+      1314 +        let nodes = vec![("a".to_owned(), ok())];            
+      1315 +        assert_eq!(graph_done(&nodes, Duration::from_millis(1
+           +234), None, false), "✔ done in 1.2s · 1 node");              
+      1316 +        let nodes = vec![                                    
+      1317 +            ("a".to_owned(), ok()),                          
+      1318 +            ("b".to_owned(), Status::Failed { why: "x".into()
+           +, ih: None, record: None, kept: None }),                     
+      1319 +            ("c".to_owned(), Status::Skipped { because: "b".i
+           +nto() }),                                                    
+      1320 +        ];                                                   
+      1321 +        assert_eq!(                                          
+      1322 +            graph_done(&nodes, Duration::from_secs(125), Some
+           +("14:03:12".into()), false),                                 
+      1323 +            "✘ done in 2m05s at 14:03:12 · 3 nodes: 1 failed,
+           + 1 skipped"                                                  
+      1324 +        );                                                   
+      1325 +        assert!(graph_done(&nodes, Duration::ZERO, None, true
+           +).starts_with("\x1b[1;31m✘ done in 0.0s\x1b[0m"));           
+      1326 +        assert_eq!(duration(Duration::from_secs(7380)), "2h03
+           +m");                                                         
+      1327 +        assert_eq!(local_hms().len(), 8);                    
+      1328 +    }                                                        
+      1329  }
+
+● Bash(grep -n "^use" xin-cli/src/log.rs; sed -i 's|Status::Ingested { oh:
+      Id::parse(&format!("blake3:{}", "0".repeat(64))).unwrap(),
+      how|Status::Ingested { oh: Id::ne…)
+  ⎿  3:use std::io::Write;
+     4:use std::path::Path;
+     6:use fs_err as fs;
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +1 -1
+      1310      fn graph_done_line() {
+      1311          use std::time::Duration;
+      1312          use xin_graph::Status;
+      1313 -        let ok = || Status::Ingested { oh: Id::parse(&format!
+           -("blake3:{}", "0".repeat(64))).unwrap(), how: xin_store::Inge
+           -sted::Cached };                                              
+      1313 +        let ok = || Status::Ingested { oh: Id::new(xin_store:
+           +:HashKind::Oh, xin_store::Digest::from_hex(&"0".repeat(64)).u
+           +nwrap()), how: xin_store::Ingested::Cached };                
+      1314          let nodes = vec![("a".to_owned(), ok())];
+      1315          assert_eq!(graph_done(&nodes, Duration::from_millis(1
+            234), None, false), "✔ done in 1.2s · 1 node");
+      1316          let nodes = vec![
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Cargo isn't on PATH here; the project has a flake dev shell, so I'll go
+  through that.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Clippy is clean. One test in xin-store fails. I didn't touch that crate, so
+  I'll check the failure and run the rest with --no-fail-fast:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've made all three changes to the "graph done" line, but I haven't run a real
+  xin watch to see it, so the colour and timing are only checked by a unit
+  test. Clippy is clean, the new test passes, and so do all other tests except
+  one.
+
+  What the line looks like now:
+  ✔ done in 3.2s at 14:03:12 · 42 nodes; 7 result links in results/; snapshot … 
+     (bold green)
+  ✘ done in 2m05s at 14:03:12 · 42 nodes: 1 failed, 1 skipped; 3 result links in
+  …  (bold red)
+
+  1. Green, with a check mark: ✔ in bold green when every node succeeded, ✘ in
+     bold red otherwise. Colour is only used when stdout is a terminal, and
+     NO_COLOR turns it off.
+  2. Plurals and counts: it now says "1 node" / "42 nodes" and "1 result link" /
+     "3 result links". Problems are counted by kind (failed, blocked, skipped,
+     and superseded if any), so one failure plus one skip no longer shows as "2
+     failed". The exit code still treats any non-ok node as a failure.
+  3. How long and when: the time is always shown, as 0.4s, 12.3s, 4m05s or
+     2h03m. The local time of day ("at 14:03:12") is added in watch mode only.
+     For a one-shot build the time counts from the start of xin build. In watch
+     mode it counts from when that version was picked up.
+
+  Changes:
+  - xin-graph/src/eval.rs: Version has a new field, taken: Instant, set in
+    Version::new and in watch.rs, so each watch version can report its own time.
+  - xin-cli/src/main.rs: new helpers graph_done, plural, duration and local_hms
+    (local time via libc::localtime_r, the same approach as
+    xin-store/src/gc.rs), plus the test graph_done_line.
+
+  The failing test is xin-store/tests/store.rs:235 (special_files_are_rejected),
+  in a crate I didn't change. It fails while creating a Unix socket in a temp
+  folder, which looks like a limit of this environment rather than a real bug.
+  Sandbox tests were skipped (XIN_SKIP_SANDBOX_TESTS=1).
+
+  Other lines still say "(s)", such as "downloaded N object(s)" and "N output(s)
+  are on remotes only". I can switch those to plural too if you like.
+
+✻ Worked for 2m 3s · done 7:49 AM
+
+❯ /export                                                                       
+  ⎿  Conversation exported to /project/xin/2026-12-17-075023-i-got-a-couple-of-t
+     odos-related-to-graph-done.txt
+
+❯ I need you to reapply the edits, had to rebase on main and seem to have lost  
+  the commit                                                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Main has been restructured quite a bit (no xin-graph/src/eval.rs, and main.rs
+  is much smaller), so I'll find where things live now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The code has changed a lot since then: there's now a statusbar.rs and a
+  style.rs, so a straight reapply won't fit. First I'll check whether the old
+  commit is still in the reflog.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The lost commit 4eb54aa needs redoing because main has moved on, so I'll
+  rebuild the change on the current code using that commit as reference. Running
+  jj log made jj snapshot the working copy, which is normal and changed no
+  files. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the status bar's own "done:" text, and where Versions are built:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The status bar already tracks a start time (since) and has a clock()
+  formatter, which I may be able to reuse instead of adding a field to Version.
+  Checking:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● The project rules changed since the first pass: wall-clock time now goes
+  through jiff, colour through style.rs, and commits through jj. I'll follow
+  those. Some more context:
+
+  Ran 2 shell commands (ctrl+o to expand)
+● Main's new status bar has its own "done: 10 node(s), 1 failed" line, which is
+  likely the "final done in watch" from your todo. I'm switching both that and
+  the --- graph done: line to one shared summary with a timestamp, and making
+  Load count skipped nodes separately from failed ones. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Making the edits:
+
+● Bash(python3 - <<'EOF'
+      def edit(p, pairs):…)
+  ⎿  7:use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDequ
+     e};
+     8:use std::sync::atomic::{AtomicBool, Ordering};
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +3 -1
+      254      pub total: usize,
+      255      /// …with a status (cache hits included).
+      256      pub done: usize,
+      257 -    /// …of them failed (or were blocked).                    
+      257 +    /// …of them failed (or were blocked, or differ from their
+          + pin).                                                        
+      258      pub failed: usize,
+      259 +    /// …of them skipped because an input went wrong.         
+      260 +    pub skipped: usize,                                       
+      261      /// Builds, ingests, fetches and Nix evaluations running.
+      262      pub running: usize,
+      263      /// Waiting for CPUs or memory.
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +12 -1
+      1083          f(&Load {
+      1084              total: run.order.len(),
+      1085              done: run.sched.statuses.len(),
+      1086 -            failed: run.sched.statuses.values().filter(|s| !s
+           -.ok()).count(),                                              
+      1086 +            failed: run                                      
+      1087 +                .sched                                       
+      1088 +                .statuses                                    
+      1089 +                .values()                                    
+      1090 +                .filter(|s| !s.ok() && !matches!(s, Status::S
+           +kipped { .. }))                                              
+      1091 +                .count(),                                    
+      1092 +            skipped: run                                     
+      1093 +                .sched                                       
+      1094 +                .statuses                                    
+      1095 +                .values()                                    
+      1096 +                .filter(|s| matches!(s, Status::Skipped { .. 
+           +}))                                                          
+      1097 +                .count(),                                    
+      1098              running,
+      1099              queued: self.queue.len() + self.fetches.len(),
+      1100              deciding,
+  ⎿  Updated xin/xin-cli/src/style.rs +1
+      57  pub const RED: &str = "1;31";
+      58  pub const YELLOW: &str = "1;33";
+      59  pub const GREEN: &str = "32";
+      60 +pub const BOLD_GREEN: &str = "1;32";                           
+      61  pub const CYAN: &str = "36";
+      62  pub const BLUE: &str = "34";
+      63  pub const DIM: &str = "2";
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now the status bar: it records when a version finishes, and gets a summary
+  shared with build.rs.
+
+● Bash(python3 - <<'EOF'
+      def edit(p, pairs):…)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +79 -3
+      37      broken: Option<String>,
+      38      /// When the current version's evaluation started.
+      39      since: Option<Instant>,
+      40 +    /// When the current version was done: how long it took, an
+         +d the local time then.                                         
+      41 +    finished: Option<(Duration, String)>,                      
+      42      /// The current version's jobs that went wrong, with the fi
+          rst line of why (`f`).
+      43      failed: std::collections::BTreeMap<String, String>,
+      44      /// …and how many were skipped because an input went wrong.
+     ...
+       83      pub fn version_started(&self) {
+       84          self.update(|st| {
+       85              st.since = Some(Instant::now());
+       86 +            st.finished = None;                               
+       87              st.failed.clear();
+       88              st.skipped = 0;
+       89          });
+       90      }
+       91 
+       92 +    /// The current version is done: how long it took (since [
+          +`Self::version_started`]), and                                
+       93 +    /// the local time now.                                   
+       94 +    pub fn version_done(&self) -> (Duration, String) {        
+       95 +        let done = (                                          
+       96 +            self.read(|st| st.since.map(|s| s.elapsed()))     
+       97 +                .unwrap_or_default(),                         
+       98 +            crate::watch::now(),                              
+       99 +        );                                                    
+      100 +        self.update(|st| st.finished = Some(done.clone()));   
+      101 +        done                                                  
+      102 +    }                                                         
+      103 +                                                              
+      104      /// Job `id` of the current version settled as `s`: rememb
+           er it if it went wrong.
+      105      pub fn settled(&self, id: &str, s: &xin_graph::Status) {
+      106          use xin_graph::Status as S;
+     ...
+      298                      } else {
+      299                          String::new()
+      300                      };
+      286 -                    if l.draining {                           
+      301 +                    if !l.draining {                          
+      302 +                        let (mark, rest) = summary(           
+      303 +                            l.total,                          
+      304 +                            l.failed,                         
+     … +75 lines (ctrl+o to expand)
+
+● Now the --- graph done: line in build.rs:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-cli/src/build.rs +21 -8
+      575          }
+      576          let failed_nodes = eval.nodes.iter().filter(|(_, s)| !
+           s.ok()).count();
+      577          self.failed_nodes.set(failed_nodes);
+      578 -        let failed = format!("{failed_nodes} failed");        
+      579 -        let failed = if failed_nodes > 0 {                    
+      580 -            style::paint(style::Stream::Out, style::RED, &fail
+          -ed)                                                           
+      581 -        } else {                                              
+      582 -            failed                                            
+      583 -        };                                                    
+      578 +        let (took, at) = self.status.version_done();          
+      579          if self.how.quiet && failed_nodes == 0 {
+      580              return Ok(());
+      581          }
+      582 +        let skipped = eval                                    
+      583 +            .nodes                                            
+      584 +            .iter()                                           
+      585 +            .filter(|(_, s)| matches!(s, Status::Skipped { .. 
+          +}))                                                           
+      586 +            .count();                                         
+      587 +        // The time of day only when watching: where a version
+          + ended, when scrolling back.                                  
+      588 +        let at = if self.how.watching { at } else { String::ne
+          +w() };                                                        
+      589 +        let (mark, rest) = statusbar::summary(                
+      590 +            eval.nodes.len(),                                 
+      591 +            failed_nodes - skipped,                           
+      592 +            skipped,                                          
+      593 +            Some((took, &at)),                                
+      594 +        );                                                    
+      595 +        let paint = |(text, sgr): (&str, Option<&str>)| match 
+          +sgr {                                                         
+      596 +            Some(sgr) => style::paint(style::Stream::Out, sgr,
+          + text),                                                       
+      597 +            None => text.to_owned(),                          
+      598 +        };                                                    
+      599 +        let rest: String = rest.iter().map(|(t, c)| paint((t, 
+          +*c))).collect();                                              
+      600          println!(
+      588 -            "{} {} node(s), {failed}{}",                      
+      601 +            "{} {}{rest}{}",                                  
+      602              style::header("--- graph done:"),
+      590 -            eval.nodes.len(),                                 
+      603 +            paint(mark),                                      
+      604              snap_suffix(snap.as_ref())
+      605          );
+      606          if let Some(v) = &view {
+
+● One fix: skip the " at …" when there is no time of day (one-shot builds).
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'; s=open(p).read()…)
+  ⎿  path "/project/xin/xin" does not contain a 'flake.nix', searching up
+     warning: Git tree '/project/xin' is dirty
+     unpacking 'github:NixOS/nixpkgs/14d4af170a8e85bc9734b08c8776bbd734f5db
+     … +69 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +8 -2
+      342  }
+      343 
+      344  /// A version's end, in parts (text, colour): the mark (`✔`, o
+           r `✘` when a node went wrong),
+      345 -/// then ` 42 nodes (1 failed, 1 skipped) in 3.2s at 14:03:12`
+          -; the time if known.                                          
+      345 +/// then ` 42 nodes (1 failed, 1 skipped) in 3.2s at 14:03:12`
+          +; the time if known, the time                                 
+      346 +/// of day unless empty.                                      
+      347  #[allow(clippy::type_complexity)]
+      348  pub fn summary(
+      349      total: usize,
+     ...
+      376          rest.push((")".to_owned(), None));
+      377      }
+      378      if let Some((took, at)) = finished {
+      378 -        rest.push((format!(" in {} at {at}", duration(took)), 
+          -None));                                                       
+      379 +        let at = if at.is_empty() {                           
+      380 +            String::new()                                     
+      381 +        } else {                                              
+      382 +            format!(" at {at}")                               
+      383 +        };                                                    
+      384 +        rest.push((format!(" in {}{at}", duration(took)), None
+          +));                                                           
+      385      }
+      386      (mark, rest)
+      387  }
+  ⎿  (timeout 10m)
+
+● The status bar test needs the new field. I'll update it and its expected
+  lines, and add a test for summary:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'; s=open(p).read()…)
+  ⎿  168:    pub fn broken(&self, why: Option<String>) {
+     error[E0369]: cannot add `&std::string::String` to `(&str, _)`
+        --> xin-cli/src/statusbar.rs:737:26
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +39 -2
+      601              total: 10,
+      602              done: 3,
+      603              failed: 1,
+      604 +            skipped: 1,                                       
+      605              running: 2,
+      606              queued: 1,
+      607              deciding: 0,
+     ...
+      671          assert!(s.failed_report()[0].ends_with(" nothing faile
+           d in this version so far"));
+      672          assert_eq!(
+      673              line(&s, None),
+      673 -            "· done: 10 node(s), 1 failed · watching for chang
+          -es"                                                           
+      674 +            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watchi
+          +ng for changes"                                               
+      675          );
+      676          // `x` (D-122): what runs finishes, what waits counts 
+           as nothing to do.
+      677          s.load(&Load {
+     ...
+      711          s.broken(Some("xinfile.py failed".into()));
+      712          assert_eq!(
+      713              line(&s, None),
+      713 -            "· done: 10 node(s), 1 failed · watching for chang
+          -es · xinfile.py failed"                                       
+      714 +            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watchi
+          +ng for changes · xinfile.py failed"                           
+      715          );
+      716 +        s.load(&Load {                                        
+      717 +            failed: 0,                                        
+      718 +            skipped: 0,                                       
+      719 +            total: 1,                                         
+      720 +            ..s.read(|st| st.load.clone()).unwrap()           
+      721 +        });                                                   
+      722 +        s.broken(None);                                       
+      723 +        let (took, at) = s.version_done();                    
+      724 +        assert_eq!(at.len(), 8, "{at}");                      
+      725 +        assert_eq!(                                           
+      726 +            line(&s, None),                                   
+      727 +            format!(                                          
+      728 +                "· ✔ done: 1 node in {} at {at} · watching for
+          + changes",                                                    
+      729 +                duration(took)                                
+      730 +            )                                                 
+      731 +        );                                                    
+      732      }
+      733 
+      734      #[test]
+     … +23 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'; s=open(p).read()…)
+  ⎿       Summary [  15.784s] 289 tests run: 289 passed, 2 skipped
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +2 -2
+      733 
+      734      #[test]
+      735      fn summaries() {
+      736 -        let text = |(m, rest): ((&str, _), Vec<(String, _)>)| 
+          -{                                                             
+      737 -            m.to_owned() + &rest.into_iter().map(|(t, _)| t).c
+          -ollect::<String>()                                            
+      736 +        let text = |((mark, _), rest): ((&str, _), Vec<(String
+          +, _)>)| {                                                     
+      737 +            mark.to_owned() + &rest.into_iter().map(|(t, _)| t
+          +).collect::<String>()                                         
+      738          };
+      739          let d = Duration::from_millis(3_250);
+      740          assert_eq!(text(summary(42, 0, 0, Some((d, "")))), "✔ 
+           42 nodes in 3.2s");
+  ⎿  (timeout 10m)
+
+● Clippy is clean and all 289 tests pass. Checking whether any test or doc still
+  expects the old summary text:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The user docs show the old line. I'll update those samples:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re,glob…)
+  ⎿  docs/content/_index.md
+     docs/content/tutorials/first-pipeline.md
+     docs/content/tutorials/data-driven.md
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/_index.md +1 -1
+      64  ingested  data/reads.txt  02eebd93ca61
+      65  nix       tools/base  /nix/store/l5j5yqkz5hyvdq4nmk7v0r9sn1ambh
+          66-base (Resolved)
+      66  built     count  bf16359d54d9  0.0s
+      67 ---- graph done: 3 node(s), 0 failed; snapshot 7ae3c9b1         
+      67 +--- graph done: ✔ 3 nodes in 0.4s; snapshot 7ae3c9b1           
+      68      xin-results/: 1 entry
+      69  $ cat xin-results/count/n.txt
+      70  3
+  ⎿  Updated docs/content/tutorials/first-pipeline.md +4 -4
+      122  built     means  e9c52915563a  0.0s
+      123  built     sizes  088e2facb9ee  0.0s
+      124  built     report  f39f8b06a2a0  0.0s
+      125 ---- graph done: 5 node(s), 0 failed; snapshot ec4fceda        
+      125 +--- graph done: ✔ 5 nodes in 0.4s; snapshot ec4fceda          
+      126      xin-results/: 1 entry
+      127  ```
+      128 
+     ...
+      161  cached    means  e9c52915563a
+      162  cached    sizes  088e2facb9ee
+      163  cached    report  f39f8b06a2a0
+      164 ---- graph done: 5 node(s), 0 failed; snapshot 06f01bfa        
+      164 +--- graph done: ✔ 5 nodes in 0.4s; snapshot 06f01bfa          
+      165      xin-results/: 1 entry
+      166  ```
+      167 
+     ...
+      180  built     sizes  088e2facb9ee  0.0s  (same output as before)
+      181  built     means  e9c52915563a  0.0s  (same output as before)
+      182  cached    report  f39f8b06a2a0
+      183 ---- graph done: 5 node(s), 0 failed; snapshot 99d430f3        
+      183 +--- graph done: ✔ 5 nodes in 0.4s; snapshot 99d430f3          
+      184      xin-results/: 1 entry
+      185  ```
+      186 
+     ...
+      202  built     sizes  088e2facb9ee  0.0s  (same output as before)
+      203  built     means  e29be97667bb  0.0s
+      204  built     report  e3bb0fa8acea  0.0s
+      205 ---- graph done: 5 node(s), 0 failed; snapshot f62b87d8        
+      205 +--- graph done: ✔ 5 nodes in 0.4s; snapshot f62b87d8          
+      206      xin-results/: 1 entry
+      207  $ cat xin-results/report/report.md
+      208  # Group sizes
+  ⎿  Updated docs/content/tutorials/data-driven.md +3 -3
+      73  $ xin build
+      74  …
+      75  cached    report  e3bb0fa8acea
+      76 ---- graph done: 5 node(s), 0 failed; snapshot 511582ff         
+      76 +--- graph done: ✔ 5 nodes in 0.4s; snapshot 511582ff           
+      77      xin-results/: 1 entry
+      78  ```
+      79 
+     ...
+      87  nix       nixpkgs/python3  /nix/store/cdaifv92znxy5ai4sawricjl0
+          p5b9sgf-python3-3.13.11 (Resolved)
+      88  built     groups/control/summary  f15d53a8c7e3  0.1s
+      89  built     groups/treated/summary  20fa1979307b  0.0s
+      90 ---- graph done: 5 node(s), 0 failed; snapshot fae8c6cf         
+      90 +--- graph done: ✔ 5 nodes in 0.4s; snapshot fae8c6cf           
+      91      xin-results-groups/: 2 entries
+      92  $ cat xin-results-groups/groups/*/summary/summary.txt
+      93  control 2 5.05
+     ...
+      119  built     groups/control/summary  f15d53a8c7e3  0.1s  (same ou
+           tput as before)
+      120  built     groups/treated/summary  20fa1979307b  0.1s  (same ou
+           tput as before)
+      121  built     groups/placebo/summary  aad6ba7aba4c  0.1s
+      122 ---- graph done: 6 node(s), 0 failed; snapshot 04a194b6        
+      122 +--- graph done: ✔ 6 nodes in 0.4s; snapshot 04a194b6          
+      123      xin-results-groups/: 3 entries
+      124  $ cat xin-results-groups/groups/*/summary/summary.txt
+      125  control 2 5.05
+  ⎿  Updated docs/content/tutorials/history-and-failures.md +2 -2
+      117            │ cat: ../../08/088e2facb9ee…/size.tsv: No such file
+            or directory
+      118            outputs: .xin/store/failed/2fc9a945/1797101951-8d553
+           695/
+      119            logs: "xin job log 'report'"    script: "xin job sho
+           w 'report'"    inspect: "xin job enter 'report'"
+      120 ---- graph done: 5 node(s), 1 failed; snapshot e45bccee        
+      120 +--- graph done: ✘ 5 nodes (1 failed) in 0.4s; snapshot e45bcce
+          +e                                                             
+      121      xin-results-partial/: 0 of 1 entries; left out:
+      122        report: failed
+      123  ```
+     ...
+      178  cached    means  e29be97667bb
+      179  cached    sizes  088e2facb9ee
+      180  cached    report  e3bb0fa8acea
+      181 ---- graph done: 5 node(s), 0 failed; snapshot 78c0831b        
+      181 +--- graph done: ✔ 5 nodes in 0.4s; snapshot 78c0831b          
+      182      xin-results/: 1 entry
+      183  ```
+      184 
+
+● Docs updated. D-80 in the design doc specifies the "graph done:" line, so I'll
+  check whether it needs amending:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  Rebased 1 descendant commits onto updated working copy.
+     Working copy changes:
+     A claude_logs/ideas.txt
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +9 -4
+      2430    rounds and the program's lines follow it.
+      2431  - **After it:** `--- new version, snapshot <snap>` and the bu
+            ild, or `--- the same graph:
+      2432    nothing to do`.
+      2433 -- **A build ends in `--- graph done: <n> node(s), <k> failed;
+           - snapshot <snap>`** (the label                               
+      2434 -  bold, marked like the `--- IFD round` lines; the result tre
+           -e's line and what it left out                                
+      2435 -  follow, indented), and in `xin watch` then `watching for ch
+           -anges`, dim: it says what xin is doing,                      
+      2436 -  not what happened. A failed run is its error, then what hap
+           -pens meanwhile (D-107).                                      
+      2433 +- **A build ends in `--- graph done: ✔ <n> nodes in 3.2s; sna
+           +pshot <snap>`**, or                                          
+      2434 +  `✘ <n> nodes (<f> failed, <s> skipped) in …` when a node we
+           +nt wrong (the label bold, marked                             
+      2435 +  like the `--- IFD round` lines; the mark bold green or red;
+           + the result tree's line and what it                          
+      2436 +  left out follow, indented). Failed (or blocked, or differin
+           +g) and skipped nodes are counted                             
+      2437 +  apart: a skip is a consequence, not a second failure. The t
+           +ime is the version's evaluation's;                           
+      2438 +  in `xin watch` the local time it ended follows (`in 3.2s at
+           + 16:07:09`), and the status line                             
+      2439 +  (D-107) says the same while it waits. Counts are pluralized
+           + (`1 node`, `2 nodes`). In                                   
+      2440 +  `xin watch` then `watching for changes`, dim: it says what 
+           +xin is doing, not what happened.                             
+      2441 +  A failed run is its error, then what happens meanwhile (D-1
+           +07).                                                         
+      2442  - Without a program (a graph file), a change is one line, als
+            o with the time:
+      2443    `--- 16:07:04 xin.json changed: new version, snapshot <snap
+            >`.
+      2444  - The program runs on the watcher's thread: when it is change
+            d while a build runs, its lines
+
+● Committing only my files with jj. claude_logs/ideas.txt and the stray
+  ~/.claude/... file were already in the working copy before I started, so I'm
+  leaving both out:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I redid the changes on top of current main and committed them with jj as
+  orsvoouo, directly on main. The old commit (4eb54aa) wouldn't apply cleanly
+  because main has changed a lot, so I rewrote it to fit the new code and the
+  current CLAUDE.md rules (jiff for the time of day, colour only through
+  style.rs). cargo fmt and cargo clippy --all-targets are clean, and cargo 
+  nextest passed 289 tests. The sandbox tests didn't run because they can't
+  here, and I haven't run a real xin watch to look at the output.
+
+  Main now has a status line with its own final done: 10 node(s), 1 failed. I
+  took that to be the "final done in watch" from your first todo. It and the ---
+  graph done: line now print the same summary:
+
+  · ✔ done: 42 nodes in 3.2s at 14:03:12 · watching for changes          (status
+  line)
+  --- graph done: ✘ 42 nodes (1 failed, 1 skipped) in 3.2s; snapshot …   (xin 
+  build)
+
+  - Colour and mark: ✔ in bold green when everything succeeded, otherwise ✘ in
+    red. "failed" is red and "skipped" yellow.
+  - Plurals: "1 node" / "42 nodes".
+  - Failed vs skipped: they are now counted separately. Load in xin-graph has a
+    new skipped count, and failed no longer includes skipped nodes. Blocked
+    nodes and ones that differ from their pin still count as failed. The exit
+    code is unchanged.
+  - Time: the line says how long the version's evaluation took, measured from
+    when it started. The local time it finished is added in xin watch.
+
+  The commit also changes:
+  - the --- graph done: example lines in four tutorial pages in docs/content,
+    where I put in a placeholder time of 0.4s;
+  - D-80 in docs/design.md, to describe the new line;
+  - a new BOLD_GREEN colour in style.rs, and two tests in statusbar.rs.
+
+  I left two files out of the commit because they were already in your working
+  copy: claude_logs/ideas.txt and a stray ~/.claude/.claude-state/...jsonl (a
+  folder literally named ~ in the repo root). Running jj also snapshotted and
+  rebased a commit in your other workspace, ff-m5.
+
+✻ Brewed for 4m 16s · done 8:00 AM

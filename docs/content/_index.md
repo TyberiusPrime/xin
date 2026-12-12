@@ -64,7 +64,7 @@ xin: creating the project store /home/you/project/.xin/store
 ingested  data/reads.txt  02eebd93ca61
 nix       tools/base  /nix/store/l5j5yqkz5hyvdq4nmk7v0r9sn1ambh66-base (Resolved)
 built     count  bf16359d54d9  0.0s
---- graph done: 3 node(s), 0 failed; snapshot 7ae3c9b1
+--- graph done: ✔ 3 nodes in 0.4s; snapshot 7ae3c9b1
     xin-results/: 1 entry
 $ cat xin-results/count/n.txt
 3

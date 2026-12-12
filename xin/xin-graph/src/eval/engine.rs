@@ -1083,7 +1083,18 @@ impl<'a, 'f> Engine<'a, 'f> {
         f(&Load {
             total: run.order.len(),
             done: run.sched.statuses.len(),
-            failed: run.sched.statuses.values().filter(|s| !s.ok()).count(),
+            failed: run
+                .sched
+                .statuses
+                .values()
+                .filter(|s| !s.ok() && !matches!(s, Status::Skipped { .. }))
+                .count(),
+            skipped: run
+                .sched
+                .statuses
+                .values()
+                .filter(|s| matches!(s, Status::Skipped { .. }))
+                .count(),
             running,
             queued: self.queue.len() + self.fetches.len(),
             deciding,

@@ -575,19 +575,32 @@ impl Progress<'_> {
         }
         let failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
         self.failed_nodes.set(failed_nodes);
-        let failed = format!("{failed_nodes} failed");
-        let failed = if failed_nodes > 0 {
-            style::paint(style::Stream::Out, style::RED, &failed)
-        } else {
-            failed
-        };
+        let (took, at) = self.status.version_done();
         if self.how.quiet && failed_nodes == 0 {
             return Ok(());
         }
-        println!(
-            "{} {} node(s), {failed}{}",
-            style::header("--- graph done:"),
+        let skipped = eval
+            .nodes
+            .iter()
+            .filter(|(_, s)| matches!(s, Status::Skipped { .. }))
+            .count();
+        // The time of day only when watching: where a version ended, when scrolling back.
+        let at = if self.how.watching { at } else { String::new() };
+        let (mark, rest) = statusbar::summary(
             eval.nodes.len(),
+            failed_nodes - skipped,
+            skipped,
+            Some((took, &at)),
+        );
+        let paint = |(text, sgr): (&str, Option<&str>)| match sgr {
+            Some(sgr) => style::paint(style::Stream::Out, sgr, text),
+            None => text.to_owned(),
+        };
+        let rest: String = rest.iter().map(|(t, c)| paint((t, *c))).collect();
+        println!(
+            "{} {}{rest}{}",
+            style::header("--- graph done:"),
+            paint(mark),
             snap_suffix(snap.as_ref())
         );
         if let Some(v) = &view {
