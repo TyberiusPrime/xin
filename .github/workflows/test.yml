@@ -1,0 +1,35 @@
+name: Test Workflow
+env:
+  PROJECT_NAME: xin
+  GITHUB_ACTIONS: true
+
+on:
+  push:
+    branches:
+      - '**'
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3 # v31.10.6
+
+      # In the dev shell, as locally (not in `nix build`: its sandbox can't make setgid
+      # directories, which the shared-store tests need). The runner has no systemd user session
+      # with cgroup delegation for bubblewrap and no Nix daemon for the Nix tests, so those
+      # skip. A short TMPDIR: some tests make Unix sockets, whose paths are limited to 108 bytes.
+      - name: Test
+        env:
+          XIN_SKIP_SANDBOX_TESTS: "1"
+          XIN_SKIP_NIX_TESTS: "1"
+        run: nix develop --command bash -c 'export TMPDIR="$RUNNER_TEMP"; cd xin && cargo nextest run --locked'
+
+      - name: Clippy
+        run: nix develop --command bash -c 'cd xin && cargo clippy --locked --all-targets -- -D warnings'
