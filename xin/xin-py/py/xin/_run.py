@@ -526,6 +526,9 @@ def main(project: str, program: str, stubs: bool) -> int:
         elif callable(fn):
             fn()
         graph = _core.STATE.resolve()
+        for root, (job, _, stack) in _core.STATE.editors.items():
+            if job not in graph["nodes"]:
+                raise _core.XinError(f"xin.editor: {job} (for {root!r}) is not a node of the graph\n{_core.where(stack, 'declared')}")
         for w in _core.STATE.flake_warnings() + _core.STATE.same_leaves():
             _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
@@ -536,6 +539,7 @@ def main(project: str, program: str, stubs: bool) -> int:
         "t": "done",
         "graph": graph,
         "modules": modules,
+        "editors": [{"root": r, "language": "python", "job": j, "output": o} for r, (j, o, _) in sorted(_core.STATE.editors.items())],
     }
     if stubs:
         from . import _stubs

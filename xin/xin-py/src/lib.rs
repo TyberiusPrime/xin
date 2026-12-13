@@ -12,11 +12,13 @@
 //! - `code`, `exists`: the program's code, served from the project (D-75).
 //! - `print`, `message`: a line the program printed, an error or warning from xin about the
 //!   program (D-77); no answer. The [`Host`] shows them.
-//! - `done`: the graph, the modules for `.xin/py/`, and the stubs if asked for.
+//! - `done`: the graph, the modules for `.xin/py/`, the stubs if asked for, and the editors'
+//!   nodes (D-102), which the parent then builds ([`editor`]).
 //!
 //! The `xin` package (`py/xin/`) is embedded in the binary, compiled at build time (build.rs).
 
 mod check;
+pub mod editor;
 mod elf;
 pub mod init;
 
@@ -95,6 +97,11 @@ pub trait Host {
     /// Run IFD round `round`: build the export [`IFD_EXPORT`] of the graph file `graph` (the
     /// jobs `jobs`) into [`IFD_VIEW`]. `Err` is a message for the program.
     fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String>;
+    /// Build the export [`editor::EDITOR_EXPORT`] of the graph file `graph` (the jobs `jobs`)
+    /// into [`editor::EDITOR_VIEW`] (D-102). `Err` says why not.
+    fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String>;
+    /// What xin changed for the user, e.g. in `pyproject.toml`.
+    fn note(&mut self, text: &str);
     /// A line the program printed (to its stdout, or its stderr).
     fn output(&mut self, line: &str, stderr: bool);
     /// An error or warning from xin about the program; it names the program's lines.
@@ -142,7 +149,11 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let Some(done) = done else {
         return Err(PyError::Protocol("ended without a graph".into()));
     };
-    finish(&root, &program, parent.served, done)
+    let editors = editor::declared(&done)?;
+    let ev = finish(&root, &program, parent.served, done)?;
+    let graph = Value::decode_lenient(ev.text.as_bytes())?;
+    editor::update(&root, &graph, &editors, parent.host)?;
+    Ok(ev)
 }
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.

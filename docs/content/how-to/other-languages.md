@@ -21,9 +21,32 @@ r = sh.builder(
 The language comes from the program's name (`python*`, `Rscript`, `perl*`, `sh`, `bash`):
 pass `lang="python"` if it can't be told.
 
-For a Python or R with the packages of a given date (PyPI, CRAN, Bioconductor), make the
-environment with [xinkit](../xinkit/) and a builder from it the same way. R needs `jsonlite` in its environment: that's how
-scripts find their inputs.
+R needs `jsonlite` in its environment: that's how scripts find their inputs.
+
+## Packages as of a date: xinkit
+
+nixpkgs has one version of each package. For a Python or R with the packages as PyPI, CRAN
+and Bioconductor had them on a given day, use [xinkit](../xinkit/), a xin library: it builds
+the environment, and you make a builder from it the same way:
+
+```python
+xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="main"))
+from xinkit import NixR, UV2Nix
+
+
+async def main() -> None:
+    py_env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas", "scipy>=1.14"])
+    python = sh.builder(py_env, "bin/python3")
+    r = sh.builder(await NixR().env("2025-10-30", ["jsonlite", "ggplot2"]), "bin/Rscript")
+```
+
+Same date and packages, same environment, on any machine and in a year.
+
+## Completion in the editor
+
+`xin.editor(py_env, root="scripts")` lets your editor complete the environment's packages in
+the scripts under `scripts/`: see [Get completion for your scripts' packages in the
+editor](../editor-completion/).
 
 ## Inline scripts
 

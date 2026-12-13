@@ -14,10 +14,11 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 | `xinfile.py` | the graph program | yes |
 | modules loaded with `xin.use` | its libraries | yes |
 | `xin.lock` | the pins of everything resolved on first use | **yes** |
-| `pyproject.toml` | editor and checker settings, from `xin init` | yes |
+| `pyproject.toml` | editor and checker settings, from `xin init`, and the environments of `xin.editor` | yes |
 | `xin.json` | the graph, written by every build of a program | no |
 | `.xin/store/` | the project store | no |
 | `.xin/py/` | the `xin` stubs for editors | no |
+| `.xin/editor.json` | the roots whose `pyproject.toml` entries `xin.editor` wrote | no |
 | `xin-results/` | the `default` export's results, by job id: links into the store | no |
 | `xin-results-<export>/` | another export's results | no |
 | `xin-results-adhoc/` | what `xin build <job ids or patterns>` built | no |
@@ -25,6 +26,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 | `xin-results-live/` | the results as a build makes them | no |
 | `xin-results@<bookmark>/` | a bookmarked snapshot's results | no |
 | `xin-results-xin-ifd/` | what the program read (`await xin.read…`) | no |
+| `xin-results-xin-editor/` | the environments of `xin.editor` | no |
 
 `xin init` writes the `.gitignore` entries.
 

@@ -988,3 +988,31 @@ For annotations in libraries.
 - `xin.InputValue`: `Ref | Sequence[Ref] | Mapping[str, Ref]`
 - `xin.NixValue`: `None | bool | int | float | str | Template | Sequence[NixValue] | Mapping[str, NixValue]`
 - `xin.Ref`: `Node | Output | Code | str`
+
+## Other names
+
+### `xin.editor` {#editor}
+
+```python
+def editor(
+    node: Node | Output | Builder,
+    *,
+    root: str,
+    language: Literal['python'] = 'python',
+) -> None
+```
+
+Let editors see `node`'s Python in the files under `root`, a directory of the project:
+
+    env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
+    xin.editor(env, root="scripts")
+
+A builder stands for the node its interpreter is in: `xin.editor(python, root="scripts")`
+for `python = sh.builder(env, "bin/python3")`.
+
+After the program, the node is built (in a round of its own, into
+`xin-results-xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
+entry for `root`: the output's `lib/python3.X/site-packages` (or the output itself, if it
+has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete
+`import pandas` in `scripts/`. Entries xin wrote for roots no longer declared are removed;
+the user's own stay. `language` is "python", the only one so far.

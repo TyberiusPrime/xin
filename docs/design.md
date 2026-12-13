@@ -3164,6 +3164,39 @@ Each snapshot is read once per build; `xin watch` re-reads the history per versi
 version compares with the last one. A job built for the first time, or whose claim conflicts,
 gets no remark. It is a remark only: unreadable snapshots are passed over, never an error.
 
+**D-102. Editors see a node's Python: `xin.editor(node, root=…)`** (implemented:
+`xin-py/py/xin/__init__.py` `editor`, `xin-py/src/editor.rs`). Scripts in a project often run
+in an environment the graph program builds (a uv2nix virtualenv, a `python.withPackages`), and
+an editor editing them should complete against that environment, not against Python 3.14 with
+the `xin` stubs that `xin init` configures for `xinfile.py`. `xin.editor(node, root="scripts")`
+says so; `language` is `"python"`, the only one so far (another is an error). A builder
+stands for the node (or output) its interpreter is in; one without (the base's `/bin/sh`) is
+an error.
+- **When it is built.** After the program is done, the declared nodes are built in one round of
+  their own, the export `xin-editor`, into the view `xin-results-xin-editor/` (a view: so its
+  objects and Nix paths are GC roots, D-41). Every evaluation does it (cache hits after the
+  first), whatever `xin build` targets. The program doesn't wait for it: `editor` is a
+  declaration, not an IFD read. A failed round is a warning, and `pyproject.toml` stays as it was.
+- **What the editor is told.** pyright's (and basedpyright's) `executionEnvironments`, one per
+  root, in `pyproject.toml`: `root`, `extraPaths` with the output's
+  `lib/python3.X/site-packages` (the output itself if it has none) and `pythonVersion` (`3.X`,
+  if found). A file under `root` then sees that environment, and not the top level's
+  `.xin/py` and 3.14. Entries for deeper roots come first (pyright takes the first that matches).
+- **The environment's own files need an entry too.** pyright picks the execution environment by
+  where a file is, and the environment's files are not under `root`: `pandas/__init__.py`, under
+  the top level's settings, can't import `pandas.core`, and `DataFrame` is Unknown. So each
+  environment gets a second entry, rooted at its `extraPaths` path, with the same settings.
+- **The path is the output's own**, no link of ours: a Nix output's `/nix/store/…` path (the same
+  on every machine for the same recipe), a xin object's `.xin/store/o/<sh>/<oh>` (relative,
+  through the glue stub if it lives in a shared store), or, with a store outside the project,
+  the object's absolute path. So the committed `pyproject.toml` changes when the environment
+  does, and says which one the editor uses. Rejected: a link `.xin/editor/<root>` that would keep
+  `pyproject.toml` still, at the cost of hiding which environment it is.
+- **Which entries are xin's.** The roots xin wrote are listed in `.xin/editor.json`; the next
+  evaluation replaces or removes those, and an entry for a root the program declares. Other
+  entries are the user's and stay. A program without `editor` calls removes xin's entries and the view.
+- ty gets nothing: it has one environment per project, as far as its configuration goes.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

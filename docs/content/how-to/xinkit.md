@@ -49,6 +49,10 @@ same lock, even if PyPI changes.
 that anything iterated in hash order (a set of strings) comes out the same every run. Any
 number does; another one is another environment.
 
+For completion of the environment's packages in your scripts, add
+`xin.editor(py_env, root="scripts")`: see [Get completion for your scripts' packages in the
+editor](../editor-completion/).
+
 ## An R environment
 
 ```python

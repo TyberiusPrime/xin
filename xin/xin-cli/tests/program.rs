@@ -1003,3 +1003,71 @@ fn fork_host_lines_and_logs() {
     assert!(!o.status.success() && text(&o).contains("r1: no job to check"), "{}", text(&o));
 
 }
+
+/// `xin.editor` (D-102): after the program, the nodes are built into their own view and
+/// `pyproject.toml` gets a pyright execution environment per root, pointing into the store;
+/// the user's entries stay, and xin's go when the program no longer declares them.
+#[test]
+fn editor_environments() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let dir = dir.as_path();
+    fs::write(dir.join("pyproject.toml"), "[tool.pyright]\npythonVersion = \"3.14\"\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n").unwrap();
+    let program = r#"import xin
+
+env = xin.literal("env", {"lib/python3.12/site-packages/foo.py": "X = 1\n"})
+mods = xin.literal("mods", {"bar.py": "Y = 2\n"})
+xin.editor(env, root="scripts")
+xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./scripts/old/")  # a builder: its node
+"#;
+    fs::write(dir.join("xinfile.py"), program).unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("for editors: building env, mods"), "{out}");
+    assert!(out.contains("pyproject.toml: editors see .xin/store/o/") && out.contains(" in scripts/\n"), "{out}");
+    let py = fs::read_to_string(dir.join("pyproject.toml")).unwrap();
+    // Deeper roots first, then the user's.
+    let (old, scripts, mine) = (py.find("root = \"scripts/old\"").unwrap(), py.find("root = \"scripts\"\n").unwrap(), py.find("root = \"mine\"").unwrap());
+    assert!(old < scripts && scripts < mine, "{py}");
+    assert!(py.contains("pythonVersion = \"3.12\"\nextraPaths = [\".xin/store/o/"), "{py}");
+    let site = py.lines().find(|l| l.contains("site-packages")).unwrap();
+    let site = site.split('"').nth(1).unwrap();
+    assert!(dir.join(site).join("foo.py").is_file(), "{site}");
+    // The environment's own files see it too: an entry rooted at it.
+    assert!(py.contains(&format!("root = \"{site}\"\npythonVersion = \"3.12\"\nextraPaths = [\"{site}\"]")), "{py}");
+    assert!(!out.contains(&format!("in {site}/")), "{out}");
+    assert!(dir.join("xin-results-xin-editor/env").exists());
+
+    // Again: nothing changes, nothing said.
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success() && !text(&o).contains("pyproject.toml:"), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("pyproject.toml")).unwrap(), py);
+
+    // Not declared any more: xin's entries and the view go, the user's stays.
+    fs::write(dir.join("xinfile.py"), "import xin\n\nxin.literal(\"env\", \"x\")\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success() && text(&o).contains("scripts/ no longer has an environment of its own"), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("pyproject.toml")).unwrap(),
+        "[tool.pyright]\npythonVersion = \"3.14\"\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n"
+    );
+    assert!(!dir.join("xin-results-xin-editor").exists());
+
+    let head = "import xin\na = xin.literal(\"a\", \"A\")\nb = xin.literal(\"b\", \"B\")\n";
+    for (body, want) in [
+        ("xin.editor(a, root=\"r\", language=\"r\")", "language 'r' isn't supported yet, only \"python\""),
+        ("xin.editor(a, root=\"../x\")", "root '../x' is not a directory below the project"),
+        ("xin.editor(a, root=\".\")", "root '.' is not a directory below the project"),
+        ("xin.editor(xin.with_base(a), root=\"s\")", "this builder runs the base's /bin/sh, not an interpreter from a node"),
+        ("xin.editor(a, root=\"s\")\nxin.editor(b, root=\"s/\")", "xin.editor: 's' already sees a"),
+        ("xin.editor(xin.node(\"nope\"), root=\"s\")", "xin.editor: nope (for 's') is not a node of the graph"),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("{head}{body}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(!o.status.success() && text(&o).contains(want), "{body}: {}", text(&o));
+    }
+}

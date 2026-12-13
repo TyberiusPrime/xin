@@ -1109,21 +1109,37 @@ struct ProgramHost {
     store: Option<PathBuf>,
 }
 
-impl xin_py::Host for ProgramHost {
-    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
-        println!("{}", style::header(&format!("--- IFD round {round}: building {}", jobs.join(", "))));
+impl ProgramHost {
+    /// `xin build -f <graph> <export>`, a child of ours. Quiet (D-78): a round whose jobs are
+    /// all cached is its header alone.
+    fn build_export(&self, graph: &Path, export: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
         let mut cmd = Command::new(exe);
         if let Some(s) = &self.store {
             cmd.arg("--store").arg(s);
         }
-        // Quiet (D-78): a round whose jobs are all cached is its header alone.
-        cmd.args(["--color", style::child_arg(), "build", "--quiet", "-f"]).arg(graph).arg(xin_py::IFD_EXPORT);
+        cmd.args(["--color", style::child_arg(), "build", "--quiet", "-f"]).arg(graph).arg(export);
         match cmd.status() {
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
             Err(e) => Err(format!("can't run xin build: {e}")),
         }
+    }
+}
+
+impl xin_py::Host for ProgramHost {
+    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
+        println!("{}", style::header(&format!("--- IFD round {round}: building {}", jobs.join(", "))));
+        self.build_export(graph, xin_py::IFD_EXPORT)
+    }
+
+    fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String> {
+        println!("{}", style::header(&format!("--- for editors: building {}", jobs.join(", "))));
+        self.build_export(graph, xin_py::editor::EDITOR_EXPORT)
+    }
+
+    fn note(&mut self, text: &str) {
+        println!("{text}");
     }
 
     fn output(&mut self, line: &str, _stderr: bool) {

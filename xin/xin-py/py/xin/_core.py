@@ -1036,6 +1036,7 @@ class State:
         self.reads: list[Read[Any]] = []  # every read, to report those never awaited
         self.flush_scheduled = False
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)
+        self.editors: dict[str, tuple[str, str, Stack]] = {}  # D-102: root → job, output, where
         self.cache: dict[str, dict[str, Any]] = {}  # effective fields; cleared by every change
         self.exports: dict[str, list[ExportOp]] = {}  # D-61
         self.unexports: dict[str, list[ExportOp]] = {}  # D-98: applied after all additions

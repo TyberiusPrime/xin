@@ -107,6 +107,7 @@ __all__ = [
     "Tree",
     "XinError",
     "build",
+    "editor",
     "export",
     "exports",
     "fetch",
@@ -590,6 +591,50 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         raise XinError(f"xin.use: the name {nm!r} is already used for {old}\n{where(stack, 'used')}")
     STATE.modules[nm] = loc
     return code
+
+
+# ---------------------------------------------------------------- editors
+
+
+def editor(node: Node | Output | Builder, *, root: str, language: Literal["python"] = "python") -> None:
+    """Let editors see `node`'s Python in the files under `root`, a directory of the project:
+
+        env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas"])
+        xin.editor(env, root="scripts")
+
+    A builder stands for the node its interpreter is in: `xin.editor(python, root="scripts")`
+    for `python = sh.builder(env, "bin/python3")`.
+
+    After the program, the node is built (in a round of its own, into
+    `xin-results-xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
+    entry for `root`: the output's `lib/python3.X/site-packages` (or the output itself, if it
+    has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete
+    `import pandas` in `scripts/`. Entries xin wrote for roots no longer declared are removed;
+    the user's own stay. `language` is "python", the only one so far.
+    """
+    stack = user_stack()
+    if language != "python":  # pyright: ignore[reportUnnecessaryComparison]
+        raise XinError(f"xin.editor: language {language!r} isn't supported yet, only \"python\"\n{where(stack, 'declared')}")
+    if isinstance(node, Builder):
+        if node.program is None:
+            raise XinError(
+                f"xin.editor: this builder runs the base's /bin/sh, not an interpreter from a node: "
+                f"pass the node with the Python, or a builder made from it (`env.builder(\"bin/python3\")`)\n{where(stack, 'declared')}"
+            )
+        node = node.program.of
+    job, out = _target(node)
+    if not isinstance(root, str) or not root:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"xin.editor: root is a directory of the project, e.g. \"scripts\", not {root!r}\n{where(stack, 'declared')}")
+    norm = os.path.normpath(root).rstrip("/")
+    if os.path.isabs(norm) or norm == "." or norm == ".." or norm.startswith("../") or norm.startswith(".xin"):
+        raise XinError(
+            f"xin.editor: root {root!r} is not a directory below the project (relative to it, like \"scripts\")\n{where(stack, 'declared')}"
+        )
+    old = STATE.editors.get(norm)
+    if old is not None and old[:2] != (job, out):
+        what = old[0] if old[1] == "out" else f"{old[0]}:{old[1]}"
+        raise XinError(f"xin.editor: {norm!r} already sees {what}\n{where(old[2], 'first')}\n{where(stack, 'again')}")
+    STATE.editors[norm] = (job, out, stack)
 
 
 # A builder has the rest of the module too, so a library can work with `sh = xin.with_base(…)`
