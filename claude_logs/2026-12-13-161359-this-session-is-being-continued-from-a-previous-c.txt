@@ -1,0 +1,2373 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+● I committed it as yyosnllo (ff1b69f7), "job log: usage per run, --run N, paths
+  from any view; job history takes paths (D-103)". It holds all nine changed
+  files: code, tests and docs.
+
+  jj printed a warning that no name and email are configured. The commit still
+  shows your name and address as author. If you plan to push from this checkout,
+  you may need to set them with jj config set --user user.name … and jj config 
+  set --user user.email ….
+
+✻ Worked for 4s · done 8:45 AM
+
+❯ /compact                                                                      
+  ⎿  Compacted (ctrl+o to see full summary)
+  ⎿  Referenced file docs/design.md
+  ⎿  Referenced file xin/xin-cli/src/main.rs
+  ⎿  Read CLAUDE.md (71 lines)
+  ⎿  Read docs/content/how-to/debug-failed-job.md (86 lines)
+  ⎿  Read docs/content/tutorials/history-and-failures.md (196 lines)
+
+❯ /export                                                                       
+  ⎿  Conversation exported to /project/2026-12-13-153616-this-session-is-being-c
+     ontinued-from-a-previous-c.txt
+
+❯ We currently have gc, which removes results. but nothing ever removes the     
+  snapshots, short of a 'store pruned-clone & move', right?                     
+
+  Searched for 2 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● Bash(cat >> docs/api_questions.md <<'EOF'…)
+  ⎿  Updated docs/api_questions.md +14
+      900      has the object as an output and says so: `xin-results-mine
+           /j/f: output out of job j`.
+      901  - **Refs:** D-32, D-37, D-103; `xin-cli/src/log.rs`, `xin-cli/
+           src/job.rs`,
+      902    `xin-cli/tests/failed.rs`.
+      903 +                                                              
+      904 +## Does anything ever remove snapshots?                       
+      905 +                                                              
+      906 +- **Q:** `xin gc` removes results, but nothing ever removes th
+          +e snapshots, short of a                                       
+      907 +  `xin store pruned-clone` and a move, right?                 
+      908 +- **A (current behaviour):** Right. Snapshots are kept as meta
+          +data forever (D-21, §4.6); GC                                 
+      909 +  only decides which of them keep their *outputs* alive (HEAD,
+          + bookmarks, the activity window,                              
+      910 +  D-41). It never deletes `s/` snapshots, `refs/history/` entr
+          +ies, `d/` recipes, `p/`                                       
+      911 +  realisations, `x/` execution records or `l/` logs, and it ke
+          +eps the graph, lock and program                               
+      912 +  source objects of *every* snapshot alive, so that any old sn
+          +apshot can be rebuilt. The only                               
+      913 +  way to drop history today is a pruned clone (one snapshot, c
+          +ut down to the jobs kept) that                                
+      914 +  replaces the store. *Open:* a way to forget old snapshots in
+          + place (and with them their                                   
+      915 +  records and logs no kept snapshot needs).                   
+      916 +- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.          
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Yes, that's right. xin gc never deletes a snapshot. GC uses the snapshots only
+  to decide which outputs stay alive: HEAD, bookmarks and the recent activity
+  window keep theirs, and everything else in o/ can be collected. Short of a xin
+  store pruned-clone that you then move into place, nothing removes history.
+
+  GC also never deletes:
+  - the snapshots and their refs/history/ entries;
+  - recipes (d/), realisations (p/), execution records (x/) and logs (l/);
+  - the graph, lock and program source objects of every snapshot. These are kept
+    so that any old snapshot can still be rebuilt.
+
+  xin-store/src/gc.rs says so at the top ("Recipes, realisations, execution
+  records, logs, snapshots and import records are never collected"). The design
+  notes (D-21 and D-41) say the same.
+
+  So the store grows with every build and never shrinks. Each snapshot is small
+  on its own, but xin watch makes one per change, and jobs that print a lot
+  leave large logs.
+
+  If you want this, the obvious design is a "forget" step, either xin snapshot 
+  forget --before … or a GC option that also drops snapshots outside the window.
+  It would delete those snapshots and their history entries, then collect any
+  recipes, records, logs and program objects that no remaining snapshot refers
+  to. Bookmarks would protect a snapshot, as they do now. The cost is that xin 
+  job history, xin job log and the new path→job lookup could no longer see the
+  forgotten builds.
+
+  I've logged the question in docs/api_questions.md, with the forget step marked
+  as open. Should I design and build it?
+
+✻ Brewed for 24s · done 3:56 PM
+
+❯ ok. Part one, move the gc command below the store command, so it's 'xin store 
+  gc', not 'xin gc' (since that's conceptually correct). Then let's discuss     
+  what xin store prune should do. And fix the description of 'store             
+  pruned-clone', it lists latest build, but it can take any snapshot these      
+  days.                                                                         
+
+  Ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● Moving gc under store first.
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  598-    ///
+     599-    /// For each job those targets need: its recipe, realisation,
+     the attempt that made it (record
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +34 -33
+      149      /// Inspect and update the lock file (TOFU pins).
+      150      #[command(subcommand)]
+      151      Lock(LockCmd),
+      152 -    // D-41                                                   
+      153 -    /// Collect garbage: objects no kept snapshot needs, unuse
+          -d Nix roots, failed attempts.                                 
+      154 -    ///                                                       
+      155 -    /// Snapshots kept: HEAD, bookmarks, today, the last earli
+          -er day with changes, and the earliest                         
+      156 -    /// and median build of each earlier day with changes (see
+          - --days).                                                     
+      157 -    Gc {                                                      
+      158 -        /// Only show what would be deleted.                  
+      159 -        #[arg(short = 'n', long)]                             
+      160 -        dry_run: bool,                                        
+      161 -        /// Also delete unused objects that were copied in by 
+          -`ingest`. Their source may                                    
+      162 -        /// have changed since, so they can be irreplaceable. 
+      163 -        #[arg(long)]                                          
+      164 -        remove_ingested: bool,                                
+      165 -        /// How many earlier days with changes keep their earl
+          -iest and median build.                                        
+      166 -        #[arg(long, default_value_t = 30)]                    
+      167 -        days: usize,                                          
+      168 -        /// List every kept snapshot.                         
+      169 -        #[arg(short, long)]                                   
+      170 -        verbose: bool,                                        
+      171 -        /// Report project roots (of a shared store) not refre
+          -shed for this many days.                                      
+      172 -        #[arg(long, default_value_t = 90)]                    
+      173 -        stale_days: i64,                                      
+      174 -        /// Don't collect: only delete the trash of earlier co
+          -llections, whoever owns it.                                   
+      175 -        /// Other users' trash needs root (e.g. a cron job for
+          - a shared store).                                             
+      176 -        #[arg(long, conflicts_with_all = ["dry_run", "remove_i
+          -ngested"])]                                                   
+      177 -        sweep: bool,                                          
+      178 -    },                                                        
+      152      /// Create and remove stores.
+      153      #[command(subcommand)]
+      154      Store(StoreCmd),
+     ...
+      329      /// Link a snapshot's results into a directory, laid out l
+           ike that build's view.
+      330      ///
+      331      /// Default directory: `xin-results@<bookmark>` or `xin-re
+           sults@<hash>` in the project root;
+      359 -    /// those keep their outputs alive in `xin gc`. Entries no
+          - longer in the store are listed. Run                          
+      332 +    /// those keep their outputs alive in `xin store gc`. Entr
+          +ies no longer in the store are listed. Run                    
+      333      /// again to update it: stale links are replaced, while fi
+           les and directories you added there
+      334      /// are left alone.
+     … +67 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +3 -3
+      157              }
+      158          }
+      159      }
+      160 -    // Only views in the project root are known to `xin gc`.  
+      160 +    // Only views in the project root are known to `xin store 
+          +gc`.                                                          
+      161      let protected = project.is_some_and(|root| {
+      162          let canon = |p: &Path| fs::canonicalize(p).ok();
+      163          dir.file_name().and_then(|n| n.to_str()).is_some_and(|
+           n| n.starts_with(xin_graph::results::RESULTS_DIR))
+      164              && dir.parent().map(|p| if p.as_os_str().is_empty(
+           ) { Path::new(".") } else { p }).and_then(canon) == canon(root
+           )
+      165      });
+      166      if protected {
+      167 -        println!("protected: `xin gc` keeps what it links to (
+          -a view in the project root)");                                
+      167 +        println!("protected: `xin store gc` keeps what it link
+          +s to (a view in the project root)");                          
+      168      } else {
+      169          println!(
+      170 -            "not protected: `xin gc` doesn't know this directo
+          -ry, so what it links to can be collected \                    
+      170 +            "not protected: `xin store gc` doesn't know this d
+          +irectory, so what it links to can be collected \              
+      171               (views it keeps: <project>/{}*/)",
+      172              xin_graph::results::RESULTS_DIR
+      173          );
+  ⎿  Updated xin/xin-remote/tests/fetch.rs +1 -1
+      138      assert!(local.has_object(&a));
+      139      assert!(!partial.exists() && !local.root().join(format!("c
+           ache/partial/{}.lock", a.digest.to_hex())).exists());
+      140 
+      141 -    // Leftovers nobody works on go with `xin gc`.            
+      141 +    // Leftovers nobody works on go with `xin store gc`.      
+      142      let p = local.partial(&a).unwrap();
+      143      fs::write(p.payload(), "half").unwrap();
+      144      drop(p);
+  ⎿  Updated xin/xin-store/src/store.rs +1 -1
+      451          Ok(dir)
+      452      }
+      453 
+      454 -    /// Remove partial downloads no process is working on (`xi
+          -n gc`): their bytes, if                                       
+      454 +    /// Remove partial downloads no process is working on (`xi
+          +n store gc`): their bytes, if                                 
+      455      /// the download is ever needed again, come again. Returns
+            what was removed.
+      456      pub fn clear_partials(&self) -> Result<usize> {
+      457          let dir = self.root.join("cache/partial");
+  ⎿  Updated xin/xin-store/src/gc.rs +1 -1
+      569          out
+      570      }
+      571 
+      572 -    /// Physical reclaim of *all* trash, whoever owns it (§6.2
+          - phase 2, `xin gc --sweep`,                                   
+      572 +    /// Physical reclaim of *all* trash, whoever owns it (§6.2
+          + phase 2, `xin store gc --sweep`,                             
+      573      /// D-42): for the trash of users who never open the store
+            again. Only an object's
+      574      /// owner can make it writable (D-26), so for other users'
+            trash this needs root,
+      575      /// e.g. from cron. Trash is already gone from the store, 
+           so no lock is needed.
+  ⎿  … +1 file changed
+     xin/xin-store/tests/store.rs
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿      /// Collect garbage: objects no kept snapshot needs, unused Nix ro
+     ots, failed attempts.
+         ///
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +7 -7
+      594          sweep: bool,
+      595      },
+      596      // D-100
+      597 -    /// Make a new store with only what building some targets 
+          -needs, as of one build.                                       
+      597 +    /// Make a new store with only what building some targets 
+          +needs, as of one snapshot.                                    
+      598      ///
+      599 -    /// For each job those targets need: its recipe, realisati
+          -on, the attempt that made it (record                          
+      600 -    /// and logs), its outputs and what its recipe reads, with
+          - their closure (Nix imports too).                             
+      601 -    /// Plus that build's snapshot (graph, lock, source files)
+          - as HEAD. The build is the latest                             
+      602 -    /// one, or the snapshot --snap names. Nothing else: no ot
+          -her                                                           
+      603 -    /// snapshots, bookmarks, failed attempts or caches. Every
+          - object is hashed again as it is                              
+      604 -    /// copied. Every job needed must have a result in that bu
+          -ild.                                                          
+      599 +    /// The snapshot is the latest build, or any other with --
+          +snap. For each job those targets                              
+      600 +    /// need: its recipe, realisation, the attempt that made i
+          +t (record and logs), its outputs and                          
+      601 +    /// what its recipe reads, with their closure (Nix imports
+          + too). Plus the snapshot itself                               
+      602 +    /// (graph, lock, source files) as HEAD. Nothing else: no 
+          +other snapshots, bookmarks, failed                            
+      603 +    /// attempts or caches. Every object is hashed again as it
+          + is copied. Every job needed must                             
+      604 +    /// have a result in that snapshot.                       
+      605      PrunedClone {
+      606          /// Where the new store goes: a new or empty directory
+           .
+      607          dir: PathBuf,
+
+● Bash(cd /project/xin && sed -i 's|    /// Create and remove stores.|    ///
+      Stores: create, remove, collect garbage, clone, attach, upgrade.|'
+      xin/xin-cli/src/main.r…)
+  ⎿  docs/content/explanation/history.md:22:and they're enough to rebuild a
+     nything), but `xin gc` keeps the *results* of only some:
+     docs/content/how-to/free-space.md:11:$ xin gc -n
+     … +41 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +1 -1
+      149      /// Inspect and update the lock file (TOFU pins).
+      150      #[command(subcommand)]
+      151      Lock(LockCmd),
+      152 -    /// Create and remove stores.                             
+      152 +    /// Stores: create, remove, collect garbage, clone, attach
+          +, upgrade.                                                    
+      153      #[command(subcommand)]
+      154      Store(StoreCmd),
+      155      // D-34
+
+● Moved the command; now updating docs and recording the decision.
+
+● Bash(sed -i 's/`xin gc/`xin store gc/g' docs/content/explanation/history.md
+      docs/content/how-to/free-space.md docs/content/how-to/debug-failed-job.md
+      docs/content/ho…)
+  ⎿    +++ 1245d0b1 built 2026-12-10 06:58:40 UTC  HEAD
+       ```
+     - The old commands are gone, without aliases (as in D-70). `xin store
+     … +46 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/explanation/history.md +1 -1
+      19 
+      20  `xin watch` makes a snapshot on every save. If every snapshot k
+          ept its results alive,
+      21  nothing could ever be collected. So snapshots and recipes are k
+          ept forever (they're small,
+      22 -and they're enough to rebuild anything), but `xin gc` keeps the
+         - *results* of only some:                                       
+      22 +and they're enough to rebuild anything), but `xin store gc` kee
+         +ps the *results* of only some:                                 
+      23  HEAD, bookmarks, recent builds, and a thinning sample of older
+          days (the first and the median
+      24  build of each day with changes).
+      25 
+  ⎿  Updated docs/content/how-to/free-space.md +3 -3
+       8  xin never deletes anything on its own. To see what can go:
+       9 
+      10  ```console
+      11 -$ xin gc -n                                                    
+      11 +$ xin store gc -n                                              
+      12  snapshots: 10 in the history, keeping the outputs of 10
+      13  objects:   24 live, 0 would be deleted (0 B)
+      14  failed:    1 attempt(s) would be removed
+      15  ```
+      16 
+      17 -and to delete it, `xin gc`.                                    
+      17 +and to delete it, `xin store gc`.                              
+      18 
+      19  ## What's kept
+      20 
+     ...
+      27    (`--days 60` keeps more);
+      28  - whatever a directory `xin-results*` in the project links to.
+      29 
+      30 -`xin gc -v` lists the snapshots it keeps. Results you want to k
+         -eep: bookmark their snapshot.                                  
+      30 +`xin store gc -v` lists the snapshots it keeps. Results you wan
+         +t to keep: bookmark their snapshot.                            
+      31 
+      32  Ingested data that nothing uses any more stays, because its sou
+          rce may have changed since and
+      33  it may be the only copy. `--remove-ingested` deletes it too.
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +1 -1
+      83  $ xin failed gc               # delete them all; --keep 1 keeps
+           the newest per job
+      84  ```
+      85 
+      86 -`xin gc` removes them too.                                     
+      86 +`xin store gc` removes them too.                               
+  ⎿  Updated docs/content/how-to/history.md +2 -2
+      51  ```
+      52 
+      53  lays out that build's results as its `xin-results/` was. That d
+          irectory is not protected:
+      54 -`xin gc` may collect what it points to. Bookmark the snapshot i
+         -f you want to keep it.                                         
+      54 +`xin store gc` may collect what it points to. Bookmark the snap
+         +shot if you want to keep it.                                   
+      55 
+      56  ## Work on an old version
+      57 
+     ...
+      65 
+      66  ## How long old results are kept
+      67 
+      68 -Snapshots are never deleted, but `xin gc` keeps the outputs of 
+         -only some: HEAD, bookmarks,                                    
+      68 +Snapshots are never deleted, but `xin store gc` keeps the outpu
+         +ts of only some: HEAD, bookmarks,                              
+      69  today's builds, all of the last earlier day with changes, and t
+          he first and the median build
+      70  of each earlier day with changes, for 30 such days (`--days`).
+          An older snapshot's results can
+      71  always be rebuilt: its recipes are kept. See [Free disk space](
+          ../free-space/).
+  ⎿  Updated docs/content/reference/store-layout.md +4 -4
+      33  ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots
+          (symlinks into /nix/store)
+      34  ├── roots/tmp/<rand>                     leases of processes th
+          at have the store open
+      35  ├── roots/<project id>.json              roots of the projects
+          that use this store (D-42)
+      36 -├── gc.lock                              exists while `xin gc` 
+         -runs (D-41)                                                    
+      36 +├── gc.lock                              exists while `xin stor
+         +e gc` runs (D-41)                                              
+      37  │
+      38  ├── s/<sh>/<hex>.json                     snapshots: one per `x
+          in build` / watched version (D-38, D-53)
+      39  ├── s/<sh>/<hex>.result.json              what happened to a sn
+          apshot's jobs (pretty JSON)
+     ...
+      275 
+      276  - **`roots/<project id>.json`** in the shared store: `{v, proj
+           ect, path, host, uid, updated,
+      277    objects}`, the project store's stubs into this store. The pr
+           oject id is the project store's
+      278 -  `store_id`. It is rewritten after every `xin build` and `xin
+          - gc` of the project, and removed                              
+      278 +  `store_id`. It is rewritten after every `xin build` and `xin
+          + store gc` of the project, and removed                        
+      279    when the project has no stubs there any more, or by `xin sto
+           re unroot`.
+      280  - **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, ap
+           pended by the lease's process
+      281    before it uses an object (commits, cache hits, build inputs,
+            glue, Nix imports). Then it waits
+     ...
+      325  `xin store forget <job|export|glob>` removes their outputs (ma
+           nifest first, as GC does; D-92); an object
+      326  deleted by hand counts as absent and is put back by the next b
+           uild that makes it.
+      327 
+      328 -`xin gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41
+          -) deletes the objects that no kept                            
+      328 +`xin store gc [--dry-run] [--remove-ingested] [--days N] [-v]`
+          + (D-41) deletes the objects that no kept                      
+      329  snapshot, result link or snapshot graph/lock needs. Kept are t
+           he snapshots of HEAD, bookmarks,
+      330  today, the last earlier day with changes, and the earliest and
+            median build of each of the
+      331  30 days with changes before that. It removes unused `roots/nix
+           ` links and all of `failed/`, and
+      332  lists unused *ingested* objects (possibly the only copy) witho
+           ut deleting them unless asked.
+      333  Deletion is two-phase: the manifest goes, the object is rename
+           d to `.trash-*` within its shard,
+      334 -then the owner sweeps it (also on every open); `xin gc --sweep
+          -` (as root, e.g. from cron) sweeps                            
+      334 +then the owner sweeps it (also on every open); `xin store gc -
+          +-sweep` (as root, e.g. from cron) sweeps                      
+      335  all trash, for users who never come back. Realisations and all
+            records stay. GC of a project
+      336  store needs the store to itself: it refuses while other proces
+           ses have it open, and builds that
+      337  start meanwhile wait for it.
+  ⎿  … +4 files changed
+     docs/content/tutorials/history-and-failures.md
+     docs/content/how-to/shared-store.md
+     docs/content/reference/graph-format.md
+     +1 more
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  569:    // D-41
+  ⎿  Updated docs/design.md +7 -2
+      2227    --- 5459e336 built 2026-12-10 06:56:58 UTC  HEAD~1, first (
+            set 2026-12-10 07:02:11 UTC)
+      2228    +++ 1245d0b1 built 2026-12-10 06:58:40 UTC  HEAD
+      2229    ```
+      2230 -- The old commands are gone, without aliases (as in D-70). `x
+           -in store gc` stays top-level: it is                          
+      2231 -  store housekeeping, even though it decides which snapshots 
+           -to keep.                                                     
+      2230 +- The old commands are gone, without aliases (as in D-70). `x
+           +in gc` stayed top-level: it is                               
+      2231 +  store housekeeping, even though it decides which snapshots 
+           +to keep (moved under `xin store`                             
+      2232 +  by D-104).                                                 
+      2233  - The CLI module is `xin-cli/src/snapshot.rs` (was `history.r
+            s`).
+      2234 
+      2235  **D-73. `xin attach` is `xin store attach`** (refines D-42).
+            It repairs the project's links
+     ...
+      3214    `xin job history` takes such a path too: the job that has t
+            he object as an output, in the
+      3215    newest snapshot that has one (a job id or glob of the histo
+            ry wins over a path of that name).
+      3216 
+      3217 +**D-104. `xin gc` is `xin store gc`** (refines D-41, D-72). C
+           +ollecting garbage is something                               
+      3218 +done to a store, like `pruned-clone`, `forget` and `rm`, so i
+           +t lives with them. Same                                      
+      3219 +options, `--sweep` included. The old name is gone, without an
+           + alias (as in D-70, D-72).                                   
+      3220 +                                                             
+      3221  ## 9. Parked topics
+      3222  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+      3223 
+
+● Bash(sed -i '569s|// D-41|// D-41, D-104|' xin/xin-cli/src/main.rs && nix
+      develop -c sh -c 'cd xin && cargo build -q 2>&1 | tail -5 && cargo clippy
+      -q --all-targets…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+     error: unrecognized subcommand 'gc'
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +1 -1
+      566          #[arg(add = ArgValueCompleter::new(complete::snapshots
+           ), long, visible_alias = "snapshot")]
+      567          snap: Option<String>,
+      568      },
+      569 -    // D-41                                                   
+      569 +    // D-41, D-104                                            
+      570      /// Collect garbage: objects no kept snapshot needs, unuse
+           d Nix roots, failed attempts.
+      571      ///
+      572      /// Snapshots kept: HEAD, bookmarks, today, the last earli
+           er day with changes, and the earliest
+  ⎿  Updated docs/content/reference/cli.md +62 -62
+      33  - [`xin lock`](#xin-lock)
+      34    - [`xin lock list`](#xin-lock-list)
+      35    - [`xin lock update`](#xin-lock-update)
+      36 -- [`xin gc`](#xin-gc)                                          
+      36  - [`xin store`](#xin-store)
+      37    - [`xin store receive`](#xin-store-receive)
+      38    - [`xin store init`](#xin-store-init)
+     ...
+      40    - [`xin store roots`](#xin-store-roots)
+      41    - [`xin store unroot`](#xin-store-unroot)
+      42    - [`xin store forget`](#xin-store-forget)
+      43 +  - [`xin store gc`](#xin-store-gc)                            
+      44    - [`xin store pruned-clone`](#xin-store-pruned-clone)
+      45    - [`xin store locations`](#xin-store-locations)
+      46      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+     ...
+      75    check     Run jobs again and compare their outputs with their
+           result (reproducibility)
+      76    snapshot  Snapshots (every build is one): list, show, diff, l
+          ink, clone, bookmark [alias: snap]
+      77    lock      Inspect and update the lock file (TOFU pins)
+      78 -  gc        Collect garbage: objects no kept snapshot needs, un
+         -used Nix roots, failed attempts                                
+      79 -  store     Create and remove stores                           
+      78 +  store     Stores: create, remove, collect garbage, clone, att
+         +ach, upgrade                                                   
+      79    failed    Inspect kept failed builds
+      80    nix       Nix nodes
+      81    serve     Serve a store to other machines: signed lookups
+     ...
+      758  Link a snapshot's results into a directory, laid out like that
+            build's view.
+      759 
+      760  Default directory: `xin-results@<bookmark>` or `xin-results@<h
+           ash>` in the project root; those keep
+      762 -their outputs alive in `xin gc`. Entries no longer in the stor
+          -e are listed. Run again to update it:                         
+      763 -stale links are replaced, while files and directories you adde
+          -d there are left alone.                                       
+      761 +their outputs alive in `xin store gc`. Entries no longer in th
+          +e store are listed. Run again to                              
+      762 +update it: stale links are replaced, while files and directori
+          +es you added there are left alone.                            
+      763 
+      764  Usage: xin snapshot link [OPTIONS] <SNAPSHOT> [DIR]
+      765 
+     ...
+      927            Print help (see a summary with '-h')
+      928  ```
+      929 
+      931 -## xin gc {#xin-gc}                                           
+      932 -                                                              
+      933 -```text                                                       
+      934 -Collect garbage: objects no kept snapshot needs, unused Nix ro
+          -ots, failed attempts.                                         
+     … +133 lines (ctrl+o to expand)
+
+  Ran 3 shell commands (ctrl+o to expand)
+● Checking two xin-store test failures. They look environmental (they depend on
+  TMPDIR), not caused by the move.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Part one is done but not committed.
+
+  xin gc is now xin store gc. It has the same options, --sweep included. xin gc
+  is gone without an alias, as with the earlier command renames, so it now fails
+  with "unrecognized subcommand". I recorded the move as D-104. I also updated
+  every mention I found: the help texts and messages (xin snapshot bookmark and
+  xin store unroot), code comments, the design doc, the how-tos, the tutorial
+  and the store-layout reference. cli.md is regenerated, and the summary line
+  for xin store now reads "Stores: create, remove, collect garbage, clone,
+  attach, upgrade".
+
+  pruned-clone help now says "…as of one snapshot", then "The snapshot is the
+  latest build, or any other with --snap", and it says "that snapshot"
+  throughout.
+
+  Build and clippy are clean, and no test calls gc from the command line. The
+  full test run passes except for one xin-store test,
+  special_files_are_rejected, which fails in the dev shell because of its long
+  temp path (the SUN_LEN problem from before). With TMPDIR=/tmp that test
+  passes, but clones_have_their_own_history and snapshots_history_bookmarks fail
+  instead. Both expect two snapshots made within the same millisecond to come
+  back in the order they were made. History files are named <time>-<snap hash>,
+  so such a pair sorts by hash. The tests pass with the default temp dir, so
+  this is an older timing bug that /tmp exposes, not something the move caused.
+  It's worth fixing separately.
+
+  What xin store prune could do
+
+  GC never loses information: anything it deletes can be rebuilt. Prune would
+  throw away history for good. So I'd keep it a separate command that asks for
+  confirmation like xin store rm does, has -n for a dry run, and is never run by
+  gc.
+
+  1. Which snapshots go. By default, every snapshot store gc doesn't keep:
+     anything not HEAD, bookmarked, from today, from the last earlier day with
+     changes, or the earliest or median build of the last 30 earlier days with
+     changes (--days, as in gc). After a prune and a gc, every snapshot left in
+     the history still has its outputs, so xin snapshot link works on all of
+     them. That fits xin watch, which makes a snapshot per change; this thins it
+     the same way gc already does. Options: --before <date>, or --keep 
+     <snapshots>. Bookmarks and HEAD are never pruned. Each worktree's history
+     is pruned separately.
+  2. What goes with them:
+     - the refs/history/ entries and the s/ files;
+     - the graph, lock and program source objects that no remaining snapshot
+       uses (gc deletes them afterwards);
+     - the recipes, execution records and logs of input hashes that no remaining
+       snapshot mentions. This is most of the space, especially logs.
+  3. What stays:
+     - realisations (the cache) whose output is still in the store, because
+       dropping them would only make xin run jobs again for nothing;
+     - records of runs that made an output still in the store, so job log still
+       works on everything in xin-results*/;
+     - ingest records.
+  4. Shared stores. Prune touches only the project store. Records that the
+     project put in shared stores stay there, and the shared store's own gc and
+     project roots govern them.
+  5. What users notice afterwards:
+     - HEAD~n refers to a different snapshot than before;
+     - job history has gaps;
+     - snapshot diff against a pruned snapshot fails with "no such snapshot".
+
+     Should prune leave a marker in the history, something like "N snapshots
+     pruned on <date>", so the gaps explain themselves?
+
+  Questions for you:
+  - Should the default be "whatever gc doesn't keep", or explicit only (--before
+    or --keep required)?
+  - Should records and logs of failed runs in the snapshots that stay be kept,
+    or is a newer success enough to drop them?
+  - Do you want the history marker?
+
+  Should I commit the gc move now, before the prune work?
+
+✻ Worked for 1m 45s · done 3:59 PM
+
+❯ Default is everything gc doesn't keep, but do give it the alternative option  
+  to set a cut off date. Newer success is enough to throw away failed logs. and 
+  do add a history marker.                                                      
+
+  Searched for 1 pattern, listed 1 directory, ran 11 shell commands (ctrl+o to expand)
+
+● Designing the prune implementation; reading the snapshot list and gc printing
+  code.
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Writing the store side now: refactoring gc's snapshot window into a shared
+  function, then a new history_prune module.
+
+● Bash(python3 - <<'EOF'
+      p='gc.rs'…)
+  ⎿  131:    now_ms: i64,
+     136:    let today = day(now_ms);
+     224:    pub(crate) fn window(&self, active_days: usize, now_ms: i64) -
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs +54 -35
+      27  use crate::canon::Value;
+      28  use crate::hash::{Digest, HashKind, Id};
+      29  use crate::nix::{ImportMode, NixPath};
+      30 +use crate::history::HistoryEntry;                              
+      31  use crate::store::{Producer, Result, Store, StoreError};
+      32 
+      33  pub const GC_LOCK: &str = "gc.lock";
+     ...
+      170      }
+      171  }
+      172 
+      172 -fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {       
+      173 +pub(crate) fn obj(v: &Value) -> Option<&BTreeMap<String, Value
+          +>> {                                                          
+      174      match v {
+      175          Value::Object(m) => Some(m),
+      176          _ => None,
+      177      }
+      178  }
+      179 
+      179 -fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Opti
+          -on<&'a str> {                                                 
+      180 +pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &s
+          +tr) -> Option<&'a str> {                                      
+      181      match m.get(k) {
+      182          Some(Value::Str(s)) => Some(s),
+      183          _ => None,
+     ...
+      210      }
+      211  }
+      212 
+      212 -/// Holds `gc.lock`; removed on drop.                         
+      213 -/// `gc.lock`, held while it lives ([`Store::lock_exclusive`],
+          - GC).                                                         
+      214 -pub struct GcLock(PathBuf);                                   
+      215 -                                                              
+      216 -impl Drop for GcLock {                                        
+      217 -    fn drop(&mut self) {                                      
+      218 -        let _ = fs::remove_file(&self.0);                     
+      219 -    }                                                         
+      213 +/// The snapshots of every working directory and which of them
+          + keep their outputs (D-41).                                   
+      214 +pub(crate) struct Window {                                    
+      215 +    /// Each working directory (`None`: the project, else a cl
+          +one, D-68) with its history.                                  
+      216 +    pub histories: Vec<(Option<String>, Vec<HistoryEntry>)>,  
+      217 +    /// Every snapshot in a history, with its result merged in
+          +.                                                             
+      218 +    pub snaps: BTreeMap<Id, BTreeMap<String, Value>>,         
+     … +104 lines (ctrl+o to expand)
+
+● Bash(sed -i 's|keep.entry(changed\[(changed.len() - 1) /
+      2\].snap)|keep.entry(changed[changed.len() / 2].snap)|' gc.rs && grep -n
+      "changed.len() / 2" gc.rs && sed -n…)
+  ⎿  157:        keep.entry(changed[changed.len() / 2].snap).or_default().i
+     nsert(Keep::Median);
+         fn window_is_activity_based() {
+     … +44 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs +1 -1
+      154          let mut changed: Vec<&&WindowEntry> = es.iter().filter
+           (|e| e.changed).collect();
+      155          changed.sort_by_key(|e| (e.time_ms, e.snap));
+      156          keep.entry(changed[0].snap).or_default().insert(Keep::
+           Earliest);
+      157 -        keep.entry(changed[(changed.len() - 1) / 2].snap).or_d
+          -efault().insert(Keep::Median);                                
+      157 +        keep.entry(changed[changed.len() / 2].snap).or_default
+          +().insert(Keep::Median);                                      
+      158      }
+      159      keep
+      160  }
+
+● Bash(python3 - <<'EOF'
+      p='gc.rs'…)
+  ⎿  Updated xin/xin-store/src/gc.rs +8 -2
+      645          let entries = vec![
+      646              // Day 1: old, beyond the active window of 2.
+      647              e(1, 9, 1, true),
+      648 -            // Day 3: earliest 2, median of [2, 3, 4, 5] is 3;
+          - 6 changed nothing.                                           
+      648 +            // Day 3: earliest 2, median of [2, 3, 4, 5] is 4 
+          +(the upper one); 6 changed nothing.                           
+      649              e(3, 8, 2, true),
+      650              e(3, 9, 3, true),
+      651              e(3, 10, 6, false),
+     ...
+      673              kept,
+      674              vec![
+      675                  (2, vec![Earliest]),
+      676 -                (3, vec![Median]),                            
+      676 +                (4, vec![Median]),                            
+      677                  (8, vec![Earliest]),
+      678                  (9, vec![Median]),
+      679                  (11, vec![LastActiveDay]),
+     ...
+      685          // A single change on a day is both its earliest and i
+           ts median.
+      686          let k = select_window(&[e(1, 1, 1, true), e(2, 1, 2, t
+           rue), e(3, 1, 3, true)], 3 * DAY, 5, utc);
+      687          assert_eq!(k[&id(1)], [Earliest, Median].into());
+      688 +        // Idempotent: a day thinned to its earliest and media
+          +n (`xin store prune`) keeps both.                             
+      689 +        let thinned: Vec<WindowEntry> = entries.iter().filter(
+          +|x| ![3, 5, 6].contains(&(x.snap == id(3)) as u8 as usize) || 
+          +true).cloned().collect();                                     
+      690 +        let _ = thinned;                                      
+      691 +        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(20,
+          + 1, 13, true)];                                               
+      692 +        let k = select_window(&day3, 20 * DAY, 2, utc);       
+      693 +        assert_eq!((k[&id(2)].clone(), k[&id(4)].clone()), ([E
+          +arliest].into(), [Median].into()));                           
+      694      }
+      695  }
+
+● Bash(python3 - <<'EOF'
+      p='gc.rs'…)
+  ⎿  688:        // Idempotent: a day thinned to its earliest and median (`
+     xin store prune`) keeps both.
+     689-        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(20, 1,
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs -2
+      686          let k = select_window(&[e(1, 1, 1, true), e(2, 1, 2, t
+           rue), e(3, 1, 3, true)], 3 * DAY, 5, utc);
+      687          assert_eq!(k[&id(1)], [Earliest, Median].into());
+      688          // Idempotent: a day thinned to its earliest and media
+           n (`xin store prune`) keeps both.
+      689 -        let thinned: Vec<WindowEntry> = entries.iter().filter(
+          -|x| ![3, 5, 6].contains(&(x.snap == id(3)) as u8 as usize) || 
+          -true).cloned().collect();                                     
+      690 -        let _ = thinned;                                      
+      689          let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(20,
+            1, 13, true)];
+      690          let k = select_window(&day3, 20 * DAY, 2, utc);
+      691          assert_eq!((k[&id(2)].clone(), k[&id(4)].clone()), ([E
+           arliest].into(), [Median].into()));
+
+● Write(xin/xin-store/src/history_prune.rs)
+  ⎿  Wrote 403 lines to xin/xin-store/src/history_prune.rs
+      1 //! Pruning the history of a project store (D-105): forget the sn
+        apshots that `gc` no longer
+      2 //! keeps the outputs of (or those before a cut-off), and with th
+        em the recipes, execution
+      3 //! records and logs no remaining snapshot needs. Failed runs of 
+        a job that later succeeded go
+      4 //! too. Each gap left in a history gets a marker, `refs/…/histor
+        y/<ms>-pruned-<rand>.json`,
+      5 //! which readers of entries skip (its name has no snapshot hash)
+        .
+     … +398 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='lib.rs'…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+  ⎿  Updated xin/xin-store/src/lib.rs +2
+       7  pub mod gc;
+       8  pub mod hash;
+       9  pub mod history;
+      10 +pub mod history_prune;                                         
+      11  pub mod ingest;
+      12  pub mod lock;
+      13  pub mod nar;
+     ...
+      27  pub use gc::{GcLock, GcOptions, GcReport, Keep, RootStatus, Swe
+          epReport};
+      28  pub use hash::{Digest, HashKind, Id, IdError};
+      29  pub use history::{HistoryEntry, Worktree};
+      30 +pub use history_prune::{PruneMarker, PruneOptions, PruneReport}
+         +;                                                              
+      31  pub use ingest::Ingested;
+      32  pub use lock::{LockEntry, LockError, LockFile};
+      33  pub use nix::{ImportMode, NixImport, NixPath};
+  ⎿  Updated xin/xin-store/src/gc.rs +4
+      71      LastActiveDay,
+      72      Earliest,
+      73      Median,
+      74 +    /// Made at or after the cut-off of `xin store prune --befo
+         +re` (D-105).                                                   
+      75 +    After,                                                     
+      76 +    /// A result view in the project is named after it (`xin-re
+         +sults@<snap>/`, D-105).                                        
+      77 +    View,                                                      
+      78  }
+      79 
+      80  #[derive(Clone, Debug)]
+
+● Store side compiles. Now the xin store prune command.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+     error[E0599]: no method named `to_zoned` found for struct `jiff::civil
+     ::DateTime` in the current scope
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +140 -12
+      593          #[arg(long, conflicts_with_all = ["dry_run", "remove_i
+           ngested"])]
+      594          sweep: bool,
+      595      },
+      596 +    // D-105                                                  
+      597 +    /// Forget old snapshots, and the records and logs only th
+          +ey needed.                                                    
+      598 +    ///                                                       
+      599 +    /// By default the snapshots `xin store gc` no longer keep
+          +s the outputs of (see --days), or                             
+      600 +    /// with --before those made before a date. HEAD, bookmark
+          +s and snapshots a result view is                              
+      601 +    /// named after (`xin-results@<snapshot>/`) stay. With the
+          +m go the recipes, execution records                           
+      602 +    /// and logs of jobs no remaining snapshot has and whose r
+          +esult is gone from the store, and                             
+      603 +    /// the failed runs of every job that succeeded later. The
+          + history says where snapshots were                            
+      604 +    /// pruned. `xin store gc` afterwards collects the objects
+          + only they needed.                                            
+      605 +    Prune {                                                   
+      606 +        /// Only show what would be pruned.                   
+      607 +        #[arg(short = 'n', long)]                             
+      608 +        dry_run: bool,                                        
+      609 +        /// Don't ask for confirmation.                       
+      610 +        #[arg(short, long)]                                   
+      611 +        yes: bool,                                            
+      612 +        /// How many earlier days with changes keep their earl
+          +iest and median build (as in                                  
+      613 +        /// `xin store gc`).                                  
+      614 +        #[arg(long, default_value_t = 30, conflicts_with = "be
+          +fore")]                                                       
+      615 +        days: usize,                                          
+      616 +        /// Instead: prune every snapshot made before this loc
+          +al date or time                                               
+      617 +        /// (`2026-11-30`, `2026-11-30 14:00`).               
+      618 +        #[arg(long, value_name = "DATE")]                     
+      619 +        before: Option<String>,                               
+      620 +        /// List every kept snapshot.                         
+      621 +        #[arg(short, long)]                                   
+      622 +        verbose: bool,                                        
+      623 +    },                                                        
+      624      // D-100
+      625      /// Make a new store with only what building some targets 
+           needs, as of one snapshot.
+      626      ///
+     ...
+      1054                  );
+      1055              }
+      1056          }
+      1057 +        Cmd::Store(StoreCmd::Prune { dry_run, yes, days, befo
+           +re, verbose }) => {                                          
+      1058 +            let s = Store::open(&store_path, None)?;         
+      1059 +            return prune_history(&s, &store_path, dry_run, ye
+           +s, days, before.as_deref(), verbose);                        
+     … +136 lines (ctrl+o to expand)
+
+● Bash(sed -i 's|    Ok(dt.to_zoned(jiff::tz::TimeZone::system())?.timestamp().a
+      s_millisecond())|
+      Ok(jiff::tz::TimeZone::system().to_timestamp(dt)?.as_millisecond()…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+     warning: very complex type used. Consider factoring parts into `type`
+     definitions
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +1 -1
+      1806              .map_err(|_| format!("{s:?}: not a date (2026-11-
+            30) or a date and time (2026-11-30 14:00)"))?
+      1807              .to_datetime(jiff::civil::Time::midnight()),
+      1808      };
+      1809 -    Ok(dt.to_zoned(jiff::tz::TimeZone::system())?.timestamp()
+           -.as_millisecond())                                           
+      1809 +    Ok(jiff::tz::TimeZone::system().to_timestamp(dt)?.as_mill
+           +isecond())                                                   
+      1810  }
+      1811 
+      1812  /// The snapshots the result views of the project and its clo
+            nes are named after
+
+● Bash(cd /project/xin/xin/xin-store/src && python3 - <<'EOF'
+      p='history_prune.rs'…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+  ⎿  Updated xin/xin-store/src/history_prune.rs +5 -2
+      16  use crate::history::HistoryEntry;
+      17  use crate::store::{Result, Store, StoreError, force_remove, ran
+          dom_hex, write_file};
+      18 
+      19 +/// An execution record: its store-relative path and its fields
+         +.                                                              
+      20 +type Record = (String, BTreeMap<String, Value>);               
+      21 +                                                               
+      22  #[derive(Clone, Debug, Default)]
+      23  pub struct PruneOptions {
+      24      /// Only report.
+     ...
+      252                  live.insert(*ih);
+      253              }
+      254          }
+      252 -        let mut records: BTreeMap<Id, Vec<(String, BTreeMap<St
+          -ring, Value>)>> = BTreeMap::new();                            
+      255 +        let mut records: BTreeMap<Id, Vec<Record>> = BTreeMap:
+          +:new();                                                       
+      256          let mut todo: Vec<Id> = live.iter().copied().collect()
+           ;
+      257          while let Some(ih) = todo.pop() {
+      255 -            let recs: Vec<(String, BTreeMap<String, Value>)> =
+      258 +            let recs: Vec<Record> =                           
+      259                  self.exec_records(&ih)?.into_iter().map(|(rel,
+            v)| (rel, obj(&v).cloned().unwrap_or_default())).collect();
+      260              let mut named = BTreeSet::new();
+      261              for (_, r) in &recs {
+
+● Now showing the prune markers in xin snapshot list and xin job history.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/snapshot.rs'…)
+  ⎿  20:pub enum Stream {
+     54:pub const RED: &str = "1;31";
+     55:pub const YELLOW: &str = "1;33";
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +58 -6
+      467 
+      468  /// Print rows under a header, columns padded to their widest 
+           cell (the last one isn't).
+      469  pub fn table(header: &[&str], rows: &[Vec<String>]) {
+      470 -    table_with(header, rows, usize::MAX, None);               
+      470 +    table_with(header, rows, usize::MAX, None, &[]);          
+      471  }
+      472 
+      473  /// [`table`], leaving out columns that are empty in every row
+           ; the columns from `right` on
+      474  /// are right-aligned (counts), and those from `group.0` on ha
+           ve a line above them with the
+      475 -/// label `group.1`.                                          
+      476 -fn table_with(header: &[&str], rows: &[Vec<String>], right: us
+          -ize, group: Option<(usize, &str)>) {                          
+      475 +/// label `group.1`. `notes` are lines between the rows: `(i, 
+          +text)` goes before row `i` (on                                
+      476 +/// stderr when piped, so the rows stay a clean table).       
+      477 +fn table_with(header: &[&str], rows: &[Vec<String>], right: us
+          +ize, group: Option<(usize, &str)>, notes: &[(usize, String)]) 
+          +{                                                             
+      478      if !tty() {
+      479 +        for (_, n) in notes {                                 
+      480 +            eprintln!("{n}");                                 
+      481 +        }                                                     
+      482          // For `cut -f`, `awk -F'\t'`, spreadsheets: tab-separ
+           ated, every column (so their
+      483          // positions don't depend on the rows), no decoration,
+            counts as numbers.
+      484          let clean = |c: &str| c.replace(['\t', '\n'], " ");
+     ...
+      537          );
+      538      }
+      539      line(&mut header.iter().copied());
+      536 -    for r in rows {                                           
+      540 +    for (i, r) in rows.iter().enumerate() {                   
+      541 +        for (_, n) in notes.iter().filter(|(at, _)| *at == i) 
+          +{                                                             
+      542 +            println!("{n}");                                  
+      543 +        }                                                     
+      544          line(&mut r.iter().map(String::as_str));
+      545      }
+      546 +    for (_, n) in notes.iter().filter(|(at, _)| *at >= rows.le
+          +n()) {                                                        
+      547 +        println!("{n}");                                      
+      548 +    }                                                         
+      549  }
+      550 
+      551 +/// Where snapshots were pruned (D-105), as notes for a histor
+          +y table: merged where nothing                                 
+      552 +/// is left between them, and only those after `after_ms` (the
+          + snapshot before what is shown).                              
+      553 +/// `row_times` are the times of the table's rows, oldest firs
+          +t.                                                            
+      554 +fn prune_notes(store: &Store, all: &[HistoryEntry], after_ms: 
+          +i64, row_times: &[i64]) -> Res<Vec<(usize, String)>> {        
+     … +75 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Store and CLI build cleanly. Adding an end-to-end test.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat >> snapshot.rs <<'EOF'…)
+  ⎿  warning: Git tree '/project/xin' is dirty
+             PASS [   0.614s] (1/1) xin-cli::snapshot prune_forgets_snapsho
+     ts_and_failed_runs_that_later_succeeded
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +57
+      116      assert!(line("copy").starts_with("built") && !line("copy")
+           .contains("as before"), "{out}");
+      117      assert!(line("after").starts_with("cached"), "{out}");
+      118  }
+      119 +                                                              
+      120 +/// The execution records in a project's store.               
+      121 +fn records(dir: &Path) -> usize {                             
+      122 +    fn count(p: &Path) -> usize {                             
+      123 +        match fs::read_dir(p) {                               
+      124 +            Ok(it) => it.flatten().map(|e| if e.path().is_dir(
+          +) { count(&e.path()) } else { 1 }).sum(),                     
+      125 +            Err(_) => 0,                                      
+      126 +        }                                                     
+      127 +    }                                                         
+      128 +    count(&dir.join(".xin/store/x"))                          
+      129 +}                                                             
+      130 +                                                              
+      131 +#[test]                                                       
+      132 +fn prune_forgets_snapshots_and_failed_runs_that_later_succeede
+          +d() {                                                         
+      133 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      134 +        return;                                               
+      135 +    }                                                         
+      136 +    let tmp = tempfile::tempdir().unwrap();                   
+      137 +    let dir = tmp.path();                                     
+      138 +    // 1: built; 2: fails (bookmarked); 3: a new version that 
+          +works; 4: the same, cached.                                   
+      139 +    project(dir, &[("j", "r1", "echo one; cat $in_r > f")]);  
+      140 +    assert!(xin(dir, &["build"]).status.success());           
+      141 +    project(dir, &[("j", "r1", "echo two >&2; exit 1")]);     
+      142 +    assert!(!xin(dir, &["build"]).status.success());          
+      143 +    assert!(xin(dir, &["snapshot", "bookmark", "bad"]).status.
+          +success());                                                   
+      144 +    project(dir, &[("j", "r1", "echo three; cat $in_r > g")]);
+      145 +    assert!(xin(dir, &["build"]).status.success());           
+      146 +    assert!(xin(dir, &["build"]).status.success());           
+      147 +    assert_eq!(records(dir), 3);                              
+      148 +                                                              
+      149 +    // The default keeps all of today, but the failed run has 
+          +a later success.                                              
+      150 +    let o = xin(dir, &["store", "prune", "-n"]);              
+      151 +    let out = text(&o);                                       
+      152 +    assert!(o.status.success() && out.contains("4 in the histo
+          +ry, 0 would be pruned, 4 kept"), "{out}");                    
+      153 +    assert!(out.contains("1 execution record(s) would be remov
+          +ed (1 of failed runs that later succeeded)"), "{out}");       
+      154 +    assert_eq!(records(dir), 3, "a dry run changes nothing"); 
+      155 +                                                              
+     … +20 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● Test passes. Checking the real output by hand:
+
+  Ran 1 shell command (ctrl+o to expand)
+● Two fixes: the preview before the confirmation should say "would be", and the
+  "(0 of …)" note should be left out when it's 0.
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  rm: cannot remove '/tmp/claude/claude-1001/s/108811998872/scratchpad/p
+     demo/.xin/store/o/b4/b427c3565bb29ab5414f62da30b01daae93643ccb4de7dc7d
+     880001671d293fb/g': Permission denied
+     … +26 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +7 -5
+      1837          before_ms: before.map(local_time_ms).transpose()?,
+      1838          keep: view_snapshots(s, store_path)?,
+      1839      };
+      1840 +    // First what it would do; then, confirmed, do it.       
+      1841      let r = s.prune_history(&opts)?;
+      1841 -    let would = if dry_run { "would be " } else { "" };      
+      1842 +    let would = "would be ";                                 
+      1843      let span = match (r.pruned.first(), r.pruned.last()) {
+      1844          (Some((a, _)), Some((b, _))) => format!(" ({} to {} U
+            TC)", log::utc(*a), log::utc(*b)),
+      1845          _ => String::new(),
+     ...
+      1857              println!("  {} UTC  {}  {}", log::utc(e.time_ms),
+             &e.snap.to_string()[..17], keep_words(&why));
+      1858          }
+      1859      }
+      1859 -    println!(                                                
+      1860 -        "records:   {} execution record(s) {would}removed ({}
+           - of failed runs that later succeeded), {} recipe(s)",        
+      1861 -        r.records, r.failed_records, r.recipes               
+      1862 -    );                                                       
+      1860 +    let failed = match r.failed_records {                    
+      1861 +        0 => String::new(),                                  
+      1862 +        n => format!(" ({n} of failed runs that later succeed
+           +ed)"),                                                       
+      1863 +    };                                                       
+      1864 +    println!("records:   {} execution record(s){failed} and {
+           +} recipe(s) {would}removed", r.records, r.recipes);          
+      1865      println!("logs:      {} {would}removed ({})", r.logs, hum
+            an(r.log_bytes));
+      1866      if r.attempts > 0 {
+      1867          println!("failed:    {} kept attempt(s) {would}remove
+            d", r.attempts);
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +1 -1
+      150      let o = xin(dir, &["store", "prune", "-n"]);
+      151      let out = text(&o);
+      152      assert!(o.status.success() && out.contains("4 in the histo
+           ry, 0 would be pruned, 4 kept"), "{out}");
+      153 -    assert!(out.contains("1 execution record(s) would be remov
+          -ed (1 of failed runs that later succeeded)"), "{out}");       
+      153 +    assert!(out.contains("1 execution record(s) (1 of failed r
+          +uns that later succeeded) and 0 recipe(s) would be removed"), 
+          +"{out}");                                                     
+      154      assert_eq!(records(dir), 3, "a dry run changes nothing");
+      155 
+      156      // Everything before a date in the future: HEAD and the bo
+           okmark stay.
+
+● The old demo directory was read-only (store objects), so that run used stale
+  state. Redoing it in a fresh directory:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● demo.sh was also a leftover from the earlier session, because the failed rm
+  stopped the chain before it was rewritten. Writing it fresh:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It works. I'll make the marker read better ("1 snapshot pruned on …, made …"),
+  then run the docs and the full test suite.
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/snapshot.rs'…)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +7 -8
+      571          .map(|m| {
+      572              let at = row_times.iter().take_while(|t| **t < m.f
+           irst_ms).count();
+      573              let day = |ms: i64| utc(ms).split(' ').next().unwr
+           ap_or("").to_owned();
+      574 -            let text = format!(                               
+      575 -                "┄┄ {} snapshot{} from {} to {} UTC pruned on 
+          -{} ┄┄",                                                       
+      576 -                m.count,                                      
+      577 -                if m.count == 1 { "" } else { "s" },          
+      578 -                utc(m.first_ms),                              
+      579 -                utc(m.last_ms),                               
+      580 -                day(m.at_ms)                                  
+      581 -            );                                                
+      574 +            let made = if m.first_ms == m.last_ms {           
+      575 +                utc(m.first_ms)                               
+      576 +            } else {                                          
+      577 +                format!("{} to {}", utc(m.first_ms), utc(m.las
+          +t_ms))                                                        
+      578 +            };                                                
+      579 +            let n = if m.count == 1 { "1 snapshot".to_owned() 
+          +} else { format!("{} snapshots", m.count) };                  
+      580 +            let text = format!("┄┄ {n} pruned on {}, made {mad
+          +e} UTC ┄┄", day(m.at_ms));                                    
+      581              (at, crate::style::paint(crate::style::Stream::Out
+           , crate::style::DIM, &text))
+      582          })
+      583          .collect())
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +1 -1
+      163      let o = xin(dir, &["snapshot", "list"]);
+      164      let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout)
+           , String::from_utf8_lossy(&o.stderr));
+      165      assert_eq!(stdout.lines().count(), 3, "a header and two sn
+           apshots: {stdout}");
+      166 -    assert_eq!(stderr.matches("1 snapshot from ").count(), 2, 
+          -"a marker per gap: {stderr}");                                
+      166 +    assert_eq!(stderr.matches("1 snapshot pruned on ").count()
+          +, 2, "a marker per gap: {stderr}");                           
+      167      // HEAD~1 is the bookmark now, and the job's log still wor
+           ks.
+      168      let o = xin(dir, &["snapshot", "show", "HEAD~1"]);
+      169      assert!(text(&o).contains("bad"), "{}", text(&o));
+
+● Now the docs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  528:  **precious**: GC does not delete them by default.
+     531:- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** Every
+      snapshot is kept as metadata.
+  ⎿  Updated docs/content/how-to/free-space.md +30 -2
+      18 
+      19  ## What's kept
+      20 
+      21 -Snapshots and recipes are kept forever: they're small, and they
+         - let you rebuild anything.                                     
+      22 -Results are kept for some snapshots only:                      
+      21 +Snapshots and recipes are kept until you prune them (below): th
+         +ey're small, and they let you                                  
+      22 +rebuild anything. Results are kept for some snapshots only:    
+      23 
+      24  - HEAD and every bookmark;
+      25  - today's builds, and the last earlier day with changes;
+     ...
+      32  Ingested data that nothing uses any more stays, because its sou
+          rce may have changed since and
+      33  it may be the only copy. `--remove-ingested` deletes it too.
+      34 
+      35 +## Prune old snapshots                                         
+      36 +                                                               
+      37 +The history itself only grows: every build is a snapshot, `xin 
+         +watch` makes one per change, and                               
+      38 +each keeps its jobs' records and logs. `xin store prune` forget
+         +s the snapshots whose results                                  
+      39 +`xin store gc` no longer keeps, and what only they needed:     
+      40 +                                                               
+      41 +```console                                                     
+      42 +$ xin store prune -n                                           
+      43 +snapshots: 412 in the history, 371 would be pruned (2026-09-02 
+         +08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept                  
+      44 +records:   1630 execution record(s) (12 of failed runs that lat
+         +er succeeded) and 1540 recipe(s) would be removed              
+      45 +logs:      2911 would be removed (1.3 GiB)                     
+      46 +$ xin store prune                 # asks first; -y doesn't     
+      47 +$ xin store gc                    # then frees what only they n
+         +eeded                                                          
+      48 +```                                                            
+      49 +                                                               
+      50 +`--before 2026-11-30` prunes every snapshot made before that da
+         +y instead. HEAD, bookmarks and                                 
+      51 +snapshots a `xin-results@…/` view is named after always stay. R
+         +ecords and logs of jobs whose                                  
+      52 +results are still in the store stay too, and so do those of job
+         +s in a kept snapshot, except                                   
+      53 +failed runs of a job that later succeeded.                     
+      54 +                                                               
+      55 +Pruning can't be undone: `xin snapshot diff`, `xin job history`
+         + and `xin job log` no longer see                               
+      56 +those builds, and `HEAD~n` counts only what's left. Where snaps
+         +hots were pruned, the history                                  
+      57 +says so:                                                       
+      58 +                                                               
+      59 +```text                                                        
+      60 +┄┄ 37 snapshots pruned on 2026-12-13, made 2026-11-02 09:14:02 
+         +to 2026-11-02 18:40:11 UTC ┄┄                                  
+      61 +```                                                            
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/history.md +1 -1
+      65 
+      66  ## How long old results are kept
+      67 
+      68 -Snapshots are never deleted, but `xin store gc` keeps the outpu
+         -ts of only some: HEAD, bookmarks,                              
+      68 +Snapshots stay until `xin store prune` forgets them, but `xin s
+         +tore gc` keeps the outputs of only some: HEAD, bookmarks,      
+      69  today's builds, all of the last earlier day with changes, and t
+          he first and the median build
+      70  of each earlier day with changes, for 30 such days (`--days`).
+          An older snapshot's results can
+      71  always be rebuilt: its recipes are kept. See [Free disk space](
+          ../free-space/).
+  ⎿  Updated docs/content/explanation/history.md +2 -2
+      18  ## Keeping a snapshot isn't keeping its results
+      19 
+      20  `xin watch` makes a snapshot on every save. If every snapshot k
+          ept its results alive,
+      21 -nothing could ever be collected. So snapshots and recipes are k
+         -ept forever (they're small,                                    
+      22 -and they're enough to rebuild anything), but `xin store gc` kee
+         -ps the *results* of only some:                                 
+      21 +nothing could ever be collected. So snapshots and recipes are k
+         +ept (they're small, and                                        
+      22 +they're enough to rebuild anything) until you prune them with `
+         +xin store prune`, but `xin store gc` keeps the *results* of onl
+         +y some:                                                        
+      23  HEAD, bookmarks, recent builds, and a thinning sample of older
+          days (the first and the median
+      24  build of each day with changes).
+      25 
+  ⎿  Updated docs/content/reference/store-layout.md +13 -1
+      39  ├── s/<sh>/<hex>.result.json              what happened to a sn
+          apshot's jobs (pretty JSON)
+      40  ├── refs/HEAD                            the latest snapshot
+      41  ├── refs/history/<ms>-<snap-hex>         dated history, one emp
+          ty file per entry
+      42 +├── refs/history/<ms>-pruned-<rand>.json where `xin store prune
+         +` removed entries (D-105)                                      
+      43  ├── refs/bookmarks/<name>                named snapshots (share
+          d by all working directories)
+      44  ├── refs/worktrees/<id>/                 a clone's HEAD, histor
+          y/ and root (D-68)
+      45  ├── refs/checks/<ms>-<session>.json      reproducibility checks
+          : one record per `xin check` (D-93)
+     ...
+      333  lists unused *ingested* objects (possibly the only copy) witho
+           ut deleting them unless asked.
+      334  Deletion is two-phase: the manifest goes, the object is rename
+           d to `.trash-*` within its shard,
+      335  then the owner sweeps it (also on every open); `xin store gc -
+           -sweep` (as root, e.g. from cron) sweeps
+      335 -all trash, for users who never come back. Realisations and all
+          - records stay. GC of a project                                
+      336 +all trash, for users who never come back. Realisations and all
+          + records stay (until                                          
+      337 +`xin store prune`, below). GC of a project                    
+      338  store needs the store to itself: it refuses while other proces
+           ses have it open, and builds that
+      339  start meanwhile wait for it.
+      340 
+      341 +`xin store prune [-n] [-y] [--days N | --before DATE]` (D-105)
+          + is the only thing that deletes                               
+      342 +snapshots. It removes the history entries and `s/` files of th
+          +e snapshots GC doesn't keep (with                             
+      343 +`--before`: those made before DATE; HEAD, bookmarks and snapsh
+          +ots named by a                                                
+      344 +`xin-results@<snap>/` view stay), then the `d/` recipes, `x/` 
+          +records and kept failed attempts                              
+      345 +of every IH that no kept snapshot has and whose realisation's 
+          +outputs are gone, the failed                                  
+      346 +records of a job (by `job_id`) that has a later successful one
+          +, and every `l/` log no remaining                             
+      347 +record names. Each run of removed entries gets a marker,      
+      348 +`refs/…/history/<first ms>-pruned-<rand>.json` (`{"v":1,"first
+          +_ms","last_ms","count","at_ms"}`),                            
+      349 +which readers of entries skip: its name has no snapshot hash. 
+          +Realisations (`r/`, `p/`) stay.                               
+      350 +                                                              
+      351  GC also honours the project roots (`roots/*.json`) of every st
+           ore, and the temp roots of every
+      352  other lease. In a **shared store** it doesn't need the store t
+           o itself: it takes `gc.lock`, then
+      353  reads the temp roots, while users write their temp root, then
+           check the lock (D-42). Roots not
+
+● Bash(python3 - <<'EOF'
+      p='design.md'…)
+  ⎿  ../xin/xin-store/src/gc.rs:74:    /// Made at or after the cut-off of
+     `xin store prune --before` (D-105).
+     ../xin/xin-store/src/gc.rs:76:    /// A result view in the project is
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +40 -3
+      525    points to the current snapshot. A rollback writes a new HEAD
+            that points at an old snapshot. A diff
+      526    is computed *by job id* (stable across changes), then by IH,
+            then by file-level manifest diff.
+      527  - Snapshots, recipes, realisations, execution records, logs an
+           d *source/config objects* are
+      528 -  **precious**: GC does not delete them by default.           
+      528 +  **precious**: GC does not delete them by default. Only `xin 
+          +store prune` does (D-105).                                    
+      529  - **Bookmarks:** `refs/bookmarks/<name>` → snapshot hash. They
+            are user-created, named and mutable (like git
+      530    tags). Rollback and diff accept bookmark names.
+      531 -- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** E
+          -very snapshot is kept as metadata.                            
+      531 +- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** E
+          +very snapshot is kept as metadata                             
+      532 +  (until pruned, D-105).                                      
+      533    However, in watch mode a snapshot is created for every chang
+           e, and if all of them kept their outputs alive, GC
+      534    could never delete anything. Only **HEAD, bookmarks, and a r
+           ecent window of history** act as GC
+      535    roots for outputs. The window is user policy. **GC only runs
+            on command, never automatically.**
+     ...
+      1151  `xin-store/src/gc.rs`; project stores only, no ranking yet).
+      1152  - **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *al
+            l* snapshots of today; *all* of the
+      1153    last earlier day with changes; and for each of the 30 (`--d
+            ays`) earlier days with changes,
+      1153 -  that day's earliest and median changing snapshot. Days are 
+           -local calendar days, but only days                           
+      1154 +  that day's earliest and median changing snapshot (the upper
+           + median of an even count, since                              
+      1155 +  D-105: so a day thinned to those two keeps both). Days are 
+           +local calendar days, but only days                           
+      1156    with changes count, so a month of holiday doesn't empty the
+             window. A snapshot *changes*
+      1157    something if the graph or the lock differ from the previous
+             snapshot, or if a job's success,
+      1158    outputs or Nix path differ from what that job last had.
+     ...
+      3220  done to a store, like `pruned-clone`, `forget` and `rm`, so i
+            t lives with them. Same
+      3221  options, `--sweep` included. The old name is gone, without an
+             alias (as in D-70, D-72).
+      3222 
+      3223 +**D-105. `xin store prune` forgets old snapshots** (implement
+           +ed: `xin-store/src/history_prune.rs`,                        
+      3224 +`xin-cli/src/main.rs` `prune_history`, `xin-cli/src/snapshot.
+           +rs` `prune_notes`; refines D-21,                             
+      3225 +D-41). GC never shrinks the history: snapshots, recipes, exec
+           +ution records and logs stay                                  
+      3226 +forever, and `xin watch` makes a snapshot per change. A prune
+           +d clone (D-100) drops history,                               
+      3227 +but only as a new store.                                     
+      3228 +- **Which snapshots.** By default those whose outputs GC does
+           +n't keep (D-41's window, same                                
+      3229 +  `--days`), so that after a prune and a GC every snapshot le
+           +ft still has its outputs. Or, with                           
+      3230 +  `--before <local date or time>`, every snapshot made before
+           + it. Always kept: every working                              
+      3231 +  directory's HEAD, bookmarks, and snapshots a result view in
+           + the project or a clone is named                             
+      3232 +  after (`xin-results@<8 hex>/`, D-55). A snapshot is kept in
+           + all histories if it is kept in                              
+      3233 +  one.                                                       
+      3234 +- **What goes with them.** Their history entries and `s/` fil
+           +es (record and result). Then,                                
+      3235 +  with *live* IHs being those of the jobs of kept snapshots, 
+           +those whose realisation's outputs                            
+      3236 +  are all still in the store (the cache, and what `xin job lo
+           +g <path>` finds, D-103), and any IH                          
+      3237 +  a live IH's records name (fork hosts, D-91): the recipes, e
+           +xecution records and kept failed                             
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +11 -3
+      911    realisations, `x/` execution records or `l/` logs, and it ke
+           eps the graph, lock and program
+      912    source objects of *every* snapshot alive, so that any old sn
+           apshot can be rebuilt. The only
+      913    way to drop history today is a pruned clone (one snapshot, c
+           ut down to the jobs kept) that
+      914 -  replaces the store. *Open:* a way to forget old snapshots in
+          - place (and with them their                                   
+      915 -  records and logs no kept snapshot needs).                   
+      916 -- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.          
+      914 +  replaces the store.                                         
+      915 +- **Now (D-105):** `xin store prune` forgets the snapshots GC 
+          +no longer keeps the outputs of                                
+      916 +  (or, with `--before DATE`, those made before a date); HEAD, 
+          +bookmarks and snapshots a                                     
+      917 +  `xin-results@…/` view is named after stay. With them go the 
+          +recipes, records and logs of                                  
+      918 +  jobs no kept snapshot has and whose results are gone, and th
+          +e failed runs of every job that                               
+      919 +  succeeded later. Each gap in the history gets a marker that 
+          +`xin snapshot list` and                                       
+      920 +  `xin job history` show. It asks first (`-y`), `-n` only repo
+          +rts, and `xin store gc` afterwards                            
+      921 +  frees the objects only the pruned snapshots needed. (`xin gc
+          +` became `xin store gc`, D-104.)                              
+      922 +- **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.
+          +rs`, `xin-store/src/history_prune.rs`;                        
+      923 +  test `prune_forgets_snapshots_and_failed_runs_that_later_suc
+          +ceeded` in                                                    
+      924 +  `xin/xin-cli/tests/snapshot.rs`.                            
+
+● Docs are updated. Now the final build, clippy, the reference pages and the
+  full test run.
+
+● Bash(cd /project/xin && nix develop -c sh -c 'cd xin && cargo build -q 2>&1 |
+      grep -E "^(error|warning)" -A5; cargo clippy -q --all-targets 2>&1 | grep
+      -E "^(error|w…)
+  ⎿          FAIL [   1.502s] ( 75/221) xin-cli::snapshot prune_forgets_sna
+     pshots_and_failed_runs_that_later_succeeded
+             FAIL [   0.003s] (137/221) xin-store gc::tests::window_is_acti
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +50
+      41    - [`xin store unroot`](#xin-store-unroot)
+      42    - [`xin store forget`](#xin-store-forget)
+      43    - [`xin store gc`](#xin-store-gc)
+      44 +  - [`xin store prune`](#xin-store-prune)                      
+      45    - [`xin store pruned-clone`](#xin-store-pruned-clone)
+      46    - [`xin store locations`](#xin-store-locations)
+      47      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+     ...
+      943    unroot        Remove a project's root from a store (at --sto
+           re)
+      944    forget        Remove jobs' outputs from the store, so that t
+           he next build runs them again
+      945    gc            Collect garbage: objects no kept snapshot need
+           s, unused Nix roots, failed attempts
+      946 +  prune         Forget old snapshots, and the records and logs
+          + only they needed                                             
+      947    pruned-clone  Make a new store with only what building some
+           targets needs, as of one snapshot
+      948    locations     Where jobs' results are, compared with where t
+           he graph wants them (`meta.store`)
+      949    attach        Repair the project after it or one of its stor
+           es moved
+     ...
+      1144            Print help (see a summary with '-h')
+      1145  ```
+      1146 
+      1147 +### xin store prune {#xin-store-prune}                       
+      1148 +                                                             
+      1149 +```text                                                      
+      1150 +Forget old snapshots, and the records and logs only they need
+           +ed.                                                          
+      1151 +                                                             
+      1152 +By default the snapshots `xin store gc` no longer keeps the o
+           +utputs of (see --days), or with                              
+      1153 +--before those made before a date. HEAD, bookmarks and snapsh
+           +ots a result view is named after                             
+      1154 +(`xin-results@<snapshot>/`) stay. With them go the recipes, e
+           +xecution records and logs of jobs no                         
+      1155 +remaining snapshot has and whose result is gone from the stor
+           +e, and the failed runs of every job                          
+      1156 +that succeeded later. The history says where snapshots were p
+           +runed. `xin store gc` afterwards                             
+      1157 +collects the objects only they needed.                       
+      1158 +                                                             
+      1159 +Usage: xin store prune [OPTIONS]                             
+      1160 +                                                             
+      1161 +Options:                                                     
+      1162 +  -n, --dry-run                                              
+      1163 +          Only show what would be pruned                     
+      1164 +                                                             
+      1165 +      --store <STORE>                                        
+      1166 +          The store to operate on [default: `.xin/store` in t
+           +he project root (for `build`) or in the                      
+      1167 +          current directory]                                 
+      1168 +                                                             
+      1169 +      --color <COLOR>                                        
+     … +28 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both are expectations in my own tests. The confirmed run now previews with
+  "would be", and the window test needs a later active day so day 3 isn't the
+  "last day with changes".
+
+● Bash(cd /project/xin/xin && sed -i 's|out.contains("4 in the history, 2
+      pruned")|out.contains("4 in the history, 2 would be pruned")|'
+      xin-cli/tests/snapshot.rs && s…)
+  ⎿          FAIL [   1.836s] ( 98/221) xin-cli::check checks_find_what_dif
+     fers_and_remember_what_was_reproduced
+             FAIL [   0.037s] (193/221) xin-store::store special_files_are_
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +1 -1
+      156      // Everything before a date in the future: HEAD and the bo
+           okmark stay.
+      157      let o = xin(dir, &["store", "prune", "--before", "2099-01-
+           01", "--yes"]);
+      158      let out = text(&o);
+      159 -    assert!(o.status.success() && out.contains("4 in the histo
+          -ry, 2 pruned"), "{out}");                                     
+      159 +    assert!(o.status.success() && out.contains("4 in the histo
+          +ry, 2 would be pruned"), "{out}");                            
+      160      assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"),
+            "{out}");
+      161      // Version 1's result is still in the store, so its record
+            stays; the failed one goes.
+      162      assert_eq!(records(dir), 2);
+  ⎿  Updated xin/xin-store/src/gc.rs +1 -1
+      690          let k = select_window(&[e(1, 1, 1, true), e(2, 1, 2, t
+           rue), e(3, 1, 3, true)], 3 * DAY, 5, utc);
+      691          assert_eq!(k[&id(1)], [Earliest, Median].into());
+      692          // Idempotent: a day thinned to its earliest and media
+           n (`xin store prune`) keeps both.
+      693 -        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(20,
+          - 1, 13, true)];                                               
+      693 +        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(10,
+          + 9, 11, true), e(20, 1, 13, true)];                           
+      694          let k = select_window(&day3, 20 * DAY, 2, utc);
+      695          assert_eq!((k[&id(2)].clone(), k[&id(4)].clone()), ([E
+           arliest].into(), [Median].into()));
+      696      }
+  ⎿  (timeout 10m)
+
+● A check test failed this time but passed on the run before. Checking whether
+  it's flaky:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I built xin store prune the way you decided. Neither part is committed yet.
+  The gc move from the last round and the prune work are both in the working
+  copy.
+
+  What it removes
+  - Which snapshots: by default, every snapshot whose outputs xin store gc no
+    longer keeps, using the same --days window. With --before 2026-11-30 (or
+    "2026-11-30 14:00", local time) it removes every snapshot made before that
+    point instead. Three kinds of snapshot always stay:
+    - HEAD of the project and of each clone;
+    - bookmarked snapshots;
+    - any snapshot an xin-results@<snapshot>/ view is named after.
+  - Records and logs: the recipes, execution records, kept failed attempts and
+    logs of jobs that no remaining snapshot has and whose result is gone from
+    the store. If a job's result is still in the store, its records stay, so xin
+    job log <path> keeps working.
+  - Failed runs: for every job, failed runs older than its latest successful run
+    go, even when the snapshot that recorded the failure is kept. Download
+    mismatches stay, because xin check uses them as evidence.
+  - What stays: realisations (the cache and the nondeterminism check) and check
+    sessions.
+  - Objects: the graph, lock and source objects of pruned snapshots are left for
+    the next xin store gc to free, and prune says so when it finishes.
+
+  Safety: it's a separate command, never part of gc. -n only reports. Otherwise
+  it shows what it would do and asks first, and -y skips the question. Like gc,
+  it needs the store to itself, and it refuses shared stores.
+
+  History marker: each gap gets a small file in refs/history/. Its name has no
+  snapshot hash in it, so the code that reads history entries skips it, and
+  older xin versions will too. xin snapshot list and xin job history show it in
+  place:
+  TIME (UTC)           SNAPSHOT  REFS  TARGETS  INPUTS  CACHED  FAILED
+  ┄┄ 1 snapshot pruned on 2026-12-13, made 2026-12-13 15:08:47 UTC ┄┄
+  2026-12-13 15:08:47  a63653c0  bad   default       2               1
+  ┄┄ 1 snapshot pruned on 2026-12-13, made 2026-12-13 15:08:47 UTC ┄┄
+  2026-12-13 15:08:47  01f745c8  HEAD  default               1
+  When the output is piped, markers go to stderr so the table stays clean
+  tab-separated text. Markers with nothing left between them are merged into one
+  line. HEAD~n counts only the snapshots that are left.
+
+  One change to gc: for a day with an even number of changed builds, gc now
+  keeps the upper of the two middle builds instead of the lower one. Without
+  this, a day already thinned to its first and median build would lose the
+  median on the next prune, so running prune twice would keep removing more.
+
+  Docs and tests:
+  - Docs: I added D-105 to the design doc, updated D-41 and the "kept forever"
+    wording in a few places, and added a prune section to the "Free disk space"
+    how-to. I also updated the store-layout reference, regenerated cli.md, and
+    marked the api_questions.md entry as implemented. The xin store prune -n
+    output in the how-to uses made-up numbers.
+  - Test: one end-to-end test covers:
+    - the dry run;
+    - a failed run dropped after a later success;
+    - --before, with HEAD and the bookmark kept;
+    - two markers;
+    - HEAD~1 landing on the bookmark;
+    - job log still working;
+    - "nothing to prune" on a second run.
+
+  Clippy is clean. Over three full runs, 220 of 221 tests passed each time. The
+  one failure is the old xin-store test special_files_are_rejected, which fails
+  on the dev shell's long temp path and passes with TMPDIR=/tmp. Separately,
+  checks_find_what_differs_and_remember_what_was_reproduced failed once in a
+  full run but passed in 7 runs since. It looks flaky under load, and that test
+  doesn't touch gc or prune.
+
+  Should I commit this as two jj changes, the store gc move (D-104) first and
+  then prune (D-105)?
+
+✻ Cooked for 8m 18s · done 4:10 PM
+
+❯ commit as two changes.                                                        
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Splitting by inserting a change before the current one, re-applying only the
+  gc → store gc edits there, and then checking that the final tree is unchanged.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(jj edit ktzsonls 2>&1 | tail -1 && jj st 2>/dev/null | head -3 && grep -c
+      "xin gc" xin/xin-cli/src/main.rs && cd xin && python3 - <<'EOF'
+      p='xin-cli/src/main.rs…)
+  ⎿    jj config set --user user.email "someone@example.com"
+     The working copy has no changes.
+     Working copy  (@) : ktzsonls b8ac725f (empty) tmp
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +3 -11
+      911    realisations, `x/` execution records or `l/` logs, and it ke
+           eps the graph, lock and program
+      912    source objects of *every* snapshot alive, so that any old sn
+           apshot can be rebuilt. The only
+      913    way to drop history today is a pruned clone (one snapshot, c
+           ut down to the jobs kept) that
+      914 -  replaces the store.                                         
+      915 -- **Now (D-105):** `xin store prune` forgets the snapshots GC 
+          -no longer keeps the outputs of                                
+      916 -  (or, with `--before DATE`, those made before a date); HEAD, 
+          -bookmarks and snapshots a                                     
+      917 -  `xin-results@…/` view is named after stay. With them go the 
+          -recipes, records and logs of                                  
+      918 -  jobs no kept snapshot has and whose results are gone, and th
+          -e failed runs of every job that                               
+      919 -  succeeded later. Each gap in the history gets a marker that 
+          -`xin snapshot list` and                                       
+      920 -  `xin job history` show. It asks first (`-y`), `-n` only repo
+          -rts, and `xin store gc` afterwards                            
+      921 -  frees the objects only the pruned snapshots needed. (`xin gc
+          -` became `xin store gc`, D-104.)                              
+      922 -- **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.
+          -rs`, `xin-store/src/history_prune.rs`;                        
+      923 -  test `prune_forgets_snapshots_and_failed_runs_that_later_suc
+          -ceeded` in                                                    
+      924 -  `xin/xin-cli/tests/snapshot.rs`.                            
+      914 +  replaces the store. *Open:* a way to forget old snapshots in
+          + place (and with them their                                   
+      915 +  records and logs no kept snapshot needs).                   
+      916 +- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.          
+  ⎿  Updated docs/content/explanation/history.md +2 -2
+      18  ## Keeping a snapshot isn't keeping its results
+      19 
+      20  `xin watch` makes a snapshot on every save. If every snapshot k
+          ept its results alive,
+      21 -nothing could ever be collected. So snapshots and recipes are k
+         -ept (they're small, and                                        
+      22 -they're enough to rebuild anything) until you prune them with `
+         -xin store prune`, but `xin store gc` keeps the *results* of onl
+         -y some:                                                        
+      21 +nothing could ever be collected. So snapshots and recipes are k
+         +ept forever (they're small,                                    
+      22 +and they're enough to rebuild anything), but `xin store gc` kee
+         +ps the *results* of only some:                                 
+      23  HEAD, bookmarks, recent builds, and a thinning sample of older
+          days (the first and the median
+      24  build of each day with changes).
+      25 
+  ⎿  Updated docs/content/how-to/free-space.md +2 -30
+      18 
+      19  ## What's kept
+      20 
+      21 -Snapshots and recipes are kept until you prune them (below): th
+         -ey're small, and they let you                                  
+      22 -rebuild anything. Results are kept for some snapshots only:    
+      21 +Snapshots and recipes are kept forever: they're small, and they
+         + let you rebuild anything.                                     
+      22 +Results are kept for some snapshots only:                      
+      23 
+      24  - HEAD and every bookmark;
+      25  - today's builds, and the last earlier day with changes;
+     ...
+      32  Ingested data that nothing uses any more stays, because its sou
+          rce may have changed since and
+      33  it may be the only copy. `--remove-ingested` deletes it too.
+      34 
+      35 -## Prune old snapshots                                         
+      36 -                                                               
+      37 -The history itself only grows: every build is a snapshot, `xin 
+         -watch` makes one per change, and                               
+      38 -each keeps its jobs' records and logs. `xin store prune` forget
+         -s the snapshots whose results                                  
+      39 -`xin store gc` no longer keeps, and what only they needed:     
+      40 -                                                               
+      41 -```console                                                     
+      42 -$ xin store prune -n                                           
+      43 -snapshots: 412 in the history, 371 would be pruned (2026-09-02 
+         -08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept                  
+      44 -records:   1630 execution record(s) (12 of failed runs that lat
+         -er succeeded) and 1540 recipe(s) would be removed              
+      45 -logs:      2911 would be removed (1.3 GiB)                     
+      46 -$ xin store prune                 # asks first; -y doesn't     
+      47 -$ xin store gc                    # then frees what only they n
+         -eeded                                                          
+      48 -```                                                            
+      49 -                                                               
+      50 -`--before 2026-11-30` prunes every snapshot made before that da
+         -y instead. HEAD, bookmarks and                                 
+      51 -snapshots a `xin-results@…/` view is named after always stay. R
+         -ecords and logs of jobs whose                                  
+      52 -results are still in the store stay too, and so do those of job
+         -s in a kept snapshot, except                                   
+      53 -failed runs of a job that later succeeded.                     
+      54 -                                                               
+      55 -Pruning can't be undone: `xin snapshot diff`, `xin job history`
+         - and `xin job log` no longer see                               
+      56 -those builds, and `HEAD~n` counts only what's left. Where snaps
+         -hots were pruned, the history                                  
+      57 -says so:                                                       
+      58 -                                                               
+      59 -```text                                                        
+      60 -┄┄ 37 snapshots pruned on 2026-12-13, made 2026-11-02 09:14:02 
+         -to 2026-11-02 18:40:11 UTC ┄┄                                  
+      61 -```                                                            
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/history.md +1 -1
+      65 
+      66  ## How long old results are kept
+      67 
+      68 -Snapshots stay until `xin store prune` forgets them, but `xin s
+         -tore gc` keeps the outputs of only some: HEAD, bookmarks,      
+      68 +Snapshots are never deleted, but `xin store gc` keeps the outpu
+         +ts of only some: HEAD, bookmarks,                              
+      69  today's builds, all of the last earlier day with changes, and t
+          he first and the median build
+      70  of each earlier day with changes, for 30 such days (`--days`).
+          An older snapshot's results can
+      71  always be rebuilt: its recipes are kept. See [Free disk space](
+          ../free-space/).
+  ⎿  Updated docs/content/reference/cli.md -50
+      41    - [`xin store unroot`](#xin-store-unroot)
+      42    - [`xin store forget`](#xin-store-forget)
+      43    - [`xin store gc`](#xin-store-gc)
+      44 -  - [`xin store prune`](#xin-store-prune)                      
+      44    - [`xin store pruned-clone`](#xin-store-pruned-clone)
+      45    - [`xin store locations`](#xin-store-locations)
+      46      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+     ...
+      942    unroot        Remove a project's root from a store (at --sto
+           re)
+      943    forget        Remove jobs' outputs from the store, so that t
+           he next build runs them again
+      944    gc            Collect garbage: objects no kept snapshot need
+           s, unused Nix roots, failed attempts
+      946 -  prune         Forget old snapshots, and the records and logs
+          - only they needed                                             
+      945    pruned-clone  Make a new store with only what building some
+           targets needs, as of one snapshot
+      946    locations     Where jobs' results are, compared with where t
+           he graph wants them (`meta.store`)
+      947    attach        Repair the project after it or one of its stor
+           es moved
+     ...
+      1142            Print help (see a summary with '-h')
+      1143  ```
+      1144 
+      1147 -### xin store prune {#xin-store-prune}                       
+      1148 -                                                             
+      1149 -```text                                                      
+      1150 -Forget old snapshots, and the records and logs only they need
+           -ed.                                                          
+      1151 -                                                             
+      1152 -By default the snapshots `xin store gc` no longer keeps the o
+           -utputs of (see --days), or with                              
+      1153 ---before those made before a date. HEAD, bookmarks and snapsh
+           -ots a result view is named after                             
+      1154 -(`xin-results@<snapshot>/`) stay. With them go the recipes, e
+           -xecution records and logs of jobs no                         
+      1155 -remaining snapshot has and whose result is gone from the stor
+           -e, and the failed runs of every job                          
+      1156 -that succeeded later. The history says where snapshots were p
+           -runed. `xin store gc` afterwards                             
+      1157 -collects the objects only they needed.                       
+      1158 -                                                             
+      1159 -Usage: xin store prune [OPTIONS]                             
+      1160 -                                                             
+      1161 -Options:                                                     
+      1162 -  -n, --dry-run                                              
+      1163 -          Only show what would be pruned                     
+      1164 -                                                             
+      1165 -      --store <STORE>                                        
+      1166 -          The store to operate on [default: `.xin/store` in t
+           -he project root (for `build`) or in the                      
+      1167 -          current directory]                                 
+      1168 -                                                             
+      1169 -      --color <COLOR>                                        
+     … +28 lines (ctrl+o to expand)
+  ⎿  … +8 files changed
+     docs/content/reference/store-layout.md
+     docs/design.md
+     xin/xin-cli/src/main.rs
+     +5 more
+  ⎿  (timeout 10m)
+
+● The first change builds cleanly. Running the tests on it, then describing both
+  changes and checking that the final tree is identical:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(jj describe -r ktzsonls -m "xin gc is now xin store gc (D-104);
+      pruned-clone help: any snapshot…)
+  ⎿  Working copy  (@) now at: qqxxqwkn bde97d23 (conflict) xin store prune
+     : forget old snapshots, their records and logs; history markers (D-105
+     )
+     … +35 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +30 -3
+      900      has the object as an output and says so: `xin-results-mine
+           /j/f: output out of job j`.
+      901  - **Refs:** D-32, D-37, D-103; `xin-cli/src/log.rs`, `xin-cli/
+           src/job.rs`,
+      902    `xin-cli/tests/failed.rs`.
+      903 +<<<<<<< conflict 1 of 1                                       
+      904 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased
+          + revision)                                                    
+      905 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination
+          +)                                                             
+      906 ++                                                             
+      907 ++## Does anything ever remove snapshots?                      
+      908 ++                                                             
+      909 ++- **Q:** `xin gc` removes results, but nothing ever removes t
+          +he snapshots, short of a                                      
+      910 ++  `xin store pruned-clone` and a move, right?                
+      911 ++- **A (current behaviour):** Right. Snapshots are kept as met
+          +adata forever (D-21, §4.6); GC                                
+      912 ++  only decides which of them keep their *outputs* alive (HEAD
+          +, bookmarks, the activity window,                             
+      913 ++  D-41). It never deletes `s/` snapshots, `refs/history/` ent
+          +ries, `d/` recipes, `p/`                                      
+      914 ++  realisations, `x/` execution records or `l/` logs, and it k
+          +eeps the graph, lock and program                              
+      915 ++  source objects of *every* snapshot alive, so that any old s
+          +napshot can be rebuilt. The only                              
+      916 ++  way to drop history today is a pruned clone (one snapshot, 
+          +cut down to the jobs kept) that                               
+      917 ++  replaces the store. *Open:* a way to forget old snapshots i
+          +n place (and with them their                                  
+      918 ++  records and logs no kept snapshot needs).                  
+      919 ++- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.         
+      920 ++++++++ qqxxqwkn 3d4b92cb (rebased revision)                  
+      921 
+      922  ## Does anything ever remove snapshots?
+      923 
+     ...
+      929    realisations, `x/` execution records or `l/` logs, and it ke
+           eps the graph, lock and program
+      930    source objects of *every* snapshot alive, so that any old sn
+           apshot can be rebuilt. The only
+      931    way to drop history today is a pruned clone (one snapshot, c
+           ut down to the jobs kept) that
+      914 -  replaces the store. *Open:* a way to forget old snapshots in
+          - place (and with them their                                   
+      915 -  records and logs no kept snapshot needs).                   
+      916 -- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.          
+      932 +  replaces the store.                                         
+      933 +- **Now (D-105):** `xin store prune` forgets the snapshots GC 
+          +no longer keeps the outputs of                                
+      934 +  (or, with `--before DATE`, those made before a date); HEAD, 
+          +bookmarks and snapshots a                                     
+      935 +  `xin-results@…/` view is named after stay. With them go the 
+          +recipes, records and logs of                                  
+      936 +  jobs no kept snapshot has and whose results are gone, and th
+          +e failed runs of every job that                               
+      937 +  succeeded later. Each gap in the history gets a marker that 
+          +`xin snapshot list` and                                       
+      938 +  `xin job history` show. It asks first (`-y`), `-n` only repo
+          +rts, and `xin store gc` afterwards                            
+      939 +  frees the objects only the pruned snapshots needed. (`xin gc
+          +` became `xin store gc`, D-104.)                              
+      940 +- **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.
+          +rs`, `xin-store/src/history_prune.rs`;                        
+      941 +  test `prune_forgets_snapshots_and_failed_runs_that_later_suc
+          +ceeded` in                                                    
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/explanation/history.md +10 -2
+      18  ## Keeping a snapshot isn't keeping its results
+      19 
+      20  `xin watch` makes a snapshot on every save. If every snapshot k
+          ept its results alive,
+      21 -nothing could ever be collected. So snapshots and recipes are k
+         -ept forever (they're small,                                    
+      22 -and they're enough to rebuild anything), but `xin store gc` kee
+         -ps the *results* of only some:                                 
+      21 +<<<<<<< conflict 1 of 1                                        
+      22 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         +revision)                                                      
+      23 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      24 + nothing could ever be collected. So snapshots and recipes are 
+         +kept forever (they're small,                                   
+      25 +-and they're enough to rebuild anything), but `xin gc` keeps th
+         +e *results* of only some:                                      
+      26 ++and they're enough to rebuild anything), but `xin store gc` ke
+         +eps the *results* of only some:                                
+      27 ++++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      28 +nothing could ever be collected. So snapshots and recipes are k
+         +ept (they're small, and                                        
+      29 +they're enough to rebuild anything) until you prune them with `
+         +xin store prune`, but `xin store gc` keeps the *results* of onl
+         +y some:                                                        
+      30 +>>>>>>> conflict 1 of 1 ends                                   
+      31  HEAD, bookmarks, recent builds, and a thinning sample of older
+          days (the first and the median
+      32  build of each day with changes).
+      33 
+  ⎿  Updated docs/content/how-to/free-space.md +30 -2
+      18 
+      19  ## What's kept
+      20 
+      21 -Snapshots and recipes are kept forever: they're small, and they
+         - let you rebuild anything.                                     
+      22 -Results are kept for some snapshots only:                      
+      21 +Snapshots and recipes are kept until you prune them (below): th
+         +ey're small, and they let you                                  
+      22 +rebuild anything. Results are kept for some snapshots only:    
+      23 
+      24  - HEAD and every bookmark;
+      25  - today's builds, and the last earlier day with changes;
+     ...
+      32  Ingested data that nothing uses any more stays, because its sou
+          rce may have changed since and
+      33  it may be the only copy. `--remove-ingested` deletes it too.
+      34 
+      35 +## Prune old snapshots                                         
+      36 +                                                               
+      37 +The history itself only grows: every build is a snapshot, `xin 
+         +watch` makes one per change, and                               
+      38 +each keeps its jobs' records and logs. `xin store prune` forget
+         +s the snapshots whose results                                  
+      39 +`xin store gc` no longer keeps, and what only they needed:     
+      40 +                                                               
+      41 +```console                                                     
+      42 +$ xin store prune -n                                           
+      43 +snapshots: 412 in the history, 371 would be pruned (2026-09-02 
+         +08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept                  
+      44 +records:   1630 execution record(s) (12 of failed runs that lat
+         +er succeeded) and 1540 recipe(s) would be removed              
+      45 +logs:      2911 would be removed (1.3 GiB)                     
+      46 +$ xin store prune                 # asks first; -y doesn't     
+      47 +$ xin store gc                    # then frees what only they n
+         +eeded                                                          
+      48 +```                                                            
+      49 +                                                               
+      50 +`--before 2026-11-30` prunes every snapshot made before that da
+         +y instead. HEAD, bookmarks and                                 
+      51 +snapshots a `xin-results@…/` view is named after always stay. R
+         +ecords and logs of jobs whose                                  
+      52 +results are still in the store stay too, and so do those of job
+         +s in a kept snapshot, except                                   
+      53 +failed runs of a job that later succeeded.                     
+      54 +                                                               
+      55 +Pruning can't be undone: `xin snapshot diff`, `xin job history`
+         + and `xin job log` no longer see                               
+      56 +those builds, and `HEAD~n` counts only what's left. Where snaps
+         +hots were pruned, the history                                  
+      57 +says so:                                                       
+      58 +                                                               
+      59 +```text                                                        
+      60 +┄┄ 37 snapshots pruned on 2026-12-13, made 2026-11-02 09:14:02 
+         +to 2026-11-02 18:40:11 UTC ┄┄                                  
+      61 +```                                                            
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/history.md +8 -1
+      65 
+      66  ## How long old results are kept
+      67 
+      68 -Snapshots are never deleted, but `xin store gc` keeps the outpu
+         -ts of only some: HEAD, bookmarks,                              
+      68 +<<<<<<< conflict 1 of 1                                        
+      69 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         +revision)                                                      
+      70 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      71 +-Snapshots are never deleted, but `xin gc` keeps the outputs of
+         + only some: HEAD, bookmarks,                                   
+      72 ++Snapshots are never deleted, but `xin store gc` keeps the outp
+         +uts of only some: HEAD, bookmarks,                             
+      73 ++++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      74 +Snapshots stay until `xin store prune` forgets them, but `xin s
+         +tore gc` keeps the outputs of only some: HEAD, bookmarks,      
+      75 +>>>>>>> conflict 1 of 1 ends                                   
+      76  today's builds, all of the last earlier day with changes, and t
+          he first and the median build
+      77  of each earlier day with changes, for 30 such days (`--days`).
+          An older snapshot's results can
+      78  always be rebuilt: its recipes are kept. See [Free disk space](
+          ../free-space/).
+  ⎿  Updated docs/content/reference/cli.md +118
+      40    - [`xin store roots`](#xin-store-roots)
+      41    - [`xin store unroot`](#xin-store-unroot)
+      42    - [`xin store forget`](#xin-store-forget)
+      43 +<<<<<<< conflict 1 of 3                                        
+      44 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         +revision)                                                      
+      45 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      46 ++  - [`xin store gc`](#xin-store-gc)                           
+      47 ++++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      48    - [`xin store gc`](#xin-store-gc)
+      49 +  - [`xin store prune`](#xin-store-prune)                      
+      50 +>>>>>>> conflict 1 of 3 ends                                   
+      51    - [`xin store pruned-clone`](#xin-store-pruned-clone)
+      52    - [`xin store locations`](#xin-store-locations)
+      53      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+     ...
+      948    roots         List the project roots registered in a store (
+           at --store)
+      949    unroot        Remove a project's root from a store (at --sto
+           re)
+      950    forget        Remove jobs' outputs from the store, so that t
+           he next build runs them again
+      951 +<<<<<<< conflict 2 of 3                                       
+      952 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased
+          + revision)                                                    
+      953 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination
+          +)                                                             
+      954 +-  pruned-clone  Make a new store with only what building some
+          + targets needs, as of the latest build                        
+      955 ++  gc            Collect garbage: objects no kept snapshot nee
+          +ds, unused Nix roots, failed attempts                         
+      956 ++  pruned-clone  Make a new store with only what building some
+          + targets needs, as of one snapshot                            
+      957 ++++++++ qqxxqwkn 3d4b92cb (rebased revision)                  
+      958    gc            Collect garbage: objects no kept snapshot need
+           s, unused Nix roots, failed attempts
+      959 +  prune         Forget old snapshots, and the records and logs
+          + only they needed                                             
+      960    pruned-clone  Make a new store with only what building some
+           targets needs, as of one snapshot
+      961 +>>>>>>> conflict 2 of 3 ends                                  
+      962    locations     Where jobs' results are, compared with where t
+           he graph wants them (`meta.store`)
+      963    attach        Repair the project after it or one of its stor
+           es moved
+      964    upgrade       Convert a store of an older format to this one
+            (at PATH, or at --store)
+     ...
+      1109            Print help (see a summary with '-h')
+      1110  ```
+      1111 
+      1112 +<<<<<<< conflict 3 of 3                                      
+      1113 +%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebase
+           +d revision)                                                  
+      1114 +\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destinatio
+           +n)                                                           
+      1115 ++### xin store gc {#xin-store-gc}                            
+      1116 ++                                                            
+      1117 ++```text                                                     
+     … +105 lines (ctrl+o to expand)
+  ⎿  … +8 files changed
+     docs/content/reference/store-layout.md
+     docs/design.md
+     xin/xin-cli/src/main.rs
+     +5 more
+
+● The rebase conflicted where the prune edits overlap the rename edits. The
+  final content is known (commit 12f7778b), so I'll restore the prune change's
+  tree from it.
+
+● Bash(jj restore --from 12f7778b --into qqxxqwkn 2>&1 | grep -iv
+      "warning\|per-repo\|if you work\|hint\|jj config"; echo "diff final vs
+      original:"; jj diff --from 12f…)
+  ⎿  Rebased 1 descendant commits.
+     Working copy  (@) now at: mkkwvqty da177244 (empty) (no description se
+     t)
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md -19
+      900      has the object as an output and says so: `xin-results-mine
+           /j/f: output out of job j`.
+      901  - **Refs:** D-32, D-37, D-103; `xin-cli/src/log.rs`, `xin-cli/
+           src/job.rs`,
+      902    `xin-cli/tests/failed.rs`.
+      903 -<<<<<<< conflict 1 of 1                                       
+      904 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased
+          - revision)                                                    
+      905 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination
+          -)                                                             
+      906 -+                                                             
+      907 -+## Does anything ever remove snapshots?                      
+      908 -+                                                             
+      909 -+- **Q:** `xin gc` removes results, but nothing ever removes t
+          -he snapshots, short of a                                      
+      910 -+  `xin store pruned-clone` and a move, right?                
+      911 -+- **A (current behaviour):** Right. Snapshots are kept as met
+          -adata forever (D-21, §4.6); GC                                
+      912 -+  only decides which of them keep their *outputs* alive (HEAD
+          -, bookmarks, the activity window,                             
+      913 -+  D-41). It never deletes `s/` snapshots, `refs/history/` ent
+          -ries, `d/` recipes, `p/`                                      
+      914 -+  realisations, `x/` execution records or `l/` logs, and it k
+          -eeps the graph, lock and program                              
+      915 -+  source objects of *every* snapshot alive, so that any old s
+          -napshot can be rebuilt. The only                              
+      916 -+  way to drop history today is a pruned clone (one snapshot, 
+          -cut down to the jobs kept) that                               
+      917 -+  replaces the store. *Open:* a way to forget old snapshots i
+          -n place (and with them their                                  
+      918 -+  records and logs no kept snapshot needs).                  
+      919 -+- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.         
+      920 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                  
+      903 
+      904  ## Does anything ever remove snapshots?
+      905 
+     ...
+      922  - **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.
+           rs`, `xin-store/src/history_prune.rs`;
+      923    test `prune_forgets_snapshots_and_failed_runs_that_later_suc
+           ceeded` in
+      924    `xin/xin-cli/tests/snapshot.rs`.
+      943 ->>>>>>> conflict 1 of 1 ends                                  
+  ⎿  Updated docs/content/explanation/history.md -8
+      18  ## Keeping a snapshot isn't keeping its results
+      19 
+      20  `xin watch` makes a snapshot on every save. If every snapshot k
+          ept its results alive,
+      21 -<<<<<<< conflict 1 of 1                                        
+      22 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         -revision)                                                      
+      23 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      24 - nothing could ever be collected. So snapshots and recipes are 
+         -kept forever (they're small,                                   
+      25 --and they're enough to rebuild anything), but `xin gc` keeps th
+         -e *results* of only some:                                      
+      26 -+and they're enough to rebuild anything), but `xin store gc` ke
+         -eps the *results* of only some:                                
+      27 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      21  nothing could ever be collected. So snapshots and recipes are k
+          ept (they're small, and
+      22  they're enough to rebuild anything) until you prune them with `
+          xin store prune`, but `xin store gc` keeps the *results* of onl
+          y some:
+      30 ->>>>>>> conflict 1 of 1 ends                                   
+      23  HEAD, bookmarks, recent builds, and a thinning sample of older
+          days (the first and the median
+      24  build of each day with changes).
+      25 
+  ⎿  Updated docs/content/how-to/history.md -7
+      65 
+      66  ## How long old results are kept
+      67 
+      68 -<<<<<<< conflict 1 of 1                                        
+      69 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         -revision)                                                      
+      70 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      71 --Snapshots are never deleted, but `xin gc` keeps the outputs of
+         - only some: HEAD, bookmarks,                                   
+      72 -+Snapshots are never deleted, but `xin store gc` keeps the outp
+         -uts of only some: HEAD, bookmarks,                             
+      73 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      68  Snapshots stay until `xin store prune` forgets them, but `xin s
+          tore gc` keeps the outputs of only some: HEAD, bookmarks,
+      75 ->>>>>>> conflict 1 of 1 ends                                   
+      69  today's builds, all of the last earlier day with changes, and t
+          he first and the median build
+      70  of each earlier day with changes, for 30 such days (`--days`).
+          An older snapshot's results can
+      71  always be rebuilt: its recipes are kept. See [Free disk space](
+          ../free-space/).
+  ⎿  Updated docs/content/reference/cli.md -68
+      40    - [`xin store roots`](#xin-store-roots)
+      41    - [`xin store unroot`](#xin-store-unroot)
+      42    - [`xin store forget`](#xin-store-forget)
+      43 -<<<<<<< conflict 1 of 3                                        
+      44 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased 
+         -revision)                                                      
+      45 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination)
+      46 -+  - [`xin store gc`](#xin-store-gc)                           
+      47 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                   
+      43    - [`xin store gc`](#xin-store-gc)
+      44    - [`xin store prune`](#xin-store-prune)
+      50 ->>>>>>> conflict 1 of 3 ends                                   
+      45    - [`xin store pruned-clone`](#xin-store-pruned-clone)
+      46    - [`xin store locations`](#xin-store-locations)
+      47      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+     ...
+      942    roots         List the project roots registered in a store (
+           at --store)
+      943    unroot        Remove a project's root from a store (at --sto
+           re)
+      944    forget        Remove jobs' outputs from the store, so that t
+           he next build runs them again
+      951 -<<<<<<< conflict 2 of 3                                       
+      952 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased
+          - revision)                                                    
+      953 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination
+          -)                                                             
+      954 --  pruned-clone  Make a new store with only what building some
+          - targets needs, as of the latest build                        
+      955 -+  gc            Collect garbage: objects no kept snapshot nee
+          -ds, unused Nix roots, failed attempts                         
+      956 -+  pruned-clone  Make a new store with only what building some
+          - targets needs, as of one snapshot                            
+      957 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                  
+      945    gc            Collect garbage: objects no kept snapshot need
+           s, unused Nix roots, failed attempts
+      946    prune         Forget old snapshots, and the records and logs
+            only they needed
+      947    pruned-clone  Make a new store with only what building some
+           targets needs, as of one snapshot
+      961 ->>>>>>> conflict 2 of 3 ends                                  
+      948    locations     Where jobs' results are, compared with where t
+           he graph wants them (`meta.store`)
+      949    attach        Repair the project after it or one of its stor
+           es moved
+      950    upgrade       Convert a store of an older format to this one
+            (at PATH, or at --store)
+     ...
+      1095            Print help (see a summary with '-h')
+      1096  ```
+      1097 
+      1112 -<<<<<<< conflict 3 of 3                                      
+      1113 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebase
+           -d revision)                                                  
+      1114 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destinatio
+           -n)                                                           
+      1115 -+### xin store gc {#xin-store-gc}                            
+      1116 -+                                                            
+      1117 -+```text                                                     
+     … +57 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/store-layout.md -8
+      332  30 days with changes before that. It removes unused `roots/nix
+           ` links and all of `failed/`, and
+      333  lists unused *ingested* objects (possibly the only copy) witho
+           ut deleting them unless asked.
+      334  Deletion is two-phase: the manifest goes, the object is rename
+           d to `.trash-*` within its shard,
+      335 -<<<<<<< conflict 1 of 1                                       
+      336 -%%%%%%% diff from: ktzsonls b8ac725f "tmp" (parents of rebased
+          - revision)                                                    
+      337 -\\\\\\\        to: ktzsonls 43d6a4f7 "tmp" (rebase destination
+          -)                                                             
+      338 --then the owner sweeps it (also on every open); `xin gc --swee
+          -p` (as root, e.g. from cron) sweeps                           
+      339 -+then the owner sweeps it (also on every open); `xin store gc 
+          ---sweep` (as root, e.g. from cron) sweeps                     
+      340 - all trash, for users who never come back. Realisations and al
+          -l records stay. GC of a project                               
+      341 -+++++++ qqxxqwkn 3d4b92cb (rebased revision)                  
+      335  then the owner sweeps it (also on every open); `xin store gc -
+           -sweep` (as root, e.g. from cron) sweeps
+      336  all trash, for users who never come back. Realisations and all
+            records stay (until
+      337  `xin store prune`, below). GC of a project
+      345 ->>>>>>> conflict 1 of 1 ends                                  
+      338  store needs the store to itself: it refuses while other proces
+           ses have it open, and builds that
+      339  start meanwhile wait for it.
+      340 
+  ⎿  … +2 files changed
+     docs/design.md
+     xin/xin-cli/src/main.rs
+  Ran 4 shell commands (ctrl+o to expand)
+
+● I committed the work as two jj changes on top of the D-103 commit:
+
+  1. ktzsonls (b5bef982), "xin gc is now xin store gc (D-104); pruned-clone
+     help: any snapshot". It changes 17 files and contains only the rename, the
+     pruned-clone help fix, D-104, the regenerated CLI reference and the
+     original api_questions.md entry with the question marked open. I rebuilt it
+     from the parent and tested it on its own. Clippy is clean and 219 of 220
+     tests pass. The one failure is special_files_are_rejected, which fails on
+     the dev shell's long temp path, as before.
+  2. qqxxqwkn (71370f7f), "xin store prune: forget old snapshots, their records
+     and logs; history markers (D-105)". It changes 13 files and contains the
+     rest. The final tree is identical to what I tested before the split.
+
+  To split, I inserted the first change before the existing one, which made jj
+  rebase the prune change on top of it. That rebase conflicted in 7 files where
+  both changes edit the same lines. I resolved this by restoring the prune
+  change's content from the pre-split commit.
+
+  Both commits have you (finkernagel@…) as author. Your jj config still has no
+  user name or email, so I set them for that one command only and didn't change
+  your config. The working copy is a new empty change, mkkwvqty.
+
+✻ Churned for 1m 19s · done 4:13 PM
