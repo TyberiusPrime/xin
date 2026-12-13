@@ -525,10 +525,11 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   points to the current snapshot. A rollback writes a new HEAD that points at an old snapshot. A diff
   is computed *by job id* (stable across changes), then by IH, then by file-level manifest diff.
 - Snapshots, recipes, realisations, execution records, logs and *source/config objects* are
-  **precious**: GC does not delete them by default.
+  **precious**: GC does not delete them by default. Only `xin store prune` does (D-105).
 - **Bookmarks:** `refs/bookmarks/<name>` → snapshot hash. They are user-created, named and mutable (like git
   tags). Rollback and diff accept bookmark names.
-- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** Every snapshot is kept as metadata.
+- **Keeping a snapshot ≠ keeping its outputs alive (D-21).** Every snapshot is kept as metadata
+  (until pruned, D-105).
   However, in watch mode a snapshot is created for every change, and if all of them kept their outputs alive, GC
   could never delete anything. Only **HEAD, bookmarks, and a recent window of history** act as GC
   roots for outputs. The window is user policy. **GC only runs on command, never automatically.**
@@ -1150,7 +1151,8 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 `xin-store/src/gc.rs`; project stores only, no ranking yet).
 - **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *all* snapshots of today; *all* of the
   last earlier day with changes; and for each of the 30 (`--days`) earlier days with changes,
-  that day's earliest and median changing snapshot. Days are local calendar days, but only days
+  that day's earliest and median changing snapshot (the upper median of an even count, since
+  D-105: so a day thinned to those two keeps both). Days are local calendar days, but only days
   with changes count, so a month of holiday doesn't empty the window. A snapshot *changes*
   something if the graph or the lock differ from the previous snapshot, or if a job's success,
   outputs or Nix path differ from what that job last had.
@@ -3217,6 +3219,41 @@ What a run used (D-32) was in its execution record only.
 **D-104. `xin gc` is `xin store gc`** (refines D-41, D-72). Collecting garbage is something
 done to a store, like `pruned-clone`, `forget` and `rm`, so it lives with them. Same
 options, `--sweep` included. The old name is gone, without an alias (as in D-70, D-72).
+
+**D-105. `xin store prune` forgets old snapshots** (implemented: `xin-store/src/history_prune.rs`,
+`xin-cli/src/main.rs` `prune_history`, `xin-cli/src/snapshot.rs` `prune_notes`; refines D-21,
+D-41). GC never shrinks the history: snapshots, recipes, execution records and logs stay
+forever, and `xin watch` makes a snapshot per change. A pruned clone (D-100) drops history,
+but only as a new store.
+- **Which snapshots.** By default those whose outputs GC doesn't keep (D-41's window, same
+  `--days`), so that after a prune and a GC every snapshot left still has its outputs. Or, with
+  `--before <local date or time>`, every snapshot made before it. Always kept: every working
+  directory's HEAD, bookmarks, and snapshots a result view in the project or a clone is named
+  after (`xin-results@<8 hex>/`, D-55). A snapshot is kept in all histories if it is kept in
+  one.
+- **What goes with them.** Their history entries and `s/` files (record and result). Then,
+  with *live* IHs being those of the jobs of kept snapshots, those whose realisation's outputs
+  are all still in the store (the cache, and what `xin job log <path>` finds, D-103), and any IH
+  a live IH's records name (fork hosts, D-91): the recipes, execution records and kept failed
+  attempts of every other IH. Of live IHs, the failed records (any status but `ok` and
+  `mismatch`, which is evidence for `xin check`) of a job that has a later successful run,
+  by `job_id` (IH for records without one). Then every log no remaining record names.
+  Realisations (`r/`, `p/`) and import records stay: they are the cache and the
+  nondeterminism check (D-4). Check sessions (D-93) stay. The graph, lock and source objects of
+  pruned snapshots are left to the next GC, which keeps only those of snapshots in a history.
+- **A marker per gap.** Each run of consecutive pruned entries in a history gets
+  `refs/…/history/<first ms>-pruned-<rand>.json`, `{v, first_ms, last_ms, count, at_ms}`.
+  Readers of entries skip it (no snapshot hash in its name; older xins too). `xin snapshot
+  list` and `xin job history` show a line where it falls, markers with nothing left between
+  them merged: `┄┄ 3 snapshots pruned on 2026-12-13, made … to … UTC ┄┄`. `HEAD~n` counts the
+  entries left.
+- **Not part of GC, and confirmed.** GC deletes nothing that can't be rebuilt; prune deletes
+  history for good. So it is its own command, asks first (`-y` doesn't; on a non-terminal it
+  needs `-y`), prints what it would do with `-n`, and needs the project store to itself as GC
+  does. A shared store has no history and is refused.
+- **Idempotent window.** D-41's median of an even count is the upper one now: a day thinned to
+  its earliest and median keeps both on the next run, so pruning twice prunes nothing more
+  (until days age out of the window).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

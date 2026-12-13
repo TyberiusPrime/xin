@@ -65,7 +65,7 @@ the snapshot. Build there, change things, and delete it with `rm -rf` when you'r
 
 ## How long old results are kept
 
-Snapshots are never deleted, but `xin store gc` keeps the outputs of only some: HEAD, bookmarks,
+Snapshots stay until `xin store prune` forgets them, but `xin store gc` keeps the outputs of only some: HEAD, bookmarks,
 today's builds, all of the last earlier day with changes, and the first and the median build
 of each earlier day with changes, for 30 such days (`--days`). An older snapshot's results can
 always be rebuilt: its recipes are kept. See [Free disk space](../free-space/).

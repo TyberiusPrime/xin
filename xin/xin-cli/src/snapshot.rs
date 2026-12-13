@@ -467,14 +467,18 @@ pub fn snap8(snap: &Id) -> String {
 
 /// Print rows under a header, columns padded to their widest cell (the last one isn't).
 pub fn table(header: &[&str], rows: &[Vec<String>]) {
-    table_with(header, rows, usize::MAX, None);
+    table_with(header, rows, usize::MAX, None, &[]);
 }
 
 /// [`table`], leaving out columns that are empty in every row; the columns from `right` on
 /// are right-aligned (counts), and those from `group.0` on have a line above them with the
-/// label `group.1`.
-fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option<(usize, &str)>) {
+/// label `group.1`. `notes` are lines between the rows: `(i, text)` goes before row `i` (on
+/// stderr when piped, so the rows stay a clean table).
+fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option<(usize, &str)>, notes: &[(usize, String)]) {
     if !tty() {
+        for (_, n) in notes {
+            eprintln!("{n}");
+        }
         // For `cut -f`, `awk -F'\t'`, spreadsheets: tab-separated, every column (so their
         // positions don't depend on the rows), no decoration, counts as numbers.
         let clean = |c: &str| c.replace(['\t', '\n'], " ");
@@ -533,9 +537,50 @@ fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option
         );
     }
     line(&mut header.iter().copied());
-    for r in rows {
+    for (i, r) in rows.iter().enumerate() {
+        for (_, n) in notes.iter().filter(|(at, _)| *at == i) {
+            println!("{n}");
+        }
         line(&mut r.iter().map(String::as_str));
     }
+    for (_, n) in notes.iter().filter(|(at, _)| *at >= rows.len()) {
+        println!("{n}");
+    }
+}
+
+/// Where snapshots were pruned (D-105), as notes for a history table: merged where nothing
+/// is left between them, and only those after `after_ms` (the snapshot before what is shown).
+/// `row_times` are the times of the table's rows, oldest first.
+fn prune_notes(store: &Store, all: &[HistoryEntry], after_ms: i64, row_times: &[i64]) -> Res<Vec<(usize, String)>> {
+    let mut merged: Vec<xin_store::PruneMarker> = vec![];
+    for m in store.prune_markers()? {
+        if let Some(last) = merged.last_mut()
+            && !all.iter().any(|e| e.time_ms > last.last_ms && e.time_ms < m.first_ms)
+        {
+            last.first_ms = last.first_ms.min(m.first_ms);
+            last.last_ms = last.last_ms.max(m.last_ms);
+            last.count += m.count;
+            last.at_ms = last.at_ms.max(m.at_ms);
+            continue;
+        }
+        merged.push(m);
+    }
+    Ok(merged
+        .into_iter()
+        .filter(|m| m.last_ms > after_ms)
+        .map(|m| {
+            let at = row_times.iter().take_while(|t| **t < m.first_ms).count();
+            let day = |ms: i64| utc(ms).split(' ').next().unwrap_or("").to_owned();
+            let made = if m.first_ms == m.last_ms {
+                utc(m.first_ms)
+            } else {
+                format!("{} to {}", utc(m.first_ms), utc(m.last_ms))
+            };
+            let n = if m.count == 1 { "1 snapshot".to_owned() } else { format!("{} snapshots", m.count) };
+            let text = format!("┄┄ {n} pruned on {}, made {made} UTC ┄┄", day(m.at_ms));
+            (at, crate::style::paint(crate::style::Stream::Out, crate::style::DIM, &text))
+        })
+        .collect())
 }
 
 /// `xin snapshot list` / `xin job history <job>`: a table, newest last (next to the prompt).
@@ -545,6 +590,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let entries: Vec<HistoryEntry> = all.iter().rev().take(limit).cloned().collect();
     // The snapshot before the window: what the oldest row's inputs are compared with.
     let before = all.len().checked_sub(entries.len() + 1).map(|i| all[i].snap);
+    let before_ms = all.len().checked_sub(entries.len() + 1).map_or(i64::MIN, |i| all[i].time_ms);
     if entries.is_empty() {
         println!("no history yet (run `xin build`)");
         return Ok(());
@@ -626,7 +672,9 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             header.extend(upper.iter().map(String::as_str));
             // Oldest first: the newest is next to the prompt, as in a shell's `history`.
             more();
-            table_with(&header, &rows, first - 1, Some((first, "JOBS")));
+            let times: Vec<i64> = entries.iter().rev().map(|e| e.time_ms).collect();
+            let notes = prune_notes(store, &all, before_ms, &times)?;
+            table_with(&header, &rows, first - 1, Some((first, "JOBS")), &notes);
             if tty() && rows.iter().any(|r| !r[first - 1].is_empty()) {
                 println!("(INPUTS = inputs whose content changed since the row above, or that are new)");
             }
@@ -637,6 +685,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             let glob = xin_graph::glob::Glob::new(job)?;
             // Oldest first, as printed: each row's CHANGED compares it with the job's row above.
             let mut rows = Vec::new();
+            let mut row_times = Vec::new();
             let mut prev: BTreeMap<String, String> = BTreeMap::new();
             for e in entries.iter().rev() {
                 let (_, jobs) = jobs(store, &e.snap)?;
@@ -671,6 +720,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                         note.join("; "),
                     ]);
                     rows.push(row);
+                    row_times.push(e.time_ms);
                 }
             }
             if rows.is_empty() {
@@ -685,7 +735,8 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 header.push("JOB");
             }
             header.extend(["STATE", "CHANGED", "IH", "OUTPUTS", "NOTE"]);
-            table_with(&header, &rows, usize::MAX, None);
+            let notes = prune_notes(store, &all, before_ms, &row_times)?;
+            table_with(&header, &rows, usize::MAX, None, &notes);
             if tty() {
                 println!("(CHANGED * = outputs differ from the row above)");
             }

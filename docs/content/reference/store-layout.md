@@ -39,6 +39,7 @@ design doc or the code, those win.
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
+├── refs/history/<ms>-pruned-<rand>.json where `xin store prune` removed entries (D-105)
 ├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
 ├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
 ├── refs/checks/<ms>-<session>.json      reproducibility checks: one record per `xin check` (D-93)
@@ -332,9 +333,20 @@ today, the last earlier day with changes, and the earliest and median build of e
 lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
 then the owner sweeps it (also on every open); `xin store gc --sweep` (as root, e.g. from cron) sweeps
-all trash, for users who never come back. Realisations and all records stay. GC of a project
+all trash, for users who never come back. Realisations and all records stay (until
+`xin store prune`, below). GC of a project
 store needs the store to itself: it refuses while other processes have it open, and builds that
 start meanwhile wait for it.
+
+`xin store prune [-n] [-y] [--days N | --before DATE]` (D-105) is the only thing that deletes
+snapshots. It removes the history entries and `s/` files of the snapshots GC doesn't keep (with
+`--before`: those made before DATE; HEAD, bookmarks and snapshots named by a
+`xin-results@<snap>/` view stay), then the `d/` recipes, `x/` records and kept failed attempts
+of every IH that no kept snapshot has and whose realisation's outputs are gone, the failed
+records of a job (by `job_id`) that has a later successful one, and every `l/` log no remaining
+record names. Each run of removed entries gets a marker,
+`refs/…/history/<first ms>-pruned-<rand>.json` (`{"v":1,"first_ms","last_ms","count","at_ms"}`),
+which readers of entries skip: its name has no snapshot hash. Realisations (`r/`, `p/`) stay.
 
 GC also honours the project roots (`roots/*.json`) of every store, and the temp roots of every
 other lease. In a **shared store** it doesn't need the store to itself: it takes `gc.lock`, then

@@ -41,6 +41,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store unroot`](#xin-store-unroot)
   - [`xin store forget`](#xin-store-forget)
   - [`xin store gc`](#xin-store-gc)
+  - [`xin store prune`](#xin-store-prune)
   - [`xin store pruned-clone`](#xin-store-pruned-clone)
   - [`xin store locations`](#xin-store-locations)
     - [`xin store locations verify`](#xin-store-locations-verify)
@@ -942,6 +943,7 @@ Commands:
   unroot        Remove a project's root from a store (at --store)
   forget        Remove jobs' outputs from the store, so that the next build runs them again
   gc            Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts
+  prune         Forget old snapshots, and the records and logs only they needed
   pruned-clone  Make a new store with only what building some targets needs, as of one snapshot
   locations     Where jobs' results are, compared with where the graph wants them (`meta.store`)
   attach        Repair the project after it or one of its stores moved
@@ -1137,6 +1139,54 @@ Options:
       --sweep
           Don't collect: only delete the trash of earlier collections, whoever owns it. Other users'
           trash needs root (e.g. a cron job for a shared store)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin store prune {#xin-store-prune}
+
+```text
+Forget old snapshots, and the records and logs only they needed.
+
+By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or with
+--before those made before a date. HEAD, bookmarks and snapshots a result view is named after
+(`xin-results@<snapshot>/`) stay. With them go the recipes, execution records and logs of jobs no
+remaining snapshot has and whose result is gone from the store, and the failed runs of every job
+that succeeded later. The history says where snapshots were pruned. `xin store gc` afterwards
+collects the objects only they needed.
+
+Usage: xin store prune [OPTIONS]
+
+Options:
+  -n, --dry-run
+          Only show what would be pruned
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -y, --yes
+          Don't ask for confirmation
+
+      --days <DAYS>
+          How many earlier days with changes keep their earliest and median build (as in `xin store
+          gc`)
+          
+          [default: 30]
+
+      --before <DATE>
+          Instead: prune every snapshot made before this local date or time (`2026-11-30`,
+          `2026-11-30 14:00`)
+
+  -v, --verbose
+          List every kept snapshot
 
   -h, --help
           Print help (see a summary with '-h')

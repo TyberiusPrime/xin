@@ -27,6 +27,7 @@ use fs_err as fs;
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
 use crate::nix::{ImportMode, NixPath};
+use crate::history::HistoryEntry;
 use crate::store::{Producer, Result, Store, StoreError};
 
 pub const GC_LOCK: &str = "gc.lock";
@@ -70,6 +71,10 @@ pub enum Keep {
     LastActiveDay,
     Earliest,
     Median,
+    /// Made at or after the cut-off of `xin store prune --before` (D-105).
+    After,
+    /// A result view in the project is named after it (`xin-results@<snap>/`, D-105).
+    View,
 }
 
 #[derive(Clone, Debug)]
@@ -153,7 +158,7 @@ pub fn select_window(
         let mut changed: Vec<&&WindowEntry> = es.iter().filter(|e| e.changed).collect();
         changed.sort_by_key(|e| (e.time_ms, e.snap));
         keep.entry(changed[0].snap).or_default().insert(Keep::Earliest);
-        keep.entry(changed[(changed.len() - 1) / 2].snap).or_default().insert(Keep::Median);
+        keep.entry(changed[changed.len() / 2].snap).or_default().insert(Keep::Median);
     }
     keep
 }
@@ -169,14 +174,14 @@ pub fn local_day(ms: i64) -> i64 {
     }
 }
 
-fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
+pub(crate) fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
     match v {
         Value::Object(m) => Some(m),
         _ => None,
     }
 }
 
-fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a str> {
+pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a str> {
     match m.get(k) {
         Some(Value::Str(s)) => Some(s),
         _ => None,
@@ -209,46 +214,26 @@ pub(crate) fn collect_refs(v: &Value, objects: &mut BTreeSet<Id>, nix: &mut BTre
     }
 }
 
-/// Holds `gc.lock`; removed on drop.
-/// `gc.lock`, held while it lives ([`Store::lock_exclusive`], GC).
-pub struct GcLock(PathBuf);
-
-impl Drop for GcLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+/// The snapshots of every working directory and which of them keep their outputs (D-41).
+pub(crate) struct Window {
+    /// Each working directory (`None`: the project, else a clone, D-68) with its history.
+    pub histories: Vec<(Option<String>, Vec<HistoryEntry>)>,
+    /// Every snapshot in a history, with its result merged in.
+    pub snaps: BTreeMap<Id, BTreeMap<String, Value>>,
+    pub keep: BTreeMap<Id, BTreeSet<Keep>>,
 }
 
 impl Store {
-    /// Collect garbage (D-41). A project store is needed to ourselves: fails with
-    /// `InUse` while other processes hold leases, and builds that open the store
-    /// meanwhile wait for us. A shared store honours temp roots instead (D-42).
-    pub fn gc(&self, opts: &GcOptions) -> Result<GcReport> {
-        if !self.writable() {
-            return Err(StoreError::ReadOnly);
-        }
-        let shared = self.header().shared;
-        let _lock = if opts.dry_run { None } else { Some(self.take_gc_lock()?) };
-        // Take the lock first, then check the leases (or read their temp roots); `open`
-        // (or `protect`) does it the other way round. So either they see our lock, or
-        // we see their lease.
-        let others = self.other_leases();
-        if others > 0 && !opts.dry_run && !shared {
-            return Err(StoreError::InUse(others));
-        }
-
-        let mut report = GcReport::default();
+    /// HEADs, bookmarks and the activity-based window of every working directory (D-41).
+    pub(crate) fn window(&self, active_days: usize, now_ms: i64) -> Result<Window> {
         // Every working directory: the project and its clones (D-68), each with its own
         // history and HEAD.
         let wts: Vec<Option<String>> = std::iter::once(None).chain(self.worktrees()?.into_iter().map(|w| Some(w.id))).collect();
         let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-        let now = jiff::Timestamp::now();
-        let now_ms = now.as_millisecond();
         let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
-        let mut all: Vec<(i64, Id)> = Vec::new();
-        for wt in &wts {
+        let mut histories = Vec::new();
+        for wt in wts {
             let history = self.history_of(wt.as_deref())?;
-            all.extend(history.iter().map(|e| (e.time_ms, e.snap)));
             for e in &history {
                 if let std::collections::btree_map::Entry::Vacant(slot) = snaps.entry(e.snap) {
                     let v = self.snapshot(&e.snap)?;
@@ -281,17 +266,54 @@ impl Store {
                     changed,
                 });
             }
-            for (snap, why) in select_window(&entries, now_ms, opts.active_days, local_day) {
+            for (snap, why) in select_window(&entries, now_ms, active_days, local_day) {
                 keep.entry(snap).or_default().extend(why);
             }
             if let Some(h) = self.head_of(wt.as_deref())? {
                 keep.entry(h).or_default().insert(Keep::Head);
             }
+            histories.push((wt, history));
         }
-        report.snapshots = snaps.len();
         for (_, b) in self.bookmarks()? {
             keep.entry(b).or_default().insert(Keep::Bookmark);
         }
+        Ok(Window { histories, snaps, keep })
+    }
+}
+
+/// Holds `gc.lock`; removed on drop.
+/// `gc.lock`, held while it lives ([`Store::lock_exclusive`], GC).
+pub struct GcLock(PathBuf);
+
+impl Drop for GcLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl Store {
+    /// Collect garbage (D-41). A project store is needed to ourselves: fails with
+    /// `InUse` while other processes hold leases, and builds that open the store
+    /// meanwhile wait for us. A shared store honours temp roots instead (D-42).
+    pub fn gc(&self, opts: &GcOptions) -> Result<GcReport> {
+        if !self.writable() {
+            return Err(StoreError::ReadOnly);
+        }
+        let shared = self.header().shared;
+        let _lock = if opts.dry_run { None } else { Some(self.take_gc_lock()?) };
+        // Take the lock first, then check the leases (or read their temp roots); `open`
+        // (or `protect`) does it the other way round. So either they see our lock, or
+        // we see their lease.
+        let others = self.other_leases();
+        if others > 0 && !opts.dry_run && !shared {
+            return Err(StoreError::InUse(others));
+        }
+
+        let mut report = GcReport::default();
+        let now = jiff::Timestamp::now();
+        let Window { histories, snaps, keep } = self.window(opts.active_days, now.as_millisecond())?;
+        report.snapshots = snaps.len();
+        let all: Vec<(i64, Id)> = histories.iter().flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap))).collect();
 
         // Roots: the result view, the projects that use this store, running processes.
         let mut objects: BTreeSet<Id> = opts.extra_roots.iter().copied().collect();
@@ -339,6 +361,7 @@ impl Store {
                 }
             }
         }
+        let mut all = all;
         all.sort();
         for (t, snap) in all {
             if let Some(why) = keep.get(&snap)
@@ -626,7 +649,7 @@ mod tests {
         let entries = vec![
             // Day 1: old, beyond the active window of 2.
             e(1, 9, 1, true),
-            // Day 3: earliest 2, median of [2, 3, 4, 5] is 3; 6 changed nothing.
+            // Day 3: earliest 2, median of [2, 3, 4, 5] is 4 (the upper one); 6 changed nothing.
             e(3, 8, 2, true),
             e(3, 9, 3, true),
             e(3, 10, 6, false),
@@ -654,7 +677,7 @@ mod tests {
             kept,
             vec![
                 (2, vec![Earliest]),
-                (3, vec![Median]),
+                (4, vec![Median]),
                 (8, vec![Earliest]),
                 (9, vec![Median]),
                 (11, vec![LastActiveDay]),
@@ -666,5 +689,9 @@ mod tests {
         // A single change on a day is both its earliest and its median.
         let k = select_window(&[e(1, 1, 1, true), e(2, 1, 2, true), e(3, 1, 3, true)], 3 * DAY, 5, utc);
         assert_eq!(k[&id(1)], [Earliest, Median].into());
+        // Idempotent: a day thinned to its earliest and median (`xin store prune`) keeps both.
+        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(10, 9, 11, true), e(20, 1, 13, true)];
+        let k = select_window(&day3, 20 * DAY, 2, utc);
+        assert_eq!((k[&id(2)].clone(), k[&id(4)].clone()), ([Earliest].into(), [Median].into()));
     }
 }

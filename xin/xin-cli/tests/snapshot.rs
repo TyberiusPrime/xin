@@ -116,3 +116,60 @@ fn a_job_that_gives_the_same_output_again_says_so() {
     assert!(line("copy").starts_with("built") && !line("copy").contains("as before"), "{out}");
     assert!(line("after").starts_with("cached"), "{out}");
 }
+
+/// The execution records in a project's store.
+fn records(dir: &Path) -> usize {
+    fn count(p: &Path) -> usize {
+        match fs::read_dir(p) {
+            Ok(it) => it.flatten().map(|e| if e.path().is_dir() { count(&e.path()) } else { 1 }).sum(),
+            Err(_) => 0,
+        }
+    }
+    count(&dir.join(".xin/store/x"))
+}
+
+#[test]
+fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // 1: built; 2: fails (bookmarked); 3: a new version that works; 4: the same, cached.
+    project(dir, &[("j", "r1", "echo one; cat $in_r > f")]);
+    assert!(xin(dir, &["build"]).status.success());
+    project(dir, &[("j", "r1", "echo two >&2; exit 1")]);
+    assert!(!xin(dir, &["build"]).status.success());
+    assert!(xin(dir, &["snapshot", "bookmark", "bad"]).status.success());
+    project(dir, &[("j", "r1", "echo three; cat $in_r > g")]);
+    assert!(xin(dir, &["build"]).status.success());
+    assert!(xin(dir, &["build"]).status.success());
+    assert_eq!(records(dir), 3);
+
+    // The default keeps all of today, but the failed run has a later success.
+    let o = xin(dir, &["store", "prune", "-n"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.contains("4 in the history, 0 would be pruned, 4 kept"), "{out}");
+    assert!(out.contains("1 execution record(s) (1 of failed runs that later succeeded) and 0 recipe(s) would be removed"), "{out}");
+    assert_eq!(records(dir), 3, "a dry run changes nothing");
+
+    // Everything before a date in the future: HEAD and the bookmark stay.
+    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.contains("4 in the history, 2 would be pruned"), "{out}");
+    assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"), "{out}");
+    // Version 1's result is still in the store, so its record stays; the failed one goes.
+    assert_eq!(records(dir), 2);
+    let o = xin(dir, &["snapshot", "list"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(stdout.lines().count(), 3, "a header and two snapshots: {stdout}");
+    assert_eq!(stderr.matches("1 snapshot pruned on ").count(), 2, "a marker per gap: {stderr}");
+    // HEAD~1 is the bookmark now, and the job's log still works.
+    let o = xin(dir, &["snapshot", "show", "HEAD~1"]);
+    assert!(text(&o).contains("bad"), "{}", text(&o));
+    let o = xin(dir, &["job", "log", "j", "--stdout"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "three\n", "{}", text(&o));
+    // Nothing more to do.
+    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    assert!(text(&o).contains("nothing to prune"), "{}", text(&o));
+}

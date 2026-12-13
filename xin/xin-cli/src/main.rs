@@ -593,6 +593,34 @@ enum StoreCmd {
         #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
         sweep: bool,
     },
+    // D-105
+    /// Forget old snapshots, and the records and logs only they needed.
+    ///
+    /// By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or
+    /// with --before those made before a date. HEAD, bookmarks and snapshots a result view is
+    /// named after (`xin-results@<snapshot>/`) stay. With them go the recipes, execution records
+    /// and logs of jobs no remaining snapshot has and whose result is gone from the store, and
+    /// the failed runs of every job that succeeded later. The history says where snapshots were
+    /// pruned. `xin store gc` afterwards collects the objects only they needed.
+    Prune {
+        /// Only show what would be pruned.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+        /// How many earlier days with changes keep their earliest and median build (as in
+        /// `xin store gc`).
+        #[arg(long, default_value_t = 30, conflicts_with = "before")]
+        days: usize,
+        /// Instead: prune every snapshot made before this local date or time
+        /// (`2026-11-30`, `2026-11-30 14:00`).
+        #[arg(long, value_name = "DATE")]
+        before: Option<String>,
+        /// List every kept snapshot.
+        #[arg(short, long)]
+        verbose: bool,
+    },
     // D-100
     /// Make a new store with only what building some targets needs, as of one snapshot.
     ///
@@ -1025,6 +1053,10 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     String::from_utf8_lossy(&r.path)
                 );
             }
+        }
+        Cmd::Store(StoreCmd::Prune { dry_run, yes, days, before, verbose }) => {
+            let s = Store::open(&store_path, None)?;
+            return prune_history(&s, &store_path, dry_run, yes, days, before.as_deref(), verbose);
         }
         Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap, ingest_references }) => {
             let s = Store::open(&store_path, None)?;
@@ -1747,6 +1779,115 @@ fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path
     done
 }
 
+/// Why a snapshot is kept, in words.
+fn keep_words(why: &[xin_store::Keep]) -> String {
+    why.iter()
+        .map(|k| match k {
+            xin_store::Keep::Head => "HEAD",
+            xin_store::Keep::Bookmark => "bookmark",
+            xin_store::Keep::Today => "today",
+            xin_store::Keep::LastActiveDay => "last day with changes",
+            xin_store::Keep::Earliest => "earliest of its day",
+            xin_store::Keep::Median => "median of its day",
+            xin_store::Keep::After => "after the cut-off",
+            xin_store::Keep::View => "a result view",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A local date or date and time (`2026-11-30`, `2026-11-30 14:00`) as Unix ms.
+fn local_time_ms(s: &str) -> Res<i64> {
+    let t = s.trim().replace(' ', "T");
+    let dt = match t.parse::<jiff::civil::DateTime>() {
+        Ok(dt) => dt,
+        Err(_) => t
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| format!("{s:?}: not a date (2026-11-30) or a date and time (2026-11-30 14:00)"))?
+            .to_datetime(jiff::civil::Time::midnight()),
+    };
+    Ok(jiff::tz::TimeZone::system().to_timestamp(dt)?.as_millisecond())
+}
+
+/// The snapshots the result views of the project and its clones are named after
+/// (`xin-results@<8 hex>/`; bookmarks are kept anyway).
+fn view_snapshots(s: &Store, store_path: &std::path::Path) -> Res<Vec<Id>> {
+    let mut roots: Vec<PathBuf> = project_of(store_path).into_iter().collect();
+    roots.extend(s.worktrees()?.into_iter().filter_map(|w| w.root));
+    let all = s.all_history()?;
+    let mut out = vec![];
+    for root in roots {
+        let Ok(it) = fs::read_dir(&root) else { continue };
+        for e in it.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(hex) = name.strip_prefix(xin_graph::results::VIEW_PREFIX) else { continue };
+            if hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                out.extend(all.iter().filter(|h| h.snap.digest.to_hex().starts_with(hex)).map(|h| h.snap));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `xin store prune` (D-105).
+fn prune_history(s: &Store, store_path: &std::path::Path, dry_run: bool, yes: bool, days: usize, before: Option<&str>, verbose: bool) -> Res<ExitCode> {
+    let opts = xin_store::PruneOptions {
+        dry_run: true,
+        active_days: days,
+        before_ms: before.map(local_time_ms).transpose()?,
+        keep: view_snapshots(s, store_path)?,
+    };
+    // First what it would do; then, confirmed, do it.
+    let r = s.prune_history(&opts)?;
+    let would = "would be ";
+    let span = match (r.pruned.first(), r.pruned.last()) {
+        (Some((a, _)), Some((b, _))) => format!(" ({} to {} UTC)", log::utc(*a), log::utc(*b)),
+        _ => String::new(),
+    };
+    println!(
+        "snapshots: {} in the history, {} {would}pruned{span}, {} kept",
+        r.snapshots,
+        r.pruned.len(),
+        r.kept.len()
+    );
+    if verbose {
+        let all = s.all_history()?;
+        for e in all.iter().filter(|e| r.kept.contains_key(&e.snap)) {
+            let why: Vec<xin_store::Keep> = r.kept[&e.snap].iter().copied().collect();
+            println!("  {} UTC  {}  {}", log::utc(e.time_ms), &e.snap.to_string()[..17], keep_words(&why));
+        }
+    }
+    let failed = match r.failed_records {
+        0 => String::new(),
+        n => format!(" ({n} of failed runs that later succeeded)"),
+    };
+    println!("records:   {} execution record(s){failed} and {} recipe(s) {would}removed", r.records, r.recipes);
+    println!("logs:      {} {would}removed ({})", r.logs, human(r.log_bytes));
+    if r.attempts > 0 {
+        println!("failed:    {} kept attempt(s) {would}removed", r.attempts);
+    }
+    if r.pruned.is_empty() && r.records == 0 && r.logs == 0 && r.attempts == 0 {
+        println!("nothing to prune");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if dry_run {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !yes && !confirm("prune them? This can't be undone")? {
+        println!("not pruned");
+        return Ok(ExitCode::FAILURE);
+    }
+    let r = s.prune_history(&xin_store::PruneOptions { dry_run: false, ..opts })?;
+    println!(
+        "pruned {} snapshot(s), {} record(s), {} log(s) ({}); `xin store gc` collects the objects only they needed",
+        r.pruned.len(),
+        r.records,
+        r.logs,
+        human(r.log_bytes)
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 struct GcArgs {
     dry_run: bool,
     remove_ingested: bool,
@@ -1789,18 +1930,7 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
     println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
     if verbose {
         for (t, snap, why) in &r.kept {
-            let why: Vec<&str> = why
-                .iter()
-                .map(|k| match k {
-                    xin_store::Keep::Head => "HEAD",
-                    xin_store::Keep::Bookmark => "bookmark",
-                    xin_store::Keep::Today => "today",
-                    xin_store::Keep::LastActiveDay => "last day with changes",
-                    xin_store::Keep::Earliest => "earliest of its day",
-                    xin_store::Keep::Median => "median of its day",
-                })
-                .collect();
-            println!("  {} UTC  {}  {}", log::utc(*t), &snap.to_string()[..17], why.join(", "));
+            println!("  {} UTC  {}  {}", log::utc(*t), &snap.to_string()[..17], keep_words(why));
         }
     }
     println!(

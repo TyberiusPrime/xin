@@ -18,8 +18,8 @@ and to delete it, `xin store gc`.
 
 ## What's kept
 
-Snapshots and recipes are kept forever: they're small, and they let you rebuild anything.
-Results are kept for some snapshots only:
+Snapshots and recipes are kept until you prune them (below): they're small, and they let you
+rebuild anything. Results are kept for some snapshots only:
 
 - HEAD and every bookmark;
 - today's builds, and the last earlier day with changes;
@@ -31,6 +31,34 @@ Results are kept for some snapshots only:
 
 Ingested data that nothing uses any more stays, because its source may have changed since and
 it may be the only copy. `--remove-ingested` deletes it too.
+
+## Prune old snapshots
+
+The history itself only grows: every build is a snapshot, `xin watch` makes one per change, and
+each keeps its jobs' records and logs. `xin store prune` forgets the snapshots whose results
+`xin store gc` no longer keeps, and what only they needed:
+
+```console
+$ xin store prune -n
+snapshots: 412 in the history, 371 would be pruned (2026-09-02 08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept
+records:   1630 execution record(s) (12 of failed runs that later succeeded) and 1540 recipe(s) would be removed
+logs:      2911 would be removed (1.3 GiB)
+$ xin store prune                 # asks first; -y doesn't
+$ xin store gc                    # then frees what only they needed
+```
+
+`--before 2026-11-30` prunes every snapshot made before that day instead. HEAD, bookmarks and
+snapshots a `xin-results@…/` view is named after always stay. Records and logs of jobs whose
+results are still in the store stay too, and so do those of jobs in a kept snapshot, except
+failed runs of a job that later succeeded.
+
+Pruning can't be undone: `xin snapshot diff`, `xin job history` and `xin job log` no longer see
+those builds, and `HEAD~n` counts only what's left. Where snapshots were pruned, the history
+says so:
+
+```text
+┄┄ 37 snapshots pruned on 2026-12-13, made 2026-11-02 09:14:02 to 2026-11-02 18:40:11 UTC ┄┄
+```
 
 ## Remove particular results
 

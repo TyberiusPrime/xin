@@ -911,6 +911,14 @@ Format per entry:
   realisations, `x/` execution records or `l/` logs, and it keeps the graph, lock and program
   source objects of *every* snapshot alive, so that any old snapshot can be rebuilt. The only
   way to drop history today is a pruned clone (one snapshot, cut down to the jobs kept) that
-  replaces the store. *Open:* a way to forget old snapshots in place (and with them their
-  records and logs no kept snapshot needs).
-- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.
+  replaces the store.
+- **Now (D-105):** `xin store prune` forgets the snapshots GC no longer keeps the outputs of
+  (or, with `--before DATE`, those made before a date); HEAD, bookmarks and snapshots a
+  `xin-results@…/` view is named after stay. With them go the recipes, records and logs of
+  jobs no kept snapshot has and whose results are gone, and the failed runs of every job that
+  succeeded later. Each gap in the history gets a marker that `xin snapshot list` and
+  `xin job history` show. It asks first (`-y`), `-n` only reports, and `xin store gc` afterwards
+  frees the objects only the pruned snapshots needed. (`xin gc` became `xin store gc`, D-104.)
+- **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.rs`, `xin-store/src/history_prune.rs`;
+  test `prune_forgets_snapshots_and_failed_runs_that_later_succeeded` in
+  `xin/xin-cli/tests/snapshot.rs`.
