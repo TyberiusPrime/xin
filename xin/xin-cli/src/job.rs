@@ -186,6 +186,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
             runs.len(),
             q = xin_graph::shell_word(job),
         );
+        if let Some(u) = crate::log::usage_detail(r) {
+            println!("used     {u}");
+        }
     } else {
         println!("ran      never here (its result came from elsewhere: a cache hit from another store or a remote)");
     }

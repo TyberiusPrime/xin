@@ -880,3 +880,23 @@ Format per entry:
 - **Refs:** D-98, D-61, D-65; `xin/xin-py/py/xin/_core.py` (`under`, `unexport`,
   `ExportOp.remove`, `export_jobs`); test `library_exports_mapped_nested_and_removed` in
   `xin/xin-cli/tests/program.rs`.
+
+## A job's resource usage, the stderr of one particular run, and paths from any view
+
+- **Q:** How do I report a job's resource usage? `xin job history` doesn't show it and
+  `xin job log` doesn't either. And with `xin job log`, how do I get the stderr of just one
+  particular run? And can `job log` / `job history` take `xin-results-<export>/…` paths (links
+  into the store)?
+- **A:** Usage was measured for every run (cgroup v2, D-32) but only stored in the execution
+  record (`resources.used`). Now (D-103):
+  - Each line of `xin job log <job> --list` shows CPU time and peak memory beside wall time:
+    `run 1/2  … UTC     12.3s  cpu    45.2s  peak    3.1 GiB  ok  job …`.
+  - `xin job show <job>` has a `used` line for the latest run: CPU (user, system), peak memory
+    of the memory reserved, bytes read/written, peak processes, OOM kills.
+  - `xin job log <job> --run N [--stderr]`: run N of the list (with `--history`, numbered over
+    all versions), preceded by its `used` line on stderr.
+  - Both commands take a path into the store through any view (`xin-results-<export>/…`,
+    `xin-results@<bookmark>/…`, a file inside an output). `job history` maps it to the job that
+    has the object as an output and says so: `xin-results-mine/j/f: output out of job j`.
+- **Refs:** D-32, D-37, D-103; `xin-cli/src/log.rs`, `xin-cli/src/job.rs`,
+  `xin-cli/tests/failed.rs`.

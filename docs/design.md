@@ -1129,12 +1129,12 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - Entries are written once, after the claim, so they only ever point at existing claims. A crash
   in between loses an entry; `xin fsck` will rebuild `p/` from `r/`. It is a real directory and not
   `cache/`, because remote stores must answer it as a lookup path (one listing).
-- **`xin job log <job id[:output] | oh/ih prefix>`** (job ids via the latest snapshot that has them,
-  failed runs included (D-38), then the result view): object → `p/` → IHs → `x/<sh>/<ih>/` →
-  the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, status, job
-  id) on stderr and prints the latest run's stdout and then its stderr to stdout, each under a header on
+- **`xin job log <job id[:output] | path | oh/ih prefix>`** (job ids via the latest snapshot that has them,
+  failed runs included (D-38), then a path into the store, any view, D-103): object → `p/` → IHs → `x/<sh>/<ih>/` →
+  the runs that produced *this* output → `logs` → `l/`. It lists the runs (time, wall time, CPU time and peak
+  memory (D-103), status, job id) on stderr and prints the latest run's stdout and then its stderr to stdout, each under a header on
   stderr (an empty one is only named); `--stdout` or `--stderr` prints just one, without a header. `--all` prints every run's log,
-  `--list` only lists. For an IH it shows all runs, failed ones included. `--snap <ref>` looks the
+  `--run N` the log of run N of the list (D-103), `--list` only lists. For an IH it shows all runs, failed ones included. `--snap <ref>` looks the
   job id up in that snapshot (`HEAD~n`, a bookmark, a hash prefix) instead of the latest one that has it.
 
 ## 8. Garbage collection (format implications only)
@@ -3196,6 +3196,22 @@ an error.
   evaluation replaces or removes those, and an entry for a root the program declares. Other
   entries are the user's and stay. A program without `editor` calls removes xin's entries and the view.
 - ty gets nothing: it has one environment per project, as far as its configuration goes.
+
+**D-103. `xin job log` shows what runs used, any run's log, and takes any path into the store**
+(implemented: `xin-cli/src/log.rs` `usage_short`, `usage_detail`, `path_object`, `job_of_path`).
+What a run used (D-32) was in its execution record only.
+- **Usage.** Each line of the run list has the run's CPU time (user + system) and peak memory
+  between wall time and status, fixed width, blank for runs without a measurement (copies, fork
+  hosts). `xin job show` adds a `used` line for the latest run: CPU (user, system), peak memory
+  against the memory reserved, bytes read and written, peak process count, OOM kills.
+- **`--run N`** prints the log of run N of the list (as numbered there, so with `--history`
+  over all versions), after a `run N/M used …` line on stderr. A run without the stream asked
+  for says so on stderr rather than printing nothing.
+- **Paths.** `xin job log` took a path in `xin-results/` only. Now `what` is first taken as a
+  path itself (from the current directory, links followed: any view, `xin-results-<export>/`,
+  `xin-results@<snap>/`, or a path inside a store object), then inside `xin-results/`.
+  `xin job history` takes such a path too: the job that has the object as an output, in the
+  newest snapshot that has one (a job id or glob of the history wins over a path of that name).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

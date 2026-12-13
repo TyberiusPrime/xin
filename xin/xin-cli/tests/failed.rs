@@ -58,3 +58,59 @@ fn the_log_of_every_version_of_a_job() {
     let o = xin(dir, &["job", "log", "j:out", "--history"]);
     assert!(!o.status.success() && text(&o).contains("--history takes a job id"), "{}", text(&o));
 }
+
+#[test]
+fn the_log_of_one_run_and_what_it_used() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo first >&2; cat $in_r > f")]);
+    assert!(xin(dir, &["build"]).status.success());
+    project(dir, &[("j", "r1", "echo second >&2; exit 1")]);
+    assert!(!xin(dir, &["build"]).status.success());
+
+    // The run list says what each run used.
+    let o = xin(dir, &["job", "log", "j", "--history", "--list"]);
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    let runs: Vec<&str> = err.lines().filter(|l| l.starts_with("run ")).collect();
+    assert!(runs.len() == 2 && runs.iter().all(|r| r.contains("  cpu ") && r.contains("  peak ")), "{err}");
+    // Any run's stderr, by its number in that list, after what it used.
+    let o = xin(dir, &["job", "log", "j", "--history", "--run", "1", "--stderr"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "first\n", "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("run 1/2 used cpu "), "{}", text(&o));
+    let o = xin(dir, &["job", "log", "j", "--history", "--run", "2", "--stderr"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "second\n", "{}", text(&o));
+    let o = xin(dir, &["job", "log", "j", "--history", "--run", "3"]);
+    assert!(!o.status.success() && text(&o).contains("there is no run 3: j has 2 run(s)"), "{}", text(&o));
+    // `xin job show` too.
+    let o = xin(dir, &["job", "show", "j"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("\nused     cpu "), "{}", text(&o));
+}
+
+#[test]
+fn a_path_into_the_store_names_its_job() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo made; cat $in_r > f")]);
+    // A view other than xin-results/: an export's.
+    let graph = fs_err::read_to_string(dir.join("xin.json")).unwrap();
+    let graph = graph.replacen("{\"xin\": 1,", "{\"xin\": 1, \"exports\": {\"mine\": {\"j\": [\"out\"]}},", 1);
+    fs_err::write(dir.join("xin.json"), graph).unwrap();
+    let o = xin(dir, &["build", "mine"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let link = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.starts_with("xin-results-"));
+    let view = link.unwrap_or_else(|| panic!("no export view: {}", text(&o)));
+    // The link itself, and a path inside the object it points to.
+    for path in [format!("{view}/j"), format!("{view}/j/f")] {
+        let o = xin(dir, &["job", "log", &path, "--stdout"]);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "made\n", "{path}: {}", text(&o));
+        let o = xin(dir, &["job", "history", &path]);
+        let out = text(&o);
+        assert!(o.status.success() && out.contains(&format!("{path}: output out of job j")) && out.contains("built"), "{path}: {out}");
+    }
+}

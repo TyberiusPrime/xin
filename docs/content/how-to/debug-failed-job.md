@@ -26,10 +26,17 @@ could be made are in `xin-results-partial/`; `xin-results/` keeps the last compl
 $ xin job log report            # stdout, then stderr, of the latest run
 $ xin job log report --stderr   # only stderr, no header: for piping
 $ xin job log report --all      # every run, not only the latest
+$ xin job log report --list     # only the list of runs
+$ xin job log report --run 2 --stderr   # stderr of run 2 of that list
 ```
 
-`xin job log` also takes a path in `xin-results/`, or an `oh_…` hash: it finds the run that
-made that output.
+Each run in the list shows its wall time, CPU time and peak memory; `--run N` also prints
+everything the run used (CPU, memory against what was reserved, I/O, processes).
+`xin job show report` does the same for the latest run.
+
+`xin job log` also takes a path into the store, through any result view (`xin-results/…`,
+`xin-results-<export>/…`, `xin-results@<bookmark>/…`, a file inside an output), or an `oh_…`
+hash: it finds the run that made that output. `xin job history` takes such a path too.
 
 ## See what the job was given
 

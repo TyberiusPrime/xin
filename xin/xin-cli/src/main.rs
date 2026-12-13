@@ -415,8 +415,9 @@ enum JobCmd {
     ///
     /// The run list and headers go to stderr, the log itself to stdout.
     Log {
-        /// `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or
-        /// job (`oh_…`, `ih_…`, or bare hex).
+        /// `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result
+        /// view, e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`,
+        /// `ih_…`, or bare hex).
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         what: String,
         /// Show only stdout, without a header (default: stdout, then stderr, each under a
@@ -436,6 +437,10 @@ enum JobCmd {
         /// Show the log of every run, not just the latest.
         #[arg(long, short)]
         all: bool,
+        /// Show the log of run N (the N of `run N/M` in the list) instead of the latest's,
+        /// with everything it used.
+        #[arg(long, short, value_name = "N", conflicts_with_all = ["all", "list"])]
+        run: Option<usize>,
         /// The runs of every version the job id had (each ih over the snapshots), not only
         /// of its current one: its literal last run, whatever its inputs were then.
         #[arg(long, conflicts_with = "snap")]
@@ -470,6 +475,8 @@ enum JobCmd {
     ///
     /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
+        /// A job id, a glob, or a path into the store (in `xin-results/` or any other result
+        /// view): the job that has it as an output.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// How many snapshots to look at.
@@ -725,6 +732,13 @@ fn run(cli: Cli) -> Res<ExitCode> {
         }
         Cmd::Job(JobCmd::History { job, limit }) => {
             let s = Store::open(&store_path, None)?;
+            let job = match log::job_of_path(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &job)? {
+                Some((id, output)) => {
+                    eprintln!("{job}: output {output} of job {id}");
+                    id
+                }
+                None => job,
+            };
             snapshot::history(&s, Some(&job), limit)?;
         }
         Cmd::Job(JobCmd::Show { job, snap, script }) => {
@@ -900,7 +914,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             l.save()?;
             println!("removed {n} pin(s); the next build pins again");
         }
-        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all, history }) => {
+        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all, history, run }) => {
             let s = Store::open(&store_path, None)?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             let streams: &[&str] = match (stdout, stderr) {
@@ -908,7 +922,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 (_, true) => &["stderr"],
                 _ => &["stdout", "stderr"],
             };
-            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all, history)?;
+            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all, history, run)?;
             return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Cmd::Job(JobCmd::Accessed { what, paths }) => {

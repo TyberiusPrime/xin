@@ -318,8 +318,9 @@ Usage: xin job log [OPTIONS] <WHAT>
 
 Arguments:
   <WHAT>
-          `<job id>[:<output>]`, a path in xin-results/, or a hash prefix of an object or job
-          (`oh_…`, `ih_…`, or bare hex)
+          `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result view,
+          e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`, `ih_…`, or
+          bare hex)
 
 Options:
       --stdout
@@ -349,6 +350,10 @@ Options:
 
   -a, --all
           Show the log of every run, not just the latest
+
+  -r, --run <N>
+          Show the log of run N (the N of `run N/M` in the list) instead of the latest's, with
+          everything it used
 
       --history
           The runs of every version the job id had (each ih over the snapshots), not only of its
@@ -436,7 +441,8 @@ Usage: xin job history [OPTIONS] <JOB>
 
 Arguments:
   <JOB>
-          
+          A job id, a glob, or a path into the store (in `xin-results/` or any other result view):
+          the job that has it as an output
 
 Options:
   -n, --limit <LIMIT>

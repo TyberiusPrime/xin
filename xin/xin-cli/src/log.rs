@@ -1,5 +1,6 @@
 //! `xin job log`: find the runs behind an object or a job and show their logs (D-37).
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -117,10 +118,8 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     if let Some(hosts) = crate::snapshot::hosts(store, what, None)? {
         return Ok(Target::Hosts(hosts));
     }
-    // A path in the result view (D-60): the object its link points into.
-    if let Ok(target) = fs::canonicalize(results.join(what))
-        && let Some(oh) = xin_graph::results::object_of(&target)
-    {
+    // A path into the store (D-60): the object it points into.
+    if let Some(oh) = path_object(results, what) {
         return Ok(Target::Object(oh));
     }
 
@@ -131,8 +130,9 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     };
     if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!(
-            "{what:?}: not a job, not a path in {} and not a hash prefix (≥ 4 hex characters). \
-             Failed jobs have no result; use the ih from `xin build` or `xin failed list`",
+            "{what:?}: not a job, not a path into the store (in {} or another result view) and \
+             not a hash prefix (≥ 4 hex characters). Failed jobs have no result; use the ih \
+             from `xin build` or `xin failed list`",
             results.display()
         )
         .into());
@@ -166,6 +166,96 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     }
 }
 
+/// The object a path points into, following its links: `what` as given (relative to the current
+/// directory: any result view, `xin-results-<export>/…`, `xin-results@<snap>/…`, or a path into a
+/// store), else `what` inside the default view `results`. A path inside an object counts too.
+pub(crate) fn path_object(results: &Path, what: &str) -> Option<Id> {
+    [Path::new(what).to_path_buf(), results.join(what)]
+        .iter()
+        .find_map(|p| fs::canonicalize(p).ok().and_then(|t| xin_graph::results::object_of(&t)))
+}
+
+/// For commands that take a job id: when `what` is not a job of the history (nor a glob) but a
+/// path into the store, the id of the job whose output it is (its latest appearance), and which
+/// output. `None` when `what` is to be taken as a job id.
+pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Option<(String, String)>> {
+    if xin_graph::glob::is_glob(what) || crate::snapshot::latest_job(store, what)?.is_some() {
+        return Ok(None);
+    }
+    let Some(oh) = path_object(results, what) else { return Ok(None) };
+    let mut seen = std::collections::BTreeSet::new();
+    for e in store.history()?.iter().rev() {
+        if !seen.insert(e.snap) {
+            continue;
+        }
+        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else { continue };
+        for (id, j) in &jobs {
+            let Some(Value::Object(outs)) = j.get("outputs") else { continue };
+            for (name, v) in outs {
+                if let Value::Str(s) = v
+                    && crate::snapshot::parse_id(HashKind::Oh, s) == Some(oh)
+                {
+                    return Ok(Some((id.clone(), name.clone())));
+                }
+            }
+        }
+    }
+    Err(format!("{what} is object oh_{}, but no job in the history has it as an output", short(&oh)).into())
+}
+
+/// A field of an execution record's measured usage (`resources.used`, D-32).
+fn used(rec: &BTreeMap<String, Value>, k: &str) -> Option<u64> {
+    let Some(Value::Object(r)) = rec.get("resources") else { return None };
+    let Some(Value::Object(u)) = r.get("used") else { return None };
+    match u.get(k) {
+        Some(Value::Int(i)) => u64::try_from(*i).ok(),
+        _ => None,
+    }
+}
+
+fn secs(us: u64) -> String {
+    format!("{:.1}s", us as f64 / 1e6)
+}
+
+/// A run's CPU time and peak memory, for the run list: fixed width, blank without a measurement
+/// (copies, fork hosts, records from before D-32).
+fn usage_short(rec: &BTreeMap<String, Value>) -> String {
+    match (used(rec, "cpu_user_us"), used(rec, "cpu_system_us"), used(rec, "memory_peak_bytes")) {
+        (Some(u), Some(s), Some(m)) => format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::human(m)),
+        _ => " ".repeat(4 + 8 + 7 + 10),
+    }
+}
+
+/// Everything measured about a run, in one line (`xin job show`, `xin job log --run`).
+pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
+    let (u, s) = (used(rec, "cpu_user_us")?, used(rec, "cpu_system_us")?);
+    let mut parts = vec![format!("cpu {} (user {}, system {})", secs(u + s), secs(u), secs(s))];
+    if let Some(m) = used(rec, "memory_peak_bytes") {
+        let requested = match rec.get("resources") {
+            Some(Value::Object(r)) => match r.get("requested") {
+                Some(Value::Object(q)) => match q.get("memory_bytes") {
+                    Some(Value::Int(b)) => u64::try_from(*b).ok(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let of = requested.map(|q| format!(" of {} reserved", crate::human(q))).unwrap_or_default();
+        parts.push(format!("peak memory {}{of}", crate::human(m)));
+    }
+    if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used(rec, "write_bytes")) {
+        parts.push(format!("read {}, wrote {}", crate::human(r), crate::human(w)));
+    }
+    if let Some(p) = used(rec, "pids_peak") {
+        parts.push(format!("{p} process(es) at most"));
+    }
+    if let Some(k) = used(rec, "oom_kills").filter(|k| *k > 0) {
+        parts.push(format!("{k} killed for lack of memory"));
+    }
+    Some(parts.join(", "))
+}
+
 /// Every IH job `job` had in the snapshots of the history, in the order they first appear.
 /// A renamed job (D-95) starts over: the old id's runs are under the old id.
 fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
@@ -189,7 +279,7 @@ fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
 struct Run {
     ih: Id,
     rel: String,
-    rec: std::collections::BTreeMap<String, Value>,
+    rec: BTreeMap<String, Value>,
 }
 
 impl Run {
@@ -221,9 +311,10 @@ impl Run {
 /// `streams`: which logs to print, in order (`stdout`, `stderr`). With both (or `all`), each
 /// gets a header on stderr, and an empty one is only named; one stream alone is printed bare.
 /// `history`: the runs of every version of job id `what` (each IH it had over the snapshots),
-/// not only of the one in the latest (or chosen) snapshot.
+/// not only of the one in the latest (or chosen) snapshot. `run`: show the log of this run (the
+/// `N` of `run N/M` in the list) instead of the latest one's.
 #[allow(clippy::too_many_arguments)]
-pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool, history: bool) -> Res<bool> {
+pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool, history: bool, run: Option<usize>) -> Res<bool> {
     let mut runs = Vec::new();
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
@@ -342,11 +433,12 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
         }
         writeln!(
             err,
-            "run {}/{}  {} UTC  {:>7.1}s  {}  job {}  ih_{}  {}",
+            "run {}/{}  {} UTC  {:>7.1}s  {}  {}  job {}  ih_{}  {}",
             i + 1,
             runs.len(),
             utc(r.int("start_ms")),
             r.int("wall_ms") as f64 / 1000.0,
+            usage_short(&r.rec),
             status,
             r.str("job_id"),
             short(&r.ih),
@@ -356,9 +448,19 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     if list_only || runs.is_empty() {
         return Ok(ingested || !runs.is_empty());
     }
-    let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
-    let shown: Vec<&Run> = if all { runs.iter().collect() } else { runs.iter().rfind(with_logs).into_iter().collect() };
     let n = runs.len();
+    let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
+    let shown: Vec<&Run> = match run {
+        Some(k) if k == 0 || k > n => return Err(format!("there is no run {k}: {what} has {n} run(s), numbered 1 to {n}").into()),
+        Some(k) => {
+            if let Some(u) = usage_detail(&runs[k - 1].rec) {
+                writeln!(err, "run {k}/{n} used {u}")?;
+            }
+            vec![&runs[k - 1]]
+        }
+        None if all => runs.iter().collect(),
+        None => runs.iter().rfind(with_logs).into_iter().collect(),
+    };
     let mut out = std::io::stdout().lock();
     for (i, r) in shown.iter().enumerate() {
         let idx = if all { i + 1 } else { runs.iter().position(|x| std::ptr::eq(x, *r)).map_or(n, |p| p + 1) };
@@ -377,6 +479,8 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             if streams.len() > 1 || all {
                 writeln!(err, "── {which} of run {idx}/{n}{empty} ──")?;
                 err.flush()?;
+            } else if log.is_none() {
+                writeln!(err, "run {idx}/{n} has no {which} recorded")?;
             }
             if let Some(p) = log.filter(|_| size > 0) {
                 std::io::copy(&mut fs::File::open(p)?, &mut out)?;
