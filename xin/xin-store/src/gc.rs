@@ -483,7 +483,8 @@ impl Store {
         self.root().join("d").join(format!("{}.json", ih.digest.sharded_path()))
     }
 
-    /// The Nix closure from the import records; paths without a record count as leaves.
+    /// The Nix closure from the import records, and what archived paths were made from
+    /// (D-106); paths without a record count as leaves.
     fn nix_closure_lenient(&self, roots: &BTreeSet<NixPath>) -> BTreeSet<NixPath> {
         let mut seen = BTreeSet::new();
         let mut todo: Vec<NixPath> = roots.iter().cloned().collect();
@@ -493,6 +494,9 @@ impl Store {
             }
             if let Ok(Some(rec)) = self.nix_import(&p) {
                 todo.extend(rec.refs);
+            }
+            if let Ok(Some(a)) = self.nix_archive(&p) {
+                todo.extend(a.paths);
             }
             seen.insert(p);
         }

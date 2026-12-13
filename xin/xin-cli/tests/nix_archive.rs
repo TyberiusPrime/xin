@@ -1,0 +1,144 @@
+//! `xin store nix archive` (D-106) through the `xin` binary: copied imports, the archive
+//! of what a `nix` node was made from, and GC and pruned clones keeping it.
+//!
+//! Needs the sandbox and a Nix daemon, and `XIN_BOOTSTRAP` inside `/nix/store` (the test
+//! flake takes busybox from there, so it needs neither nixpkgs nor network).
+
+mod common;
+
+use std::process::Command;
+
+use common::{project, text, xin};
+use fs_err as fs;
+use xin_store::{ImportMode, NixPath, Store};
+
+/// A tool built from a download (a fixed-output derivation, which the tool doesn't
+/// reference at run time), a plain source (`./note.txt`) and a non-flake input (`bb`).
+const FLAKE: &str = r#"{
+  inputs.bb = { url = "path:@BB@"; flake = false; };
+  outputs = { self, bb }: let
+    system = "x86_64-linux";
+    sh = name: cmd: extra: derivation ({ inherit name system; builder = "${bb}/bin/busybox"; args = [ "sh" "-c" cmd ]; PATH = "${bb}/bin"; } // extra);
+    download = sh "download.txt" "echo downloaded > $out" {
+      outputHashMode = "flat"; outputHashAlgo = "sha256";
+      outputHash = "sha256-MAMamDFnTdaEw4FzmazryIoRbOWno/vAzzTZJSGlNOY=";
+    };
+  in {
+    packages.${system}.default = sh "tool" ''
+      mkdir -p $out
+      read d < ${download}
+      echo "$d, $(cat ${./note.txt})" > $out/note
+    '' {};
+  };
+}
+"#;
+
+fn nix_tests() -> Option<String> {
+    let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
+    let nix = Command::new("nix").arg("--version").output().is_ok_and(|o| o.status.success());
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !nix || !bb.starts_with("/nix/store/") {
+        eprintln!("skipped: needs the sandbox, Nix and XIN_BOOTSTRAP in /nix/store");
+        return None;
+    }
+    // The store path busybox is in.
+    Some(bb.split('/').take(4).collect::<Vec<_>>().join("/"))
+}
+
+#[test]
+fn archive_copies_what_a_nix_node_was_made_from() {
+    let Some(bb) = nix_tests() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let flake = dir.join("flake");
+    fs::create_dir_all(&flake).unwrap();
+    fs::write(flake.join("flake.nix"), FLAKE.replace("@BB@", &bb)).unwrap();
+    fs::write(flake.join("note.txt"), "noted").unwrap();
+    let st = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+        .current_dir(&flake)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let graph = r#"{"xin": 1, "nodes": {
+        "base": {"kind": "ingest", "drv": {"path": "base"}},
+        "tool": {"kind": "nix", "drv": {"flake": "./flake"}},
+        "use": {"kind": "build", "drv": {"base": "base", "inputs": {"t": "tool"}, "script": "cat $in_t/note > f"}}
+    }}"#;
+    fs::write(dir.join("xin.json"), graph).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin-results/use/f")).unwrap(), "downloaded, noted\n");
+
+    // Before archiving, a pruned clone depends on this host's Nix store, and says so.
+    let o = xin(dir, &["store", "pruned-clone", "rooted", "use"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("only rooted in this host's /nix/store"), "{}", text(&o));
+
+    let o = xin(dir, &["store", "nix", "archive", "-n"]);
+    assert!(o.status.success() && text(&o).contains("would archive tool: /nix/store/"), "{}", text(&o));
+    let o = xin(dir, &["store", "nix", "archive"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("archived tool: /nix/store/") && out.contains("-tool\n"), "{out}");
+    assert!(out.contains("2 derivation(s), 1 download(s); 2 flake source(s)"), "{out}");
+
+    let store = Store::open(&dir.join(".xin/store"), None).unwrap();
+    let rec = store.nix_archive(&tool_path(&store, dir)).unwrap().expect("an archive record");
+    let names: Vec<&str> = rec.paths.iter().map(NixPath::name).collect();
+    for want in ["tool.drv", "download.txt.drv", "download.txt", "note.txt", "source"] {
+        assert!(names.contains(&want), "{want}: {names:?}");
+    }
+    assert_eq!(rec.sources.keys().map(String::as_str).collect::<Vec<_>>(), ["", "bb"]);
+    assert!(rec.drv.as_ref().is_some_and(|d| d.name() == "tool.drv"));
+    // Everything is copied, the tool included, and its root is gone: the copy is the authority.
+    for p in rec.paths.iter().chain([&rec.path]) {
+        let i = store.nix_import(p).unwrap().unwrap_or_else(|| panic!("{p}: not imported"));
+        assert!(matches!(i.mode, ImportMode::Copied(oh) if store.available(&oh)), "{p}: {:?}", i.mode);
+    }
+    assert!(!store.root().join("roots/nix").join(rec.path.basename()).exists());
+    drop(store);
+
+    // Again: nothing to do.
+    let o = xin(dir, &["store", "nix", "archive"]);
+    assert!(o.status.success() && text(&o).contains("1 path(s) already archived") && !text(&o).contains("archived tool"), "{}", text(&o));
+
+    // A build runs on the copy, and doesn't root the path again.
+    fs::write(dir.join("xin.json"), graph.replace("> f", "> g")).unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin-results/use/g")).unwrap(), "downloaded, noted\n");
+    let store = Store::open(&dir.join(".xin/store"), None).unwrap();
+    let tool = tool_path(&store, dir);
+    assert!(!store.root().join("roots/nix").join(tool.basename()).exists());
+    drop(store);
+
+    // GC keeps the archive with the live tool.
+    let o = xin(dir, &["store", "gc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let store = Store::open(&dir.join(".xin/store"), None).unwrap();
+    let rec = store.nix_archive(&tool).unwrap().unwrap();
+    for p in &rec.paths {
+        assert!(store.nix_available(p), "{p}: collected");
+    }
+    drop(store);
+
+    // A pruned clone takes the archive along, and needs no Nix roots.
+    let o = xin(dir, &["store", "pruned-clone", "copied", "use"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("only rooted"), "{}", text(&o));
+    let clone = Store::open(&dir.join("copied"), None).unwrap();
+    assert_eq!(clone.nix_archive(&tool).unwrap().as_ref(), Some(&rec));
+    for p in rec.paths.iter().chain([&tool]) {
+        assert!(clone.nix_available(p), "{p}: not in the clone");
+    }
+    assert!(!clone.root().join("roots/nix").exists() || fs::read_dir(clone.root().join("roots/nix")).unwrap().next().is_none());
+}
+
+/// The tool's pinned path, from the lock file.
+fn tool_path(_store: &Store, dir: &std::path::Path) -> NixPath {
+    let lock = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    let i = lock.find("-tool\"").expect("tool pinned");
+    let start = lock[..i].rfind("\"/nix/store/").unwrap() + 1;
+    NixPath::new(&lock[start..i + 5]).unwrap()
+}

@@ -922,3 +922,30 @@ Format per entry:
 - **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.rs`, `xin-store/src/history_prune.rs`;
   test `prune_forgets_snapshots_and_failed_runs_that_later_succeeded` in
   `xin/xin-cli/tests/snapshot.rs`.
+
+## How does xin keep the Nix paths of a `nix` node alive?
+
+- **Q:** As far as I understand it, nix nodes get linked into the nix store, and we then
+  register them as gc roots, is that correct?
+- **A (current behaviour):** Almost; the direction is the other way round. Nix evaluates and
+  realises (builds or substitutes) the paths into the host's `/nix/store` itself; xin never
+  builds them and, in the default `rooted` mode, copies nothing. xin then puts a symlink *in
+  the xin store*, `roots/nix/<nix-basename>` → `/nix/store/<hash>-<name>`, created with
+  `nix-store --realise <path> --add-root <link>`, which registers it as an *indirect* Nix GC
+  root (Nix records the link's location in `/nix/var/nix/gcroots/auto`).
+  - Only the *requested* paths get a root; Nix keeps the rest of each closure alive. Every path
+    of the closure still gets an import record in `n/<sh>/<nix-basename>.json` (`mode: rooted`).
+  - Because Nix remembers where the link was, a moved xin store leaves the roots dangling:
+    `xin store attach` re-registers them.
+  - In a shared store the paths are protected first, so a concurrent `xin store gc` doesn't
+    release a root that is being added.
+  - `xin store gc` removes the `roots/nix` links no live path needs any more; Nix's own GC
+    may then collect those paths.
+  - **Now (D-106):** `xin store nix archive` copies the paths into the store (`copied`: an
+    object bind-mounted back at its `/nix/store` path, independent of the host's Nix), drops
+    their roots, and also copies what they were made from: derivations, plain sources,
+    downloads (fixed-output derivations) and the flake's sources. `xin store pruned-clone`
+    warns about paths that are still only rooted.
+- **Refs:** D-14, D-35, D-42, D-106; `xin-sandbox/src/nix.rs` (`import_rooted`, `reregister_roots`),
+  `xin-sandbox/src/nix_archive.rs`,
+  `xin-store/src/gc.rs`.

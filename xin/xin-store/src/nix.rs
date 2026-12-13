@@ -1,5 +1,6 @@
 //! Nix store paths and import records (D-14, D-35).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -150,6 +151,64 @@ impl NixImport {
             refs: strs("nix_refs")?.iter().map(|r| path(r)).collect::<Result<_, _>>()?,
             sigs: strs("sigs")?,
             mode,
+        })
+    }
+}
+
+/// The record `n/<sh>/<basename>.archive.json` of an archived Nix path (D-106): how it was
+/// made. Every path in `paths` is imported (copied); GC and pruned clones keep them with
+/// `path`, jobs don't mount them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NixArchive {
+    pub path: NixPath,
+    /// The derivation that has `path` as an output; `None` for a path that is no
+    /// derivation's output (`builtins.toFile`, a source).
+    pub drv: Option<NixPath>,
+    /// What evaluation read: the flake's source (`""`) and its inputs' by input path
+    /// (`nixpkgs`, `a/b`).
+    pub sources: BTreeMap<String, NixPath>,
+    /// Everything archived for `path`: derivations, plain sources, FOD outputs, sources.
+    pub paths: Vec<NixPath>,
+    /// When (unix ms).
+    pub at_ms: i64,
+}
+
+impl NixArchive {
+    pub fn to_value(&self) -> Value {
+        Value::object([
+            ("v", Value::Int(1)),
+            ("store_path", Value::str(self.path.as_str())),
+            ("drv", self.drv.as_ref().map_or(Value::Null, |d| Value::str(d.as_str()))),
+            ("sources", Value::object(self.sources.iter().map(|(k, p)| (k.clone(), Value::str(p.as_str()))))),
+            ("paths", Value::Array(self.paths.iter().map(|p| Value::str(p.as_str())).collect())),
+            ("at_ms", Value::Int(self.at_ms)),
+        ])
+    }
+
+    pub fn from_value(v: &Value) -> Result<Self, String> {
+        let Value::Object(m) = v else { return Err("not an object".into()) };
+        let path = |v: Option<&Value>, k: &str| match v {
+            Some(Value::Str(s)) => NixPath::new(s).map_err(|e| format!("{k}: {e}")),
+            _ => Err(format!("missing {k}")),
+        };
+        Ok(NixArchive {
+            path: path(m.get("store_path"), "store_path")?,
+            drv: match m.get("drv") {
+                None | Some(Value::Null) => None,
+                d => Some(path(d, "drv")?),
+            },
+            sources: match m.get("sources") {
+                Some(Value::Object(s)) => s.iter().map(|(k, v)| Ok((k.clone(), path(Some(v), "sources")?))).collect::<Result<_, String>>()?,
+                _ => return Err("missing sources".into()),
+            },
+            paths: match m.get("paths") {
+                Some(Value::Array(a)) => a.iter().map(|v| path(Some(v), "paths")).collect::<Result<_, _>>()?,
+                _ => return Err("missing paths".into()),
+            },
+            at_ms: match m.get("at_ms") {
+                Some(Value::Int(n)) => *n,
+                _ => return Err("missing at_ms".into()),
+            },
         })
     }
 }

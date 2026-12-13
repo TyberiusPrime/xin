@@ -1,0 +1,1366 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ /clear                                                                        
+
+❯ As far as I understand it, nix nodes get linked into the nix store, and we    
+  then register them as gc roots, is that correct?                              
+
+  Searched for 1 pattern, listed 1 directory, ran 2 shell commands, searched memories (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● Checked the code; adding the answer to the FAQ log now.
+
+● Bash(cat >> docs/api_questions.md <<'EOF'…)
+  ⎿  Updated docs/api_questions.md +23
+      922  - **Refs:** D-21, D-41, D-66, D-104, D-105; `xin-store/src/gc.
+           rs`, `xin-store/src/history_prune.rs`;
+      923    test `prune_forgets_snapshots_and_failed_runs_that_later_suc
+           ceeded` in
+      924    `xin/xin-cli/tests/snapshot.rs`.
+      925 +                                                              
+      926 +## How does xin keep the Nix paths of a `nix` node alive?     
+      927 +                                                              
+      928 +- **Q:** As far as I understand it, nix nodes get linked into 
+          +the nix store, and we then                                    
+      929 +  register them as gc roots, is that correct?                 
+      930 +- **A (current behaviour):** Almost; the direction is the othe
+          +r way round. Nix evaluates and                                
+      931 +  realises (builds or substitutes) the paths into the host's `
+          +/nix/store` itself; xin never                                 
+      932 +  builds them and, in the default `rooted` mode, copies nothin
+          +g. xin then puts a symlink *in                                
+      933 +  the xin store*, `roots/nix/<nix-basename>` → `/nix/store/<ha
+          +sh>-<name>`, created with                                     
+      934 +  `nix-store --realise <path> --add-root <link>`, which regist
+          +ers it as an *indirect* Nix GC                                
+      935 +  root (Nix records the link's location in `/nix/var/nix/gcroo
+          +ts/auto`).                                                    
+      936 +  - Only the *requested* paths get a root; Nix keeps the rest 
+          +of each closure alive. Every path                             
+      937 +    of the closure still gets an import record in `n/<sh>/<nix
+          +-basename>.json` (`mode: rooted`).                            
+      938 +  - Because Nix remembers where the link was, a moved xin stor
+          +e leaves the roots dangling:                                  
+      939 +    `xin store attach` re-registers them.                     
+      940 +  - In a shared store the paths are protected first, so a conc
+          +urrent `xin store gc` doesn't                                 
+      941 +    release a root that is being added.                       
+      942 +  - `xin store gc` removes the `roots/nix` links no live path 
+          +needs any more; Nix's own GC                                  
+      943 +    may then collect those paths.                             
+      944 +  - The `copied` mode (the tree stored as a xin object and bin
+          +d-mounted back at its                                         
+      945 +    `/nix/store` path, independent of the host's Nix) is desig
+          +ned but not implemented.                                      
+      946 +- **Refs:** D-14, D-35, D-42; `xin-sandbox/src/nix.rs` (`impor
+          +t_rooted`, `reregister_roots`),                               
+      947 +  `xin-store/src/gc.rs`.                                      
+
+● Almost. Your two steps are right, but the link points the other way: nothing
+  gets linked into the Nix store.
+
+  1. Nix fills /nix/store itself. For a nix node, Nix evaluates the flake and
+     builds or downloads the paths into the host's /nix/store. xin never builds
+     them, and in the default rooted mode it copies nothing.
+  2. The root link lives in the xin store. xin creates roots/nix/<nix-basename>,
+     a symlink to /nix/store/<hash>-<name>. It does this with nix-store 
+     --realise <path> --add-root <link>, which registers the link as an indirect
+     GC root. Nix records where the link is in /nix/var/nix/gcroots/auto
+     (xin-sandbox/src/nix.rs:357).
+
+  Some details:
+  - Only requested paths get a root. Nix keeps the rest of each closure alive.
+    Every path in the closure still gets an import record in
+    n/<sh>/<basename>.json.
+  - Moving the store breaks the roots. Nix remembers the link's old location, so
+    the roots dangle. xin store attach re-registers them (reregister_roots).
+  - Shared stores are protected. The paths are protected before rooting (D-42),
+    so a concurrent GC can't release a root while it's being added.
+  - GC releases roots. xin store gc removes roots/nix links that no live path
+    needs (xin-store/src/gc.rs:434). After that, Nix's own GC can collect those
+    paths.
+  - copied mode doesn't exist yet. It's designed in D-14: the tree would be
+    stored as a xin object and bind-mounted back at its /nix/store path. That
+    would make a store independent of the host's Nix.
+
+  I added this question and answer to docs/api_questions.md.
+
+✻ Baked for 24s · done 4:15 PM
+
+❯ ok, so then we need copy mode. and we need to go step further and offer       
+  archiving - ie capturing the build closure & the FODs going into a nix node,  
+  so we really have a complet picture in the xin store. The prior art for that  
+  is https://codeberg.org/TyberiusPrime/the-nix-archivist                       
+
+● web-fetch(Read the-nix-archivist repo)
+  ⎿  Received 5.3KB
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● I read D-14, D-35, D-84, the push selectors (D-19) and the code. The store
+  format already supports copy mode: ImportMode::Copied(oh) exists in
+  xin-store/src/nix.rs:80, and only the importer is missing. For the archivist I
+  could read the README and todo file but not its source, because Codeberg
+  showed a bot check. Here is how I'd shape both features before writing a D-n.
+
+  Copy mode
+
+  - Import. For each path in the closure, ingest /nix/store/<p> as a xin object.
+    Then check the object's NAR hash (we already have nar.rs) against the
+    nar_hash that path-info reports, and write the record with mode: copied. The
+    sandbox bind-mounts the object at its original path, as D-14 already
+    describes.
+  - Converting existing imports. xin store nix copy [paths|--all] turns rooted
+    imports into copied ones and drops the roots/nix link. Pushes to another
+    store copy anyway (D-45/D-47), so they would reuse the same code.
+  - Placing paths back into Nix. We rebuild the NAR from the object. Signed
+    paths go back as a file:// cache that we generate (NAR plus narinfo with the
+    stored sigs), which works without trusted-user rights. Content-addressed
+    paths, i.e. sources and FOD outputs, can always go back with nix store add,
+    even without signatures and without trust.
+
+  Archiving: the build side of a nix node
+
+  This adds a new kind of import that goes beyond the runtime closure. For each
+  requested path:
+
+  1. Derivation. Get the .drv. Substituted paths often have no .drv on disk. But
+     we have the locked flake (or the pure expr, D-84), so re-evaluating for
+     .drvPath creates it again. That is more reliable than nix-store -qd, and it
+     covers the archivist's open "the .drv was GC'd" problem.
+  2. Build graph. nix-store -qR <drv> lists every .drv plus the plain sources
+     (src = ./., patches).
+  3. FODs. These are the derivations that have outputHash. Their outputs are the
+     upstream downloads (tarballs, git checkouts, nixpkgs' bootstrap tools).
+     With them archived, the whole thing can be rebuilt offline from bootstrap.
+  4. Evaluation inputs. nix flake archive --json gives the flake's source and
+     all its inputs, including nixpkgs, as store paths. Without these we can't
+     re-evaluate offline.
+
+  All of this is stored as copied imports with a new record kind, kind: drv,
+  which holds the derivation text and which output is the FOD. xin deduplicates
+  per file (Merkle tree), so two nixpkgs revisions share most of their bytes.
+  The archivist deduplicates per derivation, so this is a real gain over it.
+
+  Proving it works: xin nix verify-archive <node> restores into an empty Nix
+  store with no network and checks that the rebuild produces the pinned paths.
+  That is our version of the archivist's podman test.
+
+  A risk I'd test first: the archivist's todo says that offline re-evaluation of
+  github: refs still goes through Nix's fetcher cache. Restoring with
+  --override-input <name> path:<restored>?narHash=… should get around it, but I
+  haven't confirmed that.
+
+  Questions for you (my recommendation first)
+
+  1. How far down? (a) Sources only: derivations, FOD outputs, flake inputs.
+     That is enough to rebuild from bootstrap, but slowly. (b) Also every
+     intermediate build-time output (gcc and so on), so a rebuild is cheap but
+     the archive is many GB. I'd make (a) the default and (b) optional. This
+     matches D-19's fod vs build*.
+  2. What triggers it? Options are per node (xin.nix(..., archive=True)),
+     store-wide policy, or only at push time (xin push archive @snapshot fod).
+     I'd make it a push and selector concern, plus a xin store nix archive
+     command. Archiving then happens once, in the store that is meant to be the
+     archive, rather than slowing every project resolve.
+  3. Restoring into the host Nix: should it be a supported command (xin nix 
+     restore), or is a complete, verifiable archive inside xin enough for now?
+     I'd start with verify-archive, because restore is then a small step.
+  4. When a path is copied, should its rooted link go away so the host Nix can
+     GC it? I'd say yes, since the copy is now the authority.
+
+  Once you've answered, I'll write it up as D-106 (copy mode) and D-107
+  (archiving) in design.md and then implement copy mode first.
+
+✻ Brewed for 1m 17s · done 4:18 PM
+
+❯ 1. Exactly. 2. xin store nix archive, with a warning on pruned-clone for nix  
+  nodes that are just links. Start with the archive only. and yes, the root     
+  link can go away. I dumped you an export of the-nix-archivist in              
+  @../the-nix-archivist                                                         
+  ⎿  Listed directory ../the-nix-archivist/
+
+  Searched for 1 pattern, ran 4 shell commands (ctrl+o to expand)
+
+● Read the archivist's source. Next I'll check whether Nix is available here so
+  I can test the offline re-evaluation question before writing the design.
+
+  Searched for 2 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● Without network access, a locked github: flake still fails to evaluate on Nix
+  2.35 even with its source in the store and narHash given. I'm testing whether
+  addressing the archived source as a path: flake gets around it. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A path: ref to the archived source works offline and gives the same .drv. Now
+  checking a flake that has inputs, using --override-input.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Only the top-level flake ref needs the path: rewrite. Locked inputs that carry
+  a narHash resolve from the store without network. Last check: what nix 
+  derivation show reports for FODs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Checked the derivation format on Nix 2.35: nix derivation show -r lists 196
+  derivations for hello, 59 of them FODs. I'll write this into design.md now.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● I have what I need for the design. GC already keeps the copied objects of live
+  Nix paths, so an archive only has to extend that set. Writing D-106 now.
+
+  Searched for 2 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● Store code read. Next: how the lock file records nix nodes, so xin store nix 
+  archive can work from xin.lock without re-running the graph program.
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Local stores don't deduplicate files across objects (design.md:1429), so my
+  earlier claim about per-file dedup was wrong. Reading the GC's handling of Nix
+  paths before writing the design.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Writing D-106 into design.md, then updating D-14/D-35 and the store-layout
+  page.
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  Updated docs/design.md +62 -1
+      813    at `roots/nix/<nix-basename>` in the xin store, one per *req
+           uested* path (Nix keeps the rest of
+      814    its closure alive). If the xin store moves, that root dangle
+           s, so `xin store attach` has
+      815    to re-register it.
+      816 +  `xin store nix archive` turns rooted imports into copied one
+          +s (D-106).                                                    
+      817  - **Placing back into Nix:** a NAR is reconstructed from the c
+           opied tree (`nar_hash` verifies it) and imported
+      818    with `nix-store --import` or `nix copy --from file://…`. The
+            import only succeeds without
+      819    trusted-user rights if the narinfo signatures (`sigs`) were
+           kept, which is why they are stored.
+     ...
+      865  - **The base environment may be a Nix path** (D-16), e.g. `bui
+           ldEnv { paths = [ bash coreutils ]; }`
+      866    from the pinned nixpkgs. Then `/bin/sh` points to its `bin/s
+           h`, and `/xin-base` doesn't exist. The
+      867    ingested static busybox remains for bootstrapping without Ni
+           x.
+      867 -- **Not yet:** `copied` imports and the `xin lock` commands (e
+          -xplain, promote, update);                                     
+      868 +- **Not yet:** the `xin lock` commands (explain, promote, upda
+          +te);                                                          
+      869    overriding a flake's `nixpkgs` input with the project's (`--
+           override-input`), opt-in; a
+      870    warning when two `path` entries provide the same command.
+      871 
+     ...
+      3256    its earliest and median keeps both on the next run, so prun
+            ing twice prunes nothing more
+      3257    (until days age out of the window).
+      3258 
+      3259 +**D-106. Copied Nix imports and `xin store nix archive`** (re
+           +fines D-14, D-35; prior art:                                 
+      3260 +the-nix-archivist). A `rooted` import keeps a path alive in t
+           +he host's `/nix/store` only, so a                            
+      3261 +store that moves to another machine, or a pruned clone (D-100
+           +), depends on that host. And even                            
+      3262 +a copied runtime closure says nothing about how the paths wer
+           +e made: the derivations, the                                 
+      3263 +downloads (FODs) and the Nix expressions behind them stay wit
+           +h Nix, which collects them as soon                           
+      3264 +as nothing roots them. `xin store nix archive` captures both.
+      3265 +- **Copied imports (D-14's `copied`).** A Nix path is staged 
+           +from `/nix/store` as it is,                                  
+      3266 +  committed as an ordinary object without a reference scan (i
+           +ts Nix references are in its                                 
+      3267 +  import record), and its NAR hash (`xin-store`'s NAR writer)
+           + must match the `nar_hash` Nix                               
+      3268 +  reported, else nothing is recorded. The record becomes `mod
+           +e: copied, oh: …`. Always a whole                            
+      3269 +  Nix closure: a copied path's references are copied too.    
+      3270 +  - A copied path is *available* to xin without the host's Ni
+           +x: resolving a pinned `nix` node                             
+      3271 +    whose paths are all copied asks Nix nothing, adds no root
+           + and doesn't rebuild them, even if                           
+      3272 +    Nix has collected them; the sandbox mounts the object (D-
+           +35).                                                         
+      3273 +  - Its `roots/nix` link is removed: the copy is the authorit
+           +y, and Nix may collect the path.                             
+      3274 +- **The archive of a `nix` node**, for each path its lock ent
+           +ry pins (the paths of the                                    
+      3275 +  project's `xin.lock`, D-23):                               
+      3276 +  1. **Derivation.** The pinned flake (or expression, D-84) i
+           +s evaluated again for the                                    
+      3277 +     derivation (`nix path-info --derivation`, which re-creat
+           +es a `.drv` Nix collected or                                 
+      3278 +     never had, a substituted path). Its outputs must include
+           + the pinned path, else the                                   
+      3279 +     archive fails as a pin mismatch. A path that is no deriv
+           +ation's output                                               
+      3280 +     (`builtins.toFile`, a source) has no derivation: its arc
+           +hive is the path itself.                                     
+     … +41 lines (ctrl+o to expand)
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  ├── r/<sh>/<ih>.alt/<hash>.json          alternate claims with differe
+     nt outputs
+     ├── r/<sh>/<ih>.conflict                 empty conflict marker (nondet
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +3 -2
+      3310    same source as `path:/nix/store/…-source?narHash=…` evaluat
+            es offline to the same `.drv`;
+      3311    locked *inputs* with a `narHash` are then found in the stor
+            e. So a restore puts the archived
+      3312    sources back into a Nix store (`nix store add`: content-add
+            ressed, no trust needed), the
+      3313 -  derivations and FOD outputs likewise (FOD outputs are conte
+           -nt-addressed; `.drv` files are                               
+      3314 -  text paths), and evaluates the flake as a `path:` ref. A `x
+           -in store nix verify-archive` that                            
+      3313 +  FOD outputs likewise (they are content-addressed), and eval
+           +uates the flake as a `path:`                                 
+      3314 +  ref, which writes the `.drv` files again (the archived ones
+           + are the check that it gives the                             
+      3315 +  same). A `xin store nix verify-archive` that               
+      3316    does this in an empty Nix store without network comes next.
+      3317  - **Not deduplicated across objects:** each copied path is it
+            s own object (cross-object file
+      3318    dedup needs a local index, §6.3), so two nixpkgs revisions
+            cost two copies of the source.
+  ⎿  Updated docs/content/reference/store-layout.md +10 -2
+      182    {"v":1,"store_path":"/nix/store/…-msg","nar_hash":"sha256-…"
+           ,"nar_size":128,
+      183     "nix_refs":[],"sigs":[],"mode":"rooted","oh":null}
+      184    ```
+      185 -  `mode` is `rooted` (the content stays in the host's `/nix/st
+          -ore`) or `copied` (a xin object `oh`;                         
+      186 -  not implemented yet). A closure is the transitive `nix_refs`
+          -, so environments that share                                  
+      185 +  `mode` is `rooted` (the content stays in the host's `/nix/st
+          +ore`) or `copied` (a xin object `oh`,                         
+      186 +  made by `xin store nix archive`, D-106). A closure is the tr
+          +ansitive `nix_refs`, so environments that share               
+      187    dependencies share records.
+      188 +- **`n/<sh>/<nix-basename>.archive.json`**: how an archived Ni
+          +x path was made (D-106):                                      
+      189 +  ```json                                                     
+      190 +  {"v":1,"store_path":"/nix/store/…-hello-2.12.2","drv":"/nix/
+          +store/…-hello-2.12.2.drv",                                    
+      191 +   "sources":{"":"/nix/store/…-source","nixpkgs":"/nix/store/…
+          +-source"},                                                    
+      192 +   "paths":["/nix/store/…-hello-2.12.2.drv","/nix/store/…-hell
+          +o-2.12.2.tar.gz",…],"at_ms":…}                                
+      193 +  ```                                                         
+      194 +  `paths`: its derivations, plain sources, FOD outputs and eva
+          +luation sources, all imported as                              
+      195 +  `copied`. GC and pruned clones keep them with the path; jobs
+          + don't mount them.                                            
+      196  - **`roots/nix/<nix-basename>`**: symlinks registered as indir
+           ect Nix GC roots, one per
+      197    *requested* path. Nix keeps the rest of the closure alive.
+      198  - What a `nix` node resolved to is pinned in the project's `xi
+           n.lock`, not in the store (D-23, D-35).
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/reference/store-layout.md'; s=open(p).read()…)
+  ⎿  Working copy changes:
+     M docs/api_questions.md
+     M docs/content/explanation/locks.md
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/store-layout.md +1
+      30  ├── p/<sh>/<oh>/ingest-<h>.json          …or the path it was in
+          gested from
+      31  │
+      32  ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, on
+          e per Nix store path
+      33 +├── n/<sh>/<nix-hash>-<name>.archive.json  how an archived Nix 
+         +path was made (D-106)                                          
+      34  ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots
+          (symlinks into /nix/store)
+      35  ├── roots/tmp/<rand>                     leases of processes th
+          at have the store open
+      36  ├── roots/<project id>.json              roots of the projects
+          that use this store (D-42)
+
+● The design is written. docs/content/explanation/locks.md was already modified
+  before I started, and I'm leaving it alone. Next: existing Nix tests, so the
+  archive gets tested the same way.
+
+  Searched for 1 pattern, listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+● Environment is set for the Nix tests. Implementing now, starting with the
+  store side: archive records and copied imports.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the record type and store functions.
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/nix.rs'; s=open(p).read()…)
+  ⎿  /// Directories created by `init`. Shard directories below them are cr
+     eated lazily.
+     const DIRS: &[&str] = &[
+     … +71 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/nix.rs +59
+      1  //! Nix store paths and import records (D-14, D-35).
+      2 
+      3 +use std::collections::BTreeMap;                                 
+      4  use std::fmt;
+      5  use std::path::Path;
+      6 
+     ...
+      155      }
+      156  }
+      157 
+      158 +/// The record `n/<sh>/<basename>.archive.json` of an archived
+          + Nix path (D-106): how it was                                 
+      159 +/// made. Every path in `paths` is imported (copied); GC and p
+          +runed clones keep them with                                   
+      160 +/// `path`, jobs don't mount them.                            
+      161 +#[derive(Clone, Debug, PartialEq, Eq)]                        
+      162 +pub struct NixArchive {                                       
+      163 +    pub path: NixPath,                                        
+      164 +    /// The derivation that has `path` as an output; `None` fo
+          +r a path that is no                                           
+      165 +    /// derivation's output (`builtins.toFile`, a source).    
+      166 +    pub drv: Option<NixPath>,                                 
+      167 +    /// What evaluation read: the flake's source (`""`) and it
+          +s inputs' by input path                                       
+      168 +    /// (`nixpkgs`, `a/b`).                                   
+      169 +    pub sources: BTreeMap<String, NixPath>,                   
+      170 +    /// Everything archived for `path`: derivations, plain sou
+          +rces, FOD outputs, sources.                                   
+      171 +    pub paths: Vec<NixPath>,                                  
+      172 +    /// When (unix ms).                                       
+      173 +    pub at_ms: i64,                                           
+      174 +}                                                             
+      175 +                                                              
+      176 +impl NixArchive {                                             
+      177 +    pub fn to_value(&self) -> Value {                         
+      178 +        Value::object([                                       
+      179 +            ("v", Value::Int(1)),                             
+      180 +            ("store_path", Value::str(self.path.as_str())),   
+      181 +            ("drv", self.drv.as_ref().map_or(Value::Null, |d| 
+          +Value::str(d.as_str()))),                                     
+      182 +            ("sources", Value::object(self.sources.iter().map(
+          +|(k, p)| (k.clone(), Value::str(p.as_str()))))),              
+      183 +            ("paths", Value::Array(self.paths.iter().map(|p| V
+          +alue::str(p.as_str())).collect())),                           
+      184 +            ("at_ms", Value::Int(self.at_ms)),                
+      185 +        ])                                                    
+      186 +    }                                                         
+      187 +                                                              
+      188 +    pub fn from_value(v: &Value) -> Result<Self, String> {    
+     … +30 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/lib.rs +1 -1
+      30  pub use history_prune::{PruneMarker, PruneOptions, PruneReport}
+          ;
+      31  pub use ingest::Ingested;
+      32  pub use lock::{LockEntry, LockError, LockFile};
+      33 -pub use nix::{ImportMode, NixImport, NixPath};                 
+      33 +pub use nix::{ImportMode, NixArchive, NixImport, NixPath};     
+      34  pub use prune::Pruned;
+      35  pub use reference::{RefChanged, Referenced};
+      36  pub use shared::{AttachedHit, Attachment, ProjectRoot, open_att
+          ached};
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/store.rs'; s=open(p).read()…)
+  ⎿  xin/xin-store/src/ingest.rs:348:                copy_tree(src, &st.pay
+     load())?;
+     xin/xin-store/src/ingest.rs:389:pub(crate) fn copy_tree(src: &Path, ds
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/store.rs +58 -1
+      13 
+      14  use crate::canon::{CanonError, Value};
+      15  use crate::hash::{Digest, HashKind, Id, IdError, SHARD_CHARS};
+      16 -use crate::nix::{ImportMode, NixImport, NixPath};              
+      16 +use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};  
+      17  use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSp
+          ec, SealError};
+      18  use crate::tree::Node;
+      19 
+     ...
+      65      MissingRef(Id),
+      66      #[error("object references Nix path {0}, which is not impor
+          ted into this store")]
+      67      NixNotImported(NixPath),
+      68 +    #[error("{path}: the copy's NAR hash is {got}, but Nix repo
+         +rts {expected}; not imported")]                                
+      69 +    NixCopyMismatch { path: NixPath, expected: String, got: Str
+         +ing },                                                         
+      70      #[error("realisation output {0} is not committed in this st
+          ore")]
+      71      OutputNotCommitted(Id),
+      72      #[error("{path}: corrupt record: {why}")]
+     ...
+      1218          Ok(Some(rec))
+      1219      }
+      1220 
+      1221 +    /// Copy the Nix path of `rec` into this store as an obje
+           +ct and record it as `copied`                                 
+      1222 +    /// (D-106). The copy's NAR hash must be the one Nix repo
+           +rted. Its references must be                                 
+      1223 +    /// imported already (a copied path's closure is copied w
+           +ith it, references first).                                   
+      1224 +    /// Returns the object; a path that is already copied is 
+           +left as it is.                                               
+      1225 +    pub fn copy_nix_import(&self, rec: &NixImport) -> Result<
+           +Id> {                                                        
+      1226 +        if let Some(NixImport { mode: ImportMode::Copied(oh),
+           + .. }) = self.nix_import(&rec.path)?                         
+      1227 +            && self.available(&oh)                           
+      1228 +        {                                                    
+      1229 +            return Ok(oh);                                   
+      1230 +        }                                                    
+      1231 +        let st = self.stage()?;                              
+      1232 +        crate::ingest::copy_tree(rec.path.as_path(), &st.payl
+           +oad())?;                                                     
+      1233 +        let oh = self.commit(&st, &ScanSpec::default())?.oh; 
+      1234 +        let got = self.object_nar_hash(&oh)?;                
+      1235 +        if got != rec.nar_hash {                             
+      1236 +            return Err(StoreError::NixCopyMismatch {         
+      1237 +                path: rec.path.clone(),                      
+      1238 +                expected: rec.nar_hash.clone(),              
+      1239 +                got,                                         
+      1240 +            });                                              
+      1241 +        }                                                    
+     … +37 lines (ctrl+o to expand)
+
+● Now GC and pruned clones follow archive records.
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/gc.rs'; s=open(p).read()…)
+  ⎿                  }
+                     let rec = srcs
+                         .iter()
+     … +104 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs +5 -1
+      483          self.root().join("d").join(format!("{}.json", ih.diges
+           t.sharded_path()))
+      484      }
+      485 
+      486 -    /// The Nix closure from the import records; paths without
+          - a record count as leaves.                                    
+      486 +    /// The Nix closure from the import records, and what arch
+          +ived paths were made from                                     
+      487 +    /// (D-106); paths without a record count as leaves.      
+      488      fn nix_closure_lenient(&self, roots: &BTreeSet<NixPath>) -
+           > BTreeSet<NixPath> {
+      489          let mut seen = BTreeSet::new();
+      490          let mut todo: Vec<NixPath> = roots.iter().cloned().col
+           lect();
+     ...
+      495              if let Ok(Some(rec)) = self.nix_import(&p) {
+      496                  todo.extend(rec.refs);
+      497              }
+      498 +            if let Ok(Some(a)) = self.nix_archive(&p) {       
+      499 +                todo.extend(a.paths);                         
+      500 +            }                                                 
+      501              seen.insert(p);
+      502          }
+      503          seen
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-store/src/prune.rs +13 -1
+      16  use crate::canon::Value;
+      17  use crate::hash::{HashKind, Id};
+      18  use crate::history::HistoryEntry;
+      19 -use crate::nix::{ImportMode, NixImport, NixPath};              
+      19 +use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};  
+      20  use crate::seal::ScanSpec;
+      21  use crate::store::{InitOptions, Result, Store, StoreError};
+      22 
+     ...
+      116      /// Objects in copy order (what one needs comes first), ea
+           ch with its store.
+      117      objects: Vec<(Id, usize)>,
+      118      nix: BTreeMap<NixPath, NixImport>,
+      119 +    /// How archived Nix paths were made (D-106): their paths 
+          +are in `nix`.                                                 
+      120 +    archives: Vec<NixArchive>,                                
+      121      /// Rooted Nix paths that had a GC root link.
+      122      nix_links: BTreeSet<NixPath>,
+      123      /// Copy references' data in, as ingested objects.
+     ...
+      235          // Objects and Nix paths, closed over references; a co
+           pied Nix import is an object.
+      236          let find = |oh: &Id| srcs.iter().position(|s| s.has_ob
+           ject(oh) && !s.is_glue(oh)).or_else(|| srcs.iter().position(|s
+           | s.available(oh)));
+      237          let mut nix: BTreeMap<NixPath, NixImport> = BTreeMap::
+           new();
+      238 +        let mut archives = Vec::new();                        
+      239          let mut src_of: BTreeMap<Id, usize> = BTreeMap::new();
+      240          let mut deps: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+      241          let mut todo: Vec<Id> = roots.into_iter().collect();
+     ...
+      265                  if let ImportMode::Copied(oh) = rec.mode {
+      266                      todo.push(oh);
+      267                  }
+      268 +                // An archived path takes what it was made fro
+          +m along (D-106).                                              
+      269 +                if let Some(a) = srcs.iter().find_map(|s| s.ni
+          +x_archive(&p).transpose()).transpose()? {                     
+      270 +                    nix_todo.extend(a.paths.iter().cloned()); 
+      271 +                    archives.push(a);                         
+      272 +                }                                             
+      273                  nix.insert(p, rec);
+      274              }
+      275          }
+     ...
+      394              records,
+      395              ihs,
+      396              nix,
+      397 +            archives,                                         
+      398              nix_links,
+      399              ingest_references: false,
+     … +10 lines (ctrl+o to expand)
+
+● Store side builds. Next is the sandbox side: the Nix queries and copying.
+  Checking a few helpers first.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/nix.rs'; s=open(p).read()…)
+  ⎿  150:fn inputs_value(inputs: &BTreeMap<String, ExprInput>) -> Value {
+     162:pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String,
+      ExprInput>) -> Result<String> {
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/nix.rs +34 -14
+      159 
+      160  /// The inputs as Nix attributes, each a locked tree (pure mod
+           e refuses plain paths, even in
+      161  /// `/nix/store`): `"name" = builtins.fetchTree { … }; …`.
+      162 -fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprIn
+          -put>) -> Result<String> {                                     
+      162 +pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<Str
+          +ing, ExprInput>) -> Result<String> {                          
+      163      let mut attrs = String::new();
+      164      for (name, input) in inputs {
+      165          let failed = |why: String| NixError::Input { name: nam
+           e.clone(), why };
+     ...
+      202      }
+      203 
+      204      /// The expression Nix evaluates: `expr` applied to the in
+           puts and `system`.
+      205 -    fn wrapped(&self, store: &Store) -> Result<String> {      
+      205 +    pub(crate) fn wrapped(&self, store: &Store) -> Result<Stri
+          +ng> {                                                         
+      206          let attrs = input_attrs(store, &self.inputs)?;
+      207          Ok(format!("let inputs = {{ {attrs}system = {}; }}; in
+            ({}) inputs", nix_string(PLATFORM), self.expr))
+      208      }
+     ...
+      216      let pinned = lock.get(&key).map(|e| parse_paths(&e.pin)).t
+           ranspose()?;
+      217      store.protect(input_objects(&spec.inputs))?;
+      218      let (paths, how) = match pinned {
+      219 -        Some(p) if p.iter().all(|p| p.as_path().exists()) => (
+          -p, How::Pinned),                                              
+      219 +        Some(p) if p.iter().all(|p| present(store, p)) => (p, 
+          +How::Pinned),                                                 
+      220          pinned => {
+      221              let mut cmd = nix_cmd();
+      222              cmd.args(["build", "--no-link", "--json", "--pure-
+           eval", "--expr", &spec.wrapped(store)?]);
+     ...
+      239      })
+      240  }
+      241 
+      242 -fn parse_paths(v: &Value) -> Result<Vec<NixPath>> {           
+      242 +pub(crate) fn parse_paths(v: &Value) -> Result<Vec<NixPath>> {
+      243      let bad = |why: &str| NixError::Parse {
+      244          cmd: "xin.lock".into(),
+      245          why: why.to_owned(),
+     ...
+      303      };
+      304      // A pin is only a record of what Nix said; make sure the 
+           paths really exist (they
+      305      // may have been garbage-collected) by building the locked
+            flake again.
+      306 -    if resolved.how != How::Resolved && !resolved.paths.iter()
+          -.all(|p| p.as_path().exists()) {                              
+      306 +    if resolved.how != How::Resolved && !resolved.paths.iter()
+          +.all(|p| present(store, p)) {                                 
+      307          let got = build(&resolved.locked)?;
+      308          if got != resolved.paths {
+      309              return Err(NixError::PinMismatch {
+     … +100 lines (ctrl+o to expand)
+
+● Writing the archive module.
+
+● Write(xin/xin-sandbox/src/nix_archive.rs)
+  ⎿  Wrote 430 lines to xin/xin-sandbox/src/nix_archive.rs
+       1 //! Archiving `nix` nodes (D-106): copy what their pinned paths 
+         were made from into the
+       2 //! xin store (the derivations, the plain sources, the outputs o
+         f the fixed-output
+       3 //! derivations, the flake's sources), so that the store has the
+          whole picture and needs
+       4 //! neither the host's Nix store nor the network to know how a t
+         ool was built.
+       5 
+       6 use std::collections::{BTreeMap, BTreeSet};
+     … +424 lines (ctrl+o to expand)
+
+● FODs always have exactly one output, so I'll map each FOD to its output with
+  one ordered --query --outputs call. That replaces the name-matching guesswork
+  I just wrote.
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/nix_archive.rs'; s=open(p).read()…)
+  ⎿  10:jiff = "1.1.1"
+  ⎿  Updated xin/xin-sandbox/src/nix_archive.rs +19 -26
+      203 
+      204      // 3. The fixed-output derivations, and their outputs (Nix
+            downloads what it hasn't got).
+      205      let fods = fixed_output(&all_drvs)?;
+      206 -    let mut fod_outputs = BTreeSet::new();                    
+      206 +    let mut fod_out: BTreeMap<NixPath, NixPath> = BTreeMap::ne
+          +w();                                                          
+      207      if !fods.is_empty() {
+      208          let mut cmd = Command::new("nix-store");
+      209          cmd.arg("--realise").args(fods.iter().map(NixPath::as_
+           str));
+      210 -        fod_outputs.extend(lines(&nix::nix(&mut cmd)?, &cmd)?)
+          -;                                                             
+      210 +        nix::nix(&mut cmd)?;                                  
+      211 +        // A fixed-output derivation has exactly one output; N
+          +ix answers in argument order.                                 
+      212 +        let mut cmd = Command::new("nix-store");              
+      213 +        cmd.args(["--query", "--outputs"]).args(fods.iter().ma
+          +p(NixPath::as_str));                                          
+      214 +        let outs = lines(&nix::nix(&mut cmd)?, &cmd)?;        
+      215 +        if outs.len() != fods.len() {                         
+      216 +            return Err(NixError::Parse {                      
+      217 +                cmd: nix::describe(&cmd),                     
+      218 +                why: format!("{} outputs for {} fixed-output d
+          +erivations", outs.len(), fods.len()),                         
+      219 +            });                                               
+      220 +        }                                                     
+      221 +        fod_out.extend(fods.iter().cloned().zip(outs));       
+      222      }
+      223 
+      224      // 4. What evaluation read.
+     ...
+      242      }
+      243 
+      244      // Copy all of it, closed over Nix references, references 
+           first.
+      234 -    let made_from: BTreeSet<NixPath> = graph.iter().chain(&fod
+          -_outputs).chain(sources.values()).cloned().collect();         
+      245 +    let made_from: BTreeSet<NixPath> = graph.iter().chain(fod_
+          +out.values()).chain(sources.values()).cloned().collect();     
+      246      let wanted: BTreeSet<NixPath> = made_from.iter().chain(tod
+           o.iter().copied()).cloned().collect();
+      247      store.protect_nix(wanted.iter())?;
+      248      let mut cmd = nix_cmd();
+     ...
+      273                  // This path's own build graph (a node with se
+           veral outputs shares one).
+      274                  let mine = closure(&mut std::iter::once(d));
+      275                  let n = mine.iter().filter(|x| x.name().ends_w
+           ith(".drv")).count();
+      265 -                let f = mine.iter().filter(|x| fods.contains(*
+          -x)).count();                                                  
+      266 -                let outs: BTreeSet<NixPath> = fod_outputs.iter
+          -().filter(|o| mine.iter().any(|d| fods.contains(d) && produced
+          -_by(o, d, &drv_of_fod(&fods, &fod_outputs)))).cloned().collect
+          -();                                                           
+      267 -                let mut all = mine;                           
+      268 -                all.extend(outs);                             
+      276 +                let outs: Vec<NixPath> = mine.iter().filter_ma
+          +p(|d| fod_out.get(d)).cloned().collect();                     
+     … +32 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/lib.rs +1
+      11  pub mod fork;
+      12  pub mod host;
+      13  pub mod nix;
+      14 +pub mod nix_archive;                                           
+      15  pub mod place;
+      16  pub mod trace;
+      17 
+  ⎿  Updated xin/xin-sandbox/src/nix.rs +6 -1
+      43           its inputs are the same, so the expression is not pure
+           (`xin lock update <job>` re-pins)"
+      44      )]
+      45      ExprPinMismatch { pinned: Vec<NixPath>, got: Vec<NixPath> }
+          ,
+      46 +    #[error(                                                   
+      47 +        "{node}: evaluating it again gives {drvs:?}, which does
+         +n't make the pinned {path}; \                                  
+      48 +         the lock file is stale or was edited (`xin lock update
+         +` re-pins)"                                                    
+      49 +    )]                                                         
+      50 +    ArchiveMismatch { node: String, path: NixPath, drvs: Vec<Ni
+         +xPath> },                                                      
+      51      #[error("input {name}: {why}")]
+      52      Input { name: String, why: String },
+      53      #[error("unexpected output from `{cmd}`: {why}")]
+     ...
+      623  }
+      624 
+      625  /// Run `nix build --json …`; the output paths.
+      621 -fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {    
+      626 +pub(crate) fn build_json(cmd: &mut Command) -> Result<Vec<NixP
+          +ath>> {                                                       
+      627      let v = json(cmd)?;
+      628      let bad = |why: &str| NixError::Parse {
+      629          cmd: describe(cmd),
+
+● Builds cleanly (the on-disk change is my own scripted edit). Now the CLI: xin 
+  store nix archive.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'; s=open(p).read()…)
+  ⎿  error[E0428]: the name `NixCmd` is defined multiple times
+        --> xin-cli/src/main.rs:678:1
+         |
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +81
+      648      /// Where jobs' results are, compared with where the graph
+            wants them (`meta.store`).
+      649      #[command(subcommand)]
+      650      Locations(LocationsCmd),
+      651 +    /// The Nix paths of the project's `nix` nodes.           
+      652 +    #[command(subcommand)]                                    
+      653 +    Nix(NixCmd),                                              
+      654      // D-73
+      655      /// Repair the project after it or one of its stores moved
+           .
+      656      ///
+     ...
+      675  }
+      676 
+      677  #[derive(Subcommand)]
+      678 +enum NixCmd {                                                 
+      679 +    /// Copy the `nix` nodes' paths into the store, with what 
+          +they were made from.                                          
+      680 +    ///                                                       
+      681 +    /// For each path pinned in `xin.lock`: the path and its r
+          +untime closure, its derivation                                
+      682 +    /// and every derivation it was built from, the plain sour
+          +ces, the downloads (the outputs                               
+      683 +    /// of fixed-output derivations) and the flake's sources, 
+          +nixpkgs included. The store then                              
+      684 +    /// no longer needs the host's Nix store for them, and has
+          + what it takes to rebuild them                                
+      685 +    /// without network. Paths already archived are skipped.  
+      686 +    Archive {                                                 
+      687 +        /// Only the `nix` nodes these jobs use (job ids, as i
+          +n `xin.lock`).                                                
+      688 +        jobs: Vec<String>,                                    
+      689 +        /// Only list what would be archived.                 
+      690 +        #[arg(short = 'n', long)]                             
+      691 +        dry_run: bool,                                        
+      692 +    },                                                        
+      693 +}                                                             
+      694 +                                                              
+      695 +#[derive(Subcommand)]                                         
+      696  enum LocationsCmd {
+      697      /// List the jobs whose result is not in the store the gra
+           ph wants it in.
+      698      ///
+     ...
+      1054              }
+      1055          }
+      1056          Cmd::Store(StoreCmd::Locations(cmd)) => return locati
+            ons(&store_path, cmd),
+      1057 +        Cmd::Store(StoreCmd::Nix(NixCmd::Archive { jobs, dry_
+           +run })) => nix_archive(&store_path, &jobs, dry_run)?,        
+      1058          Cmd::Store(StoreCmd::Roots { stale_days }) => {
+      1059              let s = Store::open(&store_path, None)?;
+      1060              let roots = s.project_roots()?;
+     … +65 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/prune.rs +6
+      34      let others: Vec<&Store> = attached.iter().map(|(_, s)| s).c
+          ollect();
+      35      let p = store.pruned_clone(dest, &snap, targets, &needed, &
+          others, ingest_references)?;
+      36      if p.nix_roots > 0 {
+      37 +        // D-106: those paths stay in this host's Nix store onl
+         +y.                                                             
+      38 +        eprintln!(                                             
+      39 +            "xin: warning: {} Nix path(s) of nix nodes are only
+         + rooted in this host's /nix/store, not copied: \               
+      40 +             the clone needs this host's Nix for them. `xin sto
+         +re nix archive` before cloning makes it self-contained.",      
+      41 +            p.nix_roots                                        
+      42 +        );                                                     
+      43          let to = Store::open(dest, None)?;
+      44          if let Err(e) = xin_sandbox::nix::reregister_roots(&to)
+           {
+      45              eprintln!("xin: {}: couldn't register its Nix GC ro
+          ots ({e}); `xin store attach` there does it", dest.display());
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'; s=open(p).read()…)
+  ⎿  162:    Nix(StoreNixCmd),
+     653:    Nix(StoreNixCmd),
+     error[E0308]: mismatched types
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/main.rs +4 -4
+      159      // D-35
+      160      /// Nix nodes.
+      161      #[command(subcommand)]
+      162 -    Nix(NixCmd),                                              
+      162 +    Nix(StoreNixCmd),                                         
+      163      // D-48
+      164      /// Serve a store to other machines: signed lookups.
+      165      ///
+     ...
+      650      Locations(LocationsCmd),
+      651      /// The Nix paths of the project's `nix` nodes.
+      652      #[command(subcommand)]
+      653 -    Nix(NixCmd),                                              
+      653 +    Nix(StoreNixCmd),                                         
+      654      // D-73
+      655      /// Repair the project after it or one of its stores moved
+           .
+      656      ///
+     ...
+      675  }
+      676 
+      677  #[derive(Subcommand)]
+      678 -enum NixCmd {                                                 
+      678 +enum StoreNixCmd {                                            
+      679      /// Copy the `nix` nodes' paths into the store, with what 
+           they were made from.
+      680      ///
+      681      /// For each path pinned in `xin.lock`: the path and its r
+           untime closure, its derivation
+     ...
+      1054              }
+      1055          }
+      1056          Cmd::Store(StoreCmd::Locations(cmd)) => return locati
+            ons(&store_path, cmd),
+      1057 -        Cmd::Store(StoreCmd::Nix(NixCmd::Archive { jobs, dry_
+           -run })) => nix_archive(&store_path, &jobs, dry_run)?,        
+      1057 +        Cmd::Store(StoreCmd::Nix(StoreNixCmd::Archive { jobs,
+           + dry_run })) => nix_archive(&store_path, &jobs, dry_run)?,   
+      1058          Cmd::Store(StoreCmd::Roots { stale_days }) => {
+      1059              let s = Store::open(&store_path, None)?;
+      1060              let roots = s.project_roots()?;
+
+● My first replacement hit the wrong line; fixing line 162 back.
+
+● Bash(sed -i '162s/Nix(StoreNixCmd)/Nix(NixCmd)/' xin-cli/src/main.rs && cargo
+      build -p xin-cli 2>&1 | grep -E "^(error|warning)" -A8 | head -40)
+  ⎿  Updated xin/xin-cli/src/main.rs +1 -1
+      159      // D-35
+      160      /// Nix nodes.
+      161      #[command(subcommand)]
+      162 -    Nix(StoreNixCmd),                                         
+      162 +    Nix(NixCmd),                                              
+      163      // D-48
+      164      /// Serve a store to other machines: signed lookups.
+      165      ///
+
+● Everything builds. Now a test. A flake with a fixed-output derivation, a plain
+  source and a non-flake input covers every part of the archive offline.
+  Checking how the CLI tests set up Nix projects.
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● Writing an end-to-end test of build, archive, GC and pruned clone through the
+  xin binary.
+
+● Write(xin/xin-cli/tests/nix_archive.rs)
+  ⎿  Wrote 144 lines to xin/xin-cli/tests/nix_archive.rs
+      1 //! `xin store nix archive` (D-106) through the `xin` binary: cop
+        ied imports, the archive
+      2 //! of what a `nix` node was made from, and GC and pruned clones 
+        keeping it.
+      3 //!
+      4 //! Needs the sandbox and a Nix daemon, and `XIN_BOOTSTRAP` insid
+        e `/nix/store` (the test
+      5 //! flake takes busybox from there, so it needs neither nixpkgs n
+        or network).
+      6 
+     … +138 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It passed on the first run, which is suspicious enough that I'm checking it
+  wasn't skipped.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It really ran: no skip message, and it's fast now because Nix caches the test
+  derivations. Next, a real run against nixpkgs' hello, to see sizes and timings
+  on an actual flake.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Archiving hello on real nixpkgs took 48 s and copied 372 Nix paths (752 MiB),
+  covering 196 derivations, 59 downloads and the nixpkgs source. Next I'll run
+  the full test suite and clippy, as CLAUDE.md requires. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cargo clippy --all-targets 2>&1 | tail -2; cd .. && python3
+      docs/gen_reference.py xin/target_claude/debug/xin 2>&1 | tail -3 || true;
+      jj status | head -20)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05
+     s
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +57
+      46    - [`xin store locations`](#xin-store-locations)
+      47      - [`xin store locations verify`](#xin-store-locations-verif
+          y)
+      48      - [`xin store locations makeitso`](#xin-store-locations-mak
+          eitso)
+      49 +  - [`xin store nix`](#xin-store-nix)                          
+      50 +    - [`xin store nix archive`](#xin-store-nix-archive)        
+      51    - [`xin store attach`](#xin-store-attach)
+      52    - [`xin store upgrade`](#xin-store-upgrade)
+      53    - [`xin store rm`](#xin-store-rm)
+     ...
+      948    prune         Forget old snapshots, and the records and logs
+            only they needed
+      949    pruned-clone  Make a new store with only what building some
+           targets needs, as of one snapshot
+      950    locations     Where jobs' results are, compared with where t
+           he graph wants them (`meta.store`)
+      951 +  nix           The Nix paths of the project's `nix` nodes    
+      952    attach        Repair the project after it or one of its stor
+           es moved
+      953    upgrade       Convert a store of an older format to this one
+            (at PATH, or at --store)
+      954    rm            Remove a store and everything in it (at PATH,
+           or at --store)
+     ...
+      1318            Print help (see a summary with '-h')
+      1319  ```
+      1320 
+      1321 +### xin store nix {#xin-store-nix}                           
+      1322 +                                                             
+      1323 +```text                                                      
+      1324 +The Nix paths of the project's `nix` nodes                   
+      1325 +                                                             
+      1326 +Usage: xin store nix [OPTIONS] <COMMAND>                     
+      1327 +                                                             
+      1328 +Commands:                                                    
+      1329 +  archive  Copy the `nix` nodes' paths into the store, with w
+           +hat they were made from                                      
+      1330 +  help     Print this message or the help of the given subcom
+           +mand(s)                                                      
+      1331 +                                                             
+      1332 +Options:                                                     
+      1333 +      --store <STORE>  The store to operate on [default: `.xi
+           +n/store` in the project root (for                            
+      1334 +                       `build`) or in the current directory] 
+      1335 +      --color <COLOR>  Colour in the output: `auto` on a term
+           +inal, unless `NO_COLOR` is set                               
+      1336 +                       [default: auto] [possible values: auto
+           +, always, never]                                             
+      1337 +  -h, --help           Print help                            
+      1338 +```                                                          
+      1339 +                                                             
+      1340 +#### xin store nix archive {#xin-store-nix-archive}          
+      1341 +                                                             
+      1342 +```text                                                      
+     … +35 lines (ctrl+o to expand)
+
+● Clippy is clean, all 222 tests pass, and the CLI reference is regenerated.
+  Next I'm fixing two doc issues: the D-106 FOD test checks only a hash field,
+  and an older FAQ entry still says copy mode isn't implemented. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  docs/api_questions.md:944:  - **Now (D-106):** `xin store nix archive`
+      copies the paths into the store (`copied`: an
+     docs/api_questions.md:949:- **Refs:** D-14, D-35, D-42, D-106; `xin-sa
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +3 -2
+      3256    its earliest and median keeps both on the next run, so prun
+            ing twice prunes nothing more
+      3257    (until days age out of the window).
+      3258 
+      3259 -**D-106. Copied Nix imports and `xin store nix archive`** (re
+           -fines D-14, D-35; prior art:                                 
+      3259 +**D-106. Copied Nix imports and `xin store nix archive`** (im
+           +plemented: `xin-sandbox/src/nix_archive.rs`,                 
+      3260 +`xin-cli/tests/nix_archive.rs`; refines D-14, D-35; prior art
+           +:                                                            
+      3261  the-nix-archivist). A `rooted` import keeps a path alive in t
+            he host's `/nix/store` only, so a
+      3262  store that moves to another machine, or a pruned clone (D-100
+            ), depends on that host. And even
+      3263  a copied runtime closure says nothing about how the paths wer
+            e made: the derivations, the
+     ...
+      3283       depends on and every plain source (`src = ./.`, patches)
+            . `.drv` files are store paths
+      3284       like any other, so they are imported (copied) like any o
+            ther.
+      3285    3. **FODs.** The derivations with a fixed output hash (`nix
+             derivation show`: an output
+      3285 -     with `hash`/`hashAlgo`): the upstream downloads, nixpkgs
+           -' bootstrap tools included. Their                            
+      3286 +     with a `hash`; floating content-addressed ones have none
+           +): the upstream downloads, nixpkgs' bootstrap tools included.
+           + Their                                                       
+      3287       outputs are realised (Nix downloads them; usually from a
+             binary cache) and copied. With
+      3288       them, a rebuild from the archive needs no network. The i
+            ntermediate *build* outputs
+      3289       (compilers, …) are not archived: they can be rebuilt, an
+            d would multiply the size.
+  ⎿  Updated docs/api_questions.md +7 -3
+      941      release a root that is being added.
+      942    - `xin store gc` removes the `roots/nix` links no live path
+           needs any more; Nix's own GC
+      943      may then collect those paths.
+      944 -  - The `copied` mode (the tree stored as a xin object and bin
+          -d-mounted back at its                                         
+      945 -    `/nix/store` path, independent of the host's Nix) is desig
+          -ned but not implemented.                                      
+      946 -- **Refs:** D-14, D-35, D-42; `xin-sandbox/src/nix.rs` (`impor
+          -t_rooted`, `reregister_roots`),                               
+      944 +  - **Now (D-106):** `xin store nix archive` copies the paths 
+          +into the store (`copied`: an                                  
+      945 +    object bind-mounted back at its `/nix/store` path, indepen
+          +dent of the host's Nix), drops                                
+      946 +    their roots, and also copies what they were made from: der
+          +ivations, plain sources,                                      
+      947 +    downloads (fixed-output derivations) and the flake's sourc
+          +es. `xin store pruned-clone`                                  
+      948 +    warns about paths that are still only rooted.             
+      949 +- **Refs:** D-14, D-35, D-42, D-106; `xin-sandbox/src/nix.rs` 
+          +(`import_rooted`, `reregister_roots`),                        
+      950 +  `xin-sandbox/src/nix_archive.rs`,                           
+      951    `xin-store/src/gc.rs`.
+
+● xin store nix archive now works, along with copy mode. I wrote it up as D-106
+  in design.md. It ran on nixpkgs' hello: 48 s, 372 Nix paths, 752 MiB copied.
+  All 222 tests pass, clippy is clean, and nothing is committed yet.
+
+  What it does. For each nix node pinned in xin.lock (or only those the given
+  jobs use; -n lists what it would do), it copies into the xin store:
+  - The path and its runtime closure. These become copied imports: xin checks
+    each copy's NAR hash against what Nix reports, then removes the roots/nix
+    link.
+  - Its derivation and the whole build graph. The .drv comes from evaluating the
+    pin again, which recreates a .drv that Nix collected or never had (the
+    archivist's "fails hard" case). It must still produce the pinned path, or
+    the archive stops with an error.
+  - The plain sources and the outputs of every fixed-output derivation (the 
+    downloads). Nix downloads any it doesn't already have.
+  - The flake's sources and all its inputs, nixpkgs included, using nix flake 
+    archive.
+
+  Paths that are already archived are skipped. Each archived path gets a record
+  at n/<sh>/<basename>.archive.json. GC and pruned clones follow these records,
+  but jobs still mount only the runtime closure.
+
+  Other changes:
+  - A pinned node whose paths are copied no longer touches the host's Nix. It
+    isn't rebuilt or rooted again, even after Nix has collected those paths.
+  - xin store pruned-clone now warns when Nix paths are only rooted, and points
+    to xin store nix archive.
+
+  Restoring offline: the problem is real, and there's a way around it. On Nix
+  2.35 with the network cut off, a locked github: ref fails to evaluate even
+  when its source is in the store and the ref carries narHash. The archivist's
+  todo describes the same problem. Pointing at the same source as
+  path:/nix/store/…-source?narHash=… evaluates offline to the identical .drv.
+  Locked inputs with a narHash are then found in the store without network. So a
+  restore command is feasible; it's in D-106 as the next step, and I haven't
+  built it.
+
+  A correction to what I said earlier: local xin stores don't deduplicate files
+  across objects. Two nixpkgs revisions cost two full copies of the source.
+  D-106 says so.
+
+  Limitations:
+  - Sources that an expression fetches during evaluation (fetchTree inside an
+    expression, or import-from-derivation) are not captured.
+  - Intermediate build outputs are not archived, per your answer to question 1.
+
+  The main code is in xin-sandbox/src/nix_archive.rs, with the test in
+  xin-cli/tests/nix_archive.rs. It uses a small offline flake with a download, a
+  plain source and a non-flake input, and checks archive, GC, and a pruned
+  clone before and after archiving. I also updated store-layout.md, the
+  generated cli.md, and the FAQ entry from your first question.
+  docs/content/explanation/locks.md was already modified before I started, and I
+  didn't touch it.
+
+✻ Cogitated for 9m 58s · done 4:31 PM
+
+❯ put that offline restoration problem into our list of flake isuses.           
+  Import-from-derivation can't be anything but a build input in nix, can it?    
+
+  Searched for 2 patterns, listed 1 directory, ran 3 shell commands · 1 failed (ctrl+o to expand)
+
+● Still looking for the flake issues list: it isn't in xin's docs or session
+  logs. Checking xinkit next.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No list turned up in xin, xinkit or the session logs. Before answering the IFD
+  question I'm testing it with a tiny flake.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It can be more than a build input. Import-from-derivation is mainly an
+  evaluation input, and the final derivation often doesn't depend on it at all.
+
+  I tested it with a small flake, gen = derivation { … echo '"from-ifd"' > $out 
+  } and default = derivation { … "echo ${import gen} > $out" }:
+  - final.drv has no input derivations ("drvs": {}), and nix-store -qR doesn't
+    list gen anywhere.
+  - The value from-ifd is baked into final.drv as a plain string. Nix built gen
+    during evaluation, used its output and dropped it.
+
+  Real tools that generate Nix code work the same way (cabal2nix, crate2nix,
+  some uv2nix setups). The derivation that writes the generated code is gone
+  from the build graph. What stays is what the generated code points at, such as
+  its fetchurls. Those are proper inputs, so the archive does pick them up as
+  downloads.
+
+  The archive therefore has everything needed to build from the .drv files, but
+  may lack what's needed to evaluate the flake again. That's why D-106 lists IFD
+  as not seen. Catching it would mean watching the evaluation itself. One
+  option: Nix logs what it builds during evaluation. Another: evaluate with
+  allow-import-from-derivation = false just to detect that IFD is used, then
+  warn.
+
+  I couldn't find the list of flake issues. It isn't in docs/, the session logs
+  or xinkit, so I haven't changed anything yet. Where does it live? If it
+  doesn't exist yet, I'd start one as a section in docs/design.md §9 "Parked
+  topics", or as a page of its own. It would begin with the offline-restore
+  problem and IFD going unseen.
+
+✻ Brewed for 34s · done 6:02 PM
+
+❯ put it inot docs/design.md                                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  3294:     import-from-derivation) are not seen (§9, "Flake issues").
+     3310:  (see "Flake issues" in §9). The
+     3346:### Flake issues
+  ⎿  Updated docs/design.md +28 -2
+      3291       the flake's source and every input's, nixpkgs included,
+            by input path (`nixpkgs`,
+      3292       `a/b`). For a plain expression (D-84) its inputs, which
+            are store objects or imported
+      3293       Nix paths already. Sources fetched *during* evaluation (
+            `fetchTree` in an expression,
+      3294 -     import-from-derivation) are not seen.                   
+      3294 +     import-from-derivation) are not seen (§9, "Flake issues"
+           +).                                                           
+      3295 
+      3296    Each archived path is recorded in `n/<sh>/<nix-basename>.ar
+            chive.json`:
+      3297    `{v, store_path, drv, sources: {"": …, "<input path>": …},
+            paths: [...], at_ms}`; `paths`
+     ...
+      3307    self-contained.
+      3308  - **Restoring offline (tested with Nix 2.35, not yet a comman
+            d).** A locked `github:` flake
+      3309    ref is not evaluated without network even if its source is
+            in the store, `narHash` or not
+      3310 -  (Nix asks GitHub, or its fetcher cache, for the tarball; th
+           -e archivist's open problem). The                             
+      3310 +  (see "Flake issues" in §9). The                            
+      3311    same source as `path:/nix/store/…-source?narHash=…` evaluat
+            es offline to the same `.drv`;
+      3312    locked *inputs* with a `narHash` are then found in the stor
+            e. So a restore puts the archived
+      3313    sources back into a Nix store (`nix store add`: content-add
+            ressed, no trust needed), the
+     ...
+      3343    refreshes a job's outputs as `xin watch` settles them (D-54
+            ). A variant is a notebook-like
+      3344    scroll view: the outputs of the latest version in graph ord
+            er, newest results in place.
+      3345 
+      3346 +### Flake issues                                             
+      3347 +Problems with Nix flakes (and Nix evaluation) that xin runs i
+           +nto, with what we know so far.                               
+      3348 +                                                             
+      3349 +- **A locked `github:` flake doesn't evaluate offline, even w
+           +ith its source in the store**                                
+      3350 +  (Nix 2.35; affects restoring an archive, D-106). With no ne
+           +twork and an empty fetcher                                   
+      3351 +  cache, `nix eval github:NixOS/nixpkgs/<rev>#hello.drvPath` 
+           +fails trying to download the                                 
+      3352 +  tarball, with or without `?narHash=…` in the ref, although 
+      3353 +  `/nix/store/…-source` with that NAR hash is valid. So does 
+           +`builtins.fetchTree { type =                                 
+      3354 +  "github"; …; narHash = …; }`. Nix finds the source only thr
+           +ough its fetcher cache                                       
+      3355 +  (`~/.cache/nix/fetcher-cache-v*.sqlite`: rev → tree hash → 
+           +store path), which the                                       
+      3356 +  archivist's todo also hits. **Workaround, tested:** the sam
+           +e source as                                                  
+      3357 +  `path:/nix/store/…-source?narHash=…` evaluates offline to t
+           +he identical `.drv`; the flake's                             
+      3358 +  locked *inputs* that have a `narHash` are then found in the
+           + store without network (a local                              
+      3359 +  flake with a `github:` nixpkgs input evaluated offline as i
+           +s, and with `--override-input                                
+      3360 +  nixpkgs path:…`). So a restore rewrites only the top-level 
+           +ref. Untested: inputs without a                              
+      3361 +  `narHash` (`git` inputs locked by `rev` only), and `dir=` i
+           +nputs, which the archivist saw fail.                         
+      3362 +- **Import-from-derivation is an evaluation input, not a buil
+           +d input.** A derivation built                                
+      3363 +  *during* evaluation (`import gen`, `readFile "${gen}/…"`) n
+           +eedn't appear in the result's                                
+      3364 +  build graph: tested, `final = … "echo ${import gen} > $out"
+           +` has no input derivations and                               
+      3365 +  `nix-store -qR final.drv` doesn't list `gen`; its value is 
+           +baked into `final.drv` as a                                  
+      3366 +  string. This is how cabal2nix/crate2nix-style generated cod
+           +e works. So D-106's archive                                  
+     … +8 lines (ctrl+o to expand)
+
+● I added a "Flake issues" section to docs/design.md, under §9 "Parked topics",
+  with two entries:
+
+  1. A locked github: flake won't evaluate offline. This happens even when its
+     source is in the Nix store, with or without narHash (tested on Nix 2.35).
+     Nix finds the source only through its fetcher cache, which is the same
+     problem the archivist's todo describes.
+     - Workaround (tested): referring to the same source as
+       path:/nix/store/…-source?narHash=… evaluates offline to the identical
+       .drv.
+     - Not tested: inputs locked only by rev (no narHash), and dir= inputs,
+       which failed for the archivist.
+  2. Import-from-derivation is an evaluation input, not a build input. This is
+     what the small flake from my last reply showed. The archive's .drv graph is
+     enough to rebuild the result, but may lack what's needed to evaluate the
+     flake again. The section notes two ways to detect it: Nix's log of what it
+     builds during evaluation, or evaluating with allow-import-from-derivation =
+     false.
+
+  D-106 now points to this section where it mentions offline restore and sources
+  it can't see.
+
+✻ Cooked for 18s · done 6:04 PM

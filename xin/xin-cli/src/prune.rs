@@ -34,6 +34,12 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
     let p = store.pruned_clone(dest, &snap, targets, &needed, &others, ingest_references)?;
     if p.nix_roots > 0 {
+        // D-106: those paths stay in this host's Nix store only.
+        eprintln!(
+            "xin: warning: {} Nix path(s) of nix nodes are only rooted in this host's /nix/store, not copied: \
+             the clone needs this host's Nix for them. `xin store nix archive` before cloning makes it self-contained.",
+            p.nix_roots
+        );
         let to = Store::open(dest, None)?;
         if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {
             eprintln!("xin: {}: couldn't register its Nix GC roots ({e}); `xin store attach` there does it", dest.display());

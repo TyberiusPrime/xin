@@ -16,7 +16,7 @@ use fs_err as fs;
 use crate::canon::Value;
 use crate::hash::{HashKind, Id};
 use crate::history::HistoryEntry;
-use crate::nix::{ImportMode, NixImport, NixPath};
+use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
 use crate::seal::ScanSpec;
 use crate::store::{InitOptions, Result, Store, StoreError};
 
@@ -116,6 +116,8 @@ struct Plan<'a> {
     /// Objects in copy order (what one needs comes first), each with its store.
     objects: Vec<(Id, usize)>,
     nix: BTreeMap<NixPath, NixImport>,
+    /// How archived Nix paths were made (D-106): their paths are in `nix`.
+    archives: Vec<NixArchive>,
     /// Rooted Nix paths that had a GC root link.
     nix_links: BTreeSet<NixPath>,
     /// Copy references' data in, as ingested objects.
@@ -233,6 +235,7 @@ impl<'a> Plan<'a> {
         // Objects and Nix paths, closed over references; a copied Nix import is an object.
         let find = |oh: &Id| srcs.iter().position(|s| s.has_object(oh) && !s.is_glue(oh)).or_else(|| srcs.iter().position(|s| s.available(oh)));
         let mut nix: BTreeMap<NixPath, NixImport> = BTreeMap::new();
+        let mut archives = Vec::new();
         let mut src_of: BTreeMap<Id, usize> = BTreeMap::new();
         let mut deps: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         let mut todo: Vec<Id> = roots.into_iter().collect();
@@ -261,6 +264,11 @@ impl<'a> Plan<'a> {
                 nix_todo.extend(rec.refs.iter().cloned());
                 if let ImportMode::Copied(oh) = rec.mode {
                     todo.push(oh);
+                }
+                // An archived path takes what it was made from along (D-106).
+                if let Some(a) = srcs.iter().find_map(|s| s.nix_archive(&p).transpose()).transpose()? {
+                    nix_todo.extend(a.paths.iter().cloned());
+                    archives.push(a);
                 }
                 nix.insert(p, rec);
             }
@@ -386,6 +394,7 @@ impl<'a> Plan<'a> {
             records,
             ihs,
             nix,
+            archives,
             nix_links,
             ingest_references: false,
         })
@@ -400,6 +409,9 @@ impl<'a> Plan<'a> {
             if rec.mode != ImportMode::Rooted {
                 pruned.nix_copied += 1;
             }
+        }
+        for a in &self.archives {
+            to.put_nix_archive(a)?;
         }
         for p in &self.nix_links {
             fs_err::os::unix::fs::symlink(p.as_path(), to.nix_root_link(p)?)?;

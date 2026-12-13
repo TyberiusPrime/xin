@@ -30,6 +30,7 @@ design doc or the code, those win.
 ├── p/<sh>/<oh>/ingest-<h>.json          …or the path it was ingested from
 │
 ├── n/<sh>/<nix-hash>-<name>.json        Nix import records, one per Nix store path
+├── n/<sh>/<nix-hash>-<name>.archive.json  how an archived Nix path was made (D-106)
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
 ├── roots/<project id>.json              roots of the projects that use this store (D-42)
@@ -182,9 +183,17 @@ whose `outputs` contain the OH) → `logs.stderr` / `logs.stdout` → `l/<sh>/<h
   {"v":1,"store_path":"/nix/store/…-msg","nar_hash":"sha256-…","nar_size":128,
    "nix_refs":[],"sigs":[],"mode":"rooted","oh":null}
   ```
-  `mode` is `rooted` (the content stays in the host's `/nix/store`) or `copied` (a xin object `oh`;
-  not implemented yet). A closure is the transitive `nix_refs`, so environments that share
+  `mode` is `rooted` (the content stays in the host's `/nix/store`) or `copied` (a xin object `oh`,
+  made by `xin store nix archive`, D-106). A closure is the transitive `nix_refs`, so environments that share
   dependencies share records.
+- **`n/<sh>/<nix-basename>.archive.json`**: how an archived Nix path was made (D-106):
+  ```json
+  {"v":1,"store_path":"/nix/store/…-hello-2.12.2","drv":"/nix/store/…-hello-2.12.2.drv",
+   "sources":{"":"/nix/store/…-source","nixpkgs":"/nix/store/…-source"},
+   "paths":["/nix/store/…-hello-2.12.2.drv","/nix/store/…-hello-2.12.2.tar.gz",…],"at_ms":…}
+  ```
+  `paths`: its derivations, plain sources, FOD outputs and evaluation sources, all imported as
+  `copied`. GC and pruned clones keep them with the path; jobs don't mount them.
 - **`roots/nix/<nix-basename>`**: symlinks registered as indirect Nix GC roots, one per
   *requested* path. Nix keeps the rest of the closure alive.
 - What a `nix` node resolved to is pinned in the project's `xin.lock`, not in the store (D-23, D-35).

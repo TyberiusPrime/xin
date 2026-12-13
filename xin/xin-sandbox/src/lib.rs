@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod fork;
 pub mod host;
 pub mod nix;
+pub mod nix_archive;
 pub mod place;
 pub mod trace;
 

@@ -7,7 +7,7 @@ weight: 30
 
 Some inputs can't be known before they're used: the file behind a URL, the commit a branch
 points to, the store path a Nix expression gives, the content of a directory you reference, the
-answer of a netbuild. You could write their hashes into your program, but nobody does that for
+answer of a netbuild. You could write their hashes into your program, but nobody wants to do that for
 the first version of a pipeline.
 
 ## Trust on first use

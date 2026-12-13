@@ -46,6 +46,8 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store locations`](#xin-store-locations)
     - [`xin store locations verify`](#xin-store-locations-verify)
     - [`xin store locations makeitso`](#xin-store-locations-makeitso)
+  - [`xin store nix`](#xin-store-nix)
+    - [`xin store nix archive`](#xin-store-nix-archive)
   - [`xin store attach`](#xin-store-attach)
   - [`xin store upgrade`](#xin-store-upgrade)
   - [`xin store rm`](#xin-store-rm)
@@ -946,6 +948,7 @@ Commands:
   prune         Forget old snapshots, and the records and logs only they needed
   pruned-clone  Make a new store with only what building some targets needs, as of one snapshot
   locations     Where jobs' results are, compared with where the graph wants them (`meta.store`)
+  nix           The Nix paths of the project's `nix` nodes
   attach        Repair the project after it or one of its stores moved
   upgrade       Convert a store of an older format to this one (at PATH, or at --store)
   rm            Remove a store and everything in it (at PATH, or at --store)
@@ -1300,6 +1303,60 @@ Options:
           Also drop the other copies: the project's own copy of a result placed elsewhere (needs the
           project store to ourselves), and in other stores whatever no other project and no running
           process needs
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin store nix {#xin-store-nix}
+
+```text
+The Nix paths of the project's `nix` nodes
+
+Usage: xin store nix [OPTIONS] <COMMAND>
+
+Commands:
+  archive  Copy the `nix` nodes' paths into the store, with what they were made from
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
+                       `build`) or in the current directory]
+      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+                       [default: auto] [possible values: auto, always, never]
+  -h, --help           Print help
+```
+
+#### xin store nix archive {#xin-store-nix-archive}
+
+```text
+Copy the `nix` nodes' paths into the store, with what they were made from.
+
+For each path pinned in `xin.lock`: the path and its runtime closure, its derivation and every
+derivation it was built from, the plain sources, the downloads (the outputs of fixed-output
+derivations) and the flake's sources, nixpkgs included. The store then no longer needs the host's
+Nix store for them, and has what it takes to rebuild them without network. Paths already archived
+are skipped.
+
+Usage: xin store nix archive [OPTIONS] [JOBS]...
+
+Arguments:
+  [JOBS]...
+          Only the `nix` nodes these jobs use (job ids, as in `xin.lock`)
+
+Options:
+  -n, --dry-run
+          Only list what would be archived
 
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the

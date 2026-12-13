@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::canon::{CanonError, Value};
 use crate::hash::{Digest, HashKind, Id, IdError, SHARD_CHARS};
-use crate::nix::{ImportMode, NixImport, NixPath};
+use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
 use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
 
@@ -65,6 +65,8 @@ pub enum StoreError {
     MissingRef(Id),
     #[error("object references Nix path {0}, which is not imported into this store")]
     NixNotImported(NixPath),
+    #[error("{path}: the copy's NAR hash is {got}, but Nix reports {expected}; not imported")]
+    NixCopyMismatch { path: NixPath, expected: String, got: String },
     #[error("realisation output {0} is not committed in this store")]
     OutputNotCommitted(Id),
     #[error("{path}: corrupt record: {why}")]
@@ -1213,6 +1215,61 @@ impl Store {
         };
         let rec = NixImport::from_value(&Value::decode_lenient(&data)?)
             .map_err(|why| StoreError::Corrupt { path, why })?;
+        Ok(Some(rec))
+    }
+
+    /// Copy the Nix path of `rec` into this store as an object and record it as `copied`
+    /// (D-106). The copy's NAR hash must be the one Nix reported. Its references must be
+    /// imported already (a copied path's closure is copied with it, references first).
+    /// Returns the object; a path that is already copied is left as it is.
+    pub fn copy_nix_import(&self, rec: &NixImport) -> Result<Id> {
+        if let Some(NixImport { mode: ImportMode::Copied(oh), .. }) = self.nix_import(&rec.path)?
+            && self.available(&oh)
+        {
+            return Ok(oh);
+        }
+        let st = self.stage()?;
+        crate::ingest::copy_tree(rec.path.as_path(), &st.payload())?;
+        let oh = self.commit(&st, &ScanSpec::default())?.oh;
+        let got = self.object_nar_hash(&oh)?;
+        if got != rec.nar_hash {
+            return Err(StoreError::NixCopyMismatch {
+                path: rec.path.clone(),
+                expected: rec.nar_hash.clone(),
+                got,
+            });
+        }
+        self.put_nix_import(&NixImport {
+            mode: ImportMode::Copied(oh),
+            ..rec.clone()
+        })?;
+        Ok(oh)
+    }
+
+    /// `n/<sh>/<basename>.archive.json`: how an archived Nix path was made (D-106).
+    pub fn nix_archive_path(&self, p: &NixPath) -> PathBuf {
+        let b = p.basename();
+        self.root.join("n").join(&b[..SHARD_CHARS]).join(format!("{b}.archive.json"))
+    }
+
+    pub fn put_nix_archive(&self, rec: &NixArchive) -> Result<()> {
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        let dst = self.nix_archive_path(&rec.path);
+        self.ensure_dir(dst.parent().expect("sharded path"))?;
+        let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
+        write_file(&tmp, &rec.to_value().pretty(), self.header.read.file_mode())?;
+        fs::rename(&tmp, &dst)?;
+        Ok(())
+    }
+
+    pub fn nix_archive(&self, p: &NixPath) -> Result<Option<NixArchive>> {
+        let path = self.nix_archive_path(p);
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let rec = NixArchive::from_value(&Value::decode_lenient(&data)?).map_err(|why| StoreError::Corrupt { path, why })?;
         Ok(Some(rec))
     }
 

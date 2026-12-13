@@ -30,7 +30,7 @@ pub use history::{HistoryEntry, Worktree};
 pub use history_prune::{PruneMarker, PruneOptions, PruneReport};
 pub use ingest::Ingested;
 pub use lock::{LockEntry, LockError, LockFile};
-pub use nix::{ImportMode, NixImport, NixPath};
+pub use nix::{ImportMode, NixArchive, NixImport, NixPath};
 pub use prune::Pruned;
 pub use reference::{RefChanged, Referenced};
 pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};

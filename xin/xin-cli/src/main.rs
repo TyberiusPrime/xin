@@ -648,6 +648,9 @@ enum StoreCmd {
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
     Locations(LocationsCmd),
+    /// The Nix paths of the project's `nix` nodes.
+    #[command(subcommand)]
+    Nix(StoreNixCmd),
     // D-73
     /// Repair the project after it or one of its stores moved.
     ///
@@ -668,6 +671,24 @@ enum StoreCmd {
         /// Remove even if other processes hold a lease on the store.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum StoreNixCmd {
+    /// Copy the `nix` nodes' paths into the store, with what they were made from.
+    ///
+    /// For each path pinned in `xin.lock`: the path and its runtime closure, its derivation
+    /// and every derivation it was built from, the plain sources, the downloads (the outputs
+    /// of fixed-output derivations) and the flake's sources, nixpkgs included. The store then
+    /// no longer needs the host's Nix store for them, and has what it takes to rebuild them
+    /// without network. Paths already archived are skipped.
+    Archive {
+        /// Only the `nix` nodes these jobs use (job ids, as in `xin.lock`).
+        jobs: Vec<String>,
+        /// Only list what would be archived.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
     },
 }
 
@@ -1033,6 +1054,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Store(StoreCmd::Locations(cmd)) => return locations(&store_path, cmd),
+        Cmd::Store(StoreCmd::Nix(StoreNixCmd::Archive { jobs, dry_run })) => nix_archive(&store_path, &jobs, dry_run)?,
         Cmd::Store(StoreCmd::Roots { stale_days }) => {
             let s = Store::open(&store_path, None)?;
             let roots = s.project_roots()?;
@@ -2021,6 +2043,65 @@ fn store_label(n: &Option<String>) -> String {
 }
 
 /// `xin store locations verify|makeitso` (D-45).
+/// `xin store nix archive` (D-106).
+fn nix_archive(store_path: &std::path::Path, jobs: &[String], dry_run: bool) -> Res<()> {
+    use xin_sandbox::nix_archive as na;
+    let root = project_of(store_path).ok_or("`xin store nix archive` works on a project's store: run it in the project")?;
+    let lock = xin_store::LockFile::load(&root.join("xin.lock"))?;
+    let nodes = na::pinned_nodes(&lock, &root, jobs)?;
+    if nodes.is_empty() {
+        println!("no nix nodes pinned in xin.lock{}", if jobs.is_empty() { "" } else { " for these jobs" });
+        return Ok(());
+    }
+    let store = Store::open(store_path, None)?;
+    let label = |n: &na::Pinned| if n.used_by.is_empty() { n.describe() } else { n.used_by.iter().cloned().collect::<Vec<_>>().join(", ") };
+    let (mut already, mut failed) = (0, 0);
+    for n in &nodes {
+        let todo: Vec<&xin_store::NixPath> = n.paths.iter().filter(|p| !matches!(store.nix_archive(p), Ok(Some(_)))).collect();
+        already += n.paths.len() - todo.len();
+        if todo.is_empty() {
+            continue;
+        }
+        if dry_run {
+            for p in todo {
+                println!("would archive {}: {p}", label(n));
+            }
+            continue;
+        }
+        match na::archive(&store, n) {
+            Ok(done) => {
+                for a in done {
+                    println!("archived {}: {}", label(n), a.path);
+                    match &a.drv {
+                        Some(d) => println!(
+                            "  built by {}: {} derivation(s), {} download(s); {} flake source(s)",
+                            d.basename(),
+                            a.derivations,
+                            a.fods,
+                            a.sources
+                        ),
+                        None => println!("  no derivation makes it (a source or a written file); {} flake source(s)", a.sources),
+                    }
+                    if a.copied > 0 {
+                        println!("  copied {} Nix path(s), {}", a.copied, human(a.copied_bytes));
+                    }
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("xin: archiving {} failed: {e}", label(n));
+            }
+        }
+    }
+    if already > 0 {
+        println!("{already} path(s) already archived");
+    }
+    if failed > 0 {
+        return Err(format!("{failed} nix node(s) not archived").into());
+    }
+    Ok(())
+}
+
 fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
     use xin_graph::locations as loc;
     let project = Store::open(store_path, None)?;

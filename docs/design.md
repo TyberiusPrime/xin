@@ -813,6 +813,7 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   at `roots/nix/<nix-basename>` in the xin store, one per *requested* path (Nix keeps the rest of
   its closure alive). If the xin store moves, that root dangles, so `xin store attach` has
   to re-register it.
+  `xin store nix archive` turns rooted imports into copied ones (D-106).
 - **Placing back into Nix:** a NAR is reconstructed from the copied tree (`nar_hash` verifies it) and imported
   with `nix-store --import` or `nix copy --from file://…`. The import only succeeds without
   trusted-user rights if the narinfo signatures (`sigs`) were kept, which is why they are stored.
@@ -864,7 +865,7 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
 - **The base environment may be a Nix path** (D-16), e.g. `buildEnv { paths = [ bash coreutils ]; }`
   from the pinned nixpkgs. Then `/bin/sh` points to its `bin/sh`, and `/xin-base` doesn't exist. The
   ingested static busybox remains for bootstrapping without Nix.
-- **Not yet:** `copied` imports and the `xin lock` commands (explain, promote, update);
+- **Not yet:** the `xin lock` commands (explain, promote, update);
   overriding a flake's `nixpkgs` input with the project's (`--override-input`), opt-in; a
   warning when two `path` entries provide the same command.
 
@@ -3255,6 +3256,68 @@ but only as a new store.
   its earliest and median keeps both on the next run, so pruning twice prunes nothing more
   (until days age out of the window).
 
+**D-106. Copied Nix imports and `xin store nix archive`** (implemented: `xin-sandbox/src/nix_archive.rs`,
+`xin-cli/tests/nix_archive.rs`; refines D-14, D-35; prior art:
+the-nix-archivist). A `rooted` import keeps a path alive in the host's `/nix/store` only, so a
+store that moves to another machine, or a pruned clone (D-100), depends on that host. And even
+a copied runtime closure says nothing about how the paths were made: the derivations, the
+downloads (FODs) and the Nix expressions behind them stay with Nix, which collects them as soon
+as nothing roots them. `xin store nix archive` captures both.
+- **Copied imports (D-14's `copied`).** A Nix path is staged from `/nix/store` as it is,
+  committed as an ordinary object without a reference scan (its Nix references are in its
+  import record), and its NAR hash (`xin-store`'s NAR writer) must match the `nar_hash` Nix
+  reported, else nothing is recorded. The record becomes `mode: copied, oh: …`. Always a whole
+  Nix closure: a copied path's references are copied too.
+  - A copied path is *available* to xin without the host's Nix: resolving a pinned `nix` node
+    whose paths are all copied asks Nix nothing, adds no root and doesn't rebuild them, even if
+    Nix has collected them; the sandbox mounts the object (D-35).
+  - Its `roots/nix` link is removed: the copy is the authority, and Nix may collect the path.
+- **The archive of a `nix` node**, for each path its lock entry pins (the paths of the
+  project's `xin.lock`, D-23):
+  1. **Derivation.** The pinned flake (or expression, D-84) is evaluated again for the
+     derivation (`nix path-info --derivation`, which re-creates a `.drv` Nix collected or
+     never had, a substituted path). Its outputs must include the pinned path, else the
+     archive fails as a pin mismatch. A path that is no derivation's output
+     (`builtins.toFile`, a source) has no derivation: its archive is the path itself.
+  2. **Build graph.** `nix-store --query --requisites` of the `.drv`: every derivation it
+     depends on and every plain source (`src = ./.`, patches). `.drv` files are store paths
+     like any other, so they are imported (copied) like any other.
+  3. **FODs.** The derivations with a fixed output hash (`nix derivation show`: an output
+     with a `hash`; floating content-addressed ones have none): the upstream downloads, nixpkgs' bootstrap tools included. Their
+     outputs are realised (Nix downloads them; usually from a binary cache) and copied. With
+     them, a rebuild from the archive needs no network. The intermediate *build* outputs
+     (compilers, …) are not archived: they can be rebuilt, and would multiply the size.
+  4. **Evaluation inputs.** For a flake node, `nix flake archive --json` of the locked flake:
+     the flake's source and every input's, nixpkgs included, by input path (`nixpkgs`,
+     `a/b`). For a plain expression (D-84) its inputs, which are store objects or imported
+     Nix paths already. Sources fetched *during* evaluation (`fetchTree` in an expression,
+     import-from-derivation) are not seen (§9, "Flake issues").
+  
+  Each archived path is recorded in `n/<sh>/<nix-basename>.archive.json`:
+  `{v, store_path, drv, sources: {"": …, "<input path>": …}, paths: [...], at_ms}`; `paths`
+  is everything of steps 1–4 (closed over Nix references by the import records). GC
+  (D-41) and pruned clones (D-100) follow it: a live Nix path keeps its archive. The sandbox
+  doesn't: a job still mounts only the runtime closure.
+- **Command.** `xin store nix archive [JOB…]` archives the `nix` nodes of `xin.lock` (those
+  used by the given jobs), `-n` lists what it would do. Archived paths are skipped, so running
+  it again after a re-pin archives only what is new. It needs the host's Nix and, for what
+  Nix doesn't have, the network; the archive itself doesn't.
+- **Pruned clones warn** about `nix` nodes whose paths are only rooted, not copied: the clone
+  then depends on the host's `/nix/store`, and `xin store nix archive` before cloning makes it
+  self-contained.
+- **Restoring offline (tested with Nix 2.35, not yet a command).** A locked `github:` flake
+  ref is not evaluated without network even if its source is in the store, `narHash` or not
+  (see "Flake issues" in §9). The
+  same source as `path:/nix/store/…-source?narHash=…` evaluates offline to the same `.drv`;
+  locked *inputs* with a `narHash` are then found in the store. So a restore puts the archived
+  sources back into a Nix store (`nix store add`: content-addressed, no trust needed), the
+  FOD outputs likewise (they are content-addressed), and evaluates the flake as a `path:`
+  ref, which writes the `.drv` files again (the archived ones are the check that it gives the
+  same). A `xin store nix verify-archive` that
+  does this in an empty Nix store without network comes next.
+- **Not deduplicated across objects:** each copied path is its own object (cross-object file
+  dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
@@ -3279,6 +3342,32 @@ Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execu
 - **A web viewer for results (todo, mostly UI work).** A browser view of `xin-results/` that
   refreshes a job's outputs as `xin watch` settles them (D-54). A variant is a notebook-like
   scroll view: the outputs of the latest version in graph order, newest results in place.
+
+### Flake issues
+Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we know so far.
+
+- **A locked `github:` flake doesn't evaluate offline, even with its source in the store**
+  (Nix 2.35; affects restoring an archive, D-106). With no network and an empty fetcher
+  cache, `nix eval github:NixOS/nixpkgs/<rev>#hello.drvPath` fails trying to download the
+  tarball, with or without `?narHash=…` in the ref, although
+  `/nix/store/…-source` with that NAR hash is valid. So does `builtins.fetchTree { type =
+  "github"; …; narHash = …; }`. Nix finds the source only through its fetcher cache
+  (`~/.cache/nix/fetcher-cache-v*.sqlite`: rev → tree hash → store path), which the
+  archivist's todo also hits. **Workaround, tested:** the same source as
+  `path:/nix/store/…-source?narHash=…` evaluates offline to the identical `.drv`; the flake's
+  locked *inputs* that have a `narHash` are then found in the store without network (a local
+  flake with a `github:` nixpkgs input evaluated offline as is, and with `--override-input
+  nixpkgs path:…`). So a restore rewrites only the top-level ref. Untested: inputs without a
+  `narHash` (`git` inputs locked by `rev` only), and `dir=` inputs, which the archivist saw fail.
+- **Import-from-derivation is an evaluation input, not a build input.** A derivation built
+  *during* evaluation (`import gen`, `readFile "${gen}/…"`) needn't appear in the result's
+  build graph: tested, `final = … "echo ${import gen} > $out"` has no input derivations and
+  `nix-store -qR final.drv` doesn't list `gen`; its value is baked into `final.drv` as a
+  string. This is how cabal2nix/crate2nix-style generated code works. So D-106's archive
+  (the `.drv` graph) can rebuild the result but may lack what *re-evaluating* the flake
+  needs. Catching it means watching the evaluation: what Nix builds while evaluating
+  (its log), or an evaluation with `allow-import-from-derivation = false` to detect it and
+  warn. What the generated code points at (`fetchurl`s) is in the build graph and archived.
 
 ## 10. Prior art to borrow from
 - **Nix CA derivations (RFC 62):** realisations, resolved derivations, self-reference rewriting
