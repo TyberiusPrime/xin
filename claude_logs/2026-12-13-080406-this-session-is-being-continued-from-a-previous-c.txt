@@ -1,0 +1,51 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+● No, we don't. The store already tracks it: when a build commits an output, the
+  result carries already_present: true if the object was in the store and the
+  staged copy was thrown away. That's free. Reading the history costs a snapshot
+  read per earlier build and needs about 50 lines of code.
+
+  The two answer slightly different questions:
+
+  ┌───────────────────────────────┬────────────────────┬────────────────────┐
+  │                               │  "already in the   │   "same as this    │
+  │                               │       store"       │ job's last output" │
+  │                               │                    │      (current)     │
+  ├───────────────────────────────┼────────────────────┼────────────────────┤
+  │ Output goes back to an        │ flagged            │ not flagged, since │
+  │ earlier version (A → B → A)   │                    │  "before" was B    │
+  ├───────────────────────────────┼────────────────────┼────────────────────┤
+  │ Another job happens to        │ flagged, though    │                    │
+  │ produce the same bytes (an    │ this job's own     │ not flagged        │
+  │ empty output, a shared        │ output changed     │                    │
+  │ constant file)                │                    │                    │
+  ├───────────────────────────────┼────────────────────┼────────────────────┤
+  │ The old output was removed    │ not flagged        │ flagged            │
+  │ (xin gc, xin store forget)    │                    │                    │
+  └───────────────────────────────┴────────────────────┴────────────────────┘
+
+  For the reason you'd want the note, "the jobs downstream will likely be
+  cached", the store flag is the better predictor. In the A → B → A case,
+  downstream jobs that once used A are cached again, and only the flag says so.
+
+  Its one weakness is the second row. Wording it as (output already in the 
+  store) instead of "same as before" keeps it true in every case.
+
+  My recommendation: switch to the flag with that wording. I'd drop the history
+  lookup, change the tutorials, the test and D-101 to match, and get the same
+  output for free. Should I?
+
+✻ Crunched for 22s · done Saturday 9:02 PM
+  ⎿  Read ../docs/content/tutorials/first-pipeline.md (228 lines)
+  ⎿  Referenced file xin-cli/src/snapshot.rs
+  ⎿  Read ../docs/content/how-to/xinkit.md (85 lines)
+  ⎿  Read ../docs/content/_index.md (97 lines)
+  ⎿  Read ../docs/content/reference/project.md (134 lines)
+  ⎿  Referenced file ../../../home/.claude/projects/-project/43230af6-eaa6-41e4-
+     b0bd-f88751f9fdc6/tool-results/b2plmp2f2.txt
+
+● Compacted while idle, before the prompt cache expired · turn off with 
+  "idleCompaction": false in settings.json
