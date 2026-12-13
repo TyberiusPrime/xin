@@ -83,4 +83,4 @@ $ xin failed list
 $ xin failed gc               # delete them all; --keep 1 keeps the newest per job
 ```
 
-`xin gc` removes them too.
+`xin store gc` removes them too.

@@ -138,7 +138,7 @@ fn a_new_process_resumes_a_broken_download() {
     assert!(local.has_object(&a));
     assert!(!partial.exists() && !local.root().join(format!("cache/partial/{}.lock", a.digest.to_hex())).exists());
 
-    // Leftovers nobody works on go with `xin gc`.
+    // Leftovers nobody works on go with `xin store gc`.
     let p = local.partial(&a).unwrap();
     fs::write(p.payload(), "half").unwrap();
     drop(p);

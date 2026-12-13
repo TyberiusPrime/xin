@@ -330,7 +330,7 @@ end in `-live` or `-partial`; two names whose views collide (`a/b` and `a-b`) ar
    `xin snapshot link <snapshot> [dir]` lays out any snapshot the way its build did (`--jobs`: every job at
    `<job id>/<output>`; default directory `xin-results@<bookmark>` or `xin-results@<8 hex digits>`),
    and every bookmark has one, `xin-results@<name>/`. Every `xin-results*` directory in the
-   project root keeps its outputs alive in `xin gc` (D-55).
+   project root keeps its outputs alive in `xin store gc` (D-55).
 
 ## Not yet
 

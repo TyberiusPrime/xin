@@ -79,7 +79,7 @@ Before you change anything else, give the current state a name:
 $ xin snapshot bookmark first-results
 first-results → f62b87d8
 …/weights/xin-results@first-results/: 1 entry of snapshot f62b87d8
-protected: `xin gc` keeps what it links to (a view in the project root)
+protected: `xin store gc` keeps what it links to (a view in the project root)
 ```
 
 A bookmark can be used wherever a snapshot can (`xin snapshot show first-results`). xin

@@ -769,7 +769,7 @@ say `store = "genomes"`). Lookups are cheapest-first: local, then shared, then r
      and remove the manifest. Renaming a directory *within the same parent* needs write permission on the parent only.
      The object is gone from the store immediately.
   2. *Physical reclaim:* each user's xin sweeps the trash entries they own whenever it opens the store.
-     For users who never come back, a root-run `xin gc --sweep` (e.g. from cron) reclaims the rest.
+     For users who never come back, a root-run `xin store gc --sweep` (e.g. from cron) reclaims the rest.
 - **Roots:** every project that uses a shared store registers a root at
   `roots/<project-uuid>.json`, containing the objects it keeps alive plus a last-seen
   path hint and a timestamp (D-42). **Anyone with write access may run GC** (decided). GC must honour
@@ -1146,7 +1146,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
 - Deleting an object never deletes its realisation (D-1). The realisation is what lets us skip
   the object entirely later.
 
-**D-41. `xin gc`, first version: reachability from an activity-based window** (implemented:
+**D-41. `xin store gc`, first version: reachability from an activity-based window** (implemented:
 `xin-store/src/gc.rs`; project stores only, no ranking yet).
 - **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *all* snapshots of today; *all* of the
   last earlier day with changes; and for each of the 30 (`--days`) earlier days with changes,
@@ -1164,7 +1164,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
   output is rebuilt (or re-fetched from its pin) on demand. A nondeterministic job then
   produces a conflict (D-4), as it should.
 - **Ingested copies are protected:** a dead object whose only producers are ingests may be the
-  last copy of data whose source has changed. `xin gc` lists them with their source paths and
+  last copy of data whose source has changed. `xin store gc` lists them with their source paths and
   deletes them only with `--remove-ingested`. (Ingests that merely point at data, D-18 external
   sources, will be collected freely once they exist.)
 - **Fetched objects are disposable**: the pin lets them be re-fetched. If upstream vanishes,
@@ -1209,7 +1209,7 @@ and the GC that goes with it.
   live in the project store, which other users of the shared store usually can't read, and the
   project's own GC already knows what it needs. `path` (the project root) is a hint for humans only
   (who to ask), so P2 is not affected. The root is rewritten (temp file, rename) after every
-  `xin build` and after the project's `xin gc`, which deletes dead stubs first; so a root
+  `xin build` and after the project's `xin store gc`, which deletes dead stubs first; so a root
   over-approximates between two project GCs and shrinks with them. A project without stubs into the
   store removes its root.
 - **Temp roots:** a process with a lease on a shared store appends what it is about to use to
@@ -1234,7 +1234,7 @@ and the GC that goes with it.
   know at its current path (in each store we can write), points each broken stub at the attached
   store that has its object (content addressing makes any such store a correct target) and
   refreshes the project roots. Nothing is searched for: the user names the new path.
-- **`xin gc --sweep`** deletes all trash of a store, whoever owns it, and nothing else: no
+- **`xin store gc --sweep`** deletes all trash of a store, whoever owns it, and nothing else: no
   collection, no lock (trash is already out of the store). Other users' objects can only be made
   writable by root (D-26), so it is meant for root's cron; what it can't remove is reported and
   the exit status is non-zero. Failed attempts of users who never come back stay (later).
@@ -1506,7 +1506,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   attempt re-hashes what is there in stream order: complete files that hash right count, a
   shorter file is re-hashed and appended to, and the stream resumes at that offset; anything
   else is written again. Finished, the tree is renamed into a stage and committed as before
-  (it must hash the same). Received data that doesn't match its hash is thrown away. `xin gc`
+  (it must hash the same). Received data that doesn't match its hash is thrown away. `xin store gc`
   removes partials no process holds (`partial:` in its report).
 
 **D-52. `xin push`: a store copy over ssh** (implemented: `xin-remote/src/push.rs`,
@@ -1541,10 +1541,10 @@ job is built; after `meta.store` changes, results stay where they are until move
   and stops, and the sender reports that. No resume: a broken push is simply repeated, and what
   was committed is not sent again.
 - **GC on the server: nothing pushed is a root yet.** `xin store receive` writes no history
-  entry and no project root, and clients register nothing (D-50), so a `xin gc` on a server's
+  entry and no project root, and clients register nothing (D-50), so a `xin store gc` on a server's
   store deletes every pushed output (claims, recipes and records stay). That degrades rather than
   corrupts: lookups only answer hits whose outputs are there, so clients then miss and rebuild,
-  and a download already under way fails its jobs for this run. Don't run `xin gc` on a server
+  and a download already under way fails its jobs for this run. Don't run `xin store gc` on a server
   store until the following exists. **Decided:** no retention by time or use on a server: no
   "keep what was looked up in the last N days", no access tracking. A time rule is a trap that
   goes off months later. **If a server is to be an archive,** pushed jobs can be registered as GC
@@ -1945,7 +1945,7 @@ outputs of each.
     its older content are removed: they would show the new data. Only a project store holds
     references (a shared store must be closure-complete, D-42).
   - **GC** never touches the data; a dead reference's stub, manifest and `ext/` record are
-    deleted freely (`xin gc` keeps the lock pin, which is the user's). **Push/serve/copy** read
+    deleted freely (`xin store gc` keeps the lock pin, which is the user's). **Push/serve/copy** read
     a reference's content through its stub, so the receiving store gets a real object: it is
     ingested there (D-18).
   - Moving the data: `xin lock update <job>` after editing the path is a new key anyway (the
@@ -2133,7 +2133,7 @@ rebuild it or branch off from it, like `git worktree`:
   cloned snapshot. Bookmarks (`refs/bookmarks/`) are one namespace for all of them.
 - **GC keeps what every working directory needs:** each one's HEAD, history window and
   result links (`xin-results*` in its root). A clone whose directory is gone (or holds another
-  id) keeps its refs but its links can't be read; `xin gc` reports it. A clone that is built
+  id) keeps its refs but its links can't be read; `xin store gc` reports it. A clone that is built
   again records its new place. Deleting a clone is a plain `rm -rf`: nothing in it is a store
   object. (Dropping a deleted clone's refs is for a later command.)
 - **Moving:** the store link is relative, so a repository holding project and clones moves as
@@ -2227,8 +2227,9 @@ like D-70 for jobs). Six top-level commands were about snapshots; now they are
   --- 5459e336 built 2026-12-10 06:56:58 UTC  HEAD~1, first (set 2026-12-10 07:02:11 UTC)
   +++ 1245d0b1 built 2026-12-10 06:58:40 UTC  HEAD
   ```
-- The old commands are gone, without aliases (as in D-70). `xin gc` stays top-level: it is
-  store housekeeping, even though it decides which snapshots to keep.
+- The old commands are gone, without aliases (as in D-70). `xin gc` stayed top-level: it is
+  store housekeeping, even though it decides which snapshots to keep (moved under `xin store`
+  by D-104).
 - The CLI module is `xin-cli/src/snapshot.rs` (was `history.rs`).
 
 **D-73. `xin attach` is `xin store attach`** (refines D-42). It repairs the project's links
@@ -3212,6 +3213,10 @@ What a run used (D-32) was in its execution record only.
   `xin-results@<snap>/`, or a path inside a store object), then inside `xin-results/`.
   `xin job history` takes such a path too: the job that has the object as an output, in the
   newest snapshot that has one (a job id or glob of the history wins over a path of that name).
+
+**D-104. `xin gc` is `xin store gc`** (refines D-41, D-72). Collecting garbage is something
+done to a store, like `pruned-clone`, `forget` and `rm`, so it lives with them. Same
+options, `--sweep` included. The old name is gone, without an alias (as in D-70, D-72).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

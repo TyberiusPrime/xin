@@ -900,3 +900,17 @@ Format per entry:
     has the object as an output and says so: `xin-results-mine/j/f: output out of job j`.
 - **Refs:** D-32, D-37, D-103; `xin-cli/src/log.rs`, `xin-cli/src/job.rs`,
   `xin-cli/tests/failed.rs`.
+
+## Does anything ever remove snapshots?
+
+- **Q:** `xin gc` removes results, but nothing ever removes the snapshots, short of a
+  `xin store pruned-clone` and a move, right?
+- **A (current behaviour):** Right. Snapshots are kept as metadata forever (D-21, §4.6); GC
+  only decides which of them keep their *outputs* alive (HEAD, bookmarks, the activity window,
+  D-41). It never deletes `s/` snapshots, `refs/history/` entries, `d/` recipes, `p/`
+  realisations, `x/` execution records or `l/` logs, and it keeps the graph, lock and program
+  source objects of *every* snapshot alive, so that any old snapshot can be rebuilt. The only
+  way to drop history today is a pruned clone (one snapshot, cut down to the jobs kept) that
+  replaces the store. *Open:* a way to forget old snapshots in place (and with them their
+  records and logs no kept snapshot needs).
+- **Refs:** D-21, D-41, D-66; `xin-store/src/gc.rs`.

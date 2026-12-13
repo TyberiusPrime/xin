@@ -8,13 +8,13 @@ weight: 52
 xin never deletes anything on its own. To see what can go:
 
 ```console
-$ xin gc -n
+$ xin store gc -n
 snapshots: 10 in the history, keeping the outputs of 10
 objects:   24 live, 0 would be deleted (0 B)
 failed:    1 attempt(s) would be removed
 ```
 
-and to delete it, `xin gc`.
+and to delete it, `xin store gc`.
 
 ## What's kept
 
@@ -27,7 +27,7 @@ Results are kept for some snapshots only:
   (`--days 60` keeps more);
 - whatever a directory `xin-results*` in the project links to.
 
-`xin gc -v` lists the snapshots it keeps. Results you want to keep: bookmark their snapshot.
+`xin store gc -v` lists the snapshots it keeps. Results you want to keep: bookmark their snapshot.
 
 Ingested data that nothing uses any more stays, because its source may have changed since and
 it may be the only copy. `--remove-ingested` deletes it too.

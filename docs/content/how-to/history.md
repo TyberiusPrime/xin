@@ -51,7 +51,7 @@ $ xin snapshot link HEAD~5 old-results
 ```
 
 lays out that build's results as its `xin-results/` was. That directory is not protected:
-`xin gc` may collect what it points to. Bookmark the snapshot if you want to keep it.
+`xin store gc` may collect what it points to. Bookmark the snapshot if you want to keep it.
 
 ## Work on an old version
 
@@ -65,7 +65,7 @@ the snapshot. Build there, change things, and delete it with `rm -rf` when you'r
 
 ## How long old results are kept
 
-Snapshots are never deleted, but `xin gc` keeps the outputs of only some: HEAD, bookmarks,
+Snapshots are never deleted, but `xin store gc` keeps the outputs of only some: HEAD, bookmarks,
 today's builds, all of the last earlier day with changes, and the first and the median build
 of each earlier day with changes, for 30 such days (`--days`). An older snapshot's results can
 always be rebuilt: its recipes are kept. See [Free disk space](../free-space/).

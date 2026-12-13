@@ -19,7 +19,7 @@ that possible: they connect a job across versions even when everything about it 
 
 `xin watch` makes a snapshot on every save. If every snapshot kept its results alive,
 nothing could ever be collected. So snapshots and recipes are kept forever (they're small,
-and they're enough to rebuild anything), but `xin gc` keeps the *results* of only some:
+and they're enough to rebuild anything), but `xin store gc` keeps the *results* of only some:
 HEAD, bookmarks, recent builds, and a thinning sample of older days (the first and the median
 build of each day with changes).
 

@@ -149,34 +149,7 @@ enum Cmd {
     /// Inspect and update the lock file (TOFU pins).
     #[command(subcommand)]
     Lock(LockCmd),
-    // D-41
-    /// Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
-    ///
-    /// Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest
-    /// and median build of each earlier day with changes (see --days).
-    Gc {
-        /// Only show what would be deleted.
-        #[arg(short = 'n', long)]
-        dry_run: bool,
-        /// Also delete unused objects that were copied in by `ingest`. Their source may
-        /// have changed since, so they can be irreplaceable.
-        #[arg(long)]
-        remove_ingested: bool,
-        /// How many earlier days with changes keep their earliest and median build.
-        #[arg(long, default_value_t = 30)]
-        days: usize,
-        /// List every kept snapshot.
-        #[arg(short, long)]
-        verbose: bool,
-        /// Report project roots (of a shared store) not refreshed for this many days.
-        #[arg(long, default_value_t = 90)]
-        stale_days: i64,
-        /// Don't collect: only delete the trash of earlier collections, whoever owns it.
-        /// Other users' trash needs root (e.g. a cron job for a shared store).
-        #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
-        sweep: bool,
-    },
-    /// Create and remove stores.
+    /// Stores: create, remove, collect garbage, clone, attach, upgrade.
     #[command(subcommand)]
     Store(StoreCmd),
     // D-34
@@ -356,7 +329,7 @@ enum SnapshotCmd {
     /// Link a snapshot's results into a directory, laid out like that build's view.
     ///
     /// Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root;
-    /// those keep their outputs alive in `xin gc`. Entries no longer in the store are listed. Run
+    /// those keep their outputs alive in `xin store gc`. Entries no longer in the store are listed. Run
     /// again to update it: stale links are replaced, while files and directories you added there
     /// are left alone.
     Link {
@@ -593,14 +566,42 @@ enum StoreCmd {
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
     },
-    // D-100
-    /// Make a new store with only what building some targets needs, as of the latest build.
+    // D-41, D-104
+    /// Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
     ///
-    /// For each job those targets need: its recipe, realisation, the attempt that made it (record
-    /// and logs), its outputs and what its recipe reads, with their closure (Nix imports too).
-    /// Plus that build's snapshot (graph, lock, source files) as HEAD. Nothing else: no other
-    /// snapshots, bookmarks, failed attempts or caches. Every object is hashed again as it is
-    /// copied. Every job needed must have a result in that build.
+    /// Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest
+    /// and median build of each earlier day with changes (see --days).
+    Gc {
+        /// Only show what would be deleted.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Also delete unused objects that were copied in by `ingest`. Their source may
+        /// have changed since, so they can be irreplaceable.
+        #[arg(long)]
+        remove_ingested: bool,
+        /// How many earlier days with changes keep their earliest and median build.
+        #[arg(long, default_value_t = 30)]
+        days: usize,
+        /// List every kept snapshot.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Report project roots (of a shared store) not refreshed for this many days.
+        #[arg(long, default_value_t = 90)]
+        stale_days: i64,
+        /// Don't collect: only delete the trash of earlier collections, whoever owns it.
+        /// Other users' trash needs root (e.g. a cron job for a shared store).
+        #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
+        sweep: bool,
+    },
+    // D-100
+    /// Make a new store with only what building some targets needs, as of one snapshot.
+    ///
+    /// The snapshot is the latest build, or any other with --snap. For each job those targets
+    /// need: its recipe, realisation, the attempt that made it (record and logs), its outputs and
+    /// what its recipe reads, with their closure (Nix imports too). Plus the snapshot itself
+    /// (graph, lock, source files) as HEAD. Nothing else: no other snapshots, bookmarks, failed
+    /// attempts or caches. Every object is hashed again as it is copied. Every job needed must
+    /// have a result in that snapshot.
     PrunedClone {
         /// Where the new store goes: a new or empty directory.
         dir: PathBuf,
@@ -872,7 +873,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
             }
         }
-        Cmd::Gc { sweep: true, .. } => {
+        Cmd::Store(StoreCmd::Gc { sweep: true, .. }) => {
             let s = Store::open(&store_path, None)?;
             let r = s.sweep_all_trash();
             println!("swept {} trash entr{} ({})", r.removed, if r.removed == 1 { "y" } else { "ies" }, human(r.bytes));
@@ -884,7 +885,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Cmd::Gc { dry_run, remove_ingested, days, verbose, stale_days, sweep: false } => {
+        Cmd::Store(StoreCmd::Gc { dry_run, remove_ingested, days, verbose, stale_days, sweep: false }) => {
             let s = Store::open(&store_path, None)?;
             gc(&s, &store_path, &GcArgs { dry_run, remove_ingested, days, verbose, stale_days })?;
         }
@@ -1043,7 +1044,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 [r] => {
                     s.remove_project_root(&r.project)?;
                     println!(
-                        "removed the root of project {} ({}, {} objects); the next `xin gc` may collect them",
+                        "removed the root of project {} ({}, {} objects); the next `xin store gc` may collect them",
                         r.project,
                         String::from_utf8_lossy(&r.path),
                         r.objects.len()

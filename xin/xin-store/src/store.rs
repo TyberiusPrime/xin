@@ -451,7 +451,7 @@ impl Store {
         Ok(dir)
     }
 
-    /// Remove partial downloads no process is working on (`xin gc`): their bytes, if
+    /// Remove partial downloads no process is working on (`xin store gc`): their bytes, if
     /// the download is ever needed again, come again. Returns what was removed.
     pub fn clear_partials(&self) -> Result<usize> {
         let dir = self.root.join("cache/partial");

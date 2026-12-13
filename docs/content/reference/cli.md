@@ -33,7 +33,6 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
 - [`xin lock`](#xin-lock)
   - [`xin lock list`](#xin-lock-list)
   - [`xin lock update`](#xin-lock-update)
-- [`xin gc`](#xin-gc)
 - [`xin store`](#xin-store)
   - [`xin store receive`](#xin-store-receive)
   - [`xin store init`](#xin-store-init)
@@ -41,6 +40,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store roots`](#xin-store-roots)
   - [`xin store unroot`](#xin-store-unroot)
   - [`xin store forget`](#xin-store-forget)
+  - [`xin store gc`](#xin-store-gc)
   - [`xin store pruned-clone`](#xin-store-pruned-clone)
   - [`xin store locations`](#xin-store-locations)
     - [`xin store locations verify`](#xin-store-locations-verify)
@@ -75,8 +75,7 @@ Commands:
   check     Run jobs again and compare their outputs with their result (reproducibility)
   snapshot  Snapshots (every build is one): list, show, diff, link, clone, bookmark [alias: snap]
   lock      Inspect and update the lock file (TOFU pins)
-  gc        Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts
-  store     Create and remove stores
+  store     Stores: create, remove, collect garbage, clone, attach, upgrade
   failed    Inspect kept failed builds
   nix       Nix nodes
   serve     Serve a store to other machines: signed lookups
@@ -759,8 +758,8 @@ Options:
 Link a snapshot's results into a directory, laid out like that build's view.
 
 Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root; those keep
-their outputs alive in `xin gc`. Entries no longer in the store are listed. Run again to update it:
-stale links are replaced, while files and directories you added there are left alone.
+their outputs alive in `xin store gc`. Entries no longer in the store are listed. Run again to
+update it: stale links are replaced, while files and directories you added there are left alone.
 
 Usage: xin snapshot link [OPTIONS] <SNAPSHOT> [DIR]
 
@@ -928,59 +927,10 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-## xin gc {#xin-gc}
-
-```text
-Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
-
-Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest and
-median build of each earlier day with changes (see --days).
-
-Usage: xin gc [OPTIONS]
-
-Options:
-  -n, --dry-run
-          Only show what would be deleted
-
-      --store <STORE>
-          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
-          current directory]
-
-      --color <COLOR>
-          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-          
-          [default: auto]
-          [possible values: auto, always, never]
-
-      --remove-ingested
-          Also delete unused objects that were copied in by `ingest`. Their source may have changed
-          since, so they can be irreplaceable
-
-      --days <DAYS>
-          How many earlier days with changes keep their earliest and median build
-          
-          [default: 30]
-
-  -v, --verbose
-          List every kept snapshot
-
-      --stale-days <STALE_DAYS>
-          Report project roots (of a shared store) not refreshed for this many days
-          
-          [default: 90]
-
-      --sweep
-          Don't collect: only delete the trash of earlier collections, whoever owns it. Other users'
-          trash needs root (e.g. a cron job for a shared store)
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
 ## xin store {#xin-store}
 
 ```text
-Create and remove stores
+Stores: create, remove, collect garbage, clone, attach, upgrade
 
 Usage: xin store [OPTIONS] <COMMAND>
 
@@ -991,7 +941,8 @@ Commands:
   roots         List the project roots registered in a store (at --store)
   unroot        Remove a project's root from a store (at --store)
   forget        Remove jobs' outputs from the store, so that the next build runs them again
-  pruned-clone  Make a new store with only what building some targets needs, as of the latest build
+  gc            Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts
+  pruned-clone  Make a new store with only what building some targets needs, as of one snapshot
   locations     Where jobs' results are, compared with where the graph wants them (`meta.store`)
   attach        Repair the project after it or one of its stores moved
   upgrade       Convert a store of an older format to this one (at PATH, or at --store)
@@ -1142,16 +1093,65 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+### xin store gc {#xin-store-gc}
+
+```text
+Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
+
+Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest and
+median build of each earlier day with changes (see --days).
+
+Usage: xin store gc [OPTIONS]
+
+Options:
+  -n, --dry-run
+          Only show what would be deleted
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --remove-ingested
+          Also delete unused objects that were copied in by `ingest`. Their source may have changed
+          since, so they can be irreplaceable
+
+      --days <DAYS>
+          How many earlier days with changes keep their earliest and median build
+          
+          [default: 30]
+
+  -v, --verbose
+          List every kept snapshot
+
+      --stale-days <STALE_DAYS>
+          Report project roots (of a shared store) not refreshed for this many days
+          
+          [default: 90]
+
+      --sweep
+          Don't collect: only delete the trash of earlier collections, whoever owns it. Other users'
+          trash needs root (e.g. a cron job for a shared store)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ### xin store pruned-clone {#xin-store-pruned-clone}
 
 ```text
-Make a new store with only what building some targets needs, as of the latest build.
+Make a new store with only what building some targets needs, as of one snapshot.
 
-For each job those targets need: its recipe, realisation, the attempt that made it (record and
-logs), its outputs and what its recipe reads, with their closure (Nix imports too). Plus that
-build's snapshot (graph, lock, source files) as HEAD. Nothing else: no other snapshots, bookmarks,
-failed attempts or caches. Every object is hashed again as it is copied. Every job needed must have
-a result in that build.
+The snapshot is the latest build, or any other with --snap. For each job those targets need: its
+recipe, realisation, the attempt that made it (record and logs), its outputs and what its recipe
+reads, with their closure (Nix imports too). Plus the snapshot itself (graph, lock, source files) as
+HEAD. Nothing else: no other snapshots, bookmarks, failed attempts or caches. Every object is hashed
+again as it is copied. Every job needed must have a result in that snapshot.
 
 Usage: xin store pruned-clone [OPTIONS] <DIR> [TARGETS]...
 

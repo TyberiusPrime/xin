@@ -157,17 +157,17 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
             }
         }
     }
-    // Only views in the project root are known to `xin gc`.
+    // Only views in the project root are known to `xin store gc`.
     let protected = project.is_some_and(|root| {
         let canon = |p: &Path| fs::canonicalize(p).ok();
         dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
             && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
     });
     if protected {
-        println!("protected: `xin gc` keeps what it links to (a view in the project root)");
+        println!("protected: `xin store gc` keeps what it links to (a view in the project root)");
     } else {
         println!(
-            "not protected: `xin gc` doesn't know this directory, so what it links to can be collected \
+            "not protected: `xin store gc` doesn't know this directory, so what it links to can be collected \
              (views it keeps: <project>/{}*/)",
             xin_graph::results::RESULTS_DIR
         );

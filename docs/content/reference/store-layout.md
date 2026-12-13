@@ -33,7 +33,7 @@ design doc or the code, those win.
 ├── roots/nix/<nix-hash>-<name>          indirect Nix GC roots (symlinks into /nix/store)
 ├── roots/tmp/<rand>                     leases of processes that have the store open
 ├── roots/<project id>.json              roots of the projects that use this store (D-42)
-├── gc.lock                              exists while `xin gc` runs (D-41)
+├── gc.lock                              exists while `xin store gc` runs (D-41)
 │
 ├── s/<sh>/<hex>.json                     snapshots: one per `xin build` / watched version (D-38, D-53)
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
@@ -275,7 +275,7 @@ of its Nix closure. A shared store never holds stubs itself.
 
 - **`roots/<project id>.json`** in the shared store: `{v, project, path, host, uid, updated,
   objects}`, the project store's stubs into this store. The project id is the project store's
-  `store_id`. It is rewritten after every `xin build` and `xin gc` of the project, and removed
+  `store_id`. It is rewritten after every `xin build` and `xin store gc` of the project, and removed
   when the project has no stubs there any more, or by `xin store unroot`.
 - **`tmp/<lease>/roots`**: `oh_…` and `/nix/store/…` lines, appended by the lease's process
   before it uses an object (commits, cache hits, build inputs, glue, Nix imports). Then it waits
@@ -325,13 +325,13 @@ other processes hold leases. Use `xin failed gc` for kept failures. To make a jo
 `xin store forget <job|export|glob>` removes their outputs (manifest first, as GC does; D-92); an object
 deleted by hand counts as absent and is put back by the next build that makes it.
 
-`xin gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
+`xin store gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
 snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,
 today, the last earlier day with changes, and the earliest and median build of each of the
 30 days with changes before that. It removes unused `roots/nix` links and all of `failed/`, and
 lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
-then the owner sweeps it (also on every open); `xin gc --sweep` (as root, e.g. from cron) sweeps
+then the owner sweeps it (also on every open); `xin store gc --sweep` (as root, e.g. from cron) sweeps
 all trash, for users who never come back. Realisations and all records stay. GC of a project
 store needs the store to itself: it refuses while other processes have it open, and builds that
 start meanwhile wait for it.

@@ -569,7 +569,7 @@ impl Store {
         out
     }
 
-    /// Physical reclaim of *all* trash, whoever owns it (§6.2 phase 2, `xin gc --sweep`,
+    /// Physical reclaim of *all* trash, whoever owns it (§6.2 phase 2, `xin store gc --sweep`,
     /// D-42): for the trash of users who never open the store again. Only an object's
     /// owner can make it writable (D-26), so for other users' trash this needs root,
     /// e.g. from cron. Trash is already gone from the store, so no lock is needed.

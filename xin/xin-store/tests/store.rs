@@ -405,7 +405,7 @@ fn trash_and_owner_sweep() {
     let s = Store::open(&tmp.path().join("store"), None).unwrap();
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
 
-    // `xin gc --sweep` removes all trash (whoever owns it, given the rights) and says how much.
+    // `xin store gc --sweep` removes all trash (whoever owns it, given the rights) and says how much.
     let c = s.commit(&stage_dir(&s, "doomed too"), &ScanSpec::default()).unwrap();
     assert!(s.trash(&c.oh).unwrap());
     let r = s.sweep_all_trash();

@@ -56,7 +56,7 @@ $ xin store locations makeitso     # copy them there
 
 ## Keep it tidy
 
-Each project registers what it uses in the shared store. `xin gc --store /data/xin/lab` keeps
+Each project registers what it uses in the shared store. `xin store gc --store /data/xin/lab` keeps
 everything a registered project uses.
 
 ```console
@@ -65,7 +65,7 @@ $ xin store unroot --store /data/xin/lab <project id>  # a project that's gone
 ```
 
 Roots not refreshed for 90 days are reported as stale. Objects of other users can only be
-removed by root: run `xin gc --sweep --store /data/xin/lab` from root's cron.
+removed by root: run `xin store gc --sweep --store /data/xin/lab` from root's cron.
 
 ## See which stores a project uses
 
