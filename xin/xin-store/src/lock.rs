@@ -277,4 +277,77 @@ mod tests {
         assert_eq!(l.unpin_all(), 2);
         assert_eq!(l.entries().count(), 0);
     }
+
+    fn nix(f: &str) -> Value {
+        Value::object([("kind", Value::str("nix")), ("flake", Value::str(f))])
+    }
+
+    fn keys_on_disk(path: &Path) -> BTreeSet<String> {
+        let l = LockFile::load(path).unwrap();
+        l.entries().map(|(_, e)| e.used_by.iter().cloned().collect::<Vec<_>>().join(",")).collect()
+    }
+
+    /// D-108: a save changes only what this process pinned, re-used or removed; what
+    /// someone else wrote meanwhile (`xin lock update`, an IFD round's `xin build`) stays.
+    #[test]
+    fn a_save_keeps_what_others_wrote_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xin.lock");
+        let mut first = LockFile::load(&path).unwrap();
+        first.pin(&nix("dl"), Value::str("pin-dl"), Some("dl"));
+        first.pin(&nix("old"), Value::str("pin-old"), Some("old"));
+        first.save().unwrap();
+
+        // The watcher's evaluator holds the lock; meanwhile `xin lock update dl` and `old`,
+        // and an IFD round pins `ifd`.
+        let mut watcher = LockFile::load(&path).unwrap();
+        let mut update = LockFile::load(&path).unwrap();
+        update.unpin_job("dl");
+        update.unpin_job("old");
+        update.save().unwrap();
+        let mut ifd = LockFile::load(&path).unwrap();
+        ifd.pin(&nix("ifd"), Value::str("pin-ifd"), Some("ifd"));
+        ifd.save().unwrap();
+
+        // The watcher re-uses `dl`'s pin it still holds, pins `old` anew (a new download)
+        // and pins `new`.
+        watcher.pin(&nix("dl"), Value::str("pin-dl"), Some("dl"));
+        watcher.pin(&nix("old"), Value::str("pin-old-2"), Some("old"));
+        watcher.pin(&nix("new"), Value::str("pin-new"), Some("new"));
+        watcher.save().unwrap();
+        assert_eq!(keys_on_disk(&path), ["ifd", "new", "old"].map(String::from).into());
+        let l = LockFile::load(&path).unwrap();
+        assert_eq!(l.get(&nix("old")).unwrap().pin, Value::str("pin-old-2"));
+
+        // Removing goes through the same merge: what was pinned meanwhile stays.
+        let mut update = LockFile::load(&path).unwrap();
+        watcher.pin(&nix("later"), Value::str("pin-later"), Some("later"));
+        watcher.save().unwrap();
+        update.unpin_job("new");
+        update.save().unwrap();
+        assert_eq!(keys_on_disk(&path), ["ifd", "later", "old"].map(String::from).into());
+    }
+
+    /// D-108: a task's copy of the lock, made before a pin was removed, doesn't bring it
+    /// back when merged.
+    #[test]
+    fn a_merged_task_brings_back_only_what_it_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xin.lock");
+        let mut l = LockFile::load(&path).unwrap();
+        l.pin(&nix("dl"), Value::str("pin-dl"), Some("dl"));
+        l.save().unwrap();
+
+        let mut main = LockFile::load(&path).unwrap();
+        let mut task = main.clone();
+        let mut update = LockFile::load(&path).unwrap();
+        update.unpin_job("dl");
+        update.save().unwrap();
+        main.save().unwrap();
+        assert_eq!(keys_on_disk(&path), BTreeSet::new());
+        task.pin(&nix("t"), Value::str("pin-t"), Some("t"));
+        main.merge(task);
+        main.save().unwrap();
+        assert_eq!(keys_on_disk(&path), ["t"].map(String::from).into());
+    }
 }

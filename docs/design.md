@@ -3381,6 +3381,34 @@ started on a program that didn't run yet.
     SIGINT), counts as cancelled too; one that succeeds then keeps its result.
   - The interactive `xin job enter` shell stays in the foreground group: Ctrl-C is for it.
 
+**D-108. `xin.lock` belongs to everyone who writes it; `xin watch` takes its changes**
+(refines D-23, D-53). The evaluator read `xin.lock` once, when `xin build` or `xin watch`
+started, and wrote what it held back at the end of every version. Under `xin watch` that undid
+what others wrote meanwhile: `xin lock update dl` removed `dl`'s pin, and the next version's
+save brought it back; pins an IFD round's `xin build` (a child process, D-74) made were dropped
+from the file again. And the watcher didn't look at `xin.lock` at all: `xin lock update` woke
+nothing, the jobs it was meant for stayed as they were until something else changed.
+- **A save merges** (`LockFile::save`): the lock remembers the pins as it last read or wrote
+  them, and which keys this process pinned, re-used or removed since. Saving reads the file
+  again and changes only those keys: what someone else changed meanwhile stays. A key both
+  changed: the newer pin wins (as when parallel tasks merge, D-83); a key someone else removed
+  that this process only re-used, not pinned anew, stays removed. Writes are a rename, as before.
+  `xin lock update` (removes keys) and `xin nix resolve` (pins) save the same way.
+- **Tasks take part as before**: a task works on a copy of the lock; merging it back takes only
+  the keys the task pinned or re-used, so a copy made before a key was removed doesn't bring it
+  back.
+- **Each new version reads the file again** (`xin watch`), before it starts any job: it uses
+  the pins as they are now, its own unsaved pins included.
+- **The watcher reads `xin.lock` as a source of the version.** It is in the project root, which
+  is watched anyway. When it changed, the jobs whose pins are gone or different (an entry's
+  `used_by`, those in the graph) are evaluated anew, as an ingest whose source changed is:
+  `--- 16:07:04 xin.lock changed for dl: new version, snapshot …`. New keys change nothing (the
+  evaluator's own saves, an IFD round's pins), so xin doesn't wake itself. A new version's
+  snapshot records the lock as it found it (`config_before`, D-53).
+- Not a lock on the lock file (`flock`): the writers are short read-merge-rename steps, and a
+  lost race between two of them loses at most a pin made in the same instant, which the next
+  build makes again; holding a lock across a long build would block `xin lock update`.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
