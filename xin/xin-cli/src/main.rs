@@ -9,6 +9,7 @@ mod forget;
 mod prune;
 mod job;
 mod log;
+mod keys;
 mod statusbar;
 mod watch;
 
@@ -1323,11 +1324,14 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     // What goes on now, on the terminal's last row (D-107).
     let status = statusbar::Status::new(watching);
     let bar = statusbar::Bar::start(&status, show_status, Some(sup.scope().to_owned()), budget.cpus.len());
+    // Keys go with the status line: both need the terminal (Enter: what runs now).
+    let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
+    let stop_hint = if keys.is_some() { "Enter: what runs now, ?: more keys, Ctrl-C to stop" } else { "Ctrl-C to stop" };
     let what = match &program {
         Some(p) => format!("{}, the files it loaded", p.display()),
         None => file.display().to_string(),
     };
-    let watch_header = || println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)")));
+    let watch_header = || println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes ({stop_hint})")));
     let mut header_shown = false;
     let loaded = match load(program.as_deref(), &file, store.as_deref(), targets) {
         Ok(l) => l,
@@ -1533,6 +1537,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             Status::Differs { .. } => format!("DIFFERS   {id}: the network gave other content than its pin"),
             Status::Superseded { .. } => return,
         };
+        status.settled(id, st);
         if !(quiet && unremarkable(st)) {
             println!("{}", style::status(&line));
         }
@@ -1620,6 +1625,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     );
     // Register what we glued, also after an error: our temp roots end with this process.
     refresh_roots(&store, &attached, &root, &graph);
+    drop(keys);
     drop(bar);
     result?;
     Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })

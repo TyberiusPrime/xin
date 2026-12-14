@@ -384,7 +384,7 @@ pub fn until_loaded(
 
 /// The local time, for the line that starts a rerun or a new version (D-80): where it
 /// began, when scrolling back.
-fn now() -> String {
+pub(crate) fn now() -> String {
     jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%H:%M:%S").to_string()
 }
 

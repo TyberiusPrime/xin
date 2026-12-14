@@ -3350,6 +3350,20 @@ started on a program that didn't run yet.
   isn't repeated by xin.
 - **Every run the watcher starts begins with an empty line**, before its `---` line: runs stand
   apart when scrolling back.
+- **Keys** (`xin-cli/src/keys.rs`), with the status line, when stdin is the terminal and xin
+  is in its foreground: the terminal is non-canonical without echo (a key counts when pressed;
+  Ctrl-C and Ctrl-Z still signal), and gets its settings back when xin ends, on Ctrl-Z (again
+  ours on `fg`) and on a deadly signal. `Load` carries the running jobs and when each started.
+  - **Enter:** `--- 16:07:04 running: 3 job(s) (12/40 done, 22 waiting for inputs)`, then a
+    line per running job, `   0:42  groups/a`, longest-running first; or `nothing is running:
+    40/40 done; watching for changes`. The watch header names it and `?`: `(Enter: what runs
+    now, ?: more keys, Ctrl-C to stop)`.
+  - **`f`:** the current version's jobs that went wrong (failed, blocked, differing from their
+    pin), each with the first line of why and `logs: "xin job log <id>"`, and how many were
+    skipped for it. Collected by the CLI from the jobs' statuses, anew for each version.
+  - **`?`:** the keys. Another key says it does nothing; escape sequences (arrow keys) are
+    ignored.
+  - **No key to quit:** Ctrl-C is it.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

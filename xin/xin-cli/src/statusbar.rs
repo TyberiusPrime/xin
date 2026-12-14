@@ -37,6 +37,10 @@ struct State {
     broken: Option<String>,
     /// When the current version's evaluation started.
     since: Option<Instant>,
+    /// The current version's jobs that went wrong, with the first line of why (`f`).
+    failed: std::collections::BTreeMap<String, String>,
+    /// …and how many were skipped because an input went wrong.
+    skipped: usize,
     /// Bumped on every change: the drawing thread redraws at once.
     changes: u64,
 }
@@ -69,13 +73,55 @@ impl Status {
     /// From [`xin_graph::Context::load`]. Unchanged counts are not news.
     pub fn load(&self, l: &Load) {
         if self.read(|st| st.load.as_ref() != Some(l)) {
-            self.update(|st| st.load = Some(*l));
+            self.update(|st| st.load = Some(l.clone()));
         }
     }
 
     /// A version's evaluation starts.
     pub fn version_started(&self) {
-        self.update(|st| st.since = Some(Instant::now()));
+        self.update(|st| {
+            st.since = Some(Instant::now());
+            st.failed.clear();
+            st.skipped = 0;
+        });
+    }
+
+    /// Job `id` of the current version settled as `s`: remember it if it went wrong.
+    pub fn settled(&self, id: &str, s: &xin_graph::Status) {
+        use xin_graph::Status as S;
+        let why = match s {
+            S::Failed { why, .. } => why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("failed").to_owned(),
+            S::Blocked { .. } => "conflicting realisations (builds of the same inputs gave different outputs)".to_owned(),
+            S::Differs { .. } => "the network gave other content than its pin".to_owned(),
+            S::Skipped { .. } => {
+                self.update(|st| st.skipped += 1);
+                return;
+            }
+            _ => return,
+        };
+        self.update(|st| {
+            st.failed.insert(id.to_owned(), why);
+        });
+    }
+
+    /// The current version's jobs that went wrong (`f`, D-107): a `---` line, then each with
+    /// the first line of why and where its log is.
+    pub fn failed_report(&self) -> Vec<String> {
+        self.read(|st| {
+            let skipped = match st.skipped {
+                0 => String::new(),
+                n => format!(" ({n} skipped: an input went wrong)"),
+            };
+            if st.failed.is_empty() {
+                return vec![format!("--- {} nothing failed in this version so far{skipped}", crate::watch::now())];
+            }
+            let mut out = vec![format!("--- {} failed: {} job(s){skipped}", crate::watch::now(), st.failed.len())];
+            for (id, why) in &st.failed {
+                out.push(format!("    {id}: {why}"));
+                out.push(format!("        logs: \"xin job log {}\"", xin_graph::shell_word(id)));
+            }
+            out
+        })
     }
 
     /// What the watcher does now (`None`: it waits for a change).
@@ -94,20 +140,53 @@ impl Status {
 
     /// Whether jobs of an earlier version are still running or about to.
     pub fn busy(&self) -> bool {
-        self.read(|st| st.load.is_some_and(|l| busy(&l)))
+        self.read(|st| st.load.as_ref().is_some_and(busy))
+    }
+
+    /// What runs now, for a person who asked (Enter, D-107): a `---` line with the counts,
+    /// then each running job with how long it has run, longest first.
+    pub fn running_report(&self) -> Vec<String> {
+        self.read(|st| {
+            let phase = st.phase.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
+            let Some(l) = st.load.as_ref() else {
+                return vec![format!("--- {} nothing is running yet{phase}", crate::watch::now())];
+            };
+            if !busy(l) {
+                let then = if st.watching { "; watching for changes" } else { "" };
+                return vec![format!("--- {} nothing is running: {}/{} done{then}{phase}", crate::watch::now(), l.done, l.total)];
+            }
+            let mut also = vec![format!("{}/{} done", l.done, l.total)];
+            for (n, what) in [
+                (l.queued, "waiting for CPUs/memory"),
+                (l.deciding, "looking up"),
+                (l.downloading, "downloading"),
+                (l.blocked(), "waiting for inputs"),
+                (l.failed, "failed"),
+            ] {
+                if n > 0 {
+                    also.push(format!("{n} {what}"));
+                }
+            }
+            let mut out = vec![format!("--- {} running: {} job(s) ({}){phase}", crate::watch::now(), l.running, also.join(", "))];
+            out.extend(l.jobs.iter().map(|(id, since)| format!("    {:>7}  {id}", clock(since.elapsed()))));
+            if l.stopping > 0 {
+                out.push(format!("    and {} cancelled job(s) of an earlier version, stopping", l.stopping));
+            }
+            out
+        })
     }
 
     /// The line, without colour, in parts: (text, colour). `spin` turns the spinner.
     fn parts(&self, spin: usize, usage: Option<&str>) -> Vec<(String, Option<&'static str>)> {
         self.read(|st| {
             let mut out: Vec<(String, Option<&'static str>)> = Vec::new();
-            let running = st.load.is_some_and(|l| busy(&l));
+            let running = st.load.as_ref().is_some_and(busy);
             let active = running || st.phase.is_some();
             out.push((if active { SPINNER[spin % SPINNER.len()].to_string() } else { "·".to_owned() }, Some(style::CYAN)));
             if let Some(p) = &st.phase {
                 out.push((format!(" {p}"), Some(style::BOLD)));
             }
-            match st.load {
+            match &st.load {
                 Some(l) if running => {
                     let mut counts = vec![format!("{}/{} done", l.done, l.total)];
                     for (n, what) in [
@@ -240,7 +319,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         // Wait for a change, or the next turn of the spinner.
         let (m, cv) = &*status.inner;
         let st = m.lock().unwrap_or_else(|e| e.into_inner());
-        let active = st.phase.is_some() || st.load.is_some_and(|l| busy(&l));
+        let active = st.phase.is_some() || st.load.as_ref().is_some_and(busy);
         let wait = if active { BUSY } else { IDLE };
         let changes = st.changes;
         let st = if changes == seen { cv.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner()).0 } else { st };
@@ -291,6 +370,7 @@ fn install_signal_handlers() {
         // SAFETY: write(2), signal(2) and raise(3) are async-signal-safe; the bytes are static.
         unsafe {
             libc::write(libc::STDOUT_FILENO, style::BAR_RELEASE.as_ptr().cast(), style::BAR_RELEASE.len());
+            crate::keys::restore();
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
         }
@@ -316,12 +396,26 @@ mod tests {
         s.phase(Some("running xinfile.py".into()));
         assert_eq!(line(&s, None), "⠋ running xinfile.py");
         s.phase(None);
-        let l = Load { total: 10, done: 3, failed: 1, running: 2, queued: 1, deciding: 0, downloading: 0, stopping: 0 };
+        let now = Instant::now();
+        let jobs = vec![("a/slow".to_owned(), now - Duration::from_secs(62)), ("b".to_owned(), now)];
+        let l = Load { total: 10, done: 3, failed: 1, running: 2, queued: 1, deciding: 0, downloading: 0, stopping: 1, jobs };
         s.load(&l);
+        let report = s.running_report();
+        assert!(report[0].ends_with(" running: 2 job(s) (3/10 done, 1 waiting for CPUs/memory, 4 waiting for inputs, 1 failed)"), "{report:?}");
+        assert_eq!(report[1..], ["       1:02  a/slow", "       0:00  b", "    and 1 cancelled job(s) of an earlier version, stopping"]);
         assert!(s.busy());
-        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 failed  │ cpu 1.5/8 · mem 1.0G");
-        s.load(&Load { done: 10, running: 0, queued: 0, ..l });
+        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · mem 1.0G");
+        s.load(&Load { done: 10, running: 0, queued: 0, stopping: 0, jobs: vec![], ..l });
         assert!(!s.busy());
+        assert!(s.running_report()[0].ends_with(" nothing is running: 10/10 done; watching for changes"));
+        assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
+        s.settled("a b", &xin_graph::Status::Failed { why: "\n  exit code 1\nmore".into(), ih: None, record: None, kept: None });
+        s.settled("c", &xin_graph::Status::Skipped { because: "a b failed".into() });
+        let r = s.failed_report();
+        assert!(r[0].ends_with(" failed: 1 job(s) (1 skipped: an input went wrong)"), "{r:?}");
+        assert_eq!(r[1..], ["    a b: exit code 1", "        logs: \"xin job log 'a b'\""]);
+        s.version_started();
+        assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
         assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes");
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes · xinfile.py failed");
