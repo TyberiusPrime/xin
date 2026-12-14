@@ -1,0 +1,2545 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ Watch & build in a terminal should have a status bar that shows 'something'   
+  is happening - number of jobs running, waiting, waiting for invalidated       
+  yes/no decision, that kind of thing. cpu usage if it's easy to get from       
+  systemd. And a newline between every watch induced run. Also watch should     
+  start up even if the xinfile is malformed. and it says something like         
+  'running jobs kept running' on a defective xinfile and I'm not sure whether   
+  it's always saying that or just when there are such jobs (should only happen  
+  when there are such jobs - but teh status bar will help either way)           
+
+  Searched for 1 pattern, ran 4 shell commands · 1 failed (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Reading the watch loop and evaluator next, to see where a status bar can get
+  its job counts from.
+
+  Searched for 2 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● I'm adding a job-count hook to the evaluator so the CLI can show progress on a
+  pinned bottom line, then fixing startup and newline behaviour in watch.rs. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now editing eval.rs.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  62:    Superseded { ih: Option<Id> },
+     106:            Status::Superseded { .. } => "superseded",
+     566:                    let s = self.sched.statuses.get(id).cloned().u
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +58
+      155      pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
+      156      /// A reproducibility check (D-93): run these jobs again a
+           lthough their result exists.
+      157      pub check: Option<&'a Check>,
+      158 +    /// Told what the evaluation is doing whenever that may ha
+          +ve changed, from the evaluating                               
+      159 +    /// thread (for a status line). Called often: it should be
+          + cheap.                                                       
+      160 +    pub load: Option<&'a (dyn Fn(&Load) + Sync)>,             
+      161 +}                                                             
+      162 +                                                              
+      163 +/// What an evaluation is doing at a moment ([`Context::load`]
+          +). Counts of the current                                      
+      164 +/// version's nodes, but for `stopping`.                      
+      165 +#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]         
+      166 +pub struct Load {                                             
+      167 +    /// Nodes of the version.                                 
+      168 +    pub total: usize,                                         
+      169 +    /// …with a status (cache hits included).                 
+      170 +    pub done: usize,                                          
+      171 +    /// …of them failed (or were blocked).                    
+      172 +    pub failed: usize,                                        
+      173 +    /// Builds, ingests, fetches and Nix evaluations running. 
+      174 +    pub running: usize,                                       
+      175 +    /// Waiting for CPUs or memory.                           
+      176 +    pub queued: usize,                                        
+      177 +    /// Ready, being looked up in the stores: is there a resul
+          +t already, or must it run?                                    
+      178 +    pub deciding: usize,                                      
+      179 +    /// Waiting for objects to be downloaded from a remote.   
+      180 +    pub downloading: usize,                                   
+      181 +    /// Running tasks of a superseded version that weren't car
+          +ried over: cancelled, ending.                                 
+      182 +    pub stopping: usize,                                      
+      183 +}                                                             
+      184 +                                                              
+      185 +impl Load {                                                   
+      186 +    /// Nodes waiting for their inputs to be done.            
+      187 +    pub fn blocked(&self) -> usize {                          
+      188 +        self.total.saturating_sub(self.done + self.running + s
+          +elf.queued + self.deciding + self.downloading)                
+      189 +    }                                                         
+      190  }
+      191 
+      192  /// A reproducibility check (D-93). Its jobs run again, skippi
+           ng the lookup, and claim their
+     ...
+      682      let mut admission = Admission::new(budget);
+      683      let mut fetches: VecDeque<String> = VecDeque::new();
+     … +78 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/lib.rs +1 -1
+      17      format!("'{}'", s.replace('\'', "'\\''"))
+      18  }
+      19 
+      20 -pub use eval::{Check, CheckJob, Context, EvalError, Evaluation,
+         - Status, evaluate, evaluate_with};                             
+      20 +pub use eval::{Check, CheckJob, Context, EvalError, Evaluation,
+         + Load, Status, evaluate, evaluate_with};                       
+      21  pub use sched::Budget;
+      22  pub use format::{BuildNode, Cpus, Export, FormatError, Graph, I
+          nputExpr, Leaf, Node, RefExpr, RemoteDecl, Resources, StoreDecl
+          , Target, parse, topo_order};
+      23 
+
+● Bash(sed -i 's/hosts: None, check: None }/hosts: None, check: None, load: None
+      }/' xin-graph/tests/graph.rs && perl -0pi -e 's/(\n(\s+)check:
+      None,\n)/$1$2load: None…)
+  ⎿  xin-graph/tests/graph.rs:5
+     xin-cli/src/check.rs:1
+                 }
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/tests/graph.rs +5 -1
+      83              remotes: &self.remotes,
+      84              hosts: None,
+      85              check: None,
+      86 +            load: None,                                        
+      87          };
+      88          let targets: Vec<String> = targets.iter().map(|s| s.to_
+          string()).collect();
+      89          let t = g.target(&targets).unwrap();
+     ...
+      968              remotes: &[],
+      969              hosts: None,
+      970              check: None,
+      971 +            load: None,                                       
+      972          };
+      973          let t = std::time::Instant::now();
+      974          let mut finished = vec![];
+     ...
+      1001      assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\
+            n3\n3\n");
+      1002      // A count beyond the budget fails that job only.
+      1003      let ok = parse(&sleepers("4", "c")).unwrap();
+      1002 -    let cx = Context { store: &p.store, sup: &p.sup, root: &p
+           -.root, lock: &p.root.join("xin.lock"), attached: &p.attached,
+           - remotes: &[], hosts: None, check: None };                   
+      1004 +    let cx = Context { store: &p.store, sup: &p.sup, root: &p
+           +.root, lock: &p.root.join("xin.lock"), attached: &p.attached,
+           + remotes: &[], hosts: None, check: None, load: None };       
+      1005      let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut
+             |_, _| {}).unwrap();
+      1006      assert!(matches!(status(&e, "s1"), Status::Failed { why,
+            .. } if why.contains("requests 4 cpus, but only 3")));
+      1007      assert!(matches!(status(&e, "join"), Status::Skipped { ..
+             }));
+     ...
+      1131          remotes: &[],
+      1132          hosts: None,
+      1133          check: None,
+      1134 +        load: None,                                          
+      1135      };
+      1136      let (feed, versions) = std::sync::mpsc::channel();
+      1137      let (events, seen) = std::sync::mpsc::channel::<String>()
+            ;
+     ...
+      1460          remotes: &[],
+      1461          hosts: Some(&on_host),
+      1462          check: None,
+      1463 +        load: None,                                          
+      1464      };
+      1465      let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 <
+            < 30 };
+      1466      // Statuses of the last evaluation, by id.
+  ⎿  Updated xin/xin/xin-cli/src/check.rs +1
+      617                  remotes: &remotes,
+      618                  hosts: Some(&host_line),
+      619                  check: Some(&plan),
+      620 +                load: None,                                   
+      621              };
+      622              let version = xin_graph::eval::Version {
+      623                  graph: std::sync::Arc::new(sc.graph.clone()),
+
+● Now a Supervisor method for the scope's CPU time and memory:
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/cgroup.rs'…)
+  ⎿  8:use std::io;
+     9:use std::os::fd::{AsRawFd, OwnedFd};
+     10:use std::os::unix::fs::MetadataExt;
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-sandbox/src/cgroup.rs +9
+      128          self.cores_method
+      129      }
+      130 
+      131 +    /// The CPU time used so far (µs) and the memory in use no
+          +w (bytes) by our scope: xin and                               
+      132 +    /// every job it runs. For a status line: `None` if the fi
+          +les can't be read.                                            
+      133 +    pub fn scope_usage(&self) -> Option<(u64, u64)> {         
+      134 +        let cpu = fs::read_to_string(self.scope.join("cpu.stat
+          +")).ok()?;                                                    
+      135 +        let usec = cpu.lines().find_map(|l| l.strip_prefix("us
+          +age_usec "))?.trim().parse().ok()?;                           
+      136 +        let mem = fs::read_to_string(self.scope.join("memory.c
+          +urrent")).ok()?.trim().parse().ok()?;                         
+      137 +        Some((usec, mem))                                     
+      138 +    }                                                         
+      139 +                                                              
+      140      /// Create a job cgroup with the given limits.
+      141      pub fn job(&self, name: &str, limits: &Limits) -> Result<J
+           obCgroup> {
+      142          let dir = self.scope.join(format!("job-{name}"));
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Now I'll add a loaded hook to xin_py::Host, so that a failed run still reports
+  which files it read (watch can then wake up when they change):
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/cgroup.rs'…)
+  ⎿  209:struct Parent<'a> {
+     210-    root: &'a Path,
+     211-    host: &'a mut dyn Host,
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-sandbox/src/cgroup.rs +12 -7
+      61      cores_method: CoresMethod,
+      62  }
+      63 
+      64 +/// The CPU time a cgroup used so far (µs) and the memory it us
+         +es now (bytes), e.g. of                                        
+      65 +/// [`Supervisor::scope`]. For a status line: `None` if its fil
+         +es can't be read.                                              
+      66 +pub fn cpu_and_memory(cgroup: &Path) -> Option<(u64, u64)> {   
+      67 +    let cpu = fs::read_to_string(cgroup.join("cpu.stat")).ok()?
+         +;                                                              
+      68 +    let usec = cpu.lines().find_map(|l| l.strip_prefix("usage_u
+         +sec "))?.trim().parse().ok()?;                                 
+      69 +    let mem = fs::read_to_string(cgroup.join("memory.current"))
+         +.ok()?.trim().parse().ok()?;                                   
+      70 +    Some((usec, mem))                                          
+      71 +}                                                              
+      72 +                                                               
+      73  /// The cgroup v2 path of the current process (the `0::` line).
+      74  pub fn current_cgroup() -> Result<PathBuf> {
+      75      let p = Path::new("/proc/self/cgroup");
+     ...
+      137          self.cores_method
+      138      }
+      139 
+      131 -    /// The CPU time used so far (µs) and the memory in use no
+          -w (bytes) by our scope: xin and                               
+      132 -    /// every job it runs. For a status line: `None` if the fi
+          -les can't be read.                                            
+      133 -    pub fn scope_usage(&self) -> Option<(u64, u64)> {         
+      134 -        let cpu = fs::read_to_string(self.scope.join("cpu.stat
+          -")).ok()?;                                                    
+      135 -        let usec = cpu.lines().find_map(|l| l.strip_prefix("us
+          -age_usec "))?.trim().parse().ok()?;                           
+      136 -        let mem = fs::read_to_string(self.scope.join("memory.c
+          -urrent")).ok()?.trim().parse().ok()?;                         
+      137 -        Some((usec, mem))                                     
+      140 +    /// The cgroup of the scope xin runs in: it holds xin and 
+          +every job it runs.                                            
+      141 +    pub fn scope(&self) -> &Path {                            
+      142 +        &self.scope                                           
+      143      }
+      144 
+      145      /// Create a job cgroup with the given limits.
+  ⎿  Updated xin/xin/xin-py/src/lib.rs +8
+      106      fn output(&mut self, line: &str, stderr: bool);
+      107      /// An error or warning from xin about the program; it nam
+           es the program's lines.
+      108      fn message(&mut self, level: Level, text: &str);
+      109 +    /// The project files the program read (absolute, the prog
+          +ram included), also when it                                   
+      110 +    /// failed: what to watch for a fix.                      
+      111 +    fn loaded(&mut self, _files: &[PathBuf]) {}               
+      112  }
+      113 
+      114  /// Run the program at `program` (its directory is the project
+            root) and write the graph to
+     ...
+      144      drop(to);
+      145      let status = ch.wait()?;
+      146      let _ = fs::remove_file(root.join(IFD_GRAPH));
+      147 +    let mut loaded: Vec<PathBuf> = parent.served.iter().cloned
+          +().collect();                                                 
+      148 +    if !loaded.contains(&program) {                           
+      149 +        loaded.push(program.clone());                         
+      150 +    }                                                         
+      151 +    parent.host.loaded(&loaded);                              
+      152      let done = served?;
+      153      if !status.success() {
+      154          let program = program.display().to_string();
+
+● Now the status bar module itself:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/style.rs'…)
+  ⎿  3262:store that moves to another machine, or a pruned clone (D-100), d
+     epends on that host. And even
+     3299:  (D-41) and pruned clones (D-100) follow it: a live Nix path kee
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/style.rs +17
+      189      (!file.is_empty() && !n.is_empty() && n.bytes().all(|b| b.
+           is_ascii_digit())).then_some((start, end))
+      190  }
+      191 
+      192 +/// The status line (D-104) on the bottom row of a terminal of
+          + `rows` rows: keep that row                                   
+      193 +/// free and let everything else scroll above it (a scroll reg
+          +ion; output of child processes                                
+      194 +/// too). The cursor stays where it is.                       
+      195 +pub fn bar_reserve(rows: u16) -> String {                     
+      196 +    // A newline first, in case the cursor is on the bottom ro
+          +w: it moves up with the text.                                 
+      197 +    format!("\n\x1b[1A\x1b7\x1b[1;{}r\x1b8", rows.saturating_s
+          +ub(1))                                                        
+      198 +}                                                             
+      199 +                                                              
+      200 +/// Write `text` (fitting one row, maybe painted) on the botto
+          +m row, then put the cursor back.                              
+      201 +pub fn bar_draw(rows: u16, text: &str) -> String {            
+      202 +    format!("\x1b7\x1b[{rows};1H\x1b[2K{text}\x1b8")          
+      203 +}                                                             
+      204 +                                                              
+      205 +/// Undo [`bar_reserve`] and clear the status line (everything
+          + below the cursor). Constant:                                 
+      206 +/// it is written from a signal handler too.                  
+      207 +pub const BAR_RELEASE: &[u8] = b"\x1b7\x1b[r\x1b8\x1b[J";     
+      208 +                                                              
+      209  /// `xin:` before an error of the command itself (stderr).
+      210  pub fn xin_error() -> String {
+      211      paint(Stream::Err, RED, "xin:")
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i 's/The status line (D-104)/The status line (D-107)/'
+      xin-cli/src/style.rs && sed -n 2405,2425p ../docs/design.md && sed -n
+      3259,3262p ../docs/design.md &…)
+  ⎿  **D-80. `xin watch` says when and why it runs the program, before it d
+     oes** (refines D-53,
+     D-74, D-77). The program's output came before the line saying the prog
+     … +30 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/style.rs +1 -1
+      189      (!file.is_empty() && !n.is_empty() && n.bytes().all(|b| b.
+           is_ascii_digit())).then_some((start, end))
+      190  }
+      191 
+      192 -/// The status line (D-104) on the bottom row of a terminal of
+          - `rows` rows: keep that row                                   
+      192 +/// The status line (D-107) on the bottom row of a terminal of
+          + `rows` rows: keep that row                                   
+      193  /// free and let everything else scroll above it (a scroll reg
+           ion; output of child processes
+      194  /// too). The cursor stays where it is.
+      195  pub fn bar_reserve(rows: u16) -> String {
+
+● Writing xin-cli/src/statusbar.rs:
+
+● Write(xin/xin/xin-cli/src/statusbar.rs)
+  ⎿  Wrote 324 lines to xin/xin/xin-cli/src/statusbar.rs
+       1 //! The status line of `xin build` and `xin watch` on a terminal
+          (D-107): one row at the
+       2 //! bottom that says what is going on now (jobs running, queued,
+          being looked up, waiting for
+       3 //! their inputs; what the watcher does; the CPUs and memory our
+          scope uses), redrawn a few
+       4 //! times a second, while everything else scrolls above it.
+       5 //!
+       6 //! [`Status`] is what is known, shared by the evaluating thread
+         , the watcher's thread and the
+     … +318 lines (ctrl+o to expand)
+
+● Now wiring into main.rs: the program host records loaded files, and build() is
+  restructured so that watch can start with a broken xinfile.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  736:pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +101 -23
+       9  mod prune;
+      10  mod job;
+      11  mod log;
+      12 +mod statusbar;                                                 
+      13  mod watch;
+      14 
+      15  use std::ffi::OsString;
+     ...
+      43      /// Colour in the output: `auto` on a terminal, unless `NO_
+          COLOR` is set.
+      44      #[arg(long, global = true, value_enum, default_value_t = st
+          yle::When::Auto)]
+      45      color: style::When,
+      46 +    /// No status line at the bottom of the terminal (`build`, 
+         +`watch`).                                                      
+      47 +    #[arg(long, global = true)]                                
+      48 +    no_status: bool,                                           
+      49      #[command(subcommand)]
+      50      cmd: Cmd,
+      51  }
+     ...
+      759  fn run(cli: Cli) -> Res<ExitCode> {
+      760      if let Cmd::Build { file, targets, cores, memory, quiet }
+           = &cli.cmd {
+      761          let budget = xin_graph::Budget::detect().limited(*core
+           s, *memory);
+      758 -        return build(cli.store.clone(), file.as_deref(), targe
+          -ts, budget, false, *quiet);                                   
+      762 +        return build(cli.store.clone(), file.as_deref(), targe
+          +ts, budget, false, *quiet, !cli.no_status);                   
+      763      }
+      764      if let Cmd::Watch { file, targets, cores, memory } = &cli.
+           cmd {
+      765          let budget = xin_graph::Budget::detect().limited(*core
+           s, *memory);
+      762 -        return build(cli.store.clone(), file.as_deref(), targe
+          -ts, budget, true, false);                                     
+      766 +        return build(cli.store.clone(), file.as_deref(), targe
+          +ts, budget, true, false, !cli.no_status);                     
+      767      }
+      768      if let Cmd::PyChild { project, program, stubs } = &cli.cmd
+            {
+      769          xin_py::child(project, program, *stubs);
+     ...
+      1180  /// xin's messages about it, coloured.
+      1181  struct ProgramHost {
+      1182      store: Option<PathBuf>,
+      1183 +    /// The files the program read, as it said when it ended.
+      1184 +    loaded: Vec<PathBuf>,                                    
+      1185  }
+      1186 
+      1187  impl ProgramHost {
+     ...
+      1193          if let Some(s) = &self.store {
+      1194              cmd.arg("--store").arg(s);
+      1195          }
+     … +172 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +2 -4
+      1328          None => file.display().to_string(),
+      1329      };
+      1330      let watch_header = || println!("{}", style::header(&forma
+            t!("--- watching {what} and the sources of its ingest nodes (
+            Ctrl-C to stop)")));
+      1331 +    let mut header_shown = false;                            
+      1332      let loaded = match load(program.as_deref(), &file, store.
+            as_deref(), targets) {
+      1333          Ok(l) => l,
+      1334          // `xin watch` starts with a broken program or graph 
+            file too: it waits for a fix.
+      1335          Err(e) if watching => {
+      1336              e.report();
+      1337              watch_header();
+      1338 +            header_shown = true;                             
+      1339              watch::until_loaded(e.watch, &status, &mut || loa
+            d(program.as_deref(), &file, store.as_deref(), targets))?
+      1340          }
+      1339 -        Err(e) if matches!(e.error.downcast_ref::<xin_py::PyE
+           -rror>(), Some(xin_py::PyError::Reported(_))) => {            
+      1340 -            return Ok(ExitCode::FAILURE);                    
+      1341 -        }                                                    
+      1341          Err(e) => return Err(e.error),
+      1342      };
+      1344 -    let header_shown = watching && loaded.made_from.is_empty(
+           -) != program.is_none();                                      
+      1343      let Loaded { file, text, made_from, graph, target } = loa
+            ded;
+      1344      let file = file.as_path();
+      1345      let root = fs::canonicalize(file)?.parent().expect("file 
+            has a parent").to_owned();
+
+● Now the watcher: a blank line before each run, phases for the bar, a "still
+  running" remark only when jobs really run, and until_loaded for a broken
+  start.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/watch.rs'…)
+  ⎿  Updated xin/xin/xin-cli/src/watch.rs +99 -6
+      19  use xin_graph::{Graph, Node};
+      20  use xin_store::{Digest, Store};
+      21 
+      22 +use crate::statusbar::Status;                                  
+      23 +                                                               
+      24  /// How often `stop` is checked while nothing happens.
+      25  const TICK: Duration = Duration::from_millis(100);
+      26  /// Events are collected until this long has been quiet (an edi
+          tor's or generator's burst of
+     ...
+      70      inotify: Inotify,
+      71      /// Something may have changed since the last look.
+      72      dirty: bool,
+      73 +    /// What goes on, for the status line; whether jobs still r
+         +un.                                                            
+      74 +    status: Status,                                            
+      75 +    /// This look printed something already (after its blank li
+         +ne).                                                           
+      76 +    began: bool,                                               
+      77  }
+      78 
+      79  impl<'a> FileWatch<'a> {
+     ...
+      86          text: String,
+      87          graph: &Graph,
+      88          program: Option<Program>,
+      89 +        status: Status,                                        
+      90      ) -> io::Result<Self> {
+      91          let sources = fingerprints(&root, graph);
+      92          let mut w = FileWatch {
+     ...
+      102              // What changed between reading the graph and sett
+           ing up the watches is found
+      103              // by the first look.
+      104              dirty: true,
+      105 +            status,                                           
+      106 +            began: false,                                     
+      107          };
+      108          w.watch(graph)?;
+      109          Ok(w)
+     ...
+      141              }
+      142              self.dirty = self.inotify.wait(TICK)?;
+      143          }
+      144 +        self.status.phase(Some("change seen: is it a new versi
+          +on?".into()));                                                
+      145          let start = Instant::now();
+      146          while start.elapsed() < SETTLE_MAX && self.inotify.wai
+           t(SETTLE)? {}
+      147          self.dirty = false;
+     … +141 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +14
+      33      phase: Option<String>,
+      34      /// `xin watch`: the evaluator waits for changes when it is
+           done.
+      35      watching: bool,
+      36 +    /// Why the latest change didn't make a new version (`xin w
+         +atch`).                                                        
+      37 +    broken: Option<String>,                                    
+      38      /// When the current version's evaluation started.
+      39      since: Option<Instant>,
+      40      /// Bumped on every change: the drawing thread redraws at o
+          nce.
+     ...
+      85          }
+      86      }
+      87 
+      88 +    /// The latest change didn't give a usable graph (`Some`: w
+         +hat to say), or it did.                                        
+      89 +    pub fn broken(&self, why: Option<String>) {                
+      90 +        if self.read(|st| st.broken != why) {                  
+      91 +            self.update(|st| st.broken = why);                 
+      92 +        }                                                      
+      93 +    }                                                          
+      94 +                                                               
+      95      /// Whether jobs of an earlier version are still running or
+           about to.
+      96      pub fn busy(&self) -> bool {
+      97          self.read(|st| st.load.is_some_and(|l| busy(&l)))
+     ...
+      138                  None if st.phase.is_none() && st.watching => o
+           ut.push((" watching for changes".to_owned(), Some(style::DIM))
+           ),
+      139                  None => {}
+      140              }
+      141 +            if let Some(b) = &st.broken {                     
+      142 +                out.push((format!(" · {b}"), Some(style::YELLO
+          +W)));                                                         
+      143 +            }                                                 
+      144              if let Some(u) = usage {
+      145                  out.push((format!("  │ {u}"), Some(style::DIM)
+           ));
+      146              }
+     ...
+      323          s.load(&Load { done: 10, running: 0, queued: 0, ..l })
+           ;
+      324          assert!(!s.busy());
+      325          assert_eq!(line(&s, None), "· done: 10 node(s), 1 fail
+           ed · watching for changes");
+      326 +        s.broken(Some("xinfile.py failed".into()));           
+      327 +        assert_eq!(line(&s, None), "· done: 10 node(s), 1 fail
+          +ed · watching for changes · xinfile.py failed");              
+      328      }
+      329 
+      330      #[test]
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/watch.rs'…)  ⎿          PASS [   1.255s] ( 61/224) xin-graph::graph every_build_is_a_s
+     napshot
+             PASS [   1.456s] ( 62/224) xin-cli::prune a_pruned_clone_needs
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/watch.rs +7 -2
+      86          text: String,
+      87          graph: &Graph,
+      88          program: Option<Program>,
+      89 -        status: Status,                                        
+      89      ) -> io::Result<Self> {
+      90          let sources = fingerprints(&root, graph);
+      91          let mut w = FileWatch {
+     ...
+      101              // What changed between reading the graph and sett
+           ing up the watches is found
+      102              // by the first look.
+      103              dirty: true,
+      105 -            status,                                           
+      104 +            status: Status::default(),                        
+      105              began: false,
+      106          };
+      107          w.watch(graph)?;
+      108          Ok(w)
+      109      }
+      110 
+      111 +    /// Tell `status` what the watcher does, and ask it whethe
+          +r jobs run.                                                   
+      112 +    pub fn reporting_to(mut self, status: Status) -> Self {   
+      113 +        self.status = status;                                 
+      114 +        self                                                  
+      115 +    }                                                         
+      116 +                                                              
+      117      /// Watch the directories that hold the graph file and the
+            sources (all of a source
+      118      /// tree's directories: inotify isn't recursive). Adding a
+            watch again is a no-op, so this
+      119      /// is redone after every look, to cover new directories a
+           nd sources.
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +1 -1
+      1411      let mut watcher = match watching {
+      1412          true => {
+      1413              let program = program.as_ref().map(|p| watch::Pro
+            gram::new(p.clone(), store_arg.clone(), &made_from));
+      1414 -            Some(watch::FileWatch::new(file.to_owned(), root.
+           -clone(), &store, targets.to_vec(), text.clone(), &graph, prog
+           -ram, status.clone())?)                                       
+      1414 +            Some(watch::FileWatch::new(file.to_owned(), root.
+           +clone(), &store, targets.to_vec(), text.clone(), &graph, prog
+           +ram)?.reporting_to(status.clone()))                          
+      1415          }
+      1416          false => None,
+      1417      };
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +1 -1
+      200  }
+      201 
+      202  fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option
+           <PathBuf>, cpus: usize) {
+      203 -    let mut out = std::io::stdout();                          
+      203 +    let out = std::io::stdout();                              
+      204      let mut rows_set: Option<u16> = None;
+      205      let mut spin = 0usize;
+      206      let mut cpu_before: Option<(u64, Instant)> = None;
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Tests mostly pass. Two different, unrelated-looking tests failed on two runs,
+  so I'm checking whether they're flaky rather than caused by my change.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The store test fails only because this shell's long TMPDIR pushes the Unix
+  socket path over the length limit, so it isn't caused by my change. The
+  earlier check failure didn't recur in three reruns, and I'm now trying watch
+  in a real pseudo-terminal with a broken xinfile. · summary
+
+  Listed 1 directory, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● The program is mostly working, but after a failure the bar's note gets cleared
+  right away by the still-valid old xin.json. I'm fixing that next, then
+  checking that Ctrl-C hands the bottom row back. · summary
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/watch.rs'…)
+  ⎿  · watching for changes  │ mem 3.2 MiBerror: SyntaxError: '(' was never
+      closed (xinfile.py, line 34)
+     --- watching xinfile.py, the files it loaded and the sources of its in
+     … +60 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/watch.rs +4 -2
+      146              }
+      147              self.dirty = self.inotify.wait(TICK)?;
+      148          }
+      149 -        self.status.phase(Some("change seen: is it a new versi
+          -on?".into()));                                                
+      149 +        self.status.phase(Some("change seen: checking what cha
+          +nged".into()));                                               
+      150          let start = Instant::now();
+      151          while start.elapsed() < SETTLE_MAX && self.inotify.wai
+           t(SETTLE)? {}
+      152          self.dirty = false;
+     ...
+      202              eprintln!("xin: can't watch the sources: {e}");
+      203          }
+      204          let sources = fingerprints(&self.root, &graph);
+      205 -        self.status.broken(None);                             
+      205 +        if !failed {                                          
+      206 +            self.status.broken(None);                         
+      207 +        }                                                     
+      208          if text == self.text && sources == self.sources {
+      209              if ran && !failed {
+      210                  println!("{}", crate::style::header("--- the s
+           ame graph: nothing to do"));
+
+● Ctrl-C works: the release sequence is written and the shell gets its full
+  screen back (exit 130). Last steps: docs and the design record.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Adding the design record, a note in the tutorial, and the D-80 wording update:
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+             FAIL [   0.014s] (193/224) xin-store::store special_files_are_
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +35 -2
+      2413  - **A build ends in `--- graph done: <n> node(s), <k> failed;
+             snapshot <snap>`** (the label
+      2414    bold, marked like the `--- IFD round` lines; the result tre
+            e's line and what it left out
+      2415    follow, indented), and in `xin watch` then `watching for ch
+            anges`, dim: it says what xin is doing,
+      2416 -  not what happened. A failed run is its error, ending in "st
+           -ill                                                          
+      2417 -  evaluating the previous version".                          
+      2416 +  not what happened. A failed run is its error, then what hap
+           +pens meanwhile (D-107).                                      
+      2417  - Without a program (a graph file), a change is one line, als
+            o with the time:
+      2418    `--- 16:07:04 xin.json changed: new version, snapshot <snap
+            >`.
+      2419  - The program runs on the watcher's thread: when it is change
+            d while a build runs, its lines
+     ...
+      3317  - **Not deduplicated across objects:** each copied path is it
+            s own object (cross-object file
+      3318    dedup needs a local index, §6.3), so two nixpkgs revisions
+            cost two copies of the source.
+      3319 
+      3320 +**D-107. A status line for `xin build` and `xin watch`** (imp
+           +lemented: `xin-cli/src/statusbar.rs`,                        
+      3321 +`Load` in `xin-graph/src/eval.rs`; refines D-53, D-77, D-80).
+           + Between two lines of output a                               
+      3322 +long build said nothing: was it working, waiting for memory, 
+           +stuck? And `xin watch` couldn't be                           
+      3323 +started on a program that didn't run yet.                    
+      3324 +- **On a terminal, the bottom row says what goes on now**, re
+           +drawn a few times a second:                                  
+      3325 +  `⠹ 12/40 done · 3 running · 2 waiting for CPUs/memory · 1 l
+           +ooking up · 22 waiting for                                   
+      3326 +  inputs · 1 failed  0:42  │ cpu 7.3/16 · mem 3.1 GiB`. A spi
+           +nner turns while anything runs;                              
+      3327 +  counts that are zero are left out (but `running`). *Looking
+           + up*: ready jobs being asked of                              
+      3328 +  the stores whether their result exists or they must run. `c
+           +ancelled, stopping`: jobs of a                               
+      3329 +  superseded version (D-53) that are being killed. In `xin wa
+           +tch` the watcher's step comes                                
+      3330 +  first (`change seen: checking what changed`, `running xinfi
+           +le.py`), then `done: … · watching                            
+      3331 +  for changes`, and `xinfile.py failed` (yellow) while the la
+           +test change didn't load.                                     
+      3332 +- **CPU and memory are those of xin's cgroup scope** (D-32): 
+           +`cpu.stat`'s `usage_usec` over the                           
+      3333 +  last interval (CPUs in use, of the budget's), `memory.curre
+           +nt`. xin and every job it runs.                              
+      3334 +- **A scroll region keeps the row free**: everything else, al
+           +so the output of child processes                             
+      3335 +  (the graph program, IFD rounds), scrolls above it. The line
+           + is drawn with the cursor saved                              
+      3336 +  and restored, so it never splits a line of output. It is ta
+           +ken away when xin ends, also on                              
+      3337 +  Ctrl-C (a signal handler writes the reset, then re-raises).
+           + Only when stdout is a terminal                              
+      3338 +  (not `TERM=dumb`); `--no-status` turns it off; the `xin bui
+           +ld` of an IFD round runs with it,                            
+      3339 +  so that there is one line.                                 
+      3340 +- **The evaluator reports `Load`** (`Context::load`) whenever
+           + it may have changed: counts of                              
+      3341 +  the current version's nodes, from its scheduler. The CLI ke
+           +eps the latest; the watcher asks it                          
+      3342 +  whether jobs still run.                                    
+      3343 +- **`xin watch` starts on a broken program or graph file**: i
+           +t says why, then waits for a change                          
+      3344 +  of the files the program read (it reports them also when it
+           + fails: `Host::loaded`), and tries                           
+      3345 +  again: `--- 16:07:04 xinfile.py changed: trying again`. Att
+           +ached stores and remotes come from                           
+      3346 +  the first graph that loads.                                
+      3347 +- **A failed run says what happens meanwhile**: `the previous
+           + version's jobs keep running`                                
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/content/tutorials/data-driven.md +5
+      143 
+      144  Change a weight, save, and watch the summaries update. Stop it
+            with Ctrl-C.
+      145 
+      146 +The bottom row of the terminal says what xin does at the momen
+          +t: how many jobs are done,                                    
+      147 +running, waiting for CPUs or for their inputs, and how much CP
+          +U and memory the build uses.                                  
+      148 +If you save a program that doesn't run, `xin watch` shows the 
+          +error and waits for the next                                  
+      149 +save. It even starts that way.                                
+      150 +                                                              
+      151  ## What you've learned
+      152 
+      153  - A builder runs scripts in another language: `sh.builder(pyth
+           on3, "bin/python3")`.
+  ⎿  … +1 file changed
+     xin/docs/content/reference/cli.md
+
+● xin build and xin watch now show a status line on the terminal's bottom row,
+  and xin watch starts even when the xinfile is broken. I tried it in a real
+  terminal session: starting broken, fixing the file, a full build, a no-op
+  edit, breaking it again, and Ctrl-C. Clippy is clean and 223 of 224 tests
+  pass. The one failure, special_files_are_rejected in the store tests, is a
+  code I didn't touch: this shell's temp path is too long for a Unix socket.
+  Nothing is committed yet.
+
+  The status line
+  ⠹ 12/40 done · 3 running · 2 waiting for CPUs/memory · 1 looking up · 22 
+  waiting for inputs · 1 failed  0:42  │ cpu 7.3/16 · mem 3.1 GiB
+  - The spinner turns while anything runs, and the timer counts from the start
+    of the current version. Counts of zero are left out, except running.
+  - Your "invalidated yes/no" state: I read this as looking up, meaning jobs
+    being checked against the stores: is there already a result, or must it run?
+    In watch, the time before that, when it's deciding whether a change makes a
+    new version, shows as change seen: checking what changed and then running 
+    xinfile.py. If you meant something else, tell me what.
+  - Other states: jobs of a superseded version that are being killed show as
+    cancelled, stopping. When idle, the line reads done: 7 node(s) · watching 
+    for changes. If the latest save didn't load, it adds xinfile.py failed in
+    yellow.
+  - CPU and memory were easy to get from systemd: they come from xin's own
+    systemd scope, so they cover xin and every job it runs.
+  - Output keeps flowing: everything else, including the graph program's and IFD
+    builds' output, scrolls above the bottom row. The row is cleared on exit
+    and on Ctrl-C.
+  - When it's off: it only appears when the output is a terminal. --no-status
+    turns it off, and the xin build that IFD rounds start runs with it, so you
+    never get two bars.
+
+  Watch behaviour
+  - Broken xinfile at start: watch shows the error and waits for one of the
+    files the program read to change, printing --- 16:07:04 xinfile.py changed: 
+    trying again. To make that possible, a failed program run now also reports
+    which files it read, so fixing a broken imported module triggers a retry
+    too. That also applies to failures after startup.
+  - "Kept running" message: you were right, it was always printed (as "still
+    evaluating the previous version"). It now says the previous version's jobs 
+    keep running only when jobs really are running. Otherwise it says nothing 
+    runs until the next change.
+  - Blank line: every run that watch starts now begins with an empty line before
+    its --- header.
+
+  The bar is new code in xin-cli/src/statusbar.rs. The evaluator now reports its
+  job counts to it (Load in xin-graph/src/eval.rs), and the watcher changes are
+  in xin-cli/src/watch.rs. I recorded the design as D-107 in docs/design.md,
+  updated the wording in D-80, added a short paragraph to the xin watch
+  tutorial, and regenerated cli.md for the new flag.
+
+  A few things to know:
+  - Attached stores and remotes come from the first graph that loads, as before.
+    When watch starts broken, that's the first good version.
+  - Ctrl-Z isn't handled. If you suspend and resume, the bottom row may need a
+    new line of output before it's redrawn properly.
+  - The scratch copy of the example I tested in still has a broken xinfile.py.
+    It's only in the scratchpad, not in the repo.
+
+✻ Churned for 9m 37s · done 10:55 PM
+
+❯ cool. ctrl-z seems to work fine. commit please, then let's add some key       
+  inputs. Let's start with 'enter -> report currently running jobs.'            
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Committed as vllyxnro, and your earlier edit to docs/content/_index.md is
+  still uncommitted. Next I'm checking whether any jobs or child processes read
+  the terminal's stdin, since a key reader would compete with them. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Jobs get /dev/null as stdin, so a key reader is safe. Next, the evaluator:
+  Load will carry the running jobs and when each started.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval.rs'…)
+  ⎿  184:    pub jobs: Vec<(String, std::time::Instant)>,
+     208:    pub deadline: Option<std::time::Instant>,
+     690:    let mut task_started: HashMap<u64, std::time::Instant> = HashM
+     ap::new();
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +26 -5
+      162 
+      163  /// What an evaluation is doing at a moment ([`Context::load`]
+           ). Counts of the current
+      164  /// version's nodes, but for `stopping`.
+      165 -#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]         
+      165 +#[derive(Clone, Debug, Default, PartialEq, Eq)]               
+      166  pub struct Load {
+      167      /// Nodes of the version.
+      168      pub total: usize,
+     ...
+      180      pub downloading: usize,
+      181      /// Running tasks of a superseded version that weren't car
+           ried over: cancelled, ending.
+      182      pub stopping: usize,
+      183 +    /// The `running` jobs, and when each started (longest-run
+          +ning first).                                                  
+      184 +    pub jobs: Vec<(String, std::time::Instant)>,              
+      185  }
+      186 
+      187  impl Load {
+     ...
+      686      let mut fetches_running = 0usize;
+      687      // Build and leaf tasks running, of any version (fetches i
+           ncluded).
+      688      let mut in_flight = 0usize;
+      689 +    // When each running task started (any version).          
+      690 +    let mut task_started: HashMap<u64, std::time::Instant> = H
+          +ashMap::new();                                                
+      691      let mut fatal: Option<EvalError> = None;
+      692      let mut transfers = Transfers::new(cx.remotes.len());
+      693      let mut retried: BTreeSet<String> = BTreeSet::new();
+     ...
+      743                      fetches_running += 1;
+      744                      in_flight += 1;
+      745                      let task = next_task;
+      746 +                    task_started.insert(task, std::time::Insta
+          +nt::now());                                                   
+      747                      next_task += 1;
+      748                      run.tasks.insert(task, id.clone());
+      749                      scope.spawn(move || {
+     ...
+      768                  }
+      769                  if !run.sched.lookups.is_empty() {
+      770                      let mut wave = std::mem::take(&mut run.sch
+           ed.lookups);
+      766 -                    report_load(cx, &run, queue.len() + fetche
+          -s.len(), wave.len(), &transfers, in_flight);                  
+      771 +                    report_load(cx, &run, queue.len() + fetche
+          +s.len(), wave.len(), &transfers, in_flight, &task_started);   
+      772                      // A netbuild is looked up by its output (
+           D-83): pinned in the lock, or
+      773                      // not known yet, and then it runs.
+      774                      let mut unpinned = Vec::new();
+     ...
+      899                      let task = next_task;
+     … +65 lines (ctrl+o to expand)
+
+● Now the keys module and the report text:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'…)
+  ⎿  152:                        (l.stopping, "cancelled, stopping"),
+     355:        let l = Load { total: 10, done: 3, failed: 1, running: 2,
+     queued: 1, deciding: 0, downloading: 0, stopping: 1, jobs };
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +47 -7
+      69      /// From [`xin_graph::Context::load`]. Unchanged counts are
+           not news.
+      70      pub fn load(&self, l: &Load) {
+      71          if self.read(|st| st.load.as_ref() != Some(l)) {
+      72 -            self.update(|st| st.load = Some(*l));              
+      72 +            self.update(|st| st.load = Some(l.clone()));       
+      73          }
+      74      }
+      75 
+     ...
+       94 
+       95      /// Whether jobs of an earlier version are still running o
+           r about to.
+       96      pub fn busy(&self) -> bool {
+       97 -        self.read(|st| st.load.is_some_and(|l| busy(&l)))     
+       97 +        self.read(|st| st.load.as_ref().is_some_and(busy))    
+       98      }
+       99 
+      100 +    /// What runs now, for a person who asked (Enter, D-107): 
+          +a `---` line with the counts,                                 
+      101 +    /// then each running job with how long it has run, longes
+          +t first.                                                      
+      102 +    pub fn running_report(&self) -> Vec<String> {             
+      103 +        self.read(|st| {                                      
+      104 +            let phase = st.phase.as_ref().map(|p| format!(" ({
+          +p})")).unwrap_or_default();                                   
+      105 +            let Some(l) = st.load.as_ref() else {             
+      106 +                return vec![format!("--- {} nothing is running
+          + yet{phase}", crate::watch::now())];                          
+      107 +            };                                                
+      108 +            if !busy(l) {                                     
+      109 +                let then = if st.watching { "; watching for ch
+          +anges" } else { "" };                                         
+      110 +                return vec![format!("--- {} nothing is running
+          +: {}/{} done{then}{phase}", crate::watch::now(), l.done, l.tot
+          +al)];                                                         
+      111 +            }                                                 
+      112 +            let mut also = vec![format!("{}/{} done", l.done, 
+          +l.total)];                                                    
+      113 +            for (n, what) in [                                
+      114 +                (l.queued, "waiting for CPUs/memory"),        
+      115 +                (l.deciding, "looking up"),                   
+      116 +                (l.downloading, "downloading"),               
+      117 +                (l.blocked(), "waiting for inputs"),          
+      118 +                (l.failed, "failed"),                         
+      119 +            ] {                                               
+      120 +                if n > 0 {                                    
+      121 +                    also.push(format!("{n} {what}"));         
+      122 +                }                                             
+      123 +            }                                                 
+      124 +            let mut out = vec![format!("--- {} running: {} job
+          +(s) ({}){phase}", crate::watch::now(), l.running, also.join(",
+          + "))];                                                        
+     … +59 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/watch.rs +1 -1
+      384 
+      385  /// The local time, for the line that starts a rerun or a new 
+           version (D-80): where it
+      386  /// began, when scrolling back.
+      387 -fn now() -> String {                                          
+      387 +pub(crate) fn now() -> String {                               
+      388      jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::
+           now()).strftime("%H:%M:%S").to_string()
+      389  }
+      390 
+
+● Bash(sed -i 's/· 4 waiting for inputs · 1 failed  │ cpu 1.5\/8/· 4 waiting for
+      inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5\/8/'
+      xin-cli/src/statusbar.rs &&…)
+  ⎿  361:        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 3/10
+      done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs ·
+      1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · mem 1.0G");
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +1 -1
+      358          assert!(report[0].ends_with(" running: 2 job(s) (3/10 
+           done, 1 waiting for CPUs/memory, 4 waiting for inputs, 1 faile
+           d)"), "{report:?}");
+      359          assert_eq!(report[1..], ["       1:02  a/slow", "     
+             0:00  b", "    and 1 cancelled job(s) of an earlier version,
+            stopping"]);
+      360          assert!(s.busy());
+      361 -        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 
+          -3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting 
+          -for inputs · 1 failed  │ cpu 1.5/8 · mem 1.0G");              
+      361 +        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 
+          +3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting 
+          +for inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · m
+          +em 1.0G");                                                    
+      362          s.load(&Load { done: 10, running: 0, queued: 0, stoppi
+           ng: 0, jobs: vec![], ..l });
+      363          assert!(!s.busy());
+      364          assert!(s.running_report()[0].ends_with(" nothing is r
+           unning: 10/10 done; watching for changes"));
+
+● Write(xin/xin/xin-cli/src/keys.rs)
+  ⎿  Wrote 116 lines to xin/xin/xin-cli/src/keys.rs
+       1 //! Keys pressed while `xin build` or `xin watch` runs on a term
+         inal (D-107). The terminal is
+       2 //! put in non-canonical mode without echo (a key counts when pr
+         essed; Ctrl-C and Ctrl-Z still
+       3 //! signal), and given back as it was when xin ends, is stopped 
+         or killed by a signal.
+       4 //!
+       5 //! - Enter: report the jobs running now.
+       6 
+       7 use std::io::{IsTerminal, Write};
+     … +109 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿          FAIL [   0.012s] (193/224) xin-store::store special_files_are_
+     rejected
+          Summary [   9.007s] 224 tests run: 223 passed, 1 failed, 2 skippe
+     d
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +6 -1
+       9  mod prune;
+      10  mod job;
+      11  mod log;
+      12 +mod keys;                                                      
+      13  mod statusbar;
+      14  mod watch;
+      15 
+     ...
+      1324      // What goes on now, on the terminal's last row (D-107).
+      1325      let status = statusbar::Status::new(watching);
+      1326      let bar = statusbar::Bar::start(&status, show_status, Som
+            e(sup.scope().to_owned()), budget.cpus.len());
+      1327 +    // Keys go with the status line: both need the terminal (
+           +Enter: what runs now).                                       
+      1328 +    let keys = bar.as_ref().and_then(|_| keys::Keys::start(&s
+           +tatus));                                                     
+      1329 +    let stop_hint = if keys.is_some() { "Enter: what runs now
+           +, Ctrl-C to stop" } else { "Ctrl-C to stop" };               
+      1330      let what = match &program {
+      1331          Some(p) => format!("{}, the files it loaded", p.displ
+            ay()),
+      1332          None => file.display().to_string(),
+      1333      };
+      1330 -    let watch_header = || println!("{}", style::header(&forma
+           -t!("--- watching {what} and the sources of its ingest nodes (
+           -Ctrl-C to stop)")));                                         
+      1334 +    let watch_header = || println!("{}", style::header(&forma
+           +t!("--- watching {what} and the sources of its ingest nodes (
+           +{stop_hint})")));                                            
+      1335      let mut header_shown = false;
+      1336      let loaded = match load(program.as_deref(), &file, store.
+            as_deref(), targets) {
+      1337          Ok(l) => l,
+     ...
+      1624      );
+      1625      // Register what we glued, also after an error: our temp 
+            roots end with this process.
+      1626      refresh_roots(&store, &attached, &root, &graph);
+      1627 +    drop(keys);                                              
+      1628      drop(bar);
+      1629      result?;
+      1630      Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { Exit
+            Code::FAILURE })
+
+● Clippy is clean and the same 223 tests pass. Now a live check: a job that
+  sleeps, Enter pressed while it runs, and terminal settings checked after exit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Key reading and terminal restore both work (icanon echo are back on after
+  exit). But the job finished before Enter arrived, so I'm rerunning with Enter
+  pressed mid-build:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Enter during a build prints the running jobs and how long each has run.
+  Updating the design record and tutorial:
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  docs/content/_index.md                |   4 +-
+     docs/content/tutorials/data-driven.md |   1 +
+     docs/design.md                        |   8 ++
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +8
+      3350    isn't repeated by xin.
+      3351  - **Every run the watcher starts begins with an empty line**,
+             before its `---` line: runs stand
+      3352    apart when scrolling back.
+      3353 +- **Keys** (`xin-cli/src/keys.rs`), with the status line, whe
+           +n stdin is the terminal and xin                              
+      3354 +  is in its foreground: the terminal is non-canonical without
+           + echo (a key counts when pressed;                            
+      3355 +  Ctrl-C and Ctrl-Z still signal), and gets its settings back
+           + when xin ends, on Ctrl-Z (again                             
+      3356 +  ours on `fg`) and on a deadly signal. `Load` carries the ru
+           +nning jobs and when each started.                            
+      3357 +  - **Enter:** `--- 16:07:04 running: 3 job(s) (12/40 done, 2
+           +2 waiting for inputs)`, then a                               
+      3358 +    line per running job, `   0:42  groups/a`, longest-runnin
+           +g first; or `nothing is running:                             
+      3359 +    40/40 done; watching for changes`. The watch header names
+           + it: `(Enter: what runs now,                                 
+      3360 +    Ctrl-C to stop)`.                                        
+      3361 
+      3362  ## 9. Parked topics
+      3363  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+  ⎿  Updated xin/docs/content/tutorials/data-driven.md +1
+      145 
+      146  The bottom row of the terminal says what xin does at the momen
+           t: how many jobs are done,
+      147  running, waiting for CPUs or for their inputs, and how much CP
+           U and memory the build uses.
+      148 +Press Enter to list the jobs running now, with how long each h
+          +as run.                                                       
+      149  If you save a program that doesn't run, `xin watch` shows the
+           error and waits for the next
+      150  save. It even starts that way.
+      151 
+
+● I committed the status line as vllyxnro. I left your own edit to
+  docs/content/_index.md out of that commit; it's still in the working copy.
+
+  Pressing Enter during xin build or xin watch now lists the jobs running at
+  that moment. I tested it in a real terminal session, pressing Enter while a
+  20-second job ran:
+
+  --- 23:01:55 running: 1 job(s) (7/8 done)
+         0:08  slow
+  built     slow  6ac33e1c2dc1  20.0s
+
+  - Which jobs: each running job is listed with how long it has run, longest
+    first. The header line also gives the other counts (waiting for CPUs/memory,
+    looking up, waiting for inputs, failed). Jobs of an earlier version that
+    are being cancelled get one summary line.
+  - When idle: it prints --- 23:01:35 nothing is running: 8/8 done; watching for
+    changes.
+  - When keys work: only together with the status line, and only when xin is in
+    the foreground of the terminal. The watch header now says (Enter: what runs 
+    now, Ctrl-C to stop).
+  - Terminal mode: to read single keys, xin switches off line buffering and echo
+    while it runs, so typed keys don't show. Ctrl-C and Ctrl-Z still work.
+    Normal settings come back when xin exits (I checked that echo and line mode
+    were back afterwards), on Ctrl-C, and on Ctrl-Z; xin's mode is set again
+    after fg. I didn't try Ctrl-Z by hand in this session.
+
+  To list running jobs, the evaluator now also reports which jobs run and when
+  each started (Load in xin-graph/src/eval.rs). Key handling is in the new
+  xin-cli/src/keys.rs. I added the key to D-107 in docs/design.md and a sentence
+  to the watch tutorial.
+
+  Clippy is clean, and the tests give the same 223 of 224 as before (the one
+  failure is still caused by the long temp path).
+
+  This part isn't committed yet. Shall I commit it, or add more keys first? Some
+  easy ones would be ? to list the keys, r to rerun the program now in watch, f
+  to show failed jobs, or q to quit cleanly.
+✻ Brewed for 3m 18s · done 11:02 PM
+
+❯ yes on the inline help, and 'f'. No q - ctrl-c is already our 'quit cleanly'  
+  (or should be...).                                                            
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Status variants checked. I'll collect failures on the CLI side from the
+  per-job progress callback, reset at each new version, so the evaluator doesn't
+  need to change.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'…)
+  ⎿  xin-graph/src/lib.rs:16:pub fn shell_word(s: &str) -> String {
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +55 -1
+      37      broken: Option<String>,
+      38      /// When the current version's evaluation started.
+      39      since: Option<Instant>,
+      40 +    /// The current version's jobs that went wrong, with the fi
+         +rst line of why (`f`).                                         
+      41 +    failed: std::collections::BTreeMap<String, String>,        
+      42 +    /// …and how many were skipped because an input went wrong.
+      43 +    skipped: usize,                                            
+      44      /// Bumped on every change: the drawing thread redraws at o
+          nce.
+      45      changes: u64,
+      46  }
+     ...
+       79 
+       80      /// A version's evaluation starts.
+       81      pub fn version_started(&self) {
+       78 -        self.update(|st| st.since = Some(Instant::now()));    
+       82 +        self.update(|st| {                                    
+       83 +            st.since = Some(Instant::now());                  
+       84 +            st.failed.clear();                                
+       85 +            st.skipped = 0;                                   
+       86 +        });                                                   
+       87      }
+       88 
+       89 +    /// Job `id` of the current version settled as `s`: rememb
+          +er it if it went wrong.                                       
+       90 +    pub fn settled(&self, id: &str, s: &xin_graph::Status) {  
+       91 +        use xin_graph::Status as S;                           
+       92 +        let why = match s {                                   
+       93 +            S::Failed { why, .. } => why.lines().map(str::trim
+          +).find(|l| !l.is_empty()).unwrap_or("failed").to_owned(),     
+       94 +            S::Blocked { .. } => "conflicting realisations (bu
+          +ilds of the same inputs gave different outputs)".to_owned(),  
+       95 +            S::Differs { .. } => "the network gave other conte
+          +nt than its pin".to_owned(),                                  
+       96 +            S::Skipped { .. } => {                            
+       97 +                self.update(|st| st.skipped += 1);            
+       98 +                return;                                       
+       99 +            }                                                 
+      100 +            _ => return,                                      
+      101 +        };                                                    
+      102 +        self.update(|st| {                                    
+      103 +            st.failed.insert(id.to_owned(), why);             
+      104 +        });                                                   
+      105 +    }                                                         
+      106 +                                                              
+      107 +    /// The current version's jobs that went wrong (`f`, D-107
+          +): a `---` line, then each with                               
+     … +36 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/keys.rs +34 -10
+       2  //! put in non-canonical mode without echo (a key counts when p
+          ressed; Ctrl-C and Ctrl-Z still
+       3  //! signal), and given back as it was when xin ends, is stopped
+           or killed by a signal.
+       4  //!
+       5 -//! - Enter: report the jobs running now.                      
+       5 +//! - Enter: the jobs running now.                             
+       6 +//! - `f`: the jobs of the current version that went wrong.    
+       7 +//! - `?`: the keys.                                           
+       8 
+       9  use std::io::{IsTerminal, Write};
+      10  use std::sync::OnceLock;
+     ...
+       76          if n <= 0 {
+       77              return;
+       78          }
+       77 -        for &k in &b[..n as usize] {                          
+       78 -            if k == b'\n' || k == b'\r' {                     
+       79 -                let report = status.running_report();         
+       80 -                let mut out = std::io::stdout().lock();       
+       81 -                for (i, line) in report.iter().enumerate() {  
+       82 -                    let line = if i == 0 { crate::style::heade
+          -r(line) } else { line.clone() };                              
+       83 -                    let _ = writeln!(out, "{line}");          
+       84 -                }                                             
+       85 -                let _ = out.flush();                          
+       79 +        let keys = &b[..n as usize];                          
+       80 +        // An escape sequence (arrow keys and such) is one key
+          + we don't have.                                               
+       81 +        if keys.first() == Some(&0x1b) {                      
+       82 +            continue;                                         
+       83 +        }                                                     
+       84 +        for &k in keys {                                      
+       85 +            let report = match k {                            
+       86 +                b'\n' | b'\r' => status.running_report(),     
+       87 +                b'f' => status.failed_report(),               
+       88 +                b'?' | b'h' => help(),                        
+       89 +                k if k.is_ascii_graphic() || k == b' ' => vec!
+          +[format!("--- key {:?}: nothing (? for the keys)", k as char)]
+          +,                                                             
+       90 +                _ => continue,                                
+       91 +            };                                                
+       92 +            let mut out = std::io::stdout().lock();           
+       93 +            for (i, line) in report.iter().enumerate() {      
+       94 +                let line = if i == 0 { crate::style::header(li
+          +ne) } else { line.clone() };                                  
+       95 +                let _ = writeln!(out, "{line}");              
+       96              }
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +2 -1
+      1326      let bar = statusbar::Bar::start(&status, show_status, Som
+            e(sup.scope().to_owned()), budget.cpus.len());
+      1327      // Keys go with the status line: both need the terminal (
+            Enter: what runs now).
+      1328      let keys = bar.as_ref().and_then(|_| keys::Keys::start(&s
+            tatus));
+      1329 -    let stop_hint = if keys.is_some() { "Enter: what runs now
+           -, Ctrl-C to stop" } else { "Ctrl-C to stop" };               
+      1329 +    let stop_hint = if keys.is_some() { "Enter: what runs now
+           +, ?: more keys, Ctrl-C to stop" } else { "Ctrl-C to stop" }; 
+      1330      let what = match &program {
+      1331          Some(p) => format!("{}, the files it loaded", p.displ
+            ay()),
+      1332          None => file.display().to_string(),
+     ...
+      1537              Status::Differs { .. } => format!("DIFFERS   {id}
+            : the network gave other content than its pin"),
+      1538              Status::Superseded { .. } => return,
+      1539          };
+      1540 +        status.settled(id, st);                              
+      1541          if !(quiet && unremarkable(st)) {
+      1542              println!("{}", style::status(&line));
+      1543          }
+
+● Now building, then a live test that also checks what Ctrl-C leaves behind
+  mid-job (you said it "should be" a clean quit):
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The keys work, and Ctrl-C cleanly kills the job's processes. Two leftovers
+  remain, though: the interrupted run's snapshot shows all zeros despite 8
+  settled jobs, and a lease directory is still in .xin/store/tmp/; I'm reporting
+  those rather than fixing them now, and moving on to docs and the full test
+  run. · summary
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿          FAIL [   0.013s] (193/224) xin-store::store special_files_are_
+     rejected
+          Summary [   8.779s] 224 tests run: 223 passed, 1 failed, 2 skippe
+     d
+  ⎿  Updated xin/docs/design.md +8 -2
+      3356    ours on `fg`) and on a deadly signal. `Load` carries the ru
+            nning jobs and when each started.
+      3357    - **Enter:** `--- 16:07:04 running: 3 job(s) (12/40 done, 2
+            2 waiting for inputs)`, then a
+      3358      line per running job, `   0:42  groups/a`, longest-runnin
+            g first; or `nothing is running:
+      3359 -    40/40 done; watching for changes`. The watch header names
+           - it: `(Enter: what runs now,                                 
+      3360 -    Ctrl-C to stop)`.                                        
+      3359 +    40/40 done; watching for changes`. The watch header names
+           + it and `?`: `(Enter: what runs                              
+      3360 +    now, ?: more keys, Ctrl-C to stop)`.                     
+      3361 +  - **`f`:** the current version's jobs that went wrong (fail
+           +ed, blocked, differing from their                            
+      3362 +    pin), each with the first line of why and `logs: "xin job
+           + log <id>"`, and how many were                               
+      3363 +    skipped for it. Collected by the CLI from the jobs' statu
+           +ses, anew for each version.                                  
+      3364 +  - **`?`:** the keys. Another key says it does nothing; esca
+           +pe sequences (arrow keys) are                                
+      3365 +    ignored.                                                 
+      3366 +  - **No key to quit:** Ctrl-C is it.                        
+      3367 
+      3368  ## 9. Parked topics
+      3369  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+  ⎿  Updated xin/docs/content/tutorials/data-driven.md +2 -1
+      145 
+      146  The bottom row of the terminal says what xin does at the momen
+           t: how many jobs are done,
+      147  running, waiting for CPUs or for their inputs, and how much CP
+           U and memory the build uses.
+      148 -Press Enter to list the jobs running now, with how long each h
+          -as run.                                                       
+      148 +Press Enter to list the jobs running now, with how long each h
+          +as run, `f` for the jobs that                                 
+      149 +failed, and `?` for the keys.                                 
+      150  If you save a program that doesn't run, `xin watch` shows the
+           error and waits for the next
+      151  save. It even starts that way.
+      152 
+
+● I added ? and f (and no q). I tried all the keys in a live xin watch with one
+  failing job and one 30-second job:
+
+  --- keys
+      Enter   the jobs running now, and how long each has run
+      f       the jobs of this version that went wrong
+      ?       these keys
+      Ctrl-C  stop
+  --- 23:05:42 failed: 1 job(s)
+      bad: exit code 3
+          logs: "xin job log 'bad'"
+  --- key 'x': nothing (? for the keys)
+  --- 23:05:44 running: 1 job(s) (8/9 done, 1 failed)
+         0:10  slow
+
+  - f: lists the current version's failed jobs. Each one gets the first line of
+    why it failed and the command to see its logs, plus a count of jobs skipped
+    because an input failed. The list starts over with each new version. With no
+    failures it says nothing failed in this version so far.
+  - Other keys: a key that does nothing says so and points to ?. Arrow keys and
+    similar are ignored.
+  - Watch header: it now reads (Enter: what runs now, ?: more keys, Ctrl-C to 
+    stop).
+
+  Clippy is clean and tests are the same 223 of 224 (the temp-path failure
+  again). I added the keys to D-107 and the tutorial. None of this is committed
+  yet. Should I commit it?
+
+  Is Ctrl-C a clean quit? Only partly. I pressed it while the 30-second job ran:
+  - Fine: no job processes were left running, and the terminal was restored.
+  - Not fine:
+    - Snapshot: the interrupted version's snapshot has no result. xin snapshot 
+      list shows it with all counts at zero, although 8 of its 9 jobs had
+      settled, one of them failed.
+    - Leftover directory: .xin/store/tmp/ still holds a directory named with a
+      long hex number. I believe it is the run's lease, which xin should clear
+      up later on its own, but I didn't check.
+
+  A clean Ctrl-C would catch the signal, cancel the running jobs the way a
+  superseded version does, and write the snapshot as interrupted, keeping the
+  statuses it has. Pressing Ctrl-C a second time would kill at once, as now.
+  Want me to do that next?
+
+✻ Brewed for 1m 33s · done 11:06 PM
+
+❯ commit first, then do it.                                                     
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Committed as kmnuqytx. For a clean Ctrl-C, I'm first reading how a snapshot
+  records a superseded evaluation, since an interrupted one should be recorded
+  much the same way.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Interrupted runs will be marked interrupted in a new last column of xin 
+  snapshot list, so existing scripts keep their column positions. I'm checking
+  where Evaluation gets built next. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now the evaluator side of the interrupt:
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval.rs'…)
+  ⎿  8:use std::sync::atomic::{AtomicBool, Ordering};
+     9:use std::sync::{Arc, mpsc};
+     166:    pub interrupt: Option<&'a AtomicBool>,
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +53 -5
+      119      pub soft_misses: BTreeMap<String, SoftMisses>,
+      120      /// A new version was taken before this one was done (D-53
+           ).
+      121      pub superseded: bool,
+      122 -    /// The running builds that were cancelled then.          
+      122 +    /// The evaluation was interrupted ([`Context::interrupt`]
+          +): what had no status yet is                                  
+      123 +    /// `superseded`, and recorded as `interrupted`.          
+      124 +    pub interrupted: bool,                                    
+      125 +    /// The running builds that were cancelled then (supersede
+          +d or interrupted).                                            
+      126      pub cancelled: Vec<String>,
+      127      /// The lock keys each job used (D-100): recorded in the s
+           napshot result, so a pruned
+      128      /// clone keeps only the pins its jobs need. Over a watch 
+           session, a job's keys of every
+     ...
+      161      /// Told what the evaluation is doing whenever that may ha
+           ve changed, from the evaluating
+      162      /// thread (for a status line). Called often: it should be
+            cheap.
+      163      pub load: Option<&'a (dyn Fn(&Load) + Sync)>,
+      164 +    /// Once set (Ctrl-C), stop: running builds are cancelled,
+          + nothing new starts, no new                                   
+      165 +    /// version is taken, and the current version is reported 
+          +to `done` as interrupted.                                     
+      166 +    pub interrupt: Option<&'a AtomicBool>,                    
+      167  }
+      168 
+      169  /// What an evaluation is doing at a moment ([`Context::load`]
+           ). Counts of the current
+     ...
+      580              transfers: std::mem::take(&mut transfers.stats),
+      581              soft_misses: std::mem::take(&mut transfers.soft_mi
+           sses),
+      582              superseded,
+      583 +            interrupted: false,                               
+      584              cancelled: vec![],
+      585              lock_used: BTreeMap::new(),
+      586          }
+     ...
+      701      let mut next_task = 0u64;
+      702      let mut cancels: HashMap<u64, Arc<AtomicBool>> = HashMap::
+           new();
+      703      let mut more = watch.is_some();
+      704 +    // Interrupted (`cx.interrupt`): the builds cancelled then
+          +, until the version is reported.                              
+      705 +    let mut interrupted: Option<Vec<String>> = None;          
+      706      let stop = AtomicBool::new(false);
+      707      let (tx, rx) = mpsc::channel::<Done>();
+      708      let mut hosts = Hosts::default();
+     ...
+      727          started(&run.version, &[]);
+      728          run.start(progress);
+      729          loop {
+      721 -            if fatal.is_none() {                              
+      730 +            if interrupted.is_none() && cx.interrupt.is_some_a
+          +nd(|i| i.load(Ordering::Relaxed)) {                           
+     … +68 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval.rs'…)
+  ⎿                              _ => None,
+                             })
+                             .collect::<Vec<_>>()
+     … +41 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +2 -1
+      1025                  && queue.is_empty()
+      1026                  && fetches.is_empty()
+      1027                  && transfers.idle();
+      1028 -            if idle && (fatal.is_some() || (!more && nothing_
+           -left) || (interrupted.is_none() && run.reported && cx.interru
+           -pt.is_some_and(|i| i.load(Ordering::Relaxed)))) {            
+      1028 +            // Interrupted after the version was reported (`x
+           +in watch` waiting): nothing to say.                          
+      1029 +            if idle && (fatal.is_some() || (!more && nothing_
+           +left) || interrupted.is_some()) {                            
+      1030                  break;
+      1031              }
+      1032              // Hosts are looked at now and then: their prelud
+            es finish, they idle.
+  ⎿  Updated xin/xin/xin-graph/src/snapshot.rs +4
+      72          .iter()
+      73          .map(|(id, st)| {
+      74              let mut e = job_entry(st);
+      75 +            // Not done when the build was interrupted (Ctrl-C)
+         +: not superseded by a version.                                 
+      76 +            if let (Value::Object(m), true, Status::Superseded 
+         +{ .. }) = (&mut e, eval.interrupted, st) {                     
+      77 +                m.insert("state".into(), Value::str("interrupte
+         +d"));                                                          
+      78 +            }                                                  
+      79              // The lock entries it used (D-100).
+      80              if let (Value::Object(m), Some(keys)) = (&mut e, ev
+          al.lock_used.get(id)) {
+      81                  m.insert("lock".into(), Value::Array(keys.iter(
+          ).map(|k| Value::id(*k)).collect()));
+  ⎿  Updated xin/xin/xin-cli/src/snapshot.rs +2 -1
+      442  }
+      443 
+      444  /// Job states, in the order of `xin snapshot list`'s columns:
+            what ran, then what didn't.
+      445 -const STATES: [&str; 7] = ["built", "cached", "placed", "faile
+          -d", "blocked", "skipped", "superseded"];                      
+      445 +/// `interrupted` last: piped tables keep their columns where 
+          +they were.                                                    
+      446 +const STATES: [&str; 8] = ["built", "cached", "placed", "faile
+          +d", "blocked", "skipped", "superseded", "interrupted"];       
+      447 
+      448  /// The states of inputs (leaves): `xin snapshot list` counts 
+           those that changed, not all of them.
+      449  const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched"
+           , "resolved"];
+
+● Now the CLI side: one module for the signals. The first Ctrl-C asks for a
+  stop, the second kills.
+
+● Bash(cat > xin-cli/src/interrupt.rs <<'EOF'
+      //! Ctrl-C while `xin build` or `xin watch` runs (D-107): the first asks
+      for a clean stop (the…)
+  ⎿  282:    let mut rows_set: Option<u16> = None;
+     311:            if rows_set != Some(rows) {
+     313:                rows_set = Some(rows);
+  ⎿  Created xin/xin/xin-cli/src/interrupt.rs +49
+       1 +//! Ctrl-C while `xin build` or `xin watch` runs (D-107): the f
+         +irst asks for a clean stop (the                                
+       2 +//! running builds are cancelled, the snapshot records what hap
+         +pened, unfinished jobs as                                      
+       3 +//! `interrupted`), a second one kills xin at once. SIGTERM lik
+         +ewise; SIGHUP and SIGQUIT kill.                                
+       4 +//! Whatever kills xin gives the terminal back first (the statu
+         +s line's row, the keys' mode).                                 
+       5 +                                                               
+       6 +use std::sync::atomic::{AtomicBool, Ordering};                 
+       7 +                                                               
+       8 +/// Set by the first Ctrl-C (or SIGTERM); the evaluator stops w
+         +hen it sees it.                                                
+       9 +pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);   
+      10 +                                                               
+      11 +const STOPPING: &[u8] = b"\nxin: stopping: cancelling the runni
+         +ng jobs (Ctrl-C again to kill)\n";                             
+      12 +                                                               
+      13 +/// Handle the signals from now on.                            
+      14 +pub fn install() {                                             
+      15 +    // SAFETY: installing handlers that only make async-signal-
+         +safe calls.                                                    
+      16 +    unsafe {                                                   
+      17 +        for sig in [libc::SIGINT, libc::SIGTERM] {             
+      18 +            libc::signal(sig, on_interrupt as *const () as libc
+         +::sighandler_t);                                               
+      19 +        }                                                      
+      20 +        for sig in [libc::SIGHUP, libc::SIGQUIT] {             
+      21 +            libc::signal(sig, deadly as *const () as libc::sigh
+         +andler_t);                                                     
+      22 +        }                                                      
+      23 +    }                                                          
+      24 +}                                                              
+      25 +                                                               
+      26 +extern "C" fn on_interrupt(sig: libc::c_int) {                 
+      27 +    if INTERRUPTED.swap(true, Ordering::SeqCst) {              
+      28 +        deadly(sig);                                           
+      29 +        return;                                                
+      30 +    }                                                          
+      31 +    // SAFETY: write(2) is async-signal-safe; the bytes are sta
+         +tic.                                                           
+      32 +    unsafe { libc::write(libc::STDERR_FILENO, STOPPING.as_ptr()
+         +.cast(), STOPPING.len()) };                                    
+      33 +}                                                              
+      34 +                                                               
+      35 +/// Give the terminal back, then die of `sig`.                 
+      36 +extern "C" fn deadly(sig: libc::c_int) {                       
+      37 +    crate::statusbar::release_terminal();                      
+      38 +    crate::keys::restore();                                    
+      39 +    // SAFETY: signal(2) and raise(3) are async-signal-safe.   
+      40 +    unsafe {                                                   
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +10 -16
+      254          if !enabled || !tty {
+      255              return None;
+      256          }
+      257 -        install_signal_handlers();                            
+      257          let stop = Arc::new(AtomicBool::new(false));
+      258          let thread = {
+      259              let (status, stop) = (status.clone(), stop.clone()
+           );
+     ...
+      311              if rows_set != Some(rows) {
+      312                  let _ = o.write_all(style::bar_reserve(rows).a
+           s_bytes());
+      313                  rows_set = Some(rows);
+      314 +                ON_SCREEN.store(true, Ordering::SeqCst);      
+      315              }
+      316              let _ = o.write_all(style::bar_draw(rows, &text).a
+           s_bytes());
+      317              let _ = o.flush();
+     ...
+      332          std::thread::sleep(Duration::from_millis(50));
+      333      }
+      334      let mut o = out.lock();
+      335 -    if rows_set.is_some() {                                   
+      335 +    if ON_SCREEN.swap(false, Ordering::SeqCst) {              
+      336          let _ = o.write_all(style::BAR_RELEASE);
+      337      }
+      338      let _ = o.flush();
+     ...
+      364      (r == 0 && ws.ws_row >= 4 && ws.ws_col >= 20).then_some((w
+           s.ws_row, ws.ws_col))
+      365  }
+      366 
+      367 -/// On Ctrl-C (and other ends by signal), give the terminal it
+          -s last row back first.                                        
+      368 -fn install_signal_handlers() {                                
+      369 -    extern "C" fn release(sig: libc::c_int) {                 
+      370 -        // SAFETY: write(2), signal(2) and raise(3) are async-
+          -signal-safe; the bytes are static.                            
+      371 -        unsafe {                                              
+      372 -            libc::write(libc::STDOUT_FILENO, style::BAR_RELEAS
+          -E.as_ptr().cast(), style::BAR_RELEASE.len());                 
+      373 -            crate::keys::restore();                           
+      374 -            libc::signal(sig, libc::SIG_DFL);                 
+      375 -            libc::raise(sig);                                 
+      376 -        }                                                     
+      367 +/// The status line holds the terminal's last row (read from s
+          +ignal handlers).                                              
+      368 +static ON_SCREEN: AtomicBool = AtomicBool::new(false);        
+      369 +                                                              
+      370 +/// Give the terminal its last row back, if the status line ha
+          +s it. Async-signal-safe.                                      
+      371 +pub fn release_terminal() {                                   
+     … +11 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  xin-cli/src/check.rs:1
+     xin-graph/tests/graph.rs:5
+             FAIL [   0.013s] (193/224) xin-store::store special_files_are_
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +30 -1
+       9  mod prune;
+      10  mod job;
+      11  mod log;
+      12 +mod interrupt;                                                 
+      13  mod keys;
+      14  mod statusbar;
+      15  mod watch;
+     ...
+      1322      let program = file.extension().is_some_and(|e| e == "py")
+            .then(|| file.clone());
+      1323      // First: it may re-execute us in a delegated scope, wher
+            e the program's IFD rounds run too.
+      1324      let sup = supervisor()?;
+      1325 +    // Ctrl-C stops cleanly from here on; a second one kills.
+      1326 +    interrupt::install();                                    
+      1327      // What goes on now, on the terminal's last row (D-107).
+      1328      let status = statusbar::Status::new(watching);
+      1329      let bar = statusbar::Bar::start(&status, show_status, Som
+            e(sup.scope().to_owned()), budget.cpus.len());
+     ...
+      1343              e.report();
+      1344              watch_header();
+      1345              header_shown = true;
+      1343 -            watch::until_loaded(e.watch, &status, &mut || loa
+           -d(program.as_deref(), &file, store.as_deref(), targets))?    
+      1346 +            match watch::until_loaded(e.watch, &status, &mut 
+           +|| load(program.as_deref(), &file, store.as_deref(), targets)
+           +)? {                                                         
+      1347 +                Some(l) => l,                                
+      1348 +                None => return Ok(ExitCode::from(130)),      
+      1349 +            }                                                
+      1350          }
+      1351          Err(e) => return Err(e.error),
+      1352      };
+     ...
+      1396          hosts: Some(&host_line),
+      1397          check: None,
+      1398          load: Some(&|l| status.load(l)),
+      1399 +        interrupt: Some(&interrupt::INTERRUPTED),            
+      1400      };
+      1401      let is_remote = |s: &str| graph.remotes.iter().any(|r| r.
+            name == s);
+      1402      let short = |id: &Id| id.digest.to_hex()[..12].to_owned()
+            ;
+     ...
+      1576          &mut |version, eval| {
+      1577              let snap = version.snapshot.expect("the CLI write
+            s snapshots");
+      1578              let lock_after = read_lock();
+      1579 +            if eval.interrupted {                            
+      1580 +                xin_graph::snapshot::finish(&store, &snap, lo
+           +ck_after.as_deref(), &eval)?;                                
+      1581 +                let open = eval.nodes.iter().filter(|(_, s)| 
+           +matches!(s, Status::Superseded { .. })).count();             
+      1582 +                failed_nodes = eval.nodes.iter().filter(|(_, 
+           +s)| !s.ok() && !matches!(s, Status::Superseded { .. })).count
+           +();                                                          
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/check.rs +1
+      618                  hosts: Some(&host_line),
+      619                  check: Some(&plan),
+      620                  load: None,
+      621 +                interrupt: None,                              
+      622              };
+      623              let version = xin_graph::eval::Version {
+      624                  graph: std::sync::Arc::new(sc.graph.clone()),
+  ⎿  Updated xin/xin/xin-graph/tests/graph.rs +5 -1
+      84              hosts: None,
+      85              check: None,
+      86              load: None,
+      87 +            interrupt: None,                                   
+      88          };
+      89          let targets: Vec<String> = targets.iter().map(|s| s.to_
+          string()).collect();
+      90          let t = g.target(&targets).unwrap();
+     ...
+      970              hosts: None,
+      971              check: None,
+      972              load: None,
+      973 +            interrupt: None,                                  
+      974          };
+      975          let t = std::time::Instant::now();
+      976          let mut finished = vec![];
+     ...
+      1003      assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\
+            n3\n3\n");
+      1004      // A count beyond the budget fails that job only.
+      1005      let ok = parse(&sleepers("4", "c")).unwrap();
+      1004 -    let cx = Context { store: &p.store, sup: &p.sup, root: &p
+           -.root, lock: &p.root.join("xin.lock"), attached: &p.attached,
+           - remotes: &[], hosts: None, check: None, load: None };       
+      1006 +    let cx = Context { store: &p.store, sup: &p.sup, root: &p
+           +.root, lock: &p.root.join("xin.lock"), attached: &p.attached,
+           + remotes: &[], hosts: None, check: None, load: None, interrup
+           +t: None };                                                   
+      1007      let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut
+             |_, _| {}).unwrap();
+      1008      assert!(matches!(status(&e, "s1"), Status::Failed { why,
+            .. } if why.contains("requests 4 cpus, but only 3")));
+      1009      assert!(matches!(status(&e, "join"), Status::Skipped { ..
+             }));
+     ...
+      1134          hosts: None,
+      1135          check: None,
+      1136          load: None,
+      1137 +        interrupt: None,                                     
+      1138      };
+      1139      let (feed, versions) = std::sync::mpsc::channel();
+      1140      let (events, seen) = std::sync::mpsc::channel::<String>()
+            ;
+     ...
+      1464          hosts: Some(&on_host),
+      1465          check: None,
+      1466          load: None,
+      1467 +        interrupt: None,                                     
+      1468      };
+      1469      let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 <
+            < 30 };
+      1470      // Statuses of the last evaluation, by id.
+  ⎿  Updated xin/xin/xin-cli/src/watch.rs +6 -2
+      336 
+      337  /// Until the graph loads (`xin watch` started with a broken p
+           rogram or graph file): wait
+      338  /// for one of `files` to change, then `attempt` again; its fa
+           ilures say what to watch next.
+      339 +/// `None`: interrupted (Ctrl-C).                             
+      340  pub fn until_loaded(
+      341      mut files: Vec<PathBuf>,
+      342      status: &Status,
+      343      attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::
+           NotLoaded>,
+      343 -) -> io::Result<crate::Loaded> {                              
+      344 +) -> io::Result<Option<crate::Loaded>> {                      
+      345      let name = |f: &Path| {
+      346          let cwd = std::env::current_dir().unwrap_or_default();
+      347          f.strip_prefix(&cwd).unwrap_or(f).display().to_string(
+           )
+     ...
+      356          status.broken(Some(format!("{broken} doesn't load: fix
+            it")));
+      357          println!("{}", crate::style::quiet("nothing runs: watc
+           hing for changes"));
+      358          let changed = loop {
+      359 +            if crate::interrupt::interrupted() {              
+      360 +                return Ok(None);                              
+      361 +            }                                                 
+      362              if !inotify.wait(TICK)? {
+      363                  continue;
+      364              }
+     ...
+      376          match r {
+      377              Ok(l) => {
+      378                  status.broken(None);
+      375 -                return Ok(l);                                 
+      379 +                return Ok(Some(l));                           
+      380              }
+      381              Err(e) => {
+      382                  e.report();
+
+● Clippy is clean and the tests pass. I'll add an evaluator test for the
+  interrupt, modelled on the existing superseded-version test:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cat >> xin-graph/tests/graph.rs <<'EOF'…)
+  ⎿          FAIL [   0.014s] (193/225) xin-store::store special_files_are_
+     rejected
+             PASS [   0.769s] ( 97/225) xin-graph::graph an_interrupt_cance
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/tests/graph.rs +53
+      1521      assert_eq!(fork_of("job2"), "cold: it was the last job of
+             its host to run");
+      1522      assert!(events.lock().unwrap().is_empty());
+      1523  }
+      1524 +                                                             
+      1525 +#[test]                                                      
+      1526 +fn an_interrupt_cancels_what_runs_and_reports_the_version() {
+      1527 +    if !scoped("an_interrupt_cancels_what_runs_and_reports_th
+           +e_version") {                                                
+      1528 +        return;                                              
+      1529 +    }                                                        
+      1530 +    let p = project();                                       
+      1531 +    let quick = r#""quick":{"kind":"build","drv":{"base":"bas
+           +e","script":"echo q > q"}}"#;                                
+      1532 +    let slow = r#""slow":{"kind":"build","drv":{"base":"base"
+           +,"script":"sleep 60; echo s > s"}}"#;                        
+      1533 +    let after = r#""after":{"kind":"build","drv":{"base":"bas
+           +e","inputs":{"s":"slow"},"script":"cat $in_s/s > a"}}"#;     
+      1534 +    let g = parse(&watched(&[quick, slow, after].join(","))).
+           +unwrap();                                                    
+      1535 +    let interrupt = std::sync::atomic::AtomicBool::new(false)
+           +;                                                            
+      1536 +    let cx = Context {                                       
+      1537 +        store: &p.store,                                     
+      1538 +        sup: &p.sup,                                         
+      1539 +        root: &p.root,                                       
+      1540 +        lock: &p.root.join("xin.lock"),                      
+      1541 +        attached: &p.attached,                               
+      1542 +        remotes: &[],                                        
+      1543 +        hosts: None,                                         
+      1544 +        check: None,                                         
+      1545 +        load: None,                                          
+      1546 +        interrupt: Some(&interrupt),                         
+      1547 +    };                                                       
+      1548 +    let (_feed, versions) = std::sync::mpsc::channel();      
+      1549 +    let mut watch = Feed(std::sync::Mutex::new(versions));   
+      1550 +    let (events, seen) = std::sync::mpsc::channel::<String>()
+           +;                                                            
+      1551 +    let mut done: Vec<Evaluation> = vec![];                  
+      1552 +    let t = std::time::Instant::now();                       
+      1553 +    std::thread::scope(|s| {                                 
+      1554 +        let evaluator = s.spawn(|| {                         
+      1555 +            let mut v = Version::new(g, None);               
+      1556 +            v.snapshot = Some(xin_store::Id::new(xin_store::H
+           +ashKind::Snap, xin_store::Digest::of(b"v")));                
+      1557 +            // Watching: without the interrupt, it would wait
+           + for versions for ever.                                      
+      1558 +            evaluate_versions(&cx, v, Budget::detect(), Some(
+           +&mut watch), &mut |id, _| events.send(id.to_owned()).unwrap()
+           +, &mut |_, _| {}, &mut |_, e| {                              
+      1559 +                done.push(e);                                
+      1560 +                Ok(())                                       
+     … +16 lines (ctrl+o to expand)
+
+● The new test passes. Now a live run: a real Ctrl-C byte through the terminal,
+  so the whole process group gets SIGINT as it would at a keyboard.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ctrl-C now exits cleanly with code 130 and the terminal restored, with the
+  snapshot showing 3 inputs, 4 cached, 1 failed, 1 interrupted. I'm checking the
+  leftover from the cut-off tail output directly next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No job processes are left and tmp/ is empty. Next I'll test a second Ctrl-C
+  during the stop, sending the first one only to xin so the stop has to wait on
+  the running job. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The stop finished under 0.3 s, before the second Ctrl-C, so the "kill on
+  second press" path wasn't exercised; that path is unchanged signal-safe code.
+  I'm updating the docs next: the new interrupted state and the design record. 
+  · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/reference/project.md'…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     0
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/content/reference/project.md +1
+      125  | `blocked` | its result has conflicting outputs from differen
+           t runs: jobs that use it wait |
+      126  | `differs` | a check downloaded again or reran a netbuild, an
+           d got something other than the pin |
+      127  | `superseded` | `xin watch` took a newer version of the graph
+            before it finished |
+      128 +| `interrupted` | the build was stopped (Ctrl-C) before it fin
+          +ished |                                                       
+      129 
+      130  ## Environment variables
+      131 
+  ⎿  Updated xin/docs/content/reference/store-layout.md +3 -2
+      219  `{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-cop
+           y commit and the operation
+      220  after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<s
+           nap hex>` (empty; the name is the entry) and
+      221  `refs/HEAD` (`snap_…\n`, written to a temporary file and renam
+           ed) are written. Build execution
+      222 -records name the snapshot they were started for. When that ver
+          -sion is done or superseded,                                   
+      222 +records name the snapshot they were started for. When that ver
+          +sion is done, superseded or                                   
+      223 +stopped (Ctrl-C: its unfinished jobs are `interrupted`),      
+      224  its **result** `s/<sh>/<hex>.result.json` (pretty JSON, writte
+           n once) says what happened:
+      225  ```json
+      226  {"v":1,"end_ms":…,"config_after":"oh_…",
+     ...
+      229           "slow":{"state":"superseded","ih":"ih_…"},
+      230           "tools/jq":{"state":"resolved","nix_path":"/nix/store
+           /…"}}}
+      231  ```
+      231 -A snapshot without a result was interrupted (or is still runni
+          -ng). Readers see both merged.                                 
+      232 +A snapshot without a result was killed (or is still running). 
+          +Readers see both merged.                                      
+      233  Bookmarks are files like HEAD. Read them with `xin snapshot li
+           st|show|diff|bookmark` and
+      234  `xin job history <job>`; `xin job log <job id>` uses them to f
+           ind failed jobs.
+      235 
+  ⎿  Updated xin/docs/design.md +11
+      3364    - **`?`:** the keys. Another key says it does nothing; esca
+            pe sequences (arrow keys) are
+      3365      ignored.
+      3366    - **No key to quit:** Ctrl-C is it.
+      3367 +- **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Cont
+           +ext::interrupt`): the first one                              
+      3368 +  (or SIGTERM) says `xin: stopping: cancelling the running jo
+           +bs (Ctrl-C again to kill)`; the                              
+      3369 +  evaluator then does what a new version that keeps nothing w
+           +ould (D-53): running builds are                              
+      3370 +  cancelled (leaves and fetches finish), nothing new starts, 
+           +no new version is taken. The                                 
+      3371 +  version is reported as interrupted: its snapshot gets a res
+           +ult, the jobs that weren't done                              
+      3372 +  recorded as `interrupted` (a new state; the last column of 
+           +`xin snapshot list`, so piped                                
+      3373 +  tables keep their columns), and `--- interrupted: <k> of <n
+           +> node(s) done, <f> failed, <m>                              
+      3374 +  not done; cancelled: <ids>; snapshot <snap>`. Exit code 130
+           +. A second Ctrl-C kills at once                              
+      3375 +  (as before: terminal given back first, no result). SIGHUP a
+           +nd SIGQUIT kill too. The jobs get                            
+      3376 +  the terminal's SIGINT themselves (same process group); that
+           + their runs end early is what                                
+      3377 +  cancelling means anyway.                                   
+      3378 
+      3379  ## 9. Parked topics
+      3380  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+
+● docs/content/_index.md now shows only deletions, where before it had 2 changed
+  lines. I'm checking whether I caused that:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ctrl-C is now a clean stop. The status line and keys are committed first, as
+  kmnuqytx. The Ctrl-C work is not committed yet.
+
+  What happens on Ctrl-C now:
+  1. Message: xin prints xin: stopping: cancelling the running jobs (Ctrl-C 
+     again to kill).
+  2. Jobs: running builds are cancelled, the same way a new version cancels them
+     in watch. Nothing new starts, and watch takes no further versions. Ingests
+     and downloads already under way are left to finish.
+  3. Snapshot: it gets a result. Jobs that weren't done are recorded as
+     interrupted, a new state. Before, an interrupted snapshot had no result at
+     all.
+  4. Summary line: --- interrupted: 8 of 9 node(s) done, 1 failed, 1 not done; 
+     cancelled: slow; snapshot fb83796b, and the exit code is 130.
+  5. Second Ctrl-C: kills at once, giving the terminal back first. It's the same
+     kill code as before. In my test the stop finished in under 0.3 s, before
+     the second press arrived, so I haven't seen this path run.
+
+  SIGTERM is handled like Ctrl-C. SIGHUP and SIGQUIT still kill at once.
+
+  Tested:
+  - Live run: I sent a real Ctrl-C to xin watch while a 30-second job ran. No
+    job processes were left, .xin/store/tmp/ was empty, and xin snapshot list
+    showed the counts with INTERRUPTED 1.
+  - New test: an_interrupt_cancels_what_runs_and_reports_the_version (an
+    evaluator test) checks that the slow job is cancelled within seconds and
+    that the version is reported once, as interrupted.
+  - Suite: clippy is clean; 224 of 225 tests pass (the temp-path one again).
+
+  interrupted is the new last column in xin snapshot list, so existing columns
+  keep their positions in piped, tab-separated output. In a terminal, the column
+  only shows when a snapshot has such jobs.
+
+  xin check doesn't use this yet: Ctrl-C there still kills immediately, as
+  before. It would be a one-line change if you want it.
+
+  I updated D-107 in docs/design.md, the job-state table in
+  reference/project.md, and the snapshot-result description in
+  reference/store-layout.md.
+
+  Your docs/content/_index.md edit has changed since my first commit; that's
+  your work, and I've kept it out of my commits. Shall I commit the Ctrl-C work?
+
+✻ Churned for 3m 40s · done 11:10 PM
+
+❯ should list what jobs it interrputed. then commit                             
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/main.rs'…)
+  ⎿  86:        return Err(format!("snapshot {} has no result (interrupted,
+      or still running)", snap8(snap)).into());
+     401:pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/main.rs +15 -7
+      1578              let lock_after = read_lock();
+      1579              if eval.interrupted {
+      1580                  xin_graph::snapshot::finish(&store, &snap, lo
+            ck_after.as_deref(), &eval)?;
+      1581 -                let open = eval.nodes.iter().filter(|(_, s)| 
+           -matches!(s, Status::Superseded { .. })).count();             
+      1581 +                let open: Vec<&str> = eval.nodes.iter().filte
+           +r(|(_, s)| matches!(s, Status::Superseded { .. })).map(|(id, 
+           +_)| id.as_str()).collect();                                  
+      1582                  failed_nodes = eval.nodes.iter().filter(|(_,
+            s)| !s.ok() && !matches!(s, Status::Superseded { .. })).count
+            ();
+      1583 -                let cancelled = match eval.cancelled.as_slice
+           -() {                                                         
+      1584 -                    [] => String::new(),                     
+      1585 -                    c => format!("; cancelled: {}", c.join(" 
+           -")),                                                         
+      1586 -                };                                           
+      1583                  println!(
+      1584                      "{}",
+      1585                      style::header(&format!(
+      1590 -                        "--- interrupted: {} of {} node(s) do
+           -ne, {failed_nodes} failed, {open} not done{cancelled}; snapsh
+           -ot {}",                                                      
+      1591 -                        eval.nodes.len() - open,             
+      1586 +                        "--- interrupted: {} of {} node(s) do
+           +ne, {failed_nodes} failed, {} not done; snapshot {}",        
+      1587 +                        eval.nodes.len() - open.len(),       
+      1588                          eval.nodes.len(),
+      1589 +                        open.len(),                          
+      1590                          snapshot::snap8(&snap)
+      1591                      ))
+      1592                  );
+      1593 +                // What it interrupted: the running jobs it c
+           +ancelled first, then what hadn't started.                    
+      1594 +                const SHOWN: usize = 20;                     
+      1595 +                let running = eval.cancelled.iter().map(|id| 
+           +format!("    {id}  (was running: cancelled)"));              
+      1596 +                let waiting = open.iter().filter(|id| !eval.c
+           +ancelled.iter().any(|c| c == *id)).map(|id| format!("    {id}
+           +  (not started)"));                                          
+      1597 +                let lines: Vec<String> = running.chain(waitin
+           +g).collect();                                                
+      1598 +                for l in lines.iter().take(SHOWN) {          
+      1599 +                    println!("{l}");                         
+      1600 +                }                                            
+      1601 +                if lines.len() > SHOWN {                     
+      1602 +                    println!("    … and {} more (xin snapshot
+           + show {})", lines.len() - SHOWN, snapshot::snap8(&snap));    
+      1603 +                }                                            
+      1604                  return Ok(());
+      1605              }
+      1606              if eval.superseded {
+
+● Bash(sed -n 750,800p xin-cli/src/snapshot.rs | grep -n "state\|jobs" | head;
+      sed -i 's/has no result (interrupted, or still running)/has no result (xin
+      was killed, o…)
+  ⎿  2:    let (m, jobs) = jobs(store, snap)?;
+     45:    for (id, j) in &jobs {
+     51:/// What changed for one job between two snapshots: its state, outp
+     uts, recipe, Nix path.
+  ⎿  Updated xin/xin/xin-cli/src/snapshot.rs +1 -1
+      83  pub fn view(store: &Store, snap: &Id, dir: &Path, project: Opti
+          on<&Path>, per_job: bool) -> Res<()> {
+      84      let (m, jobs) = jobs(store, snap)?;
+      85      if m.get("finished") != Some(&Value::Bool(true)) {
+      86 -        return Err(format!("snapshot {} has no result (interrup
+         -ted, or still running)", snap8(snap)).into());                 
+      86 +        return Err(format!("snapshot {} has no result (xin was 
+         +killed, or is still running)", snap8(snap)).into());           
+      87      }
+      88      let target = match per_job {
+      89          true => None,
+  ⎿  Updated xin/xin/xin-store/src/prune.rs +1 -1
+      130          let m = from.snapshot(snap)?;
+      131          let m = obj(&m).ok_or_else(|| StoreError::Invalid(form
+           at!("{snap}: not an object")))?;
+      132          if m.get("finished") != Some(&Value::Bool(true)) {
+      133 -            return Err(StoreError::Invalid(format!("snapshot {
+          -snap} has no result (interrupted, or still running)")));      
+      133 +            return Err(StoreError::Invalid(format!("snapshot {
+          +snap} has no result (xin was killed, or is still running)")));
+      134          }
+      135          let all_jobs = m.get("jobs").and_then(obj).cloned().un
+           wrap_or_default();
+      136          let mut bad = Vec::new();
+
+● xin snapshot show lists each job with its state, so pointing to it for the
+  rest works. Building, testing and trying it live:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Two things to check. The check test that failed once earlier failed again. And
+  in the live run my test xinfile edit broke the program, so nothing ran.
+  Looking at both:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● My test was pointing at the wrong thing, so I'm fixing that and making the
+  watch's Ctrl-C message generic, since it wrongly mentions cancelling jobs that
+  aren't running. Then I'll rerun the tests. · summary
+
+● Bash(D=/tmp/claude/claude-1001/s/775679413136/scratchpad/w; cd $D && sed -i
+      's/^sh.build("slow"/slow = sh.build("slow"/; s/inputs={"s": "slow"},
+      script=t"cat $in_s\/…)
+  ⎿  sh.build("later", script=t"cat {slow}/slow.txt > l")
+     11:const STOPPING: &[u8] = b"\nxin: stopping (Ctrl-C again to kill)\n"
+     ;
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/interrupt.rs +1 -1
+       8  /// Set by the first Ctrl-C (or SIGTERM); the evaluator stops w
+          hen it sees it.
+       9  pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+      10 
+      11 -const STOPPING: &[u8] = b"\nxin: stopping: cancelling the runni
+         -ng jobs (Ctrl-C again to kill)\n";                             
+      11 +const STOPPING: &[u8] = b"\nxin: stopping (Ctrl-C again to kill
+         +)\n";                                                          
+      12 
+      13  /// Handle the signals from now on.
+      14  pub fn install() {
+  ⎿  Updated xin/docs/design.md +1 -1
+      3365      ignored.
+      3366    - **No key to quit:** Ctrl-C is it.
+      3367  - **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Cont
+            ext::interrupt`): the first one
+      3368 -  (or SIGTERM) says `xin: stopping: cancelling the running jo
+           -bs (Ctrl-C again to kill)`; the                              
+      3368 +  (or SIGTERM) says `xin: stopping (Ctrl-C again to kill)`; t
+           +he                                                           
+      3369    evaluator then does what a new version that keeps nothing w
+            ould (D-53): running builds are
+      3370    cancelled (leaves and fetches finish), nothing new starts,
+            no new version is taken. The
+      3371    version is reported as interrupted: its snapshot gets a res
+            ult, the jobs that weren't done
+
+● The check test is an existing intermittent failure, since it also failed
+  before today's changes, though it passes 5 of 5 on its own. The list and
+  snapshot output look right, so I'm running the final full test suite before
+  committing. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The check test failed again in the full run, its third failure in seven, and
+  all those runs included my changes, so I can't yet blame it on the existing
+  code. I'm looking into why it fails now. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The check test passed all three of those runs, so the failure is intermittent.
+  I'll run the suite until it fails and capture the message:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Check's job order on one CPU should be unaffected by today's changes, so I'm
+  rerunning the same test in a loop on the pre-today commit in a separate jj
+  workspace to confirm. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It fails on the original code too (1 of 15 runs), so the flake predates
+  today's work. Cleaning up the temporary workspace:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● After Ctrl-C, xin now lists the jobs it interrupted: first the running jobs it
+  cancelled, then those that hadn't started. It's committed as kukvymlr. Live
+  run:
+
+  xin: stopping (Ctrl-C again to kill)
+  --- interrupted: 8 of 10 node(s) done, 1 failed, 2 not done; snapshot 56918b89
+      slow  (was running: cancelled)
+      later  (not started)
+
+  - Long lists: after 20 jobs it stops and points to xin snapshot show <snap>.
+    That command agrees: it shows slow and later as interrupted.
+  - Shorter message: the first Ctrl-C now just says xin: stopping (Ctrl-C again 
+    to kill). The old wording claimed it was cancelling running jobs even when
+    nothing ran, e.g. in a watch that started broken.
+  - Error wording: a snapshot with no result now says "xin was killed, or is
+    still running", since a Ctrl-C stop now writes a result.
+
+  Clippy is clean. Besides the usual temp-path failure, one test fails now and
+  then: checks_find_what_differs_and_remember_what_was_reproduced in the xin 
+  check tests. It checks the order jobs run in with one CPU. It isn't caused by
+  today's work: on the commit before today's changes it failed 1 of 15 runs too.
+  I haven't fixed it. I tested that in a temporary jj workspace, now removed.
+
+  Your docs/content/_index.md edit is still uncommitted.
+
+✻ Cogitated for 5m 45s · done 11:17 PM
+
+❯ all I get for my test job is 'failed (job), killed by signal 2'.              
+
+● That's a race. Ctrl-C sends SIGINT to the whole foreground process group, and
+  the jobs are in it. So the job dies of the signal itself and reports "failed,
+  killed by signal 2" before xin gets round to cancelling it. Fix: start jobs in
+  their own process group so only xin gets the terminal's Ctrl-C, then cancel
+  them properly. First I'm checking that jobs still die with xin on a second
+  Ctrl-C.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ctrl-C reaches the jobs directly because bwrap shares xin's process group, so
+  their "failed" results beat the interrupt to the evaluator. I'm giving each
+  job its own process group and counting any job that ends after an interrupt as
+  cancelled. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● enter is the interactive xin job enter shell, which must stay in the
+  terminal's foreground group, so I'll leave it alone. The cold build and the
+  fork host get their own groups:
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/exec.rs'…)
+  ⎿  xin-sandbox/src/host.rs:10:use std::os::unix::process::CommandExt;
+     xin-sandbox/src/exec.rs:11:use std::os::unix::process::{CommandExt, Ex
+     itStatusExt};
+  ⎿  Updated xin/xin/xin-sandbox/src/exec.rs +4 -1
+      715              cmd.args(args)
+      716                  .stdin(Stdio::null())
+      717                  .stdout(open_log(&stdout_p)?)
+      718 -                .stderr(open_log(&stderr_p)?);                
+      718 +                .stderr(open_log(&stderr_p)?)                 
+      719 +                // A process group of its own: the terminal's 
+          +Ctrl-C is for xin, which cancels                              
+      720 +                // the job (it would die of the signal, and lo
+          +ok like it failed).                                           
+      721 +                .process_group(0);                            
+      722              let hook = cg.pre_exec_hook()?;
+      723              // SAFETY: the hook only calls write(2) and sched_
+           setaffinity(2).
+      724              unsafe { cmd.pre_exec(hook) };
+  ⎿  Updated xin/xin/xin-sandbox/src/host.rs +2 -1
+      157          let cg = sup.job(&format!("host-{nonce}"), limits)?;
+      158          let (conn, theirs) = Conn::pair()?;
+      159          let mut cmd = Command::new("bwrap");
+      160 -        cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null())
+          -.stdout(open_log("stdout")?).stderr(open_log("stderr")?);     
+      160 +        // Its own process group, as a cold job's: the termina
+          +l's Ctrl-C is for xin.                                        
+      161 +        cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null())
+          +.stdout(open_log("stdout")?).stderr(open_log("stderr")?).proce
+          +ss_group(0);                                                  
+      162          let mut hook = cg.pre_exec_hook()?;
+      163          let fd = theirs.as_raw_fd();
+      164          // SAFETY: write(2), sched_setaffinity(2) and dup2(2).
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +21 -3
+      703      let mut more = watch.is_some();
+      704      // Interrupted (`cx.interrupt`): the builds cancelled then
+           , until the version is reported.
+      705      let mut interrupted: Option<Vec<String>> = None;
+      706 +    // Jobs that ended after the interrupt was asked for, befo
+          +re it was acted on: cancelled                                 
+      707 +    // too (they may have died of the same Ctrl-C), whatever t
+          +hey reported.                                                 
+      708 +    let mut ended_interrupted: Vec<String> = Vec::new();      
+      709 +    let asked = || cx.interrupt.is_some_and(|i| i.load(Orderin
+          +g::Relaxed));                                                 
+      710      let stop = AtomicBool::new(false);
+      711      let (tx, rx) = mpsc::channel::<Done>();
+      712      let mut hosts = Hosts::default();
+     ...
+      731          started(&run.version, &[]);
+      732          run.start(progress);
+      733          loop {
+      730 -            if interrupted.is_none() && cx.interrupt.is_some_a
+          -nd(|i| i.load(Ordering::Relaxed)) {                           
+      734 +            if interrupted.is_none() && asked() {             
+      735                  // Like a new version that keeps nothing: what
+            runs is cancelled (leaves and
+      736                  // fetches finish), what waits is dropped.
+      733 -                let mut cancelled = vec![];                   
+      737 +                let mut cancelled = std::mem::take(&mut ended_
+          +interrupted);                                                 
+      738                  for (task, id) in run.tasks.drain() {
+      739                      if let Some(c) = cancels.get(&task) {
+      740                          c.store(true, Ordering::Relaxed);
+     ...
+      1059                          continue;
+      1060                      }
+      1061                      Done::Version(v) => {
+      1058 -                        if fatal.is_some() || interrupted.is_
+           -some() || cx.interrupt.is_some_and(|i| i.load(Ordering::Relax
+           -ed)) {                                                       
+      1062 +                        if fatal.is_some() || interrupted.is_
+           +some() || asked() {                                          
+      1063                              continue;
+      1064                          }
+      1065                          let mut new = match Run::new(cx, *v,
+            &mut estimates) {
+     ...
+      1099                              None => fetches_running -= 1,
+      1100                          }
+      1101                          lock.merge(l);
+      1102 +                        if interrupted.is_none()             
+      1103 +                            && asked()                       
+      1104 +                            && let Some(id) = run.tasks.remov
+           +e(&task)                                                     
+      1105 +                        {                                    
+      1106 +                            ended_interrupted.push(id);      
+      1107 +                            continue;                        
+      1108 +                        }                                    
+     … +16 lines (ctrl+o to expand)
+
+● A job that succeeded in that short window should keep its result, so the
+  "count as cancelled" rule should only apply to jobs that failed:
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval.rs'…)
+  ⎿          FAIL [   0.016s] (192/225) xin-store::store special_files_are_
+     rejected
+             FAIL [   0.875s] ( 51/225) xin-cli::check checks_find_what_dif
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/eval.rs +4 -2
+      703      let mut more = watch.is_some();
+      704      // Interrupted (`cx.interrupt`): the builds cancelled then
+           , until the version is reported.
+      705      let mut interrupted: Option<Vec<String>> = None;
+      706 -    // Jobs that ended after the interrupt was asked for, befo
+          -re it was acted on: cancelled                                 
+      707 -    // too (they may have died of the same Ctrl-C), whatever t
+          -hey reported.                                                 
+      706 +    // Jobs that failed after the interrupt was asked for, bef
+          +ore it was acted on: cancelled                                
+      707 +    // too (they may have died of the same Ctrl-C). One that s
+          +ucceeded keeps its result.                                    
+      708      let mut ended_interrupted: Vec<String> = Vec::new();
+      709      let asked = || cx.interrupt.is_some_and(|i| i.load(Orderin
+           g::Relaxed));
+      710      let stop = AtomicBool::new(false);
+     ...
+      1101                          lock.merge(l);
+      1102                          if interrupted.is_none()
+      1103                              && asked()
+      1104 +                            && matches!(&result, Ok((s, _)) i
+           +f !s.ok())                                                   
+      1105                              && let Some(id) = run.tasks.remov
+            e(&task)
+      1106                          {
+      1107                              ended_interrupted.push(id);
+     ...
+      1133                          }
+      1134                          if interrupted.is_none()
+      1135                              && asked()
+      1136 +                            && matches!(&result, Ok((s, _)) i
+           +f !s.ok())                                                   
+      1137                              && let Some(id) = run.tasks.remov
+            e(&task)
+      1138                          {
+      1139                              ended_interrupted.push(id);
+
+● Clippy is clean apart from the two known failures. Next I'll run a live Ctrl-C
+  test to confirm the job shows as cancelled, plus a double Ctrl-C check that
+  jobs still exit. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The single Ctrl-C now gives slow  (was running: cancelled) with no FAILED
+  line. But after the double press, a process matching the job's script was
+  still there. Checking what it is:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The pgrep hit was a false alarm, since it matched the test script's own shell
+  rather than a real job process. I'm running a sharper test next: two SIGINTs
+  20 ms apart, then checking for live sleep 30 processes. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The kill path checks out: the second signal killed xin without a summary and
+  the job died with it. Next I'm checking the design note, which still says jobs
+  receive the terminal's SIGINT. · summary
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  docs/design.md              | 11 ++++++++---
+     xin/xin-graph/src/eval.rs   | 26 +++++++++++++++++++++++---
+     xin/xin-sandbox/src/exec.rs |  5 ++++-
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +8 -3
+      3372    recorded as `interrupted` (a new state; the last column of
+            `xin snapshot list`, so piped
+      3373    tables keep their columns), and `--- interrupted: <k> of <n
+            > node(s) done, <f> failed, <m>
+      3374    not done; cancelled: <ids>; snapshot <snap>`. Exit code 130
+            . A second Ctrl-C kills at once
+      3375 -  (as before: terminal given back first, no result). SIGHUP a
+           -nd SIGQUIT kill too. The jobs get                            
+      3376 -  the terminal's SIGINT themselves (same process group); that
+           - their runs end early is what                                
+      3377 -  cancelling means anyway.                                   
+      3375 +  (as before: terminal given back first, no result). SIGHUP a
+           +nd SIGQUIT kill too.                                         
+      3376 +  - **Jobs are not in the terminal's process group** (`proces
+           +s_group(0)` for a cold job's                                 
+      3377 +    bwrap and a fork host): Ctrl-C reaches xin only, which ca
+           +ncels them. Before, a job died of                            
+      3378 +    the SIGINT itself and was reported as `failed: killed by 
+           +signal 2`. When xin is killed,                               
+      3379 +    its jobs die with it (`--die-with-parent`). A job that fa
+           +ils after the interrupt was                                  
+      3380 +    asked for, before the evaluator acted on it (a leaf whose
+           + `nix` or `curl` got the                                     
+      3381 +    SIGINT), counts as cancelled too; one that succeeds then 
+           +keeps its result.                                            
+      3382 +  - The interactive `xin job enter` shell stays in the foregr
+           +ound group: Ctrl-C is for it.                                
+      3383 
+      3384  ## 9. Parked topics
+      3385  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+
+● Fixed: an interrupted job now shows as cancelled, not as "failed, killed by
+  signal 2". With a real Ctrl-C through the terminal:
+
+  xin: stopping (Ctrl-C again to kill)
+  --- interrupted: 8 of 10 node(s) done, 1 failed, 2 not done; snapshot dfd9549d
+      slow  (was running: cancelled)
+      later  (not started)
+
+  Cause: Ctrl-C goes to every process in the terminal's foreground group, and
+  the jobs were in it. Your job died of the signal itself, and its "failed"
+  result reached xin before xin had acted on the interrupt.
+
+  Fix, in two parts:
+  - Jobs no longer get Ctrl-C: build jobs and fork hosts now run in their own
+    process group, so only xin gets the signal and it cancels them properly. The
+    interactive xin job enter shell stays as it was, so Ctrl-C still reaches
+    the shell inside.
+  - Late failures count as cancelled: helper processes that xin starts itself,
+    like nix or curl, still get the signal. If such a job fails after you
+    pressed Ctrl-C, before xin has acted on it, it now counts as cancelled too.
+    A job that succeeds in that short window keeps its result.
+
+  Second Ctrl-C: I sent two SIGINTs 20 ms apart. xin died at once without a
+  summary, the terminal was given back, and the running job died with it. Jobs
+  being out of the terminal's group doesn't leave them behind.
+
+  Clippy is clean. The test suite shows only the two known failures: the
+  temp-path one and the intermittent xin check ordering test. I've corrected
+  D-107 in docs/design.md, which had said jobs get the terminal's SIGINT.
+
+  The change is in xin-sandbox/src/exec.rs, xin-sandbox/src/host.rs and
+  xin-graph/src/eval.rs, and it isn't committed yet. Shall I commit it?
+
+✻ Churned for 2m 16s · done 11:21 PM
+
+❯ commit it.                                                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I committed the fix as zvtxnuuo. Your docs/content/_index.md edit is still
+  uncommitted and was left out, as before.
+
+✻ Baked for 4s · done 11:22 PM
