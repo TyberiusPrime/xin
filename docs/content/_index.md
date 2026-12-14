@@ -8,8 +8,8 @@ type: docs
 {{% columns %}}
 - ## A granular build system that tracks everything
 
-    Every input, every script, every piece of software:
-    distinguishable, traceable, shareable.
+  Scientific analysis should be cheap to branch, safe to experiment with, and
+  possible to reproduce exactly.
 
 - ## Not Nix, but built on it
 
