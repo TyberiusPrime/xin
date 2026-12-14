@@ -254,7 +254,6 @@ impl Bar {
         if !enabled || !tty {
             return None;
         }
-        install_signal_handlers();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (status, stop) = (status.clone(), stop.clone());
@@ -312,6 +311,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
             if rows_set != Some(rows) {
                 let _ = o.write_all(style::bar_reserve(rows).as_bytes());
                 rows_set = Some(rows);
+                ON_SCREEN.store(true, Ordering::SeqCst);
             }
             let _ = o.write_all(style::bar_draw(rows, &text).as_bytes());
             let _ = o.flush();
@@ -332,7 +332,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut o = out.lock();
-    if rows_set.is_some() {
+    if ON_SCREEN.swap(false, Ordering::SeqCst) {
         let _ = o.write_all(style::BAR_RELEASE);
     }
     let _ = o.flush();
@@ -364,20 +364,14 @@ fn term_size() -> Option<(u16, u16)> {
     (r == 0 && ws.ws_row >= 4 && ws.ws_col >= 20).then_some((ws.ws_row, ws.ws_col))
 }
 
-/// On Ctrl-C (and other ends by signal), give the terminal its last row back first.
-fn install_signal_handlers() {
-    extern "C" fn release(sig: libc::c_int) {
-        // SAFETY: write(2), signal(2) and raise(3) are async-signal-safe; the bytes are static.
-        unsafe {
-            libc::write(libc::STDOUT_FILENO, style::BAR_RELEASE.as_ptr().cast(), style::BAR_RELEASE.len());
-            crate::keys::restore();
-            libc::signal(sig, libc::SIG_DFL);
-            libc::raise(sig);
-        }
-    }
-    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-        // SAFETY: installing a handler that only makes async-signal-safe calls.
-        unsafe { libc::signal(sig, release as *const () as libc::sighandler_t) };
+/// The status line holds the terminal's last row (read from signal handlers).
+static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Give the terminal its last row back, if the status line has it. Async-signal-safe.
+pub fn release_terminal() {
+    if ON_SCREEN.swap(false, Ordering::SeqCst) {
+        // SAFETY: write(2) is async-signal-safe; the bytes are static.
+        unsafe { libc::write(libc::STDOUT_FILENO, style::BAR_RELEASE.as_ptr().cast(), style::BAR_RELEASE.len()) };
     }
 }
 

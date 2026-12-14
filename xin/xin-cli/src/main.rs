@@ -9,6 +9,7 @@ mod forget;
 mod prune;
 mod job;
 mod log;
+mod interrupt;
 mod keys;
 mod statusbar;
 mod watch;
@@ -1321,6 +1322,8 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     let program = file.extension().is_some_and(|e| e == "py").then(|| file.clone());
     // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
     let sup = supervisor()?;
+    // Ctrl-C stops cleanly from here on; a second one kills.
+    interrupt::install();
     // What goes on now, on the terminal's last row (D-107).
     let status = statusbar::Status::new(watching);
     let bar = statusbar::Bar::start(&status, show_status, Some(sup.scope().to_owned()), budget.cpus.len());
@@ -1340,7 +1343,10 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             e.report();
             watch_header();
             header_shown = true;
-            watch::until_loaded(e.watch, &status, &mut || load(program.as_deref(), &file, store.as_deref(), targets))?
+            match watch::until_loaded(e.watch, &status, &mut || load(program.as_deref(), &file, store.as_deref(), targets))? {
+                Some(l) => l,
+                None => return Ok(ExitCode::from(130)),
+            }
         }
         Err(e) => return Err(e.error),
     };
@@ -1390,6 +1396,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         hosts: Some(&host_line),
         check: None,
         load: Some(&|l| status.load(l)),
+        interrupt: Some(&interrupt::INTERRUPTED),
     };
     let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
@@ -1569,6 +1576,33 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         &mut |version, eval| {
             let snap = version.snapshot.expect("the CLI writes snapshots");
             let lock_after = read_lock();
+            if eval.interrupted {
+                xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval)?;
+                let open: Vec<&str> = eval.nodes.iter().filter(|(_, s)| matches!(s, Status::Superseded { .. })).map(|(id, _)| id.as_str()).collect();
+                failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. })).count();
+                println!(
+                    "{}",
+                    style::header(&format!(
+                        "--- interrupted: {} of {} node(s) done, {failed_nodes} failed, {} not done; snapshot {}",
+                        eval.nodes.len() - open.len(),
+                        eval.nodes.len(),
+                        open.len(),
+                        snapshot::snap8(&snap)
+                    ))
+                );
+                // What it interrupted: the running jobs it cancelled first, then what hadn't started.
+                const SHOWN: usize = 20;
+                let running = eval.cancelled.iter().map(|id| format!("    {id}  (was running: cancelled)"));
+                let waiting = open.iter().filter(|id| !eval.cancelled.iter().any(|c| c == *id)).map(|id| format!("    {id}  (not started)"));
+                let lines: Vec<String> = running.chain(waiting).collect();
+                for l in lines.iter().take(SHOWN) {
+                    println!("{l}");
+                }
+                if lines.len() > SHOWN {
+                    println!("    … and {} more (xin snapshot show {})", lines.len() - SHOWN, snapshot::snap8(&snap));
+                }
+                return Ok(());
+            }
             if eval.superseded {
                 xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval)?;
                 let kept = eval.nodes.iter().filter(|(_, s)| matches!(s, Status::Superseded { .. })).count() - eval.cancelled.len();
@@ -1628,6 +1662,9 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     drop(keys);
     drop(bar);
     result?;
+    if interrupt::interrupted() {
+        return Ok(ExitCode::from(130));
+    }
     Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 

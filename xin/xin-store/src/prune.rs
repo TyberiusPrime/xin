@@ -130,7 +130,7 @@ impl<'a> Plan<'a> {
         let m = from.snapshot(snap)?;
         let m = obj(&m).ok_or_else(|| StoreError::Invalid(format!("{snap}: not an object")))?;
         if m.get("finished") != Some(&Value::Bool(true)) {
-            return Err(StoreError::Invalid(format!("snapshot {snap} has no result (interrupted, or still running)")));
+            return Err(StoreError::Invalid(format!("snapshot {snap} has no result (xin was killed, or is still running)")));
         }
         let all_jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
         let mut bad = Vec::new();

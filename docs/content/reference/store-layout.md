@@ -219,7 +219,8 @@ stored the same way (`null`: the file was gone). In a jj repository, `project_vc
 `{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-copy commit and the operation
 after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
-records name the snapshot they were started for. When that version is done or superseded,
+records name the snapshot they were started for. When that version is done, superseded or
+stopped (Ctrl-C: its unfinished jobs are `interrupted`),
 its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what happened:
 ```json
 {"v":1,"end_ms":…,"config_after":"oh_…",
@@ -228,7 +229,7 @@ its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what 
          "slow":{"state":"superseded","ih":"ih_…"},
          "tools/jq":{"state":"resolved","nix_path":"/nix/store/…"}}}
 ```
-A snapshot without a result was interrupted (or is still running). Readers see both merged.
+A snapshot without a result was killed (or is still running). Readers see both merged.
 Bookmarks are files like HEAD. Read them with `xin snapshot list|show|diff|bookmark` and
 `xin job history <job>`; `xin job log <job id>` uses them to find failed jobs.
 

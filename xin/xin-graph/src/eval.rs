@@ -119,7 +119,10 @@ pub struct Evaluation {
     pub soft_misses: BTreeMap<String, SoftMisses>,
     /// A new version was taken before this one was done (D-53).
     pub superseded: bool,
-    /// The running builds that were cancelled then.
+    /// The evaluation was interrupted ([`Context::interrupt`]): what had no status yet is
+    /// `superseded`, and recorded as `interrupted`.
+    pub interrupted: bool,
+    /// The running builds that were cancelled then (superseded or interrupted).
     pub cancelled: Vec<String>,
     /// The lock keys each job used (D-100): recorded in the snapshot result, so a pruned
     /// clone keeps only the pins its jobs need. Over a watch session, a job's keys of every
@@ -158,6 +161,9 @@ pub struct Context<'a> {
     /// Told what the evaluation is doing whenever that may have changed, from the evaluating
     /// thread (for a status line). Called often: it should be cheap.
     pub load: Option<&'a (dyn Fn(&Load) + Sync)>,
+    /// Once set (Ctrl-C), stop: running builds are cancelled, nothing new starts, no new
+    /// version is taken, and the current version is reported to `done` as interrupted.
+    pub interrupt: Option<&'a AtomicBool>,
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
@@ -574,6 +580,7 @@ impl Run {
             transfers: std::mem::take(&mut transfers.stats),
             soft_misses: std::mem::take(&mut transfers.soft_misses),
             superseded,
+            interrupted: false,
             cancelled: vec![],
             lock_used: BTreeMap::new(),
         }
@@ -694,6 +701,8 @@ pub fn evaluate_versions(
     let mut next_task = 0u64;
     let mut cancels: HashMap<u64, Arc<AtomicBool>> = HashMap::new();
     let mut more = watch.is_some();
+    // Interrupted (`cx.interrupt`): the builds cancelled then, until the version is reported.
+    let mut interrupted: Option<Vec<String>> = None;
     let stop = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel::<Done>();
     let mut hosts = Hosts::default();
@@ -718,7 +727,30 @@ pub fn evaluate_versions(
         started(&run.version, &[]);
         run.start(progress);
         loop {
-            if fatal.is_none() {
+            if interrupted.is_none() && cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed)) {
+                // Like a new version that keeps nothing: what runs is cancelled (leaves and
+                // fetches finish), what waits is dropped.
+                let mut cancelled = vec![];
+                for (task, id) in run.tasks.drain() {
+                    if let Some(c) = cancels.get(&task) {
+                        c.store(true, Ordering::Relaxed);
+                        cancelled.push(id);
+                    }
+                }
+                cancelled.sort();
+                interrupted = Some(cancelled);
+                queue.clear();
+                fetches.clear();
+                run.sched.leaves.clear();
+                run.sched.lookups.clear();
+                transfers.forget_jobs();
+                for q in &mut transfers.queues {
+                    q.clear();
+                }
+                more = false;
+                stop.store(true, Ordering::Relaxed);
+            }
+            if fatal.is_none() && interrupted.is_none() {
                 while let Some(id) = run.sched.leaves.pop_front() {
                     let reserve = match &run.graph().nodes[&id] {
                         Node::Fetch(_) => {
@@ -973,16 +1005,33 @@ pub fn evaluate_versions(
             }
             report_load(cx, &run, queue.len() + fetches.len(), 0, &transfers, in_flight, &task_started);
             let idle = fetches_running == 0 && admission.idle() && transfers.running.iter().all(|n| *n == 0);
+            if idle
+                && fatal.is_none()
+                && !run.reported
+                && let Some(cancelled) = interrupted.take()
+            {
+                run.reported = true;
+                let mut e = run.evaluation(&mut transfers, false);
+                e.interrupted = true;
+                e.cancelled = cancelled;
+                e.lock_used = lock.used().clone();
+                if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&run.version, e)) {
+                    fatal = Some(e);
+                }
+                break;
+            }
             let nothing_left = run.sched.leaves.is_empty()
                 && run.sched.lookups.is_empty()
                 && queue.is_empty()
                 && fetches.is_empty()
                 && transfers.idle();
-            if idle && (fatal.is_some() || (!more && nothing_left)) {
+            // Interrupted after the version was reported (`xin watch` waiting): nothing to say.
+            if idle && (fatal.is_some() || (!more && nothing_left) || interrupted.is_some()) {
                 break;
             }
             // Hosts are looked at now and then: their preludes finish, they idle.
-            let first = if hosts.any() {
+            // An interrupt is looked for now and then too.
+            let first = if hosts.any() || cx.interrupt.is_some() {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(m) => Some(m),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -1006,7 +1055,7 @@ pub fn evaluate_versions(
                         continue;
                     }
                     Done::Version(v) => {
-                        if fatal.is_some() {
+                        if fatal.is_some() || interrupted.is_some() || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed)) {
                             continue;
                         }
                         let mut new = match Run::new(cx, *v, &mut estimates) {

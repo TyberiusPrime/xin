@@ -3364,6 +3364,17 @@ started on a program that didn't run yet.
   - **`?`:** the keys. Another key says it does nothing; escape sequences (arrow keys) are
     ignored.
   - **No key to quit:** Ctrl-C is it.
+- **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Context::interrupt`): the first one
+  (or SIGTERM) says `xin: stopping (Ctrl-C again to kill)`; the
+  evaluator then does what a new version that keeps nothing would (D-53): running builds are
+  cancelled (leaves and fetches finish), nothing new starts, no new version is taken. The
+  version is reported as interrupted: its snapshot gets a result, the jobs that weren't done
+  recorded as `interrupted` (a new state; the last column of `xin snapshot list`, so piped
+  tables keep their columns), and `--- interrupted: <k> of <n> node(s) done, <f> failed, <m>
+  not done; cancelled: <ids>; snapshot <snap>`. Exit code 130. A second Ctrl-C kills at once
+  (as before: terminal given back first, no result). SIGHUP and SIGQUIT kill too. The jobs get
+  the terminal's SIGINT themselves (same process group); that their runs end early is what
+  cancelling means anyway.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

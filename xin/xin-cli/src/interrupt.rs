@@ -1,0 +1,49 @@
+//! Ctrl-C while `xin build` or `xin watch` runs (D-107): the first asks for a clean stop (the
+//! running builds are cancelled, the snapshot records what happened, unfinished jobs as
+//! `interrupted`), a second one kills xin at once. SIGTERM likewise; SIGHUP and SIGQUIT kill.
+//! Whatever kills xin gives the terminal back first (the status line's row, the keys' mode).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set by the first Ctrl-C (or SIGTERM); the evaluator stops when it sees it.
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+const STOPPING: &[u8] = b"\nxin: stopping (Ctrl-C again to kill)\n";
+
+/// Handle the signals from now on.
+pub fn install() {
+    // SAFETY: installing handlers that only make async-signal-safe calls.
+    unsafe {
+        for sig in [libc::SIGINT, libc::SIGTERM] {
+            libc::signal(sig, on_interrupt as *const () as libc::sighandler_t);
+        }
+        for sig in [libc::SIGHUP, libc::SIGQUIT] {
+            libc::signal(sig, deadly as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+extern "C" fn on_interrupt(sig: libc::c_int) {
+    if INTERRUPTED.swap(true, Ordering::SeqCst) {
+        deadly(sig);
+        return;
+    }
+    // SAFETY: write(2) is async-signal-safe; the bytes are static.
+    unsafe { libc::write(libc::STDERR_FILENO, STOPPING.as_ptr().cast(), STOPPING.len()) };
+}
+
+/// Give the terminal back, then die of `sig`.
+extern "C" fn deadly(sig: libc::c_int) {
+    crate::statusbar::release_terminal();
+    crate::keys::restore();
+    // SAFETY: signal(2) and raise(3) are async-signal-safe.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// Whether a stop was asked for.
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}

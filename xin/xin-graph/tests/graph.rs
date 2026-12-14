@@ -84,6 +84,7 @@ impl Project {
             hosts: None,
             check: None,
             load: None,
+            interrupt: None,
         };
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = g.target(&targets).unwrap();
@@ -969,6 +970,7 @@ fn independent_jobs_run_in_parallel() {
             hosts: None,
             check: None,
             load: None,
+            interrupt: None,
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
@@ -1001,7 +1003,7 @@ fn independent_jobs_run_in_parallel() {
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
     let ok = parse(&sleepers("4", "c")).unwrap();
-    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None, check: None, load: None };
+    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None, check: None, load: None, interrupt: None };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
     assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
     assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
@@ -1132,6 +1134,7 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         hosts: None,
         check: None,
         load: None,
+        interrupt: None,
     };
     let (feed, versions) = std::sync::mpsc::channel();
     let (events, seen) = std::sync::mpsc::channel::<String>();
@@ -1461,6 +1464,7 @@ fn jobs_with_a_prelude_share_a_host() {
         hosts: Some(&on_host),
         check: None,
         load: None,
+        interrupt: None,
     };
     let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 << 30 };
     // Statuses of the last evaluation, by id.
@@ -1516,4 +1520,57 @@ fn jobs_with_a_prelude_share_a_host() {
     assert_eq!(out("job2"), "IDX/two");
     assert_eq!(fork_of("job2"), "cold: it was the last job of its host to run");
     assert!(events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_interrupt_cancels_what_runs_and_reports_the_version() {
+    if !scoped("an_interrupt_cancels_what_runs_and_reports_the_version") {
+        return;
+    }
+    let p = project();
+    let quick = r#""quick":{"kind":"build","drv":{"base":"base","script":"echo q > q"}}"#;
+    let slow = r#""slow":{"kind":"build","drv":{"base":"base","script":"sleep 60; echo s > s"}}"#;
+    let after = r#""after":{"kind":"build","drv":{"base":"base","inputs":{"s":"slow"},"script":"cat $in_s/s > a"}}"#;
+    let g = parse(&watched(&[quick, slow, after].join(","))).unwrap();
+    let interrupt = std::sync::atomic::AtomicBool::new(false);
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+        hosts: None,
+        check: None,
+        load: None,
+        interrupt: Some(&interrupt),
+    };
+    let (_feed, versions) = std::sync::mpsc::channel();
+    let mut watch = Feed(std::sync::Mutex::new(versions));
+    let (events, seen) = std::sync::mpsc::channel::<String>();
+    let mut done: Vec<Evaluation> = vec![];
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        let evaluator = s.spawn(|| {
+            let mut v = Version::new(g, None);
+            v.snapshot = Some(xin_store::Id::new(xin_store::HashKind::Snap, xin_store::Digest::of(b"v")));
+            // Watching: without the interrupt, it would wait for versions for ever.
+            evaluate_versions(&cx, v, Budget::detect(), Some(&mut watch), &mut |id, _| events.send(id.to_owned()).unwrap(), &mut |_, _| {}, &mut |_, e| {
+                done.push(e);
+                Ok(())
+            })
+            .unwrap();
+        });
+        while seen.recv().unwrap() != "quick" {}
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
+        evaluator.join().unwrap();
+    });
+    assert!(t.elapsed() < std::time::Duration::from_secs(30), "slow was cancelled: {:?}", t.elapsed());
+    let [e] = &done[..] else { panic!("one evaluation: {}", done.len()) };
+    assert!(e.interrupted && !e.superseded);
+    assert_eq!(e.cancelled, ["slow"]);
+    assert_eq!(kind(status(e, "quick")), "built");
+    assert!(matches!(status(e, "slow"), Status::Superseded { .. }));
+    assert!(matches!(status(e, "after"), Status::Superseded { .. }));
 }

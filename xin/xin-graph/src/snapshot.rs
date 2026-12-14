@@ -72,6 +72,10 @@ pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eva
         .iter()
         .map(|(id, st)| {
             let mut e = job_entry(st);
+            // Not done when the build was interrupted (Ctrl-C): not superseded by a version.
+            if let (Value::Object(m), true, Status::Superseded { .. }) = (&mut e, eval.interrupted, st) {
+                m.insert("state".into(), Value::str("interrupted"));
+            }
             // The lock entries it used (D-100).
             if let (Value::Object(m), Some(keys)) = (&mut e, eval.lock_used.get(id)) {
                 m.insert("lock".into(), Value::Array(keys.iter().map(|k| Value::id(*k)).collect()));

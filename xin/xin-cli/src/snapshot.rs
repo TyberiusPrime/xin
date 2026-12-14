@@ -83,7 +83,7 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
-        return Err(format!("snapshot {} has no result (interrupted, or still running)", snap8(snap)).into());
+        return Err(format!("snapshot {} has no result (xin was killed, or is still running)", snap8(snap)).into());
     }
     let target = match per_job {
         true => None,
@@ -442,7 +442,8 @@ fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
 }
 
 /// Job states, in the order of `xin snapshot list`'s columns: what ran, then what didn't.
-const STATES: [&str; 7] = ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded"];
+/// `interrupted` last: piped tables keep their columns where they were.
+const STATES: [&str; 8] = ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded", "interrupted"];
 
 /// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.
 const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched", "resolved"];

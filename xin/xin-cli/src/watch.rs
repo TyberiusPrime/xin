@@ -336,11 +336,12 @@ impl Watch for FileWatch<'_> {
 
 /// Until the graph loads (`xin watch` started with a broken program or graph file): wait
 /// for one of `files` to change, then `attempt` again; its failures say what to watch next.
+/// `None`: interrupted (Ctrl-C).
 pub fn until_loaded(
     mut files: Vec<PathBuf>,
     status: &Status,
     attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::NotLoaded>,
-) -> io::Result<crate::Loaded> {
+) -> io::Result<Option<crate::Loaded>> {
     let name = |f: &Path| {
         let cwd = std::env::current_dir().unwrap_or_default();
         f.strip_prefix(&cwd).unwrap_or(f).display().to_string()
@@ -355,6 +356,9 @@ pub fn until_loaded(
         status.broken(Some(format!("{broken} doesn't load: fix it")));
         println!("{}", crate::style::quiet("nothing runs: watching for changes"));
         let changed = loop {
+            if crate::interrupt::interrupted() {
+                return Ok(None);
+            }
             if !inotify.wait(TICK)? {
                 continue;
             }
@@ -372,7 +376,7 @@ pub fn until_loaded(
         match r {
             Ok(l) => {
                 status.broken(None);
-                return Ok(l);
+                return Ok(Some(l));
             }
             Err(e) => {
                 e.report();
