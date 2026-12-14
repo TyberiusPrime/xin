@@ -715,7 +715,10 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             cmd.args(args)
                 .stdin(Stdio::null())
                 .stdout(open_log(&stdout_p)?)
-                .stderr(open_log(&stderr_p)?);
+                .stderr(open_log(&stderr_p)?)
+                // A process group of its own: the terminal's Ctrl-C is for xin, which cancels
+                // the job (it would die of the signal, and look like it failed).
+                .process_group(0);
             let hook = cg.pre_exec_hook()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };

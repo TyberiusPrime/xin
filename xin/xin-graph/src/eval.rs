@@ -703,6 +703,10 @@ pub fn evaluate_versions(
     let mut more = watch.is_some();
     // Interrupted (`cx.interrupt`): the builds cancelled then, until the version is reported.
     let mut interrupted: Option<Vec<String>> = None;
+    // Jobs that failed after the interrupt was asked for, before it was acted on: cancelled
+    // too (they may have died of the same Ctrl-C). One that succeeded keeps its result.
+    let mut ended_interrupted: Vec<String> = Vec::new();
+    let asked = || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed));
     let stop = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel::<Done>();
     let mut hosts = Hosts::default();
@@ -727,10 +731,10 @@ pub fn evaluate_versions(
         started(&run.version, &[]);
         run.start(progress);
         loop {
-            if interrupted.is_none() && cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed)) {
+            if interrupted.is_none() && asked() {
                 // Like a new version that keeps nothing: what runs is cancelled (leaves and
                 // fetches finish), what waits is dropped.
-                let mut cancelled = vec![];
+                let mut cancelled = std::mem::take(&mut ended_interrupted);
                 for (task, id) in run.tasks.drain() {
                     if let Some(c) = cancels.get(&task) {
                         c.store(true, Ordering::Relaxed);
@@ -1055,7 +1059,7 @@ pub fn evaluate_versions(
                         continue;
                     }
                     Done::Version(v) => {
-                        if fatal.is_some() || interrupted.is_some() || cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed)) {
+                        if fatal.is_some() || interrupted.is_some() || asked() {
                             continue;
                         }
                         let mut new = match Run::new(cx, *v, &mut estimates) {
@@ -1095,6 +1099,14 @@ pub fn evaluate_versions(
                             None => fetches_running -= 1,
                         }
                         lock.merge(l);
+                        if interrupted.is_none()
+                            && asked()
+                            && matches!(&result, Ok((s, _)) if !s.ok())
+                            && let Some(id) = run.tasks.remove(&task)
+                        {
+                            ended_interrupted.push(id);
+                            continue;
+                        }
                         if run.tasks.remove(&task).is_none() {
                             // Of a superseded version, not kept: dropped (its pins are kept).
                             if let Err(e) = result {
@@ -1118,6 +1130,14 @@ pub fn evaluate_versions(
                             && let Some(Node::Build(b)) = run.graph().nodes.get(&id)
                         {
                             estimates.record(cx.store, &b.group(&id), &id, l);
+                        }
+                        if interrupted.is_none()
+                            && asked()
+                            && matches!(&result, Ok((s, _)) if !s.ok())
+                            && let Some(id) = run.tasks.remove(&task)
+                        {
+                            ended_interrupted.push(id);
+                            continue;
                         }
                         if run.tasks.remove(&task).is_none() {
                             if let Err(e) = result {

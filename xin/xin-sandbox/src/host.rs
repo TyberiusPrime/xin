@@ -157,7 +157,8 @@ impl Host {
         let cg = sup.job(&format!("host-{nonce}"), limits)?;
         let (conn, theirs) = Conn::pair()?;
         let mut cmd = Command::new("bwrap");
-        cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null()).stdout(open_log("stdout")?).stderr(open_log("stderr")?);
+        // Its own process group, as a cold job's: the terminal's Ctrl-C is for xin.
+        cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null()).stdout(open_log("stdout")?).stderr(open_log("stderr")?).process_group(0);
         let mut hook = cg.pre_exec_hook()?;
         let fd = theirs.as_raw_fd();
         // SAFETY: write(2), sched_setaffinity(2) and dup2(2).

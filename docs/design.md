@@ -3372,9 +3372,14 @@ started on a program that didn't run yet.
   recorded as `interrupted` (a new state; the last column of `xin snapshot list`, so piped
   tables keep their columns), and `--- interrupted: <k> of <n> node(s) done, <f> failed, <m>
   not done; cancelled: <ids>; snapshot <snap>`. Exit code 130. A second Ctrl-C kills at once
-  (as before: terminal given back first, no result). SIGHUP and SIGQUIT kill too. The jobs get
-  the terminal's SIGINT themselves (same process group); that their runs end early is what
-  cancelling means anyway.
+  (as before: terminal given back first, no result). SIGHUP and SIGQUIT kill too.
+  - **Jobs are not in the terminal's process group** (`process_group(0)` for a cold job's
+    bwrap and a fork host): Ctrl-C reaches xin only, which cancels them. Before, a job died of
+    the SIGINT itself and was reported as `failed: killed by signal 2`. When xin is killed,
+    its jobs die with it (`--die-with-parent`). A job that fails after the interrupt was
+    asked for, before the evaluator acted on it (a leaf whose `nix` or `curl` got the
+    SIGINT), counts as cancelled too; one that succeeds then keeps its result.
+  - The interactive `xin job enter` shell stays in the foreground group: Ctrl-C is for it.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
