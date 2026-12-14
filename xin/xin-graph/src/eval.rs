@@ -155,6 +155,38 @@ pub struct Context<'a> {
     pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
     /// A reproducibility check (D-93): run these jobs again although their result exists.
     pub check: Option<&'a Check>,
+    /// Told what the evaluation is doing whenever that may have changed, from the evaluating
+    /// thread (for a status line). Called often: it should be cheap.
+    pub load: Option<&'a (dyn Fn(&Load) + Sync)>,
+}
+
+/// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
+/// version's nodes, but for `stopping`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Load {
+    /// Nodes of the version.
+    pub total: usize,
+    /// …with a status (cache hits included).
+    pub done: usize,
+    /// …of them failed (or were blocked).
+    pub failed: usize,
+    /// Builds, ingests, fetches and Nix evaluations running.
+    pub running: usize,
+    /// Waiting for CPUs or memory.
+    pub queued: usize,
+    /// Ready, being looked up in the stores: is there a result already, or must it run?
+    pub deciding: usize,
+    /// Waiting for objects to be downloaded from a remote.
+    pub downloading: usize,
+    /// Running tasks of a superseded version that weren't carried over: cancelled, ending.
+    pub stopping: usize,
+}
+
+impl Load {
+    /// Nodes waiting for their inputs to be done.
+    pub fn blocked(&self) -> usize {
+        self.total.saturating_sub(self.done + self.running + self.queued + self.deciding + self.downloading)
+    }
 }
 
 /// A reproducibility check (D-93). Its jobs run again, skipping the lookup, and claim their
@@ -650,6 +682,8 @@ pub fn evaluate_versions(
     let mut admission = Admission::new(budget);
     let mut fetches: VecDeque<String> = VecDeque::new();
     let mut fetches_running = 0usize;
+    // Build and leaf tasks running, of any version (fetches included).
+    let mut in_flight = 0usize;
     let mut fatal: Option<EvalError> = None;
     let mut transfers = Transfers::new(cx.remotes.len());
     let mut retried: BTreeSet<String> = BTreeSet::new();
@@ -703,6 +737,7 @@ pub fn evaluate_versions(
                 {
                     let (node, mut task_lock, tx) = (run.graph().nodes[&id].clone(), lock.clone(), tx.clone());
                     fetches_running += 1;
+                    in_flight += 1;
                     let task = next_task;
                     next_task += 1;
                     run.tasks.insert(task, id.clone());
@@ -728,6 +763,7 @@ pub fn evaluate_versions(
                 }
                 if !run.sched.lookups.is_empty() {
                     let mut wave = std::mem::take(&mut run.sched.lookups);
+                    report_load(cx, &run, queue.len() + fetches.len(), wave.len(), &transfers, in_flight);
                     // A netbuild is looked up by its output (D-83): pinned in the lock, or
                     // not known yet, and then it runs.
                     let mut unpinned = Vec::new();
@@ -857,6 +893,7 @@ pub fn evaluate_versions(
                     let tx = tx.clone();
                     let task = next_task;
                     next_task += 1;
+                    in_flight += 1;
                     match queue.remove(0).work {
                         Work::Build(mut r) => {
                             // The check's time is up: it keeps its result, unchecked (D-93).
@@ -864,6 +901,7 @@ pub fn evaluate_versions(
                                 && let Some(kept) = r.checked.take()
                             {
                                 admission.release(token);
+                                in_flight -= 1;
                                 let (s, v) = *kept;
                                 run.sched.finish(r.id.clone(), s, v, progress);
                                 continue;
@@ -926,6 +964,7 @@ pub fn evaluate_versions(
                     fatal = Some(e);
                 }
             }
+            report_load(cx, &run, queue.len() + fetches.len(), 0, &transfers, in_flight);
             let idle = fetches_running == 0 && admission.idle() && transfers.running.iter().all(|n| *n == 0);
             let nothing_left = run.sched.leaves.is_empty()
                 && run.sched.lookups.is_empty()
@@ -993,6 +1032,7 @@ pub fn evaluate_versions(
                         continue;
                     }
                     Done::Leaf { task, id, token, result, lock: l } => {
+                        in_flight -= 1;
                         match token {
                             Some(t) => admission.release(t),
                             None => fetches_running -= 1,
@@ -1008,6 +1048,7 @@ pub fn evaluate_versions(
                         (id, result)
                     }
                     Done::Build { task, id, token, result, oom, used, pin } => {
+                        in_flight -= 1;
                         admission.release(token);
                         hosts.finished(task);
                         cancels.remove(&task);
@@ -1119,6 +1160,23 @@ pub fn evaluate_versions(
         return Err(e);
     }
     Ok(())
+}
+
+/// Tell [`Context::load`] what is going on: `queued` jobs wait for room, `deciding` are being
+/// looked up, `in_flight` tasks run (of any version).
+fn report_load(cx: &Context, run: &Run, queued: usize, deciding: usize, transfers: &Transfers, in_flight: usize) {
+    let Some(f) = cx.load else { return };
+    let running = run.tasks.len();
+    f(&Load {
+        total: run.order.len(),
+        done: run.sched.statuses.len(),
+        failed: run.sched.statuses.values().filter(|s| !s.ok()).count(),
+        running,
+        queued,
+        deciding,
+        downloading: transfers.pending.len(),
+        stopping: in_flight.saturating_sub(running),
+    });
 }
 
 /// A job whose downloads are done (or not needed) goes on.

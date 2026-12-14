@@ -617,6 +617,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
                 remotes: &remotes,
                 hosts: Some(&host_line),
                 check: Some(&plan),
+                load: None,
             };
             let version = xin_graph::eval::Version {
                 graph: std::sync::Arc::new(sc.graph.clone()),

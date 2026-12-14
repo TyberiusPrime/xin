@@ -143,6 +143,11 @@ $ xin watch groups
 
 Change a weight, save, and watch the summaries update. Stop it with Ctrl-C.
 
+The bottom row of the terminal says what xin does at the moment: how many jobs are done,
+running, waiting for CPUs or for their inputs, and how much CPU and memory the build uses.
+If you save a program that doesn't run, `xin watch` shows the error and waits for the next
+save. It even starts that way.
+
 ## What you've learned
 
 - A builder runs scripts in another language: `sh.builder(python3, "bin/python3")`.

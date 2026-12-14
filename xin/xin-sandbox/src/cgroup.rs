@@ -61,6 +61,15 @@ pub struct Supervisor {
     cores_method: CoresMethod,
 }
 
+/// The CPU time a cgroup used so far (µs) and the memory it uses now (bytes), e.g. of
+/// [`Supervisor::scope`]. For a status line: `None` if its files can't be read.
+pub fn cpu_and_memory(cgroup: &Path) -> Option<(u64, u64)> {
+    let cpu = fs::read_to_string(cgroup.join("cpu.stat")).ok()?;
+    let usec = cpu.lines().find_map(|l| l.strip_prefix("usage_usec "))?.trim().parse().ok()?;
+    let mem = fs::read_to_string(cgroup.join("memory.current")).ok()?.trim().parse().ok()?;
+    Some((usec, mem))
+}
+
 /// The cgroup v2 path of the current process (the `0::` line).
 pub fn current_cgroup() -> Result<PathBuf> {
     let p = Path::new("/proc/self/cgroup");
@@ -126,6 +135,11 @@ impl Supervisor {
 
     pub fn cores_method(&self) -> CoresMethod {
         self.cores_method
+    }
+
+    /// The cgroup of the scope xin runs in: it holds xin and every job it runs.
+    pub fn scope(&self) -> &Path {
+        &self.scope
     }
 
     /// Create a job cgroup with the given limits.

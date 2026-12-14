@@ -2413,8 +2413,7 @@ edit that didn't change the graph (a `print`) ended in silence.
 - **A build ends in `--- graph done: <n> node(s), <k> failed; snapshot <snap>`** (the label
   bold, marked like the `--- IFD round` lines; the result tree's line and what it left out
   follow, indented), and in `xin watch` then `watching for changes`, dim: it says what xin is doing,
-  not what happened. A failed run is its error, ending in "still
-  evaluating the previous version".
+  not what happened. A failed run is its error, then what happens meanwhile (D-107).
 - Without a program (a graph file), a change is one line, also with the time:
   `--- 16:07:04 xin.json changed: new version, snapshot <snap>`.
 - The program runs on the watcher's thread: when it is changed while a build runs, its lines
@@ -3317,6 +3316,40 @@ as nothing roots them. `xin store nix archive` captures both.
   does this in an empty Nix store without network comes next.
 - **Not deduplicated across objects:** each copied path is its own object (cross-object file
   dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
+
+**D-107. A status line for `xin build` and `xin watch`** (implemented: `xin-cli/src/statusbar.rs`,
+`Load` in `xin-graph/src/eval.rs`; refines D-53, D-77, D-80). Between two lines of output a
+long build said nothing: was it working, waiting for memory, stuck? And `xin watch` couldn't be
+started on a program that didn't run yet.
+- **On a terminal, the bottom row says what goes on now**, redrawn a few times a second:
+  `⠹ 12/40 done · 3 running · 2 waiting for CPUs/memory · 1 looking up · 22 waiting for
+  inputs · 1 failed  0:42  │ cpu 7.3/16 · mem 3.1 GiB`. A spinner turns while anything runs;
+  counts that are zero are left out (but `running`). *Looking up*: ready jobs being asked of
+  the stores whether their result exists or they must run. `cancelled, stopping`: jobs of a
+  superseded version (D-53) that are being killed. In `xin watch` the watcher's step comes
+  first (`change seen: checking what changed`, `running xinfile.py`), then `done: … · watching
+  for changes`, and `xinfile.py failed` (yellow) while the latest change didn't load.
+- **CPU and memory are those of xin's cgroup scope** (D-32): `cpu.stat`'s `usage_usec` over the
+  last interval (CPUs in use, of the budget's), `memory.current`. xin and every job it runs.
+- **A scroll region keeps the row free**: everything else, also the output of child processes
+  (the graph program, IFD rounds), scrolls above it. The line is drawn with the cursor saved
+  and restored, so it never splits a line of output. It is taken away when xin ends, also on
+  Ctrl-C (a signal handler writes the reset, then re-raises). Only when stdout is a terminal
+  (not `TERM=dumb`); `--no-status` turns it off; the `xin build` of an IFD round runs with it,
+  so that there is one line.
+- **The evaluator reports `Load`** (`Context::load`) whenever it may have changed: counts of
+  the current version's nodes, from its scheduler. The CLI keeps the latest; the watcher asks it
+  whether jobs still run.
+- **`xin watch` starts on a broken program or graph file**: it says why, then waits for a change
+  of the files the program read (it reports them also when it fails: `Host::loaded`), and tries
+  again: `--- 16:07:04 xinfile.py changed: trying again`. Attached stores and remotes come from
+  the first graph that loads.
+- **A failed run says what happens meanwhile**: `the previous version's jobs keep running`
+  only when jobs do run, else `nothing runs until the next change` (was always "still
+  evaluating the previous version"). A rerun's failure is shown once; the program's own error
+  isn't repeated by xin.
+- **Every run the watcher starts begins with an empty line**, before its `---` line: runs stand
+  apart when scrolling back.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

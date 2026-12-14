@@ -9,6 +9,7 @@ mod forget;
 mod prune;
 mod job;
 mod log;
+mod statusbar;
 mod watch;
 
 use std::ffi::OsString;
@@ -42,6 +43,9 @@ struct Cli {
     /// Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set.
     #[arg(long, global = true, value_enum, default_value_t = style::When::Auto)]
     color: style::When,
+    /// No status line at the bottom of the terminal (`build`, `watch`).
+    #[arg(long, global = true)]
+    no_status: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -755,11 +759,11 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Res<ExitCode> {
     if let Cmd::Build { file, targets, cores, memory, quiet } = &cli.cmd {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file.as_deref(), targets, budget, false, *quiet);
+        return build(cli.store.clone(), file.as_deref(), targets, budget, false, *quiet, !cli.no_status);
     }
     if let Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file.as_deref(), targets, budget, true, false);
+        return build(cli.store.clone(), file.as_deref(), targets, budget, true, false, !cli.no_status);
     }
     if let Cmd::PyChild { project, program, stubs } = &cli.cmd {
         xin_py::child(project, program, *stubs);
@@ -1176,6 +1180,8 @@ fn unremarkable(st: &xin_graph::Status) -> bool {
 /// xin's messages about it, coloured.
 struct ProgramHost {
     store: Option<PathBuf>,
+    /// The files the program read, as it said when it ended.
+    loaded: Vec<PathBuf>,
 }
 
 impl ProgramHost {
@@ -1187,7 +1193,8 @@ impl ProgramHost {
         if let Some(s) = &self.store {
             cmd.arg("--store").arg(s);
         }
-        cmd.args(["--color", style::child_arg(), "build", "--quiet", "-f"]).arg(graph).arg(export);
+        // Our status line stays ours: the child's output scrolls above it.
+        cmd.args(["--color", style::child_arg(), "--no-status", "build", "--quiet", "-f"]).arg(graph).arg(export);
         match cmd.status() {
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
@@ -1218,12 +1225,74 @@ impl xin_py::Host for ProgramHost {
     fn message(&mut self, level: xin_py::Level, text: &str) {
         eprintln!("{}", style::message(level, text));
     }
+
+    fn loaded(&mut self, files: &[PathBuf]) {
+        self.loaded = files.to_vec();
+    }
 }
 
 /// Run the graph program at `program`, writing its graph next to it (D-74).
 pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py::Evaluation, xin_py::PyError> {
-    let mut host = ProgramHost { store: store.map(Path::to_owned) };
-    xin_py::evaluate(program, &std::env::current_exe()?, &mut host)
+    run_program_loaded(program, store).0
+}
+
+/// [`run_program`], and the files it read (also when it failed; at least the program).
+pub(crate) fn run_program_loaded(program: &Path, store: Option<&Path>) -> (Result<xin_py::Evaluation, xin_py::PyError>, Vec<PathBuf>) {
+    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: Vec::new() };
+    let r = std::env::current_exe().map_err(xin_py::PyError::from).and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
+    let mut loaded = host.loaded;
+    if loaded.is_empty() {
+        loaded.push(fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()));
+    }
+    (r, loaded)
+}
+
+/// A graph read for `xin build` and `xin watch`: from the program, or the graph file.
+pub(crate) struct Loaded {
+    /// The graph file.
+    pub file: PathBuf,
+    pub text: String,
+    /// The files the program was made from (none for a graph file).
+    pub made_from: Vec<PathBuf>,
+    pub graph: xin_graph::Graph,
+    pub target: xin_graph::Target,
+}
+
+/// Why a graph couldn't be read, and the files to watch for a fix.
+pub(crate) struct NotLoaded {
+    pub error: Box<dyn std::error::Error + Send + Sync>,
+    pub watch: Vec<PathBuf>,
+}
+
+impl NotLoaded {
+    /// Say why (unless the graph program's error was shown already).
+    pub fn report(&self) {
+        if !matches!(self.error.downcast_ref::<xin_py::PyError>(), Some(xin_py::PyError::Reported(_))) {
+            eprintln!("{} {}", style::xin_error(), self.error);
+        }
+    }
+}
+
+/// Run the program (if `program`), read the graph file `file` and find `targets` in it.
+pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, targets: &[String]) -> Result<Loaded, NotLoaded> {
+    let fail = |error: Box<dyn std::error::Error + Send + Sync>, watch: &[PathBuf]| NotLoaded { error, watch: watch.to_vec() };
+    let (file, text, made_from) = match program {
+        Some(p) => {
+            let (r, loaded) = run_program_loaded(p, store);
+            let ev = r.map_err(|e| fail(e.into(), &loaded))?;
+            let file = fs::canonicalize(p).map_err(|e| fail(e.into(), &loaded))?.with_file_name("xin.json");
+            (file, ev.text, ev.made_from)
+        }
+        None => {
+            let text = fs::read_to_string(file).map_err(|e| fail(e.into(), &[file.to_owned()]))?;
+            (file.to_owned(), text, Vec::new())
+        }
+    };
+    let watch = if made_from.is_empty() { vec![file.clone()] } else { made_from.clone() };
+    let graph = xin_graph::parse(&text).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;
+    // What this build targets (D-61): checked before anything runs.
+    let target = graph.target(targets).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;
+    Ok(Loaded { file, text, made_from, graph, target })
 }
 
 fn init(dir: &Path) -> Res<ExitCode> {
@@ -1240,7 +1309,7 @@ fn init(dir: &Path) -> Res<ExitCode> {
 }
 
 /// `quiet`: `xin build -q` (D-78).
-fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool, quiet: bool) -> Res<ExitCode> {
+fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool, quiet: bool, show_status: bool) -> Res<ExitCode> {
     use xin_graph::Status;
     // D-74: the program if there is one, else the graph file.
     let file = match file {
@@ -1251,20 +1320,28 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     let program = file.extension().is_some_and(|e| e == "py").then(|| file.clone());
     // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
     let sup = supervisor()?;
-    let (file, text, made_from) = match &program {
-        Some(p) => {
-            let ev = run_program(p, store.as_deref())?;
-            (fs::canonicalize(p)?.with_file_name("xin.json"), ev.text, ev.made_from)
-        }
-        None => {
-            let text = fs::read_to_string(&file)?;
-            (file, text, Vec::new())
-        }
+    // What goes on now, on the terminal's last row (D-107).
+    let status = statusbar::Status::new(watching);
+    let bar = statusbar::Bar::start(&status, show_status, Some(sup.scope().to_owned()), budget.cpus.len());
+    let what = match &program {
+        Some(p) => format!("{}, the files it loaded", p.display()),
+        None => file.display().to_string(),
     };
+    let watch_header = || println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)")));
+    let mut header_shown = false;
+    let loaded = match load(program.as_deref(), &file, store.as_deref(), targets) {
+        Ok(l) => l,
+        // `xin watch` starts with a broken program or graph file too: it waits for a fix.
+        Err(e) if watching => {
+            e.report();
+            watch_header();
+            header_shown = true;
+            watch::until_loaded(e.watch, &status, &mut || load(program.as_deref(), &file, store.as_deref(), targets))?
+        }
+        Err(e) => return Err(e.error),
+    };
+    let Loaded { file, text, made_from, graph, target } = loaded;
     let file = file.as_path();
-    let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    // What this build targets (D-61): checked before anything runs.
-    let target = graph.target(targets).map_err(|e| format!("{}: {e}", file.display()))?;
     let root = fs::canonicalize(file)?.parent().expect("file has a parent").to_owned();
     let store_arg = store.clone();
     let store = match store {
@@ -1308,6 +1385,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         remotes: &remotes,
         hosts: Some(&host_line),
         check: None,
+        load: Some(&|l| status.load(l)),
     };
     let is_remote = |s: &str| graph.remotes.iter().any(|r| r.name == s);
     let short = |id: &Id| id.digest.to_hex()[..12].to_owned();
@@ -1333,16 +1411,12 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     let mut watcher = match watching {
         true => {
             let program = program.as_ref().map(|p| watch::Program::new(p.clone(), store_arg.clone(), &made_from));
-            Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph, program)?)
+            Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph, program)?.reporting_to(status.clone()))
         }
         false => None,
     };
-    if watching {
-        let what = match &program {
-            Some(p) => format!("{}, the files it loaded", p.display()),
-            None => file.display().to_string(),
-        };
-        println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes (Ctrl-C to stop)")));
+    if watching && !header_shown {
+        watch_header();
     }
     let first = xin_graph::eval::Version {
         graph: std::sync::Arc::new(graph.clone()),
@@ -1470,6 +1544,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         }
         },
         &mut |version, carried| {
+            status.version_started();
             current.replace(version.graph.clone());
             before.borrow_mut().refresh();
             let mut live = live.borrow_mut();
@@ -1545,6 +1620,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     );
     // Register what we glued, also after an error: our temp roots end with this process.
     refresh_roots(&store, &attached, &root, &graph);
+    drop(bar);
     result?;
     Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

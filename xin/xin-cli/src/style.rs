@@ -189,6 +189,23 @@ fn location_span(line: &str) -> Option<(usize, usize)> {
     (!file.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((start, end))
 }
 
+/// The status line (D-107) on the bottom row of a terminal of `rows` rows: keep that row
+/// free and let everything else scroll above it (a scroll region; output of child processes
+/// too). The cursor stays where it is.
+pub fn bar_reserve(rows: u16) -> String {
+    // A newline first, in case the cursor is on the bottom row: it moves up with the text.
+    format!("\n\x1b[1A\x1b7\x1b[1;{}r\x1b8", rows.saturating_sub(1))
+}
+
+/// Write `text` (fitting one row, maybe painted) on the bottom row, then put the cursor back.
+pub fn bar_draw(rows: u16, text: &str) -> String {
+    format!("\x1b7\x1b[{rows};1H\x1b[2K{text}\x1b8")
+}
+
+/// Undo [`bar_reserve`] and clear the status line (everything below the cursor). Constant:
+/// it is written from a signal handler too.
+pub const BAR_RELEASE: &[u8] = b"\x1b7\x1b[r\x1b8\x1b[J";
+
 /// `xin:` before an error of the command itself (stderr).
 pub fn xin_error() -> String {
     paint(Stream::Err, RED, "xin:")

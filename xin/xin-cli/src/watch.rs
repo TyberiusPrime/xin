@@ -19,6 +19,8 @@ use xin_graph::eval::{Version, Watch};
 use xin_graph::{Graph, Node};
 use xin_store::{Digest, Store};
 
+use crate::statusbar::Status;
+
 /// How often `stop` is checked while nothing happens.
 const TICK: Duration = Duration::from_millis(100);
 /// Events are collected until this long has been quiet (an editor's or generator's burst of
@@ -68,6 +70,10 @@ pub struct FileWatch<'a> {
     inotify: Inotify,
     /// Something may have changed since the last look.
     dirty: bool,
+    /// What goes on, for the status line; whether jobs still run.
+    status: Status,
+    /// This look printed something already (after its blank line).
+    began: bool,
 }
 
 impl<'a> FileWatch<'a> {
@@ -95,9 +101,17 @@ impl<'a> FileWatch<'a> {
             // What changed between reading the graph and setting up the watches is found
             // by the first look.
             dirty: true,
+            status: Status::default(),
+            began: false,
         };
         w.watch(graph)?;
         Ok(w)
+    }
+
+    /// Tell `status` what the watcher does, and ask it whether jobs run.
+    pub fn reporting_to(mut self, status: Status) -> Self {
+        self.status = status;
+        self
     }
 
     /// Watch the directories that hold the graph file and the sources (all of a source
@@ -132,14 +146,36 @@ impl<'a> FileWatch<'a> {
             }
             self.dirty = self.inotify.wait(TICK)?;
         }
+        self.status.phase(Some("change seen: checking what changed".into()));
         let start = Instant::now();
         while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE)? {}
         self.dirty = false;
         Ok(true)
     }
 
+    /// Before the first line a look prints: a blank line, so that each run the watcher
+    /// starts stands apart.
+    fn begin(&mut self) {
+        if !self.began {
+            println!();
+            self.began = true;
+        }
+    }
+
+    /// After a failed run of the program or a graph file that doesn't parse: what happens now.
+    fn meanwhile(&self) -> &'static str {
+        if self.status.busy() { "the previous version's jobs keep running" } else { "nothing runs until the next change" }
+    }
+
     /// One look: a new version if something changed (and the graph is usable).
     fn poll(&mut self) -> Option<Version> {
+        self.began = false;
+        let v = self.look();
+        self.status.phase(None);
+        v
+    }
+
+    fn look(&mut self) -> Option<Version> {
         let ran = self.rerun();
         let failed = ran == Rerun::Failed;
         let ran = ran != Rerun::No;
@@ -153,7 +189,9 @@ impl<'a> FileWatch<'a> {
             Err(e) => {
                 if text != self.seen {
                     // Perhaps half-written by a generator: wait for the next change.
-                    eprintln!("xin: {}: {e} (still evaluating the previous version)", self.file.display());
+                    self.begin();
+                    eprintln!("{} {}: {e} ({})", crate::style::xin_error(), self.file.display(), self.meanwhile());
+                    self.status.broken(Some(format!("{} doesn't load", self.file.file_name().unwrap_or_default().to_string_lossy())));
                     self.seen = text;
                 }
                 return None;
@@ -164,6 +202,9 @@ impl<'a> FileWatch<'a> {
             eprintln!("xin: can't watch the sources: {e}");
         }
         let sources = fingerprints(&self.root, &graph);
+        if !failed {
+            self.status.broken(None);
+        }
         if text == self.text && sources == self.sources {
             if ran && !failed {
                 println!("{}", crate::style::header("--- the same graph: nothing to do"));
@@ -200,6 +241,9 @@ impl<'a> FileWatch<'a> {
             (false, true, false) => format!("{} {} and the sources of {} changed: ", now(), self.what().display(), names(&changed)),
             (false, false, _) => format!("{} the sources of {} changed: ", now(), names(&changed)),
         };
+        if !ran {
+            self.begin();
+        }
         println!("{}", crate::style::header(&format!("--- {what}new version, snapshot {}", crate::snapshot::snap8(&snapshot))));
         self.text = text;
         self.sources = sources;
@@ -235,19 +279,27 @@ impl FileWatch<'_> {
             (None, true) => return Rerun::No,
         };
         let program = p.path.file_name().map_or_else(|| p.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let path = p.path.clone();
+        let store = p.store.clone();
+        self.begin();
         println!("{}", crate::style::header(&format!("--- {} {what}: running {program}", now())));
-        match crate::run_program(&p.path, p.store.as_deref()) {
+        self.status.phase(Some(format!("running {program}")));
+        let (r, loaded) = crate::run_program_loaded(&path, store.as_deref());
+        match r {
             Ok(ev) => {
                 if let Some(p) = &mut self.program {
                     p.remember(&ev.made_from);
                 }
             }
             Err(e) => {
-                // Reported once: the next change of the same files tries again.
-                eprintln!("xin: {e} (still evaluating the previous version)");
+                // Reported once: the next change of what it read tries again.
+                if !matches!(e, xin_py::PyError::Reported(_)) {
+                    eprintln!("{} {e}", crate::style::xin_error());
+                }
+                println!("{}", crate::style::quiet(&format!("{program} failed: {}", self.meanwhile())));
+                self.status.broken(Some(format!("{program} failed")));
                 if let Some(p) = &mut self.program {
-                    let files: Vec<PathBuf> = p.made_from.keys().cloned().collect();
-                    p.remember(&files);
+                    p.remember(&loaded);
                 }
                 return Rerun::Failed;
             }
@@ -277,6 +329,54 @@ impl Watch for FileWatch<'_> {
             }
             if let Some(v) = self.poll() {
                 return Some(v);
+            }
+        }
+    }
+}
+
+/// Until the graph loads (`xin watch` started with a broken program or graph file): wait
+/// for one of `files` to change, then `attempt` again; its failures say what to watch next.
+pub fn until_loaded(
+    mut files: Vec<PathBuf>,
+    status: &Status,
+    attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::NotLoaded>,
+) -> io::Result<crate::Loaded> {
+    let name = |f: &Path| {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        f.strip_prefix(&cwd).unwrap_or(f).display().to_string()
+    };
+    loop {
+        let inotify = Inotify::new()?;
+        for d in files.iter().map(|f| existing_dir(f)).collect::<BTreeSet<_>>() {
+            inotify.add(&d)?;
+        }
+        let before: Vec<Option<Digest>> = files.iter().map(|f| xin_store::ingest::fingerprint(f).ok()).collect();
+        let broken = files.last().map(|f| name(f)).unwrap_or_default();
+        status.broken(Some(format!("{broken} doesn't load: fix it")));
+        println!("{}", crate::style::quiet("nothing runs: watching for changes"));
+        let changed = loop {
+            if !inotify.wait(TICK)? {
+                continue;
+            }
+            let start = Instant::now();
+            while start.elapsed() < SETTLE_MAX && inotify.wait(SETTLE)? {}
+            if let Some(f) = files.iter().zip(&before).find(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != **fp) {
+                break f.0.clone();
+            }
+        };
+        println!();
+        println!("{}", crate::style::header(&format!("--- {} {} changed: trying again", now(), name(&changed))));
+        status.phase(Some("loading the graph".into()));
+        let r = attempt();
+        status.phase(None);
+        match r {
+            Ok(l) => {
+                status.broken(None);
+                return Ok(l);
+            }
+            Err(e) => {
+                e.report();
+                files = e.watch;
             }
         }
     }

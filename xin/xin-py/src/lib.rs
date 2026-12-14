@@ -106,6 +106,9 @@ pub trait Host {
     fn output(&mut self, line: &str, stderr: bool);
     /// An error or warning from xin about the program; it names the program's lines.
     fn message(&mut self, level: Level, text: &str);
+    /// The project files the program read (absolute, the program included), also when it
+    /// failed: what to watch for a fix.
+    fn loaded(&mut self, _files: &[PathBuf]) {}
 }
 
 /// Run the program at `program` (its directory is the project root) and write the graph to
@@ -141,6 +144,11 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     drop(to);
     let status = ch.wait()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
+    let mut loaded: Vec<PathBuf> = parent.served.iter().cloned().collect();
+    if !loaded.contains(&program) {
+        loaded.push(program.clone());
+    }
+    parent.host.loaded(&loaded);
     let done = served?;
     if !status.success() {
         let program = program.display().to_string();

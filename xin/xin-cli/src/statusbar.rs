@@ -1,0 +1,338 @@
+//! The status line of `xin build` and `xin watch` on a terminal (D-107): one row at the
+//! bottom that says what is going on now (jobs running, queued, being looked up, waiting for
+//! their inputs; what the watcher does; the CPUs and memory our scope uses), redrawn a few
+//! times a second, while everything else scrolls above it.
+//!
+//! [`Status`] is what is known, shared by the evaluating thread, the watcher's thread and the
+//! drawing thread; it exists without a terminal too (the watcher asks it whether jobs run).
+//! [`Bar`] draws it, on a terminal only.
+
+use std::io::{IsTerminal, Write};
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use xin_graph::Load;
+
+use crate::style;
+
+/// How often the line is redrawn while something runs (the spinner turns)…
+const BUSY: Duration = Duration::from_millis(200);
+/// …and while nothing does (the CPU and memory figures still change).
+const IDLE: Duration = Duration::from_secs(1);
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+#[derive(Default)]
+struct State {
+    /// The evaluation, once one started.
+    load: Option<Load>,
+    /// What the watcher does, if not just waiting for a change (`xin watch`).
+    phase: Option<String>,
+    /// `xin watch`: the evaluator waits for changes when it is done.
+    watching: bool,
+    /// Why the latest change didn't make a new version (`xin watch`).
+    broken: Option<String>,
+    /// When the current version's evaluation started.
+    since: Option<Instant>,
+    /// Bumped on every change: the drawing thread redraws at once.
+    changes: u64,
+}
+
+/// What is known about the build now; cheap to clone, shared between threads.
+#[derive(Clone, Default)]
+pub struct Status {
+    inner: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl Status {
+    pub fn new(watching: bool) -> Self {
+        let s = Status::default();
+        s.update(|st| st.watching = watching);
+        s
+    }
+
+    fn update(&self, f: impl FnOnce(&mut State)) {
+        let (m, cv) = &*self.inner;
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut st);
+        st.changes += 1;
+        cv.notify_all();
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        f(&self.inner.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// From [`xin_graph::Context::load`]. Unchanged counts are not news.
+    pub fn load(&self, l: &Load) {
+        if self.read(|st| st.load.as_ref() != Some(l)) {
+            self.update(|st| st.load = Some(*l));
+        }
+    }
+
+    /// A version's evaluation starts.
+    pub fn version_started(&self) {
+        self.update(|st| st.since = Some(Instant::now()));
+    }
+
+    /// What the watcher does now (`None`: it waits for a change).
+    pub fn phase(&self, what: Option<String>) {
+        if self.read(|st| st.phase != what) {
+            self.update(|st| st.phase = what);
+        }
+    }
+
+    /// The latest change didn't give a usable graph (`Some`: what to say), or it did.
+    pub fn broken(&self, why: Option<String>) {
+        if self.read(|st| st.broken != why) {
+            self.update(|st| st.broken = why);
+        }
+    }
+
+    /// Whether jobs of an earlier version are still running or about to.
+    pub fn busy(&self) -> bool {
+        self.read(|st| st.load.is_some_and(|l| busy(&l)))
+    }
+
+    /// The line, without colour, in parts: (text, colour). `spin` turns the spinner.
+    fn parts(&self, spin: usize, usage: Option<&str>) -> Vec<(String, Option<&'static str>)> {
+        self.read(|st| {
+            let mut out: Vec<(String, Option<&'static str>)> = Vec::new();
+            let running = st.load.is_some_and(|l| busy(&l));
+            let active = running || st.phase.is_some();
+            out.push((if active { SPINNER[spin % SPINNER.len()].to_string() } else { "·".to_owned() }, Some(style::CYAN)));
+            if let Some(p) = &st.phase {
+                out.push((format!(" {p}"), Some(style::BOLD)));
+            }
+            match st.load {
+                Some(l) if running => {
+                    let mut counts = vec![format!("{}/{} done", l.done, l.total)];
+                    for (n, what) in [
+                        (l.running, "running"),
+                        (l.queued, "waiting for CPUs/memory"),
+                        (l.deciding, "looking up"),
+                        (l.downloading, "downloading"),
+                        (l.blocked(), "waiting for inputs"),
+                        (l.stopping, "cancelled, stopping"),
+                    ] {
+                        if n > 0 || what == "running" {
+                            counts.push(format!("{n} {what}"));
+                        }
+                    }
+                    let elapsed = st.since.map(|s| format!("  {}", clock(s.elapsed()))).unwrap_or_default();
+                    out.push((format!(" {}{elapsed}", counts.join(" · ")), None));
+                    if l.failed > 0 {
+                        out.push((format!(" · {} failed", l.failed), Some(style::RED)));
+                    }
+                }
+                Some(l) => {
+                    let failed = if l.failed > 0 { format!(", {} failed", l.failed) } else { String::new() };
+                    out.push((format!(" done: {} node(s){failed}", l.total), None));
+                    if st.watching && st.phase.is_none() {
+                        out.push((" · watching for changes".to_owned(), Some(style::DIM)));
+                    }
+                }
+                None if st.phase.is_none() && st.watching => out.push((" watching for changes".to_owned(), Some(style::DIM))),
+                None => {}
+            }
+            if let Some(b) = &st.broken {
+                out.push((format!(" · {b}"), Some(style::YELLOW)));
+            }
+            if let Some(u) = usage {
+                out.push((format!("  │ {u}"), Some(style::DIM)));
+            }
+            out
+        })
+    }
+}
+
+/// Something is running, queued or still to do.
+fn busy(l: &Load) -> bool {
+    l.done < l.total || l.running + l.queued + l.deciding + l.downloading + l.stopping > 0
+}
+
+/// `m:ss`, or `h:mm:ss`.
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// The status line on the terminal, while it lives. Dropping it removes the line.
+pub struct Bar {
+    stop: Arc<AtomicBool>,
+    status: Status,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Bar {
+    /// Draw `status` on the bottom row, if stdout is a terminal (not `dumb`) and `enabled`.
+    /// `scope`: the cgroup whose CPU and memory are shown; `cpus`: the CPUs builds may use.
+    pub fn start(status: &Status, enabled: bool, scope: Option<PathBuf>, cpus: usize) -> Option<Bar> {
+        let tty = std::io::stdout().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb");
+        if !enabled || !tty {
+            return None;
+        }
+        install_signal_handlers();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (status, stop) = (status.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("xin-status".into())
+                .spawn(move || draw_loop(&status, &stop, scope, cpus))
+                .ok()?
+        };
+        Some(Bar { stop, status: status.clone(), thread: Some(thread) })
+    }
+}
+
+impl Drop for Bar {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Wake it up.
+        self.status.update(|_| {});
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: usize) {
+    let out = std::io::stdout();
+    let mut rows_set: Option<u16> = None;
+    let mut spin = 0usize;
+    let mut cpu_before: Option<(u64, Instant)> = None;
+    let mut cpu_rate: Option<f64> = None;
+    let mut seen = u64::MAX;
+    while !stop.load(Ordering::Relaxed) {
+        let Some((rows, cols)) = term_size() else {
+            std::thread::sleep(IDLE);
+            continue;
+        };
+        // CPU over the last interval, memory now.
+        let mut usage = None;
+        if let Some((usec, mem)) = scope.as_deref().and_then(xin_sandbox::cgroup::cpu_and_memory) {
+            let now = Instant::now();
+            if let Some((u0, t0)) = cpu_before {
+                let wall = now.duration_since(t0).as_micros() as f64;
+                if wall > 50_000.0 {
+                    cpu_rate = Some(usec.saturating_sub(u0) as f64 / wall);
+                    cpu_before = Some((usec, now));
+                }
+            } else {
+                cpu_before = Some((usec, now));
+            }
+            let cpu = cpu_rate.map(|r| format!("cpu {r:.1}/{cpus} · ")).unwrap_or_default();
+            usage = Some(format!("{cpu}mem {}", crate::human(mem)));
+        }
+        let text = fit(&status.parts(spin, usage.as_deref()), usize::from(cols).saturating_sub(1));
+        {
+            let mut o = out.lock();
+            if rows_set != Some(rows) {
+                let _ = o.write_all(style::bar_reserve(rows).as_bytes());
+                rows_set = Some(rows);
+            }
+            let _ = o.write_all(style::bar_draw(rows, &text).as_bytes());
+            let _ = o.flush();
+        }
+        // Wait for a change, or the next turn of the spinner.
+        let (m, cv) = &*status.inner;
+        let st = m.lock().unwrap_or_else(|e| e.into_inner());
+        let active = st.phase.is_some() || st.load.is_some_and(|l| busy(&l));
+        let wait = if active { BUSY } else { IDLE };
+        let changes = st.changes;
+        let st = if changes == seen { cv.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner()).0 } else { st };
+        seen = st.changes;
+        drop(st);
+        if active {
+            spin += 1;
+        }
+        // At most a few redraws a second, however busy the build is.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut o = out.lock();
+    if rows_set.is_some() {
+        let _ = o.write_all(style::BAR_RELEASE);
+    }
+    let _ = o.flush();
+}
+
+/// The parts cut to `width` characters (the colour added after cutting).
+fn fit(parts: &[(String, Option<&'static str>)], width: usize) -> String {
+    let mut left = width;
+    let mut out = String::new();
+    for (text, sgr) in parts {
+        if left == 0 {
+            break;
+        }
+        let cut: String = text.chars().take(left).collect();
+        left -= cut.chars().count();
+        out.push_str(&match sgr {
+            Some(s) => style::paint(style::Stream::Out, s, &cut),
+            None => cut,
+        });
+    }
+    out
+}
+
+/// The terminal's rows and columns (stdout), if it has room for a status line.
+fn term_size() -> Option<(u16, u16)> {
+    // SAFETY: TIOCGWINSZ fills a winsize; the fd is stdout's.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::ioctl(std::io::stdout().as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
+    (r == 0 && ws.ws_row >= 4 && ws.ws_col >= 20).then_some((ws.ws_row, ws.ws_col))
+}
+
+/// On Ctrl-C (and other ends by signal), give the terminal its last row back first.
+fn install_signal_handlers() {
+    extern "C" fn release(sig: libc::c_int) {
+        // SAFETY: write(2), signal(2) and raise(3) are async-signal-safe; the bytes are static.
+        unsafe {
+            libc::write(libc::STDOUT_FILENO, style::BAR_RELEASE.as_ptr().cast(), style::BAR_RELEASE.len());
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: installing a handler that only makes async-signal-safe calls.
+        unsafe { libc::signal(sig, release as *const () as libc::sighandler_t) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(s: &Status, usage: Option<&str>) -> String {
+        s.parts(0, usage).into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn says_what_runs() {
+        let s = Status::new(true);
+        assert_eq!(line(&s, None), "· watching for changes");
+        s.phase(Some("running xinfile.py".into()));
+        assert_eq!(line(&s, None), "⠋ running xinfile.py");
+        s.phase(None);
+        let l = Load { total: 10, done: 3, failed: 1, running: 2, queued: 1, deciding: 0, downloading: 0, stopping: 0 };
+        s.load(&l);
+        assert!(s.busy());
+        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 failed  │ cpu 1.5/8 · mem 1.0G");
+        s.load(&Load { done: 10, running: 0, queued: 0, ..l });
+        assert!(!s.busy());
+        assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes");
+        s.broken(Some("xinfile.py failed".into()));
+        assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes · xinfile.py failed");
+    }
+
+    #[test]
+    fn cut_to_width() {
+        let parts = vec![("⠋ abc".to_owned(), None), ("defgh".to_owned(), Some(style::DIM))];
+        assert_eq!(fit(&parts, 7), "⠋ abcde");
+        assert_eq!(fit(&parts, 100), "⠋ abcdefgh");
+        assert_eq!(clock(Duration::from_secs(75)), "1:15");
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+    }
+}
