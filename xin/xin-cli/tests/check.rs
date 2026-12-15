@@ -64,7 +64,8 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
             ("det/s1", &[("r", "r1")], "cat $in_r $in_r > f", ""),
             ("det/s2", &[("r", "r2")], "cat $in_r $in_r > f", ""),
             ("det/s3", &[("r", "r3")], "cat $in_r $in_r > f", ""),
-            ("rand", &[], "head -c 8 /dev/urandom | od -x > noise", ""),
+            // Slower than the `det` jobs, so the order below doesn't hang on a few ms.
+            ("rand", &[], "sleep 0.3; head -c 8 /dev/urandom | od -x > noise", ""),
             ("after", &[("x", "rand")], "cat $in_x/noise > f", ""),
             ("cores", &[], "nproc > n", r#"{"resources": {"cpus": 2}}"#),
         ],
@@ -79,7 +80,8 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
     assert!(out.contains("6 jobs not run again yet"), "{out}");
 
     // One per group first: the three `det` jobs are one group, so one of them comes before
-    // the other two. With one CPU the order is the order they run in.
+    // the other two. Among the groups' first jobs the cheapest goes first (the build's wall
+    // times): `det` before the slower `rand`. With one CPU the order is the order they run in.
     let o = xin(dir, &["check", "-j", "1", "--skip", "cores"]);
     let out = text(&o);
     assert!(!o.status.success(), "rand differs: {out}");
