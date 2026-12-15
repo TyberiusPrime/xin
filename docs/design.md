@@ -3549,6 +3549,27 @@ not anything needs it, so the next `xin build` would run the job again.
 - Removing the outputs as soon as every job that uses them has succeeded, without waiting for
   GC, is for later: it needs care while `xin watch` may start a new version that wants them.
 
+**D-116. The project declares how long its history keeps results: `xin.retention`** (refines
+D-41, D-105, D-113, D-114). GC's activity window (D-41) suits a project worked on now and then;
+one built by a cron job every hour, or a test project, wants "the last 10". The policy belongs
+to the project, like its stores (D-69), not to each `xin store gc` command line: it is
+committed and shared, and snapshots record it with their graph.
+- **Declared:** `xin.retention(days=30, last=None, last_per_target=None, prune_pins=True)`,
+  once per program; in the graph, `retention: {days, last, last_per_target, prune_pins}`
+  (`days: null`: no activity window). Without it, the defaults.
+- **Kept snapshots are the union of the rules:** HEAD and bookmarks always; the activity window
+  with `days` earlier days with changes (`days=None`: none of it, not even today); the `last`
+  latest snapshots of each history; the `last_per_target` latest of each set of targets
+  (`targets`) in each history. `xin store gc -v` names the rule: `last 10`, `last 3 of its
+  targets`.
+- **Not a Python callback:** gc reads the policy from HEAD's graph and never runs the program
+  (it has no clock, and a shared store's admin collects many projects); rules xin knows can be
+  explained per snapshot. More rules when a real policy needs one.
+- `xin store prune` prunes what the policy no longer keeps, and keeps the pins if
+  `prune_pins=False`. The command line overrides: `--days`, `--keep-pins`, `--before`.
+- What older snapshots keep (their targets' runtime closure, D-114) is not configurable yet;
+  nested projects will need a say there.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

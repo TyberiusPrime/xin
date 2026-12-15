@@ -247,3 +247,34 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
     assert!(out.lines().any(|l| l.contains("built") && l.contains("mid")), "{out}");
     assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap().lines().count(), 3000);
 }
+
+/// D-116: the program's `xin.retention` decides which snapshots GC and prune keep: here the
+/// last two, no activity window; prune follows it.
+#[test]
+fn the_program_declares_its_retention() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for n in 1..=4 {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\nxin.retention(days=None, last=2)\nxin.literal(\"a\", \"{n}\")\n"),
+        )
+        .unwrap();
+        let o = xin(dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let o = xin(dir, &["store", "gc", "-n", "-v"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("4 in the history, keeping the outputs of 2"), "{out}");
+    assert!(out.contains("HEAD, last 2"), "{out}");
+    let o = xin(dir, &["store", "prune", "-n"]);
+    assert!(text(&o).contains("4 in the history, 2 would be pruned"), "{}", text(&o));
+    // Twice is an error, and says where.
+    fs::write(dir.join("xinfile.py"), "import xin\nxin.retention(last=2)\nxin.retention(last=3)\n").unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(!o.status.success() && text(&o).contains("xin.retention is declared twice"), "{}", text(&o));
+}
