@@ -26,7 +26,7 @@ Python 3.14). `language` is `"python"`, the only one so far.
 ## What xin does
 
 After the program has run (`xin build`, `xin watch`, `xin eval`), xin builds the node, into
-`xin-results-xin-editor/`, whatever you build otherwise. That view keeps it from being
+`.xin/views/xin-editor/`, whatever you build otherwise. That view keeps it from being
 garbage-collected. The first time, that is a full build of the environment; after that, a
 cache hit.
 

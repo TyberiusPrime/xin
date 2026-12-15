@@ -1095,3 +1095,10 @@ fn old_views_of_xins_own_exports_go() {
     assert!(!dir.join("xin-results-xin-editor/link").exists());
     assert_eq!(fs::read_to_string(dir.join("xin-results-xin-editor/mine.txt")).unwrap(), "kept");
 }
+
+/// D-112: xin-py's view paths are the views `xin build` makes for those exports.
+#[test]
+fn own_views_agree() {
+    assert_eq!(xin_py::IFD_VIEW, xin_graph::format::view_name(xin_py::IFD_EXPORT));
+    assert_eq!(xin_py::editor::EDITOR_VIEW, xin_graph::format::view_name(xin_py::editor::EDITOR_EXPORT));
+}

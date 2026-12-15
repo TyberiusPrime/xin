@@ -80,10 +80,21 @@ pub const RESULTS_DIR: &str = "xin-results";
 /// The view of a union of targets.
 pub const ADHOC_VIEW: &str = "xin-results-adhoc";
 
-/// The view directory of export `name`: `xin-results` for `default`, else
-/// `xin-results-<name, / as ->`.
+/// xin's own exports (D-112): an IFD round's (D-59) and the editors' (D-102).
+pub const OWN_EXPORTS: &[&str] = &["xin-ifd", "xin-editor"];
+/// Where their views are, in the project root: out of the user's way (D-112).
+pub const OWN_VIEWS: &str = ".xin/views";
+
+/// The view directory of export `name`: `xin-results` for `default`, `.xin/views/<name>` for
+/// xin's own (D-112), else `xin-results-<name, / as ->`.
 pub fn view_name(name: &str) -> String {
-    if name == DEFAULT_EXPORT { RESULTS_DIR.to_owned() } else { format!("{RESULTS_DIR}-{}", name.replace('/', "-")) }
+    if name == DEFAULT_EXPORT {
+        RESULTS_DIR.to_owned()
+    } else if OWN_EXPORTS.contains(&name) {
+        format!("{OWN_VIEWS}/{name}")
+    } else {
+        format!("{RESULTS_DIR}-{}", name.replace('/', "-"))
+    }
 }
 
 /// An export's links (D-61): a job that exports only `out` at `<job id>`, otherwise each

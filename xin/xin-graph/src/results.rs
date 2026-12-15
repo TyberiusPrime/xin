@@ -288,18 +288,22 @@ pub fn remove_view(dir: &Path) -> io::Result<usize> {
 }
 
 /// The project's views: every `xin-results*/` directory in `root` (the default view, other
-/// exports' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`).
+/// exports' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`),
+/// and every directory in `.xin/views/` (xin's own, D-112).
 pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![];
-    let it = match fs::read_dir(root) {
-        Ok(it) => it,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(dirs),
-        Err(e) => return Err(e),
-    };
-    for e in it {
-        let e = e?;
-        if e.file_name().to_str().is_some_and(|n| n.starts_with(RESULTS_DIR)) && e.file_type()?.is_dir() {
-            dirs.push(e.path());
+    for (dir, wanted) in [(root.to_owned(), true), (root.join(crate::format::OWN_VIEWS), false)] {
+        let it = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for e in it {
+            let e = e?;
+            let named = !wanted || e.file_name().to_str().is_some_and(|n| n.starts_with(RESULTS_DIR));
+            if named && e.file_type()?.is_dir() {
+                dirs.push(e.path());
+            }
         }
     }
     dirs.sort();
@@ -448,6 +452,7 @@ mod tests {
         assert_eq!(crate::format::view_name("xin-ifd"), ".xin/views/xin-ifd");
         assert_eq!(crate::format::view_name("xin-editor"), ".xin/views/xin-editor");
         assert_eq!(crate::format::view_name("qc"), "xin-results-qc");
+        assert_eq!(crate::format::view_name("default"), "xin-results");
     }
 
     #[test]

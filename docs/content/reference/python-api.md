@@ -1011,7 +1011,7 @@ A builder stands for the node its interpreter is in: `xin.editor(python, root="s
 for `python = sh.builder(env, "bin/python3")`.
 
 After the program, the node is built (in a round of its own, into
-`xin-results-xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
+`.xin/views/xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
 entry for `root`: the output's `lib/python3.X/site-packages` (or the output itself, if it
 has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete
 `import pandas` in `scripts/`. Entries xin wrote for roots no longer declared are removed;

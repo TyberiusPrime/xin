@@ -43,9 +43,9 @@ pub const PROGRAM: &str = "xinfile.py";
 /// [--stubs]`. The CLI dispatches it to [`child`].
 pub const CHILD_COMMAND: &str = "py-child";
 /// The export an IFD round builds (D-61), and its view: a view of its own, so the user's views
-/// stay as they are.
+/// stay as they are, out of their way in `.xin/views/` (D-112, `xin_graph::view_name`).
 pub const IFD_EXPORT: &str = "xin-ifd";
-pub const IFD_VIEW: &str = "xin-results-xin-ifd";
+pub const IFD_VIEW: &str = ".xin/views/xin-ifd";
 /// The graph an IFD round builds, in the project root (a graph's directory is its root, D-36).
 /// Removed when the evaluation ends.
 pub const IFD_GRAPH: &str = ".xin-ifd.json";

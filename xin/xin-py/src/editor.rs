@@ -14,7 +14,7 @@ use crate::{Host, IFD_GRAPH, Level, PyError, Result, field, get, str_field};
 
 /// The export the editors' nodes are built in, and its view (a GC root, D-41).
 pub const EDITOR_EXPORT: &str = "xin-editor";
-pub const EDITOR_VIEW: &str = "xin-results-xin-editor";
+pub const EDITOR_VIEW: &str = ".xin/views/xin-editor";
 /// The roots whose `executionEnvironments` entries xin wrote: the next evaluation's to replace.
 const MANAGED: &str = ".xin/editor.json";
 

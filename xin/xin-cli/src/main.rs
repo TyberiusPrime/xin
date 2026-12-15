@@ -1284,7 +1284,25 @@ pub(crate) fn run_program_loaded(
     if loaded.is_empty() {
         loaded.insert(fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()), fp);
     }
+    if let Some(root) = program.parent() {
+        remove_old_own_views(if root.as_os_str().is_empty() { Path::new(".") } else { root });
+    }
     (r, loaded)
+}
+
+/// The views of xin's own exports from before D-112, in the project root: their links go, and
+/// the directories that leaves empty.
+fn remove_old_own_views(root: &Path) {
+    for export in xin_graph::format::OWN_EXPORTS {
+        for suffix in ["", "-live", "-partial"] {
+            let dir = root.join(format!("{}-{export}{suffix}", xin_graph::results::RESULTS_DIR));
+            if dir.is_dir()
+                && let Err(e) = xin_graph::results::remove_view(&dir)
+            {
+                eprintln!("xin: can't remove the old view {}: {e}", dir.display());
+            }
+        }
+    }
 }
 
 /// A graph read for `xin build` and `xin watch`: from the program, or the graph file.
