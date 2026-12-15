@@ -111,3 +111,49 @@ fn a_lock_update_is_a_new_version() {
     let repinned = fs::read_to_string(dir.join("xin.lock")).unwrap();
     assert!(repinned.contains("\"dl\"") && repinned != pinned, "{repinned}");
 }
+
+/// A busybox base environment in `dir/base`.
+fn base(dir: &std::path::Path) {
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
+    for a in ["sh", "echo", "sleep"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+}
+
+/// D-109: an edit of the program saved while the program runs (here: during its IFD round) is
+/// a change of its own; the program runs again for it.
+#[test]
+fn an_edit_while_the_program_runs_is_not_lost() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    let program = |mark: &str, extra: &str| {
+        format!(
+            r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+slow = sh.build("slow", script=t"sleep 2; echo {mark} > out.txt")
+
+async def main():
+    await xin.read_text(slow, "out.txt")
+{extra}
+"#
+        )
+    };
+    fs::write(dir.join("xinfile.py"), program("v0", "")).unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+
+    // A change, and while its IFD round runs, another.
+    fs::write(dir.join("xinfile.py"), program("v1", "")).unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("IFD round 1", 10);
+    fs::write(dir.join("xinfile.py"), program("v1", r#"xin.literal("extra", "E")"#)).unwrap();
+    w.until("graph done", 60);
+    // The second edit is seen: the program runs again, and `extra` is built.
+    w.until("written   extra", 30);
+}

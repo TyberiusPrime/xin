@@ -3413,6 +3413,21 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   lost race between two of them loses at most a pin made in the same instant, which the next
   build makes again; holding a lock across a long build would block `xin lock update`.
 
+**D-109. `xin watch` remembers the program's files as they were read** (refines D-53, D-74,
+D-107). After running the graph program, the watcher fingerprinted the files it had read, to
+see them change. An edit saved while the program ran (an IFD round builds for minutes; an
+editor saves twice; a formatter rewrites the file after the save) was taken for what the
+graph was made from: the watcher said `--- the same graph: nothing to do` (or showed the
+graph without the edit) and never ran the program for it, while `xin build` did. The same
+after a failed run (`Host::loaded`), and in `xin watch`'s wait for a broken program to load.
+- **The fingerprint is taken before the file is read:** the program's, before its child
+  starts; each file of its code (D-75), when it is first served. `xin_py::Evaluation::made_from`
+  and `Host::loaded` carry them (`MadeFrom`: path → fingerprint). The watcher compares the
+  files with those; a file that changed after it was read is a change, and the program runs
+  again.
+- A file that changes between its fingerprint and its read runs the program once more than
+  needed; never once too few.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
