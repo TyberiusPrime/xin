@@ -682,6 +682,13 @@ fn producers_index() {
     assert!(s.exec_records(&ih(b"job1")).unwrap().is_empty());
 }
 
+/// Move HEAD to `snap` a little later than the last move: history orders its entries by their
+/// time in milliseconds, so two moves in the same millisecond would come out in either order.
+fn advance(s: &Store, snap: &Id) {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    s.advance_head(snap).unwrap();
+}
+
 #[test]
 fn snapshots_history_bookmarks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -690,9 +697,9 @@ fn snapshots_history_bookmarks() {
     let a = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(1))])).unwrap();
     let b = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(2))])).unwrap();
     assert_eq!(a.kind, HashKind::Snap);
-    s.advance_head(&a).unwrap();
-    s.advance_head(&b).unwrap();
-    s.advance_head(&a).unwrap(); // e.g. a rollback: history keeps all three
+    advance(&s, &a);
+    advance(&s, &b);
+    advance(&s, &a); // e.g. a rollback: history keeps all three
     assert_eq!(s.head().unwrap(), Some(a));
     let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.snap).collect();
     assert_eq!(h, vec![a, b, a]);
@@ -1060,8 +1067,8 @@ fn clones_have_their_own_history() {
     assert_eq!(c.head().unwrap(), None, "a clone starts without a HEAD");
     let only_clone = c.commit(&stage_dir(&c, "clone"), &ScanSpec::default()).unwrap().oh;
     let b = snap(2, Some(only_clone));
-    c.advance_head(&a).unwrap();
-    c.advance_head(&b).unwrap();
+    advance(&c, &a);
+    advance(&c, &b);
     assert_eq!(c.head().unwrap(), Some(b));
     assert_eq!(s.head().unwrap(), Some(a), "the project's HEAD is untouched");
     assert_eq!(s.history().unwrap().len(), 1);
