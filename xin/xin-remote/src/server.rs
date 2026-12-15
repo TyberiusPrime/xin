@@ -161,9 +161,9 @@ impl Server {
                     Ok(ihs) => ihs,
                     Err(e) => return err(400, e),
                 };
-                match self.lookup(&ihs) {
-                    Ok(a) => json(a.to_value()),
-                    Err(e) => err(500, e.to_string()),
+                match self.lookup(&ihs).map_err(|e| e.to_string()).and_then(|a| a.to_value().map_err(|e| e.to_string())) {
+                    Ok(v) => json(v),
+                    Err(e) => err(500, e),
                 }
             }
             (_, "/v1/info" | "/v1/lookup") => err(405, "method not allowed"),

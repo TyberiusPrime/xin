@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use fs_err as fs;
 use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
+use serde::{Deserialize, Deserializer, Serialize};
 use xin_store::{HashKind, Id, NixPath, ScanSpec, Store, StoreError, Value};
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
@@ -105,6 +106,29 @@ pub fn default_marks_dir() -> PathBuf {
     cache.join("xin/down")
 }
 
+/// A down mark. Reading wants only `until`; a `why` that isn't a string is "unknown".
+#[derive(Serialize, Deserialize)]
+struct DownMark {
+    #[serde(skip_deserializing)]
+    v: u8,
+    #[serde(skip_deserializing)]
+    url: String,
+    until: i64,
+    #[serde(default = "unknown", deserialize_with = "why_or_unknown")]
+    why: String,
+}
+
+fn unknown() -> String {
+    "unknown".into()
+}
+
+fn why_or_unknown<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Str(w) => w,
+        _ => unknown(),
+    })
+}
+
 fn now_s() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -144,15 +168,10 @@ impl Remote {
     /// Why the remote is marked down, if it is and the mark hasn't expired.
     pub fn down(&self) -> Option<String> {
         let data = fs::read(self.mark_path()).ok()?;
-        let Ok(Value::Object(m)) = Value::decode_lenient(&data) else { return None };
-        let Some(Value::Int(until)) = m.get("until") else { return None };
-        if *until <= now_s() {
+        let DownMark { until, why, .. } = xin_store::from_slice(&data).ok()?;
+        if until <= now_s() {
             return None;
         }
-        let why = match m.get("why") {
-            Some(Value::Str(w)) => w.clone(),
-            _ => "unknown".into(),
-        };
         Some(format!("{why} (marked down for {}s more)", until - now_s()))
     }
 
@@ -160,12 +179,8 @@ impl Remote {
     /// the next process one more failed attempt.
     fn mark_down(&self, why: &str) {
         let until = now_s() + DOWN_FOR.as_secs() as i64;
-        let v = Value::object([
-            ("v", Value::Int(1)),
-            ("url", Value::str(&self.url)),
-            ("until", Value::Int(until)),
-            ("why", Value::str(why)),
-        ]);
+        let mark = DownMark { v: 1, url: self.url.clone(), until, why: why.to_owned() };
+        let Ok(v) = xin_store::to_value(&mark) else { return };
         let tmp = self.marks.join(format!(".{}.{}", std::process::id(), until));
         let _ = fs::create_dir_all(&self.marks)
             .and_then(|()| fs::write(&tmp, v.pretty()))
@@ -212,8 +227,9 @@ impl Remote {
             return out;
         }
         for chunk in ihs.chunks(proto::MAX_LOOKUP) {
-            let answer = self
-                .post("/v1/lookup", &proto::lookup_request(chunk))
+            let answer = proto::lookup_request(chunk)
+                .map_err(|e| e.to_string())
+                .and_then(|req| self.post("/v1/lookup", &req))
                 .and_then(|v| LookupAnswer::from_value(&v).map_err(|e| format!("{}: bad answer: {e}", self.url)));
             let answer = match answer {
                 Ok(a) => a,

@@ -10,83 +10,115 @@
 
 use std::collections::BTreeMap;
 
-use xin_store::{HashKind, Id, NixPath, Value};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_with::{DeserializeAs, SerializeAs, serde_as};
+use xin_store::{CanonError, HashKind, Id, NixPath, Value};
 
 use crate::sign::Signature;
 
 /// IHs per lookup request; clients split bigger waves.
 pub const MAX_LOOKUP: usize = 10_000;
 
+/// `serde_with` adapter: an [`Id`] of the kind `K`, as its string; reading refuses another kind.
+pub(crate) struct Kind<const K: u8>;
+pub(crate) type IhId = Kind<{ HashKind::Ih as u8 }>;
+pub(crate) type OhId = Kind<{ HashKind::Oh as u8 }>;
+
+impl<const K: u8> SerializeAs<Id> for Kind<K> {
+    fn serialize_as<S: Serializer>(id: &Id, s: S) -> Result<S::Ok, S::Error> {
+        id.serialize(s)
+    }
+}
+
+impl<'de, const K: u8> DeserializeAs<'de, Id> for Kind<K> {
+    fn deserialize_as<D: Deserializer<'de>>(d: D) -> Result<Id, D::Error> {
+        let kind = if K == HashKind::Ih as u8 {
+            HashKind::Ih
+        } else {
+            HashKind::Oh
+        };
+        Id::parse_as(kind, &String::deserialize(d)?).map_err(de::Error::custom)
+    }
+}
+
 /// A claim the server has, as sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
+    #[serde_as(as = "BTreeMap<_, OhId>")]
     pub outputs: BTreeMap<String, Id>,
+    /// Absent, or anything but `true`, is `false`.
+    #[serde(default, deserialize_with = "is_true")]
     pub conflicted: bool,
+    /// Signatures that don't parse are skipped.
+    #[serde(deserialize_with = "lenient_sigs")]
     pub sigs: Vec<Signature>,
 }
 
+fn is_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)? == Value::Bool(true))
+}
+
+fn lenient_sigs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Signature>, D::Error> {
+    Ok(Vec::<Value>::deserialize(d)?
+        .iter()
+        .filter_map(|v| xin_store::from_value(v).ok())
+        .collect())
+}
+
 /// What a client needs to plan the download of an object before fetching it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectInfo {
     pub size: u64,
     pub files: u64,
+    #[serde_as(as = "Vec<OhId>")]
     pub refs: Vec<Id>,
     pub nix_refs: Vec<NixPath>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[serde_as]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupAnswer {
+    #[serde_as(as = "BTreeMap<IhId, _>")]
     pub hits: BTreeMap<Id, Claim>,
+    #[serde_as(as = "BTreeMap<OhId, _>")]
     pub objects: BTreeMap<Id, ObjectInfo>,
 }
 
-fn obj(v: &Value) -> Result<&BTreeMap<String, Value>, String> {
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct LookupRequest {
+    #[serde_as(as = "Vec<IhId>")]
+    ihs: Vec<Id>,
+}
+
+/// A body with `"v": 1`; the rest as `T`.
+fn versioned<T: Serialize + ?Sized>(t: &T) -> Result<Value, CanonError> {
+    let Value::Object(mut m) = xin_store::to_value(t)? else {
+        unreachable!("a record is an object")
+    };
+    m.insert("v".into(), Value::Int(1));
+    Ok(Value::Object(m))
+}
+
+/// `T` from a body that has `"v": 1`.
+fn unversioned<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     match v {
-        Value::Object(m) => Ok(m),
+        Value::Object(m) if m.get("v") == Some(&Value::Int(1)) => {
+            xin_store::from_value(v).map_err(|e| e.to_string())
+        }
+        Value::Object(_) => Err("unsupported protocol version (expected \"v\": 1)".into()),
         _ => Err("expected an object".into()),
     }
 }
 
-fn field<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Result<&'a Value, String> {
-    m.get(k).ok_or_else(|| format!("missing {k:?}"))
-}
-
-fn id(v: &Value, kind: HashKind) -> Result<Id, String> {
-    match v {
-        Value::Str(s) => Id::parse_as(kind, s).map_err(|e| e.to_string()),
-        _ => Err("expected an id".into()),
-    }
-}
-
-fn ids(v: &Value, kind: HashKind) -> Result<Vec<Id>, String> {
-    match v {
-        Value::Array(a) => a.iter().map(|x| id(x, kind)).collect(),
-        _ => Err("expected an array of ids".into()),
-    }
-}
-
-fn count(v: &Value) -> Result<u64, String> {
-    match v {
-        Value::Int(n) if *n >= 0 => Ok(*n as u64),
-        _ => Err("expected a count".into()),
-    }
-}
-
-fn version(m: &BTreeMap<String, Value>) -> Result<(), String> {
-    match m.get("v") {
-        Some(Value::Int(1)) => Ok(()),
-        _ => Err("unsupported protocol version (expected \"v\": 1)".into()),
-    }
-}
-
-pub fn lookup_request(ihs: &[Id]) -> Value {
-    Value::object([("v", Value::Int(1)), ("ihs", Value::Array(ihs.iter().map(|i| Value::id(*i)).collect()))])
+pub fn lookup_request(ihs: &[Id]) -> Result<Value, CanonError> {
+    versioned(&LookupRequest { ihs: ihs.to_vec() })
 }
 
 pub fn parse_lookup_request(v: &Value) -> Result<Vec<Id>, String> {
-    let m = obj(v)?;
-    version(m)?;
-    let ihs = ids(field(m, "ihs")?, HashKind::Ih)?;
+    let ihs = unversioned::<LookupRequest>(v)?.ihs;
     if ihs.len() > MAX_LOOKUP {
         return Err(format!("at most {MAX_LOOKUP} ihs per request"));
     }
@@ -94,79 +126,11 @@ pub fn parse_lookup_request(v: &Value) -> Result<Vec<Id>, String> {
 }
 
 impl LookupAnswer {
-    pub fn to_value(&self) -> Value {
-        let outputs = |o: &BTreeMap<String, Id>| Value::object(o.iter().map(|(k, v)| (k.clone(), Value::id(*v))));
-        Value::object([
-            ("v", Value::Int(1)),
-            (
-                "hits",
-                Value::object(self.hits.iter().map(|(ih, c)| {
-                    (
-                        ih.to_string(),
-                        Value::object([
-                            ("outputs", outputs(&c.outputs)),
-                            ("conflicted", Value::Bool(c.conflicted)),
-                            ("sigs", Value::Array(c.sigs.iter().map(Signature::to_value).collect())),
-                        ]),
-                    )
-                })),
-            ),
-            (
-                "objects",
-                Value::object(self.objects.iter().map(|(oh, o)| {
-                    (
-                        oh.to_string(),
-                        Value::object([
-                            ("size", Value::Int(o.size as i64)),
-                            ("files", Value::Int(o.files as i64)),
-                            ("refs", Value::Array(o.refs.iter().map(|r| Value::id(*r)).collect())),
-                            ("nix_refs", Value::Array(o.nix_refs.iter().map(|p| Value::str(p.as_str())).collect())),
-                        ]),
-                    )
-                })),
-            ),
-        ])
+    pub fn to_value(&self) -> Result<Value, CanonError> {
+        versioned(self)
     }
 
     pub fn from_value(v: &Value) -> Result<LookupAnswer, String> {
-        let m = obj(v)?;
-        version(m)?;
-        let mut a = LookupAnswer::default();
-        for (ih, c) in obj(field(m, "hits")?)? {
-            let c = obj(c)?;
-            let outputs = obj(field(c, "outputs")?)?
-                .iter()
-                .map(|(k, v)| Ok((k.clone(), id(v, HashKind::Oh)?)))
-                .collect::<Result<_, String>>()?;
-            let Value::Array(sigs) = field(c, "sigs")? else { return Err("sigs: expected an array".into()) };
-            a.hits.insert(
-                Id::parse_as(HashKind::Ih, ih).map_err(|e| e.to_string())?,
-                Claim {
-                    outputs,
-                    conflicted: matches!(c.get("conflicted"), Some(Value::Bool(true))),
-                    sigs: sigs.iter().filter_map(Signature::from_value).collect(),
-                },
-            );
-        }
-        for (oh, o) in obj(field(m, "objects")?)? {
-            let o = obj(o)?;
-            let Value::Array(nix) = field(o, "nix_refs")? else { return Err("nix_refs: expected an array".into()) };
-            a.objects.insert(
-                Id::parse_as(HashKind::Oh, oh).map_err(|e| e.to_string())?,
-                ObjectInfo {
-                    size: count(field(o, "size")?)?,
-                    files: count(field(o, "files")?)?,
-                    refs: ids(field(o, "refs")?, HashKind::Oh)?,
-                    nix_refs: nix
-                        .iter()
-                        .map(|p| match p {
-                            Value::Str(s) => NixPath::new(s).map_err(|e| e.to_string()),
-                            _ => Err("nix_refs: expected strings".into()),
-                        })
-                        .collect::<Result<_, String>>()?,
-                },
-            );
-        }
-        Ok(a)
+        unversioned(v)
     }
 }

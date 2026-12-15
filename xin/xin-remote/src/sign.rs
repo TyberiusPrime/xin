@@ -15,7 +15,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use fs_err as fs;
-use xin_store::{Id, Value};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use xin_store::Id;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
@@ -132,36 +133,37 @@ impl std::fmt::Display for PublicKey {
 }
 
 /// A signature over a claim, with the name of its key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
     pub key: String,
+    #[serde(with = "b64_sig")]
     pub sig: [u8; 64],
 }
 
-impl Signature {
-    pub fn to_value(&self) -> Value {
-        Value::object([("key", Value::str(&self.key)), ("sig", Value::str(B64.encode(self.sig)))])
+mod b64_sig {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(sig: &[u8; 64], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&B64.encode(sig))
     }
 
-    pub fn from_value(v: &Value) -> Option<Signature> {
-        let Value::Object(m) = v else { return None };
-        let (Some(Value::Str(key)), Some(Value::Str(sig))) = (m.get("key"), m.get("sig")) else {
-            return None;
-        };
-        Some(Signature {
-            key: key.clone(),
-            sig: B64.decode(sig).ok()?.try_into().ok()?,
-        })
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 64], D::Error> {
+        let bytes = B64.decode(String::deserialize(d)?).map_err(de::Error::custom)?;
+        bytes.try_into().map_err(|_| de::Error::custom("expected 64 bytes"))
     }
 }
 
+/// What is signed (see the module docs).
+#[derive(Serialize)]
+struct ClaimRecord<'a> {
+    #[serde(rename = "xin-claim")]
+    version: u8,
+    ih: &'a Id,
+    outputs: &'a BTreeMap<String, Id>,
+}
+
 pub fn claim_message(ih: &Id, outputs: &BTreeMap<String, Id>) -> Vec<u8> {
-    Value::object([
-        ("xin-claim", Value::Int(1)),
-        ("ih", Value::id(*ih)),
-        ("outputs", Value::object(outputs.iter().map(|(k, v)| (k.clone(), Value::id(*v))))),
-    ])
-    .encode()
+    xin_store::to_value(&ClaimRecord { version: 1, ih, outputs }).expect("a claim record is canonical").encode()
 }
 
 #[cfg(test)]
@@ -182,7 +184,7 @@ mod tests {
         let public = PublicKey::parse(&k.public().to_string()).unwrap();
         assert_eq!(public, k.public());
         assert!(public.verify_claim(&ih, &outs, &sig));
-        assert!(public.verify_claim(&ih, &outs, &Signature::from_value(&sig.to_value()).unwrap()));
+        assert!(public.verify_claim(&ih, &outs, &xin_store::from_value::<Signature>(&xin_store::to_value(&sig).unwrap()).unwrap()));
         let other: BTreeMap<String, Id> = [("out".to_owned(), id(HashKind::Oh, 3))].into();
         assert!(!public.verify_claim(&ih, &other, &sig), "another claim");
         assert!(!SecretKey::generate("lab-1").unwrap().public().verify_claim(&ih, &outs, &sig), "another key");

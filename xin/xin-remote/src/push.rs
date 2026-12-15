@@ -27,7 +27,12 @@ use std::io::{self, Read, Write};
 use std::time::Instant;
 
 use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
 use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, ScanSpec, Store, StoreError, Value};
+
+use crate::proto::{IhId, OhId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PushError {
@@ -112,34 +117,52 @@ fn answer(r: &mut impl Read) -> Result<BTreeMap<String, Value>> {
     Ok(m)
 }
 
-fn one_id(v: Option<&Value>, kind: HashKind) -> Result<Id> {
-    match v {
-        Some(Value::Str(s)) => Id::parse_as(kind, s).map_err(|e| PushError::Protocol(e.to_string())),
-        _ => Err(PushError::Protocol("expected an id".into())),
-    }
+/// `{"objects": [oh…], "nix": [path…]}`: what the sender offers (`have?`) and what the receiver
+/// lacks (`missing`).
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct Lists {
+    #[serde_as(as = "Vec<OhId>")]
+    objects: Vec<Id>,
+    nix: Vec<NixPath>,
 }
 
-fn ids(v: Option<&Value>, kind: HashKind) -> Result<Vec<Id>> {
-    let Some(Value::Array(a)) = v else { return Err(PushError::Protocol("expected an array of ids".into())) };
-    a.iter().map(|x| one_id(Some(x), kind)).collect()
+/// The `claim` message: a job's result, with the recipe (or `null`) and the execution record.
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct ClaimMsg {
+    #[serde(default)]
+    job: String,
+    #[serde_as(as = "IhId")]
+    ih: Id,
+    #[serde_as(as = "BTreeMap<_, OhId>")]
+    outputs: BTreeMap<String, Id>,
+    #[serde(default = "null")]
+    recipe: Value,
+    #[serde(default = "null")]
+    record: Value,
 }
 
-fn paths(v: Option<&Value>) -> Result<Vec<NixPath>> {
-    let Some(Value::Array(a)) = v else { return Err(PushError::Protocol("expected an array of Nix paths".into())) };
-    a.iter()
-        .map(|x| match x {
-            Value::Str(s) => NixPath::new(s).map_err(|e| PushError::Protocol(e.to_string())),
-            _ => Err(PushError::Protocol("expected a Nix path".into())),
-        })
-        .collect()
+fn null() -> Value {
+    Value::Null
 }
 
-fn id_list(v: impl IntoIterator<Item = Id>) -> Value {
-    Value::Array(v.into_iter().map(Value::id).collect())
+/// The references an object's manifest lists.
+#[serde_as]
+#[derive(Deserialize)]
+struct ManifestRefs {
+    #[serde_as(as = "Vec<OhId>")]
+    refs: Vec<Id>,
+    nix_refs: Vec<NixPath>,
 }
 
-fn path_list<'a>(v: impl IntoIterator<Item = &'a NixPath>) -> Value {
-    Value::Array(v.into_iter().map(|p| Value::str(p.as_str())).collect())
+/// A message `{key: t}`.
+fn msg<T: Serialize>(key: &str, t: &T) -> Result<Value> {
+    Ok(Value::object([(key, xin_store::to_value(t).map_err(StoreError::from)?)]))
+}
+
+fn dec<T: DeserializeOwned>(v: &Value) -> Result<T> {
+    xin_store::from_value(v).map_err(|e| PushError::Protocol(e.to_string()))
 }
 
 fn now_ms() -> i64 {
@@ -189,17 +212,14 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
         nix.extend(project.nix_refs(oh)?);
     }
     let nix = project.nix_closure(nix)?;
-    write_msg(
-        w,
-        &Value::object([("have?", Value::object([("objects", id_list(objects.iter().copied())), ("nix", path_list(&nix))]))]),
-    )?;
+    write_msg(w, &msg("have?", &Lists { objects: objects.iter().copied().collect(), nix: nix.iter().cloned().collect() })?)?;
     w.flush()?;
     let missing = answer(r)?;
-    let Some(Value::Object(missing)) = missing.get("missing") else {
+    let Some(missing) = missing.get("missing") else {
         return Err(PushError::Protocol("expected `missing`".into()));
     };
-    let missing_objects: BTreeSet<Id> = ids(missing.get("objects"), HashKind::Oh)?.into_iter().collect();
-    let missing_nix = paths(missing.get("nix"))?;
+    let Lists { objects: missing_objects, nix: missing_nix } = dec(missing)?;
+    let missing_objects: BTreeSet<Id> = missing_objects.into_iter().collect();
 
     // Nix paths first: objects that reference them can only be committed after. A path
     // in /nix/store is read once, as it is sent: no hash of ours is needed, the receiver
@@ -272,19 +292,8 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
             ("outputs", outputs.clone()),
         ]);
         let recipe = project.recipe(&j.ih)?.unwrap_or(Value::Null);
-        write_msg(
-            w,
-            &Value::object([(
-                "claim",
-                Value::object([
-                    ("job", Value::str(&j.job)),
-                    ("ih", Value::id(j.ih)),
-                    ("outputs", outputs),
-                    ("recipe", recipe),
-                    ("record", record.clone()),
-                ]),
-            )]),
-        )?;
+        let claim = ClaimMsg { job: j.job.clone(), ih: j.ih, outputs: j.outputs.clone(), recipe, record: record.clone() };
+        write_msg(w, &msg("claim", &claim)?)?;
         records.push(record);
     }
     write_msg(w, &Value::object([("done", Value::Bool(true))]))?;
@@ -325,20 +334,16 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
     w.flush()?;
 
     let have = next(r)?;
-    let Some(Value::Object(have)) = have.get("have?") else {
+    let Some(have) = have.get("have?") else {
         return Err(PushError::Protocol("expected `have?`".into()));
     };
-    let objects = ids(have.get("objects"), HashKind::Oh)?;
+    let Lists { objects, nix: offered } = dec(have)?;
     // In a shared store, GC must not take what we are about to count as present (D-42).
     store.protect(objects.iter().copied())?;
-    let offered = paths(have.get("nix"))?;
     store.protect_nix(&offered)?;
     let want_objects: Vec<Id> = objects.into_iter().filter(|oh| !store.available(oh)).collect();
     let want_nix: Vec<NixPath> = offered.into_iter().filter(|p| !store.nix_available(p)).collect();
-    write_msg(
-        w,
-        &Value::object([("missing", Value::object([("objects", id_list(want_objects.iter().copied())), ("nix", path_list(&want_nix))]))]),
-    )?;
+    write_msg(w, &msg("missing", &Lists { objects: want_objects.clone(), nix: want_nix.clone() })?)?;
     w.flush()?;
 
     let mut claims = BTreeMap::new();
@@ -364,43 +369,34 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
                 ..rec
             })?;
         } else if m.contains_key("object") {
-            let oh = one_id(m.get("object"), HashKind::Oh)?;
+            let Some(Value::Str(oh)) = m.get("object") else { return Err(PushError::Protocol("expected an id".into())) };
+            let oh = Id::parse_as(HashKind::Oh, oh).map_err(|e| PushError::Protocol(e.to_string()))?;
             if !want_objects.contains(&oh) {
                 return Err(PushError::Protocol(format!("{oh} was not asked for")));
             }
             let Some(Value::Object(manifest)) = m.get("manifest") else {
                 return Err(PushError::Protocol("expected a manifest".into()));
             };
+            let ManifestRefs { refs, nix_refs } = dec(&Value::Object(manifest.clone()))?;
             let scan = ScanSpec {
-                candidates: ids(manifest.get("refs"), HashKind::Oh)?.iter().map(|r| r.digest).collect(),
-                nix: paths(manifest.get("nix_refs"))?.into_iter().map(|p| (p.hash_part(), p)).collect(),
+                candidates: refs.iter().map(|r| r.digest).collect(),
+                nix: nix_refs.into_iter().map(|p| (p.hash_part(), p)).collect(),
                 forbidden: Vec::new(),
             };
             let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
             receive_object(store, Some(oh), Shape::Tree(node), r, scan, None)?;
-        } else if let Some(Value::Object(c)) = m.get("claim") {
-            let ih = one_id(c.get("ih"), HashKind::Ih)?;
-            let Some(Value::Object(outs)) = c.get("outputs") else {
-                return Err(PushError::Protocol("claim: expected outputs".into()));
-            };
-            let mut outputs = BTreeMap::new();
-            for (k, v) in outs {
-                let oh = one_id(Some(v), HashKind::Oh)?;
-                if !store.available(&oh) {
+        } else if let Some(c) = m.get("claim") {
+            let ClaimMsg { ih, outputs, recipe, record, .. } = dec(c)?;
+            for oh in outputs.values() {
+                if !store.available(oh) {
                     return Err(PushError::Protocol(format!("claim of {ih}: output {oh} is not here")));
                 }
-                outputs.insert(k.clone(), oh);
             }
-            match c.get("recipe") {
-                None | Some(Value::Null) => {}
-                Some(recipe) => {
-                    if store.put_recipe(recipe)? != ih {
-                        return Err(PushError::Protocol(format!("the recipe sent for {ih} hashes differently")));
-                    }
-                }
+            if recipe != Value::Null && store.put_recipe(&recipe)? != ih {
+                return Err(PushError::Protocol(format!("the recipe sent for {ih} hashes differently")));
             }
-            let record = match c.get("record") {
-                Some(rec @ Value::Object(_)) => Some(store.put_exec_record(&ih, rec)?),
+            let record = match &record {
+                Value::Object(_) => Some(store.put_exec_record(&ih, &record)?),
                 _ => None,
             };
             let outcome = match store.claim(&ih, &outputs, record.as_deref())? {
