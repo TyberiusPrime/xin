@@ -56,7 +56,8 @@ failed runs of a job that later succeeded.
 The project's `xin.lock` loses the pins that only pruned snapshots used (`-v` lists them):
 the URLs, branches and netbuilds you tried and dropped. A pin a kept snapshot used, or one made
 since the oldest kept snapshot, stays. The change shows in the lock's diff; a removed pin that
-is needed again is pinned anew on the next build, which says so.
+is needed again is pinned anew on the next build, which says so. `--keep-pins` leaves
+`xin.lock` as it is.
 
 Pruning can't be undone: `xin snapshot diff`, `xin job history` and `xin job log` no longer see
 those builds, and `HEAD~n` counts only what's left. Where snapshots were pruned, the history

@@ -629,6 +629,9 @@ enum StoreCmd {
         /// List every kept snapshot.
         #[arg(short, long)]
         verbose: bool,
+        /// Leave `xin.lock` as it is (else the pins only pruned snapshots used go too).
+        #[arg(long)]
+        keep_pins: bool,
     },
     // D-100
     /// Make a new store with only what building some targets needs, as of one snapshot.
@@ -1085,9 +1088,9 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 );
             }
         }
-        Cmd::Store(StoreCmd::Prune { dry_run, yes, days, before, verbose }) => {
+        Cmd::Store(StoreCmd::Prune { dry_run, yes, days, before, verbose, keep_pins }) => {
             let s = Store::open(&store_path, None)?;
-            return prune_history(&s, &store_path, dry_run, yes, days, before.as_deref(), verbose);
+            return prune_history(&s, &store_path, &PruneArgs { dry_run, yes, days, before, verbose, keep_pins });
         }
         Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap, ingest_references }) => {
             let s = Store::open(&store_path, None)?;
@@ -2045,7 +2048,20 @@ fn view_snapshots(s: &Store, store_path: &std::path::Path) -> Res<Vec<Id>> {
 }
 
 /// `xin store prune` (D-105).
-fn prune_history(s: &Store, store_path: &std::path::Path, dry_run: bool, yes: bool, days: usize, before: Option<&str>, verbose: bool) -> Res<ExitCode> {
+/// `xin store prune`'s options.
+struct PruneArgs {
+    dry_run: bool,
+    yes: bool,
+    days: usize,
+    before: Option<String>,
+    verbose: bool,
+    /// Leave `xin.lock` as it is (D-113).
+    keep_pins: bool,
+}
+
+fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<ExitCode> {
+    let PruneArgs { dry_run, yes, days, ref before, verbose, keep_pins } = *a;
+    let before = before.as_deref();
     let opts = xin_store::PruneOptions {
         dry_run: true,
         active_days: days,
@@ -2083,6 +2099,10 @@ fn prune_history(s: &Store, store_path: &std::path::Path, dry_run: bool, yes: bo
     }
     // D-113: the pins only pruned snapshots used.
     let pins = match project_of(store_path).map(|root| root.join("xin.lock")).filter(|l| l.exists()) {
+        Some(_) if keep_pins => {
+            println!("pins:      kept (--keep-pins)");
+            None
+        }
         Some(lock) => {
             let p = pins_to_prune(s, &lock, &r.kept)?;
             println!("pins:      {} in xin.lock, {} {would}removed (used only by pruned snapshots)", p.of, p.gone.len());

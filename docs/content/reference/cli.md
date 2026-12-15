@@ -1269,6 +1269,9 @@ Options:
   -v, --verbose
           List every kept snapshot
 
+      --keep-pins
+          Leave `xin.lock` as it is (else the pins only pruned snapshots used go too)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
