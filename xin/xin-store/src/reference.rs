@@ -18,6 +18,7 @@ use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, Id};
 use crate::history::utc;
 use crate::ingest::{FileStat, Scan, read_stat_cache, stat_cache_value, scan, still_current};
+use crate::report::{Pass, Report, io_kind, passed};
 use crate::store::{Result, Store, StoreError, manifest_value, random_hex};
 
 /// The record `ext/<sh>/<hex>.json`: where reference `oh` points.
@@ -180,9 +181,9 @@ impl Store {
     /// stat of a file differs from what was seen last.
     pub fn reference(&self, src: &Path, pin: Option<&Id>) -> Result<std::result::Result<(Id, Referenced), RefChanged>> {
         if self.header().shared {
-            return Err(StoreError::Invalid(format!("{}: a shared store can't hold references: it must hold its data itself (use ingest)", self.root().display())));
+            return Err(Report::new(StoreError::Invalid(format!("{}: a shared store can't hold references: it must hold its data itself (use ingest)", self.root().display()))));
         }
-        let src = fs::canonicalize(src)?;
+        let src = fs::canonicalize(src).pass()?;
         let cache_path = cache_path(self, &src);
         let (cached_oh, prev) = read_stat_cache(&cache_path);
         let scan = scan(&src, &prev)?;
@@ -225,8 +226,8 @@ impl Store {
             }
             self.ensure_dir(link.parent().expect("sharded path"))?;
             let tmp = link.with_file_name(format!(".ref-{}-{}", oh.digest.to_hex(), random_hex(4)));
-            fs_err::os::unix::fs::symlink(src, &tmp)?;
-            fs::rename(&tmp, &link)?;
+            fs_err::os::unix::fs::symlink(src, &tmp).pass()?;
+            fs::rename(&tmp, &link).pass()?;
         }
         // Older content of the same path is gone: its stub would show the new data.
         let stale: Vec<Id> = self.references()?.into_iter().filter(|(o, p)| *o != oh && p == src).map(|(o, _)| o).collect();
@@ -236,7 +237,7 @@ impl Store {
         if !stale.is_empty() {
             self.sweep_trash();
         }
-        let rec = to_value(&ExtRec { v: 1, oh: Some(oh), path: src.as_os_str().as_bytes().to_vec() })?.pretty();
+        let rec = to_value(&ExtRec { v: 1, oh: Some(oh), path: src.as_os_str().as_bytes().to_vec() }).pass()?.pretty();
         let ext = self.ext_path(&oh);
         if fs::read(&ext).ok().as_deref() != Some(&rec[..]) {
             self.write_cache_entry(&ext, &rec)?;
@@ -268,7 +269,7 @@ impl Store {
         let (cached_oh, prev) = read_stat_cache(&cache_path);
         let scan = match scan(&src, &prev) {
             Ok(s) => s,
-            Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if matches!(e.current_context(), StoreError::Io(_)) && io_kind(&e) == Some(io::ErrorKind::NotFound) => {
                 return Ok(Some(RefChanged {
                     path: src,
                     pinned: *oh,
@@ -295,11 +296,11 @@ impl Store {
         let shards = match fs::read_dir(self.root().join("ext")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for sh in shards {
-            for e in fs::read_dir(sh?.path())? {
-                let name = e?.file_name();
+            for e in fs::read_dir(sh.pass()?.path()).pass()? {
+                let name = e.pass()?.file_name();
                 let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
                 let Ok(d) = Digest::from_hex(hex) else { continue };
                 let oh = Id::new(crate::hash::HashKind::Oh, d);
@@ -316,7 +317,7 @@ impl Store {
         match fs::remove_file(self.ext_path(oh)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 }

@@ -400,8 +400,9 @@ impl FileWatch<'_> {
             }
             Err(e) => {
                 // Reported once: the next change of what it read tries again.
-                if !matches!(e, xin_py::PyError::Reported(_)) {
+                if !matches!(e.current_context(), xin_py::PyError::Reported(_)) {
                     eprintln!("{} {e}", crate::style::xin_error());
+                    crate::error::print_trace(&e);
                 }
                 println!("{}", crate::style::quiet(&format!("{program} failed: {}", self.meanwhile())));
                 self.status.broken(Some(format!("{program} failed")));

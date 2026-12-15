@@ -29,6 +29,7 @@ use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
 use crate::nix::{ImportMode, NixPath};
 use crate::history::HistoryEntry;
+use crate::report::{Pass, Report, passed};
 use crate::store::{Producer, Result, Store, StoreError};
 
 pub const GC_LOCK: &str = "gc.lock";
@@ -355,7 +356,7 @@ impl Store {
     /// meanwhile wait for us. A shared store honours temp roots instead (D-42).
     pub fn gc(&self, opts: &GcOptions) -> Result<GcReport> {
         if !self.writable() {
-            return Err(StoreError::ReadOnly);
+            return Err(Report::new(StoreError::ReadOnly));
         }
         let shared = self.header().shared;
         let _lock = if opts.dry_run { None } else { Some(self.take_gc_lock()?) };
@@ -364,7 +365,7 @@ impl Store {
         // we see their lease.
         let others = self.other_leases();
         if others > 0 && !opts.dry_run && !shared {
-            return Err(StoreError::InUse(others));
+            return Err(Report::new(StoreError::InUse(others)));
         }
 
         let mut report = GcReport::default();
@@ -566,11 +567,11 @@ impl Store {
         }
         self.sweep_trash();
         for (path, _) in &release {
-            fs::remove_file(path)?;
+            fs::remove_file(path).pass()?;
         }
         if shared || opts.only.is_some() {
             for rel in &failed {
-                crate::store::force_remove(&self.root().join(rel))?;
+                crate::store::force_remove(&self.root().join(rel)).pass()?;
                 // The ih directory, once it is empty.
                 if let Some(dir) = Path::new(rel).parent() {
                     self.remove_failed_dir_if_empty(dir);
@@ -611,11 +612,11 @@ impl Store {
         let shards = match fs::read_dir(self.root().join("o")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for sh in shards {
-            for e in fs::read_dir(sh?.path())? {
-                let name = e?.file_name();
+            for e in fs::read_dir(sh.pass()?.path()).pass()? {
+                let name = e.pass()?.file_name();
                 if let Ok(d) = Digest::from_hex(&name.to_string_lossy()) {
                     out.push(Id::new(HashKind::Oh, d));
                 }
@@ -631,7 +632,7 @@ impl Store {
         let lock = self.take_gc_lock()?;
         match self.other_leases() {
             0 => Ok(lock),
-            n => Err(StoreError::InUse(n)),
+            n => Err(Report::new(StoreError::InUse(n))),
         }
     }
 
@@ -641,14 +642,14 @@ impl Store {
             // Stale: left by a dead GC on this host.
             let _ = fs::remove_file(&path);
         }
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                StoreError::Invalid(format!("another garbage collection is running ({})", path.display()))
-            } else {
-                e.into()
+        let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(Report::new(StoreError::Invalid(format!("another garbage collection is running ({})", path.display()))));
             }
-        })?;
-        io::Write::write_all(&mut f, &crate::store::lease_info().pretty())?;
+            Err(e) => return Err(passed(e)),
+        };
+        io::Write::write_all(&mut f, &crate::store::lease_info().pretty()).pass()?;
         Ok(GcLock(path))
     }
 }

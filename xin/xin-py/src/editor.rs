@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value as TomlValue};
+use xin_store::{Pass, passed};
 use xin_store::Value;
 
 use crate::{Host, IFD_GRAPH, Level, PyError, Result, field, get, str_field};
@@ -56,7 +57,7 @@ pub fn update(root: &Path, graph: &Value, editors: &[Editor], host: &mut dyn Hos
         if !managed.is_empty() {
             apply(root, &managed, &[], host)?;
         }
-        remove_view(root)?;
+        remove_view(root).pass()?;
         return write_managed(root, &[]);
     }
     let mut export: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -69,7 +70,7 @@ pub fn update(root: &Path, graph: &Value, editors: &[Editor], host: &mut dyn Hos
         o.insert("exports".into(), Value::object([(EDITOR_EXPORT, Value::object(entries))]));
     }
     let file = root.join(IFD_GRAPH);
-    fs::write(&file, g.pretty())?;
+    fs::write(&file, g.pretty()).pass()?;
     let jobs: Vec<&str> = export.keys().copied().collect();
     let built = host.editor(&jobs, &file);
     let _ = fs::remove_file(&file);
@@ -187,13 +188,13 @@ fn apply(root: &Path, managed: &[String], entries: &[Entry], host: &mut dyn Host
     let old = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(passed(e)),
     };
     let (new, before) = pyproject(&old, managed, entries).map_err(|why| PyError::Toml { path: path.clone(), why })?;
     if new == old {
         return Ok(());
     }
-    fs::write(&path, &new)?;
+    fs::write(&path, &new).pass()?;
     for e in entries.iter().filter(|e| !is_library(&e.root)) {
         if before.get(&e.root) != Some(e) {
             host.note(&format!("pyproject.toml: editors see {} in {}/", e.extra_path, e.root));
@@ -331,9 +332,9 @@ fn read_managed(root: &Path) -> Result<Vec<String>> {
     let text = match fs::read(root.join(MANAGED)) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(passed(e)),
     };
-    let v = Value::decode_lenient(&text)?;
+    let v = Value::decode_lenient(&text).pass()?;
     match field(&v, "python")? {
         Value::Array(a) => Ok(a.iter().filter_map(|x| if let Value::Str(s) = x { Some(s.clone()) } else { None }).collect()),
         _ => Ok(Vec::new()),
@@ -346,13 +347,13 @@ fn write_managed(root: &Path, roots: &[String]) -> Result<()> {
         match fs::remove_file(&p) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         }
         return Ok(());
     }
-    crate::ignore_xin_dir(root)?;
+    crate::ignore_xin_dir(root).pass()?;
     let v = Value::object([("python", Value::Array(roots.iter().map(Value::str).collect()))]);
-    fs::write(&p, v.pretty())?;
+    fs::write(&p, v.pretty()).pass()?;
     Ok(())
 }
 

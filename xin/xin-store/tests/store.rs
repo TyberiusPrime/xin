@@ -68,12 +68,12 @@ fn init_and_open() {
     assert!(!s.header().shared);
 
     assert!(matches!(
-        Store::open(&tmp.path().join("store"), Some("other")),
+        Store::open(&tmp.path().join("store"), Some("other")).as_context(),
         Err(StoreError::WrongStore { .. })
     ));
-    assert!(matches!(Store::open(tmp.path(), None), Err(StoreError::NotAStore(_))));
+    assert!(matches!(Store::open(tmp.path(), None).as_context(), Err(StoreError::NotAStore(_))));
     assert!(matches!(
-        Store::init(&tmp.path().join("store"), InitOptions::default()),
+        Store::init(&tmp.path().join("store"), InitOptions::default()).as_context(),
         Err(StoreError::NotEmpty(_))
     ));
 }
@@ -86,8 +86,8 @@ fn unknown_header_version_is_refused() {
     let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 2", "\"xin_store\": 3");
     fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
-    assert!(matches!(Store::open(s.root(), None), Err(StoreError::BadHeader { .. })));
-    assert!(matches!(store::upgrade(s.root()), Err(StoreError::BadHeader { .. })));
+    assert!(matches!(Store::open(s.root(), None).as_context(), Err(StoreError::BadHeader { .. })));
+    assert!(matches!(store::upgrade(s.root()).as_context(), Err(StoreError::BadHeader { .. })));
 }
 
 /// `s` as a format 1 store had it: each manifest with its tree inside, no tree files.
@@ -123,14 +123,14 @@ fn an_old_store_is_refused_until_upgraded() {
     drop(s);
     as_format_1(&Store::open(&root, None).unwrap());
 
-    match Store::open(&root, None) {
+    match Store::open(&root, None).as_context() {
         Err(e @ StoreError::OldFormat(_)) => snap!(e.to_string(), @"[tmp]/store: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`"),
         other => panic!("{:?}", other.map(|_| ())),
     }
     // In use: refused.
     let lease = root.join("roots/tmp/someone");
     fs::write(&lease, "{}").unwrap();
-    assert!(matches!(store::upgrade(&root), Err(StoreError::UpgradeInUse(1))));
+    assert!(matches!(store::upgrade(&root).as_context(), Err(StoreError::UpgradeInUse(1))));
     fs::remove_file(&lease).unwrap();
 
     // Interrupted after one manifest: the run after it does the rest.
@@ -325,7 +325,7 @@ fn references_and_closure_invariant() {
     // Referencing something not in the store violates D-10.
     let st = s.stage().unwrap();
     fs::write(st.payload(), format!("see {}", missing.digest.to_hex())).unwrap();
-    assert!(matches!(s.commit(&{ st }, &spec), Err(StoreError::MissingRef(id)) if id == missing));
+    assert!(matches!(s.commit(&{ st }, &spec).as_context(), Err(StoreError::MissingRef(id)) if *id == missing));
     assert!(tmp_is_empty(&s));
 }
 
@@ -340,9 +340,9 @@ fn captured_absolute_path_fails() {
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
     fs::write(st.payload().join("log.txt"), "reading /xin-1a2b3c/o/ab/cd/x").unwrap();
-    match s.commit(&{ st }, &spec) {
+    match s.commit(&{ st }, &spec).as_context() {
         Err(StoreError::Capture { captures, total }) => {
-            assert_eq!(total, 1);
+            assert_eq!(*total, 1);
             assert_eq!(captures[0].path, Path::new("log.txt"));
             assert_eq!(captures[0].offset, 8);
         }
@@ -397,7 +397,7 @@ fn claims() {
     let ghost = Node::file(false, b"ghost").oh();
     let ih2 = Value::object([("v", Value::Int(2))]).encode_with_id(HashKind::Ih).1;
     assert!(matches!(
-        s.claim(&ih2, &outs(ghost), None),
+        s.claim(&ih2, &outs(ghost), None).as_context(),
         Err(StoreError::OutputNotCommitted(_))
     ));
 }
@@ -466,7 +466,7 @@ fn destroy_store() {
 
     // Another live handle (same process here, but its own lease) blocks removal.
     let other = Store::open(&root, None).unwrap();
-    let s = match s.destroy(false) {
+    let s = match s.destroy(false).as_context() {
         Err(StoreError::InUse(1)) => Store::open(&root, None).unwrap(),
         other => panic!("{other:?}"),
     };
@@ -495,8 +495,8 @@ fn nix_refs_need_imports_and_are_recorded() {
     };
 
     // Not imported: the closure check fails.
-    match s.commit(&job_output(), &spec) {
-        Err(StoreError::NixNotImported(x)) => assert_eq!(x, tool),
+    match s.commit(&job_output(), &spec).as_context() {
+        Err(StoreError::NixNotImported(x)) => assert_eq!(*x, tool),
         other => panic!("{other:?}"),
     }
 
@@ -770,7 +770,7 @@ fn gc_keeps_what_snapshots_need() {
 
     // Another process with the store open: no GC.
     let other = Store::open(s.root(), None).unwrap();
-    assert!(matches!(s.gc(&GcOptions::default()), Err(StoreError::InUse(1))));
+    assert!(matches!(s.gc(&GcOptions::default()).as_context(), Err(StoreError::InUse(1))));
     drop(other);
 
     let dry = s.gc(&GcOptions { dry_run: true, ..Default::default() }).unwrap();
@@ -852,7 +852,7 @@ fn opening_declared_stores() {
 
     // A different store at the declared path is an error, never a silent switch.
     let wrong = decl("genomes", shared.root(), Some("00000000-0000-4000-8000-000000000000"));
-    assert!(matches!(open_attached(&project, &[wrong]), Err(StoreError::WrongStore { .. })));
+    assert!(matches!(open_attached(&project, &[wrong]).as_context(), Err(StoreError::WrongStore { .. })));
     // The same store twice, or the project store itself.
     let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
     snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid])"#);

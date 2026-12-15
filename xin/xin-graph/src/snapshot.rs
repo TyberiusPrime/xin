@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use fs_err as fs;
 
-use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Store, StoreError, Value};
+use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Report, Store, StoreError, Value, passed};
 
 use crate::eval::{Evaluation, Status};
 use crate::format::Leaf;
@@ -39,7 +39,7 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, StoreError> {
+fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, Report<StoreError>> {
     Ok(match b {
         Some(b) => Value::id(store.put_bytes_object(b)?),
         None => Value::Null,
@@ -47,7 +47,7 @@ fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, StoreError> {
 }
 
 /// A graph arrived: write its snapshot and advance HEAD. Returns the snapshot id and history entry.
-pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry), StoreError> {
+pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry), Report<StoreError>> {
     let mut fields = vec![
         ("v", Value::Int(2)),
         ("parent", store.head()?.map_or(Value::Null, Value::id)),
@@ -78,12 +78,12 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
 }
 
 /// The version of `snap` is done (or superseded): record what happened to its jobs.
-pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(), StoreError> {
+pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(), Report<StoreError>> {
     finish_with_view(store, snap, lock_after, eval, None)
 }
 
 /// [`finish`], also recording the result view (D-60): where it went and what it left out.
-pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation, view: Option<&ViewOutcome>) -> Result<(), StoreError> {
+pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation, view: Option<&ViewOutcome>) -> Result<(), Report<StoreError>> {
     let jobs: BTreeMap<String, Value> = eval
         .nodes
         .iter()
@@ -117,7 +117,7 @@ pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eva
 }
 
 /// [`begin`] and [`finish`] at once, for what is recorded after the fact (moves, D-45).
-pub fn record(store: &Store, input: &SnapshotInput, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(Id, HistoryEntry), StoreError> {
+pub fn record(store: &Store, input: &SnapshotInput, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(Id, HistoryEntry), Report<StoreError>> {
     let (id, entry) = begin(store, input)?;
     finish(store, &id, lock_after, eval)?;
     Ok((id, entry))
@@ -191,13 +191,13 @@ pub fn job_entry(st: &Status) -> Value {
 }
 
 /// The files the graph was made from, as objects (D-66): path → oh, `null` if it is gone.
-fn sources(store: &Store, input: &SnapshotInput) -> Result<Value, StoreError> {
+fn sources(store: &Store, input: &SnapshotInput) -> Result<Value, Report<StoreError>> {
     let mut m = BTreeMap::new();
     for p in input.sources {
         let v = match fs::read(input.root.join(p)) {
             Ok(b) => Value::id(store.put_bytes_object(&b)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         m.insert(p.clone(), v);
     }

@@ -33,6 +33,7 @@ use std::sync::Mutex;
 
 use fs_err as fs;
 use pyo3::prelude::*;
+use xin_store::{Pass, Passed, Report, passed};
 use xin_store::Value;
 
 include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
@@ -55,9 +56,9 @@ pub const LIBRARY_HASH: &str = env!("XIN_PY_LIBRARY_HASH");
 #[derive(Debug, thiserror::Error)]
 pub enum PyError {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error(transparent)]
-    Canon(#[from] xin_store::CanonError),
+    Canon(#[from] Passed<xin_store::CanonError>),
     /// The program failed without saying why (the child died).
     #[error("{0}: the graph program failed")]
     Failed(String),
@@ -75,7 +76,7 @@ pub enum PyError {
     Toml { path: PathBuf, why: String },
 }
 
-pub type Result<T, E = PyError> = std::result::Result<T, E>;
+pub type Result<T, E = Report<PyError>> = std::result::Result<T, E>;
 
 /// Files the program read (absolute), each with its fingerprint (`ingest::fingerprint`) from
 /// before it was read (D-109): a file that differs from it changed since, and the graph may
@@ -129,11 +130,11 @@ pub trait Host {
 /// `<root>/xin.json`, unless it is unchanged. `xin` is the binary whose [`CHILD_COMMAND`] runs
 /// the child.
 pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evaluation> {
-    let program = fs::canonicalize(program)?;
+    let program = fs::canonicalize(program).pass()?;
     // Before the child can read it (D-109).
     let program_fp = fingerprint(&program);
     let root = program.parent().expect("a file has a parent").to_owned();
-    let exe = fs::canonicalize(xin)?;
+    let exe = fs::canonicalize(xin).pass()?;
     let stubs = stubs_stale(&root);
     let s = |p: &Path| p.as_os_str().to_owned();
     // D-75: the interpreter and nothing else. Code comes over the pipe, as data does; the
@@ -163,7 +164,7 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     parent.host.child(ch.id(), false);
-    let status = ch.wait()?;
+    let status = ch.wait().pass()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
     let mut loaded = parent.served.clone();
     loaded.entry(program.clone()).or_insert(program_fp);
@@ -174,17 +175,17 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let done = served?;
     if !status.success() {
         let program = program.display().to_string();
-        return Err(if parent.reported { PyError::Reported(program) } else { PyError::Failed(program) });
+        return Err(if parent.reported { Report::new(PyError::Reported(program)) } else { Report::new(PyError::Failed(program)) });
     }
     let Some(done) = done else {
-        return Err(PyError::Protocol("ended without a graph".into()));
+        return Err(Report::new(PyError::Protocol("ended without a graph".into())));
     };
     let editors = editor::declared(&done)?;
     let mut ev = finish(&root, &program, program_fp, parent.served, done)?;
     for (f, fp) in parent.read {
         ev.made_from.entry(f).or_insert(fp);
     }
-    let graph = Value::decode_lenient(ev.text.as_bytes())?;
+    let graph = Value::decode_lenient(ev.text.as_bytes()).pass()?;
     editor::update(&root, &graph, &editors, parent.host)?;
     Ok(ev)
 }
@@ -232,7 +233,7 @@ fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, se
     // What the graph was made from: `xin build` keeps these files in the snapshot (D-66).
     let mut graph = field(&done, "graph")?.clone();
     let Value::Object(g) = &mut graph else {
-        return Err(PyError::Protocol("the graph is not an object".into()));
+        return Err(Report::new(PyError::Protocol("the graph is not an object".into())));
     };
     g.insert("sources".into(), Value::Array(sources));
     let text = String::from_utf8(graph.pretty()).expect("pretty JSON is UTF-8");
@@ -240,8 +241,8 @@ fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, se
     // Unchanged: not written, so that `xin watch` doesn't wake itself up.
     if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
         let tmp = root.join(".xin.json.tmp");
-        fs::write(&tmp, &text)?;
-        fs::rename(&tmp, &file)?;
+        fs::write(&tmp, &text).pass()?;
+        fs::rename(&tmp, &file).pass()?;
     }
     let mut modules = BTreeMap::new();
     if let Some(Value::Array(ms)) = obj(&done)?.get("modules") {
@@ -253,7 +254,7 @@ fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, se
         Some(Value::Str(s)) => Some(s.as_str()),
         _ => None,
     };
-    py_tree(root, &modules, stubs)?;
+    py_tree(root, &modules, stubs).pass()?;
     let mut made_from = served;
     made_from.entry(program.to_owned()).or_insert(program_fp);
     Ok(Evaluation { text, made_from })
@@ -281,11 +282,11 @@ impl Parent<'_> {
             match str_field(&msg, "t")? {
                 "read" => {
                     let reply = self.read(&msg)?;
-                    send(to, &reply)?;
+                    send(to, &reply).pass()?;
                 }
                 "use" => {
                     let reply = self.use_(&msg)?;
-                    send(to, &reply)?;
+                    send(to, &reply).pass()?;
                 }
                 "print" => {
                     let stderr = matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
@@ -301,17 +302,17 @@ impl Parent<'_> {
                 }
                 "code" => {
                     let reply = self.code(str_field(&msg, "path")?);
-                    send(to, &reply)?;
+                    send(to, &reply).pass()?;
                 }
                 "exists" => {
                     let exists = strings(&msg, "paths")?
                         .iter()
                         .map(|p| Value::Bool(self.in_project(p).is_some_and(|p| p.exists())))
                         .collect();
-                    send(to, &Value::object([("exists", Value::Array(exists))]))?;
+                    send(to, &Value::object([("exists", Value::Array(exists))])).pass()?;
                 }
                 "done" => return Ok(Some(msg)),
-                other => return Err(PyError::Protocol(format!("unknown message {other:?}"))),
+                other => return Err(Report::new(PyError::Protocol(format!("unknown message {other:?}")))),
             }
         }
     }
@@ -352,7 +353,7 @@ impl Parent<'_> {
         let graph = field(msg, "graph")?;
         self.sources(graph);
         let Value::Array(reqs) = field(msg, "reqs")? else {
-            return Err(PyError::Protocol("reqs: expected an array".into()));
+            return Err(Report::new(PyError::Protocol("reqs: expected an array".into())));
         };
         let mut wanted = Vec::new();
         for r in reqs {
@@ -614,17 +615,17 @@ fn recv(r: &mut impl Read) -> Result<Option<Value>> {
     match r.read_exact(&mut n) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(passed(e)),
     }
     let mut b = vec![0u8; u32::from_le_bytes(n) as usize];
-    r.read_exact(&mut b)?;
-    Ok(Some(Value::decode_lenient(&b)?))
+    r.read_exact(&mut b).pass()?;
+    Ok(Some(Value::decode_lenient(&b).pass()?))
 }
 
 fn obj(v: &Value) -> Result<&BTreeMap<String, Value>> {
     match v {
         Value::Object(o) => Ok(o),
-        _ => Err(PyError::Protocol("expected an object".into())),
+        _ => Err(Report::new(PyError::Protocol("expected an object".into()))),
     }
 }
 
@@ -636,13 +637,13 @@ fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
-    get(v, key).ok_or_else(|| PyError::Protocol(format!("missing {key:?}")))
+    get(v, key).ok_or_else(|| Report::new(PyError::Protocol(format!("missing {key:?}"))))
 }
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     match field(v, key)? {
         Value::Str(s) => Ok(s),
-        _ => Err(PyError::Protocol(format!("{key:?}: expected a string"))),
+        _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected a string")))),
     }
 }
 
@@ -652,10 +653,10 @@ fn strings(v: &Value, key: &str) -> Result<Vec<String>> {
             .iter()
             .map(|x| match x {
                 Value::Str(s) => Ok(s.clone()),
-                _ => Err(PyError::Protocol(format!("{key:?}: expected strings"))),
+                _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected strings")))),
             })
             .collect(),
-        _ => Err(PyError::Protocol(format!("{key:?}: expected an array"))),
+        _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected an array")))),
     }
 }
 
@@ -746,8 +747,8 @@ pub fn ensure_stubs(root: &Path) -> Result<bool> {
         py.import("xin._stubs")?.call_method0("render")?.extract()
     })
     .map_err(|e| PyError::Python(Python::attach(|py| format_err(py, &e))))?;
-    ignore_xin_dir(root)?;
-    write_stubs(root, &stubs)?;
+    ignore_xin_dir(root).pass()?;
+    write_stubs(root, &stubs).pass()?;
     Ok(true)
 }
 

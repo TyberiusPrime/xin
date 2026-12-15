@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xin_sandbox::place::{PlaceError, copy_result};
-use xin_store::{GcOptions, GcReport, HashKind, Id, Store, StoreError, Value};
+use xin_store::{GcOptions, GcReport, HashKind, Id, Pass, Passed, Report, Store, StoreError, Value};
 
 use crate::eval::Status;
 use crate::format::{Graph, Node};
@@ -17,12 +17,12 @@ use crate::format::{Graph, Node};
 #[derive(Debug, thiserror::Error)]
 pub enum LocationError {
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
     #[error("{job}: {source}")]
-    Place { job: String, source: Box<PlaceError> },
+    Place { job: String, source: Passed<PlaceError> },
 }
 
-type Result<T, E = LocationError> = std::result::Result<T, E>;
+type Result<T, E = Report<LocationError>> = std::result::Result<T, E>;
 
 /// A store of the project by name; `None` is the project store.
 pub type StoreName = Option<String>;
@@ -64,7 +64,7 @@ pub type JobResult = (Id, BTreeMap<String, Id>);
 /// The latest result of each job: from the newest snapshot entry with an IH and outputs.
 pub fn latest_results(project: &Store) -> Result<BTreeMap<String, JobResult>> {
     let mut out = BTreeMap::new();
-    for e in project.history()?.iter().rev() {
+    for e in project.history().pass()?.iter().rev() {
         let Ok(Value::Object(snap)) = project.snapshot(&e.snap) else { continue };
         let Some(Value::Object(jobs)) = snap.get("jobs") else { continue };
         for (job, entry) in jobs {
@@ -117,7 +117,7 @@ pub fn locations(project: &Store, stores: &[(String, Store)], graph: &Graph) -> 
             if all(s) {
                 holders.push(name.clone());
             }
-            if s.lookup(ih)?.is_some_and(|r| r.outputs == *outputs) {
+            if s.lookup(ih).pass()?.is_some_and(|r| r.outputs == *outputs) {
                 claimed.push(name);
             }
         }
@@ -183,7 +183,7 @@ pub struct MadeSo {
 /// project store to ourselves), and the other stores run a GC limited to these outputs,
 /// which deletes only what no other project and no running process needs.
 pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, remove: bool) -> Result<MadeSo> {
-    let _lock = if remove { Some(project.lock_exclusive()?) } else { None };
+    let _lock = if remove { Some(project.lock_exclusive().pass()?) } else { None };
     let mut done = MadeSo::default();
     let mut elsewhere: BTreeMap<StoreName, BTreeSet<Id>> = BTreeMap::new();
     for loc in locations(project, stores, graph)? {
@@ -202,7 +202,10 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
         let moved = !loc.placed();
         if moved {
             copy_result(project, to, &loc.ih, &loc.outputs, Some(&loc.job), loc.used_from.as_deref(), loc.wanted.as_deref())
-                .map_err(|source| LocationError::Place { job: loc.job.clone(), source: Box::new(source) })?;
+                .map_err(|e| {
+                    let place = LocationError::Place { job: loc.job.clone(), source: Passed::new(e.to_string()) };
+                    e.change_context(place)
+                })?;
         }
         // The project uses the wanted copy.
         for o in loc.outputs.values() {
@@ -211,7 +214,7 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
             if !(stub_elsewhere || local_copy) {
                 continue;
             }
-            let changed = project.replace_with_glue(o, to)?;
+            let changed = project.replace_with_glue(o, to).pass()?;
             done.unglued_local += usize::from(changed && local_copy);
         }
         if remove {
@@ -241,7 +244,7 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
         if let Some(n) = &name
             && let Some(root) = project_root_path(project)
         {
-            project.refresh_root_in(s, &root, &wanted_in(project, graph, n)?)?;
+            project.refresh_root_in(s, &root, &wanted_in(project, graph, n)?).pass()?;
         }
         let r = s.gc(&GcOptions {
             only: Some(only),

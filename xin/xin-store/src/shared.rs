@@ -17,6 +17,7 @@ use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, HashKind, Id, Oh};
 use crate::nix::{ImportMode, NixPath};
+use crate::report::{Pass, Report, passed};
 use crate::store::{Result, Store, StoreError, V1, hostname, random_hex, unix_now, write_file};
 
 /// Temp roots, in a lease's directory `tmp/<lease>/`.
@@ -44,21 +45,24 @@ fn corrupt(path: &Path, why: impl Into<String>) -> StoreError {
 pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String, Store)>> {
     let mut out: Vec<(String, Store)> = Vec::new();
     for a in list {
-        let s = Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e {
-            StoreError::NotAStore(p) => StoreError::Invalid(format!(
-                "store {:?}: {} is not a xin store (moved or not mounted?); \
-                 after a move, fix its path in the graph and run `xin store attach`",
-                a.name,
-                p.display()
-            )),
-            e => e,
+        let s = Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e.current_context() {
+            StoreError::NotAStore(p) => {
+                let why = format!(
+                    "store {:?}: {} is not a xin store (moved or not mounted?); \
+                     after a move, fix its path in the graph and run `xin store attach`",
+                    a.name,
+                    p.display()
+                );
+                e.change_context(StoreError::Invalid(why))
+            }
+            _ => e,
         })?;
         let id = &s.header().store_id;
         if *id == project.header().store_id {
-            return Err(StoreError::Invalid(format!("store {:?} is the project store itself", a.name)));
+            return Err(Report::new(StoreError::Invalid(format!("store {:?} is the project store itself", a.name))));
         }
         if let Some((other, _)) = out.iter().find(|(_, o)| o.header().store_id == *id) {
-            return Err(StoreError::Invalid(format!("stores {other:?} and {:?} are the same store ({id})", a.name)));
+            return Err(Report::new(StoreError::Invalid(format!("stores {other:?} and {:?} are the same store ({id})", a.name))));
         }
         out.push((a.name.clone(), s));
     }
@@ -95,9 +99,9 @@ pub struct ProjectRoot {
 impl ProjectRoot {
     fn read(path: &Path) -> Result<Self> {
         let rec: V1<ProjectRoot> =
-            from_slice(&fs::read(path)?).map_err(|e| corrupt(path, e.to_string()))?;
+            from_slice(&fs::read(path).pass()?).map_err(|e| corrupt(path, e.to_string()))?;
         if rec.v != 1 {
-            return Err(corrupt(path, "unsupported version"));
+            return Err(Report::new(corrupt(path, "unsupported version")));
         }
         Ok(rec.rec)
     }
@@ -106,7 +110,7 @@ impl ProjectRoot {
 /// Project ids are store ids (UUIDs); refuse anything that could leave `roots/`.
 fn check_project_id(id: &str) -> Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return Err(StoreError::Invalid(format!("bad project id {id:?}")));
+        return Err(Report::new(StoreError::Invalid(format!("bad project id {id:?}"))));
     }
     Ok(())
 }
@@ -122,12 +126,12 @@ impl Store {
         let it = match fs::read_dir(self.root().join("roots")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let e = e?;
+            let e = e.pass()?;
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !name.ends_with(".json") || !e.file_type()?.is_file() {
+            if name.starts_with('.') || !name.ends_with(".json") || !e.file_type().pass()?.is_file() {
                 continue;
             }
             out.push(ProjectRoot::read(&e.path())?);
@@ -141,8 +145,8 @@ impl Store {
         check_project_id(&root.project)?;
         let dir = self.lease_dir().ok_or(StoreError::ReadOnly)?;
         let tmp = dir.join(format!("root-{}", random_hex(8)));
-        write_file(&tmp, &to_value(&V1 { v: 1, rec: root })?.pretty(), self.header().read.file_mode())?;
-        fs::rename(&tmp, self.project_root_path(&root.project))?;
+        write_file(&tmp, &to_value(&V1 { v: 1, rec: root }).pass()?.pretty(), self.header().read.file_mode())?;
+        fs::rename(&tmp, self.project_root_path(&root.project)).pass()?;
         Ok(())
     }
 
@@ -153,7 +157,7 @@ impl Store {
         match fs::remove_file(self.project_root_path(project)) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
@@ -191,9 +195,9 @@ impl Store {
             .append(true)
             .create(true)
             .mode(0o640)
-            .open(dir.join(TEMP_ROOTS))?;
-        f.write_all(&lines)?;
-        f.sync_data()?;
+            .open(dir.join(TEMP_ROOTS)).pass()?;
+        f.write_all(&lines).pass()?;
+        f.sync_data().pass()?;
         drop(f);
         drop(done);
         crate::gc::wait_for_gc(self.root());
@@ -207,10 +211,10 @@ impl Store {
         let it = match fs::read_dir(self.root().join("roots/tmp")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((objects, nix)),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let dir = self.root().join("tmp").join(e?.file_name());
+            let dir = self.root().join("tmp").join(e.pass()?.file_name());
             if Some(dir.as_path()) == self.lease_dir() {
                 continue;
             }
@@ -218,7 +222,7 @@ impl Store {
             let data = match fs::read(&file) {
                 Ok(d) => d,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(passed(e)),
             };
             for line in data.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                 let line = String::from_utf8_lossy(line);
@@ -334,7 +338,7 @@ impl Store {
             };
             let got = to.commit(&st, &scan)?.oh;
             if got != oh {
-                return Err(StoreError::Invalid(format!("{oh} copied into {} hashes as {got}", to.root().display())));
+                return Err(Report::new(StoreError::Invalid(format!("{oh} copied into {} hashes as {got}", to.root().display()))));
             }
             Ok(n + 1)
         }
@@ -353,21 +357,21 @@ impl Store {
     pub fn replace_with_glue(&self, oh: &Id, other: &Store) -> Result<bool> {
         other.protect([*oh])?;
         if !other.has_object(oh) {
-            return Err(StoreError::MissingRef(*oh));
+            return Err(Report::new(StoreError::MissingRef(*oh)));
         }
-        let target = fs::canonicalize(other.object_path(oh))?;
+        let target = fs::canonicalize(other.object_path(oh)).pass()?;
         if self.is_glue(oh) && fs::canonicalize(self.object_path(oh)).ok() == Some(target.clone()) {
             return Ok(false);
         }
         let link = self.object_path(oh);
         let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
-        fs_err::os::unix::fs::symlink(&target, &tmp)?;
+        fs_err::os::unix::fs::symlink(&target, &tmp).pass()?;
         if self.is_glue(oh) {
-            fs::rename(&tmp, &link)?;
+            fs::rename(&tmp, &link).pass()?;
         } else {
             // Manifest first, then the object to the trash (§6.2), then the stub in its place.
             self.trash(oh)?;
-            fs::rename(&tmp, &link)?;
+            fs::rename(&tmp, &link).pass()?;
             self.sweep_trash();
         }
         Ok(true)
@@ -377,9 +381,9 @@ impl Store {
     pub fn recipe(&self, ih: &Id) -> Result<Option<Value>> {
         let path = self.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
         match fs::read(&path) {
-            Ok(data) => Ok(Some(Value::decode_lenient(&data)?)),
+            Ok(data) => Ok(Some(Value::decode_lenient(&data).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
@@ -390,12 +394,12 @@ impl Store {
         let shards = match fs::read_dir(self.root().join("o")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for sh in shards {
-            for e in fs::read_dir(sh?.path())? {
-                let e = e?;
-                if !e.file_type()?.is_symlink() {
+            for e in fs::read_dir(sh.pass()?.path()).pass()? {
+                let e = e.pass()?;
+                if !e.file_type().pass()?.is_symlink() {
                     continue;
                 }
                 let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else { continue };
@@ -410,7 +414,7 @@ impl Store {
 
     /// The glue stubs in this store that point into `other`.
     pub fn stubs_into(&self, other: &Store) -> Result<BTreeSet<Id>> {
-        let target = fs::canonicalize(other.root())?;
+        let target = fs::canonicalize(other.root()).pass()?;
         Ok(self
             .glue_stubs()?
             .into_iter()
@@ -435,8 +439,8 @@ impl Store {
             }
             let link = self.object_path(&oh);
             let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
-            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh))?, &tmp)?;
-            fs::rename(&tmp, &link)?;
+            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh)).pass()?, &tmp).pass()?;
+            fs::rename(&tmp, &link).pass()?;
             n += 1;
         }
         Ok(n)
@@ -448,10 +452,10 @@ impl Store {
         let it = match fs::read_dir(self.root().join("roots/nix")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let e = e?;
+            let e = e.pass()?;
             let name = e.file_name().to_string_lossy().into_owned();
             if let Ok(p) = NixPath::new(&format!("/nix/store/{name}")) {
                 out.push((e.path(), p));

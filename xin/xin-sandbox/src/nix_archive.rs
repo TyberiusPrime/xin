@@ -11,11 +11,11 @@ use std::process::Command;
 use fs_err as fs;
 
 use serde::Deserialize;
-use xin_store::{LockFile, NixArchive, NixImport, NixPath, Store, Value, from_value};
+use xin_store::{LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value, passed};
 
 use crate::nix::{self, ExprInput, ExprSpec, NixError, NixSpec, Select, copied, installable, json, nix_cmd, path_info};
 
-type Result<T, E = NixError> = std::result::Result<T, E>;
+type Result<T, E = Report<NixError>> = std::result::Result<T, E>;
 
 /// A `nix` node of the lock file, as it was pinned.
 #[derive(Clone, Debug)]
@@ -177,11 +177,11 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     }
     for p in &todo {
         if !drv_of.contains_key(*p) && !drvs.is_empty() {
-            return Err(NixError::ArchiveMismatch {
+            return Err(Report::new(NixError::ArchiveMismatch {
                 node: node.describe(),
                 path: (*p).clone(),
                 drvs: drvs.clone(),
-            });
+            }));
         }
     }
 
@@ -206,10 +206,10 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         cmd.args(["--query", "--outputs"]).args(fods.iter().map(NixPath::as_str));
         let outs = lines(&nix::nix(&mut cmd)?, &cmd)?;
         if outs.len() != fods.len() {
-            return Err(NixError::Parse {
+            return Err(Report::new(NixError::Parse {
                 cmd: nix::describe(&cmd),
                 why: format!("{} outputs for {} fixed-output derivations", outs.len(), fods.len()),
-            });
+            }));
         }
         fod_out.extend(fods.iter().cloned().zip(outs));
     }
@@ -237,11 +237,11 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     // Copy all of it, closed over Nix references, references first.
     let made_from: BTreeSet<NixPath> = graph.iter().chain(fod_out.values()).chain(sources.values()).cloned().collect();
     let wanted: BTreeSet<NixPath> = made_from.iter().chain(todo.iter().copied()).cloned().collect();
-    store.protect_nix(wanted.iter())?;
+    store.protect_nix(wanted.iter()).pass()?;
     let mut cmd = nix_cmd();
     cmd.args(["path-info", "--json", "--recursive"]).args(wanted.iter().map(NixPath::as_str));
     let infos: BTreeMap<NixPath, NixImport> = path_info(&mut cmd)?.into_iter().map(|r| (r.path.clone(), r)).collect();
-    store.protect_nix(infos.keys())?;
+    store.protect_nix(infos.keys()).pass()?;
     let (copied_now, copied_bytes) = copy_closure(store, &infos)?;
 
     // Records, and the copies replace the roots.
@@ -284,12 +284,12 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
             sources: sources.clone(),
             paths: paths.into_iter().collect(),
             at_ms,
-        })?;
+        }).pass()?;
         let link = store.root().join("roots/nix").join(p.basename());
         match fs::remove_file(&link) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(NixError::Store(e.into())),
+            Err(e) => return Err(passed(passed::<_, xin_store::StoreError>(e))),
         }
         done.push(Archived {
             path: p.clone(),
@@ -321,7 +321,7 @@ fn copy_closure(store: &Store, infos: &BTreeMap<NixPath, NixImport>) -> Result<(
         if copied(store, &rec.path) {
             continue;
         }
-        store.copy_nix_import(rec)?;
+        store.copy_nix_import(rec).pass()?;
         n += 1;
         bytes += rec.nar_size;
     }
@@ -346,13 +346,13 @@ fn fixed_output(drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
                 Some(Value::Object(d)) => d,
                 _ => m,
             },
-            _ => return Err(bad("not an object")),
+            _ => return Err(Report::new(bad("not an object"))),
         };
         for (k, d) in all {
             let p = if k.starts_with('/') { k.clone() } else { format!("/nix/store/{k}") };
             let p = NixPath::new(&p).map_err(|e| bad(&e.to_string()))?;
-            let Value::Object(d) = d else { return Err(bad("derivation is not an object")) };
-            let Some(Value::Object(outputs)) = d.get("outputs") else { return Err(bad("no outputs")) };
+            let Value::Object(d) = d else { return Err(Report::new(bad("derivation is not an object"))) };
+            let Some(Value::Object(outputs)) = d.get("outputs") else { return Err(Report::new(bad("no outputs"))) };
             let fixed = outputs.values().any(|o| matches!(o, Value::Object(o) if o.contains_key("hash") && !o.contains_key("impure")));
             if fixed {
                 out.insert(p);
@@ -380,11 +380,11 @@ fn flake_sources(v: &Value, prefix: &str, out: &mut BTreeMap<String, NixPath>) -
 
 fn check_pin(node: &str, pinned: &[NixPath], got: &[NixPath]) -> Result<()> {
     if pinned != got {
-        return Err(NixError::PinMismatch {
+        return Err(Report::new(NixError::PinMismatch {
             flake: node.to_owned(),
             pinned: pinned.to_vec(),
             got: got.to_vec(),
-        });
+        }));
     }
     Ok(())
 }
@@ -395,9 +395,11 @@ fn lines(out: &[u8], cmd: &Command) -> Result<Vec<NixPath>> {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
-            NixPath::new(l.trim()).map_err(|e| NixError::Parse {
-                cmd: nix::describe(cmd),
-                why: e.to_string(),
+            NixPath::new(l.trim()).map_err(|e| {
+                Report::new(NixError::Parse {
+                    cmd: nix::describe(cmd),
+                    why: e.to_string(),
+                })
             })
         })
         .collect()

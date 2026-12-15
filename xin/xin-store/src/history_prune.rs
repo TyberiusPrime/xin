@@ -17,6 +17,7 @@ use crate::codec::{from_slice, to_value};
 use crate::gc::{Keep, Window, obj, str_of};
 use crate::hash::{Digest, HashKind, Id};
 use crate::history::HistoryEntry;
+use crate::report::{Pass, Report, passed};
 use crate::store::{Result, Store, StoreError, V1, force_remove, random_hex, write_file};
 
 /// An execution record: its store-relative path and its fields.
@@ -109,16 +110,16 @@ impl Store {
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         let mut out = vec![];
         for e in it {
-            let e = e?;
+            let e = e.pass()?;
             let name = e.file_name().to_string_lossy().into_owned();
             if !name.contains("-pruned-") || !name.ends_with(".json") {
                 continue;
             }
-            let Ok(rec) = from_slice::<V1<PruneMarker>>(&fs::read(e.path())?) else { continue };
+            let Ok(rec) = from_slice::<V1<PruneMarker>>(&fs::read(e.path()).pass()?) else { continue };
             out.push(rec.rec);
         }
         out.sort_by_key(|m| (m.first_ms, m.last_ms, m.at_ms));
@@ -137,15 +138,15 @@ impl Store {
             let shards = match fs::read_dir(self.root().join(dir)) {
                 Ok(it) => it,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(passed(e)),
             };
             for sh in shards {
-                let sh = sh?;
-                if !sh.file_type()?.is_dir() {
+                let sh = sh.pass()?;
+                if !sh.file_type().pass()?.is_dir() {
                     continue;
                 }
-                for e in fs::read_dir(sh.path())? {
-                    let name = e?.file_name().to_string_lossy().into_owned();
+                for e in fs::read_dir(sh.path()).pass()? {
+                    let name = e.pass()?.file_name().to_string_lossy().into_owned();
                     let Some(hex) = name.strip_suffix(suffix) else { continue };
                     if let Ok(d) = Digest::from_hex(hex) {
                         out.insert(Id::new(HashKind::Ih, d));
@@ -162,17 +163,17 @@ impl Store {
         let shards = match fs::read_dir(self.root().join("l")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for sh in shards {
-            let sh = sh?;
-            if !sh.file_type()?.is_dir() {
+            let sh = sh.pass()?;
+            if !sh.file_type().pass()?.is_dir() {
                 continue;
             }
-            for e in fs::read_dir(sh.path())? {
-                let e = e?;
+            for e in fs::read_dir(sh.path()).pass()? {
+                let e = e.pass()?;
                 if let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) {
-                    out.push((Id::new(HashKind::Log, d), e.metadata()?.len()));
+                    out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
                 }
             }
         }
@@ -182,24 +183,25 @@ impl Store {
     /// Prune the history (D-105). Needs the project store to ourselves, like a GC.
     pub fn prune_history(&self, opts: &PruneOptions) -> Result<PruneReport> {
         if !self.writable() {
-            return Err(StoreError::ReadOnly);
+            return Err(Report::new(StoreError::ReadOnly));
         }
         if self.header().shared {
-            return Err(StoreError::Invalid(
+            return Err(Report::new(StoreError::Invalid(
                 "a shared store has no history to prune: prune the projects' own stores".into(),
-            ));
+            )));
         }
         let _lock = if opts.dry_run {
             None
         } else {
             match self.lock_exclusive() {
                 Ok(l) => Some(l),
-                Err(StoreError::InUse(n)) => {
-                    return Err(StoreError::Invalid(format!(
-                        "the store is in use by {n} other process(es): prune it when nothing else uses it"
-                    )));
-                }
-                Err(e) => return Err(e),
+                Err(e) => match *e.current_context() {
+                    StoreError::InUse(n) => {
+                        let why = format!("the store is in use by {n} other process(es): prune it when nothing else uses it");
+                        return Err(e.change_context(StoreError::Invalid(why)));
+                    }
+                    _ => return Err(e),
+                },
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
@@ -353,7 +355,7 @@ impl Store {
             remove_file(&self.root().join("d").join(format!("{}.json", ih.digest.sharded_path())))?;
         }
         for rel in &attempts {
-            force_remove(&self.root().join(rel))?;
+            force_remove(&self.root().join(rel)).pass()?;
             if let Some(dir) = Path::new(rel).parent() {
                 self.remove_failed_dir_if_empty(dir);
             }
@@ -383,11 +385,11 @@ impl Store {
         for g in gaps {
             let (first, last) = (g[0].time_ms, g[g.len() - 1].time_ms);
             let marker = PruneMarker { first_ms: first, last_ms: last, count: g.len(), at_ms: now_ms };
-            let v = to_value(&V1 { v: 1, rec: marker })?;
+            let v = to_value(&V1 { v: 1, rec: marker }).pass()?;
             let path = dir.join(format!("{first:015}-pruned-{}.json", random_hex(4)));
             let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
             write_file(&tmp, &v.pretty(), 0o640)?;
-            fs::rename(&tmp, &path)?;
+            fs::rename(&tmp, &path).pass()?;
         }
         Ok(())
     }
@@ -397,6 +399,6 @@ fn remove_file(p: &Path) -> Result<()> {
     match fs::remove_file(p) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(passed(e)),
     }
 }

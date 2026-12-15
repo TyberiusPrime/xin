@@ -13,7 +13,7 @@ use fs_err as fs;
 
 use xin_remote::{FetchError, Fetched, Remote};
 use xin_sandbox::{BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
-use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Referenced, Store, StoreError, Value};
+use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Pass, Passed, Referenced, Report, Store, StoreError, Value, passed, passed_as};
 
 use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Needs, Node, RefExpr, topo_order};
 use petgraph::Direction::Incoming;
@@ -23,11 +23,11 @@ use crate::sched::{Admission, Budget, pin_thread};
 #[derive(Debug, thiserror::Error)]
 pub enum EvalError {
     #[error(transparent)]
-    Format(#[from] FormatError),
+    Format(#[from] Passed<FormatError>),
     #[error(transparent)]
-    Lock(#[from] LockError),
+    Lock(#[from] Passed<LockError>),
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
 }
 
 /// What happened to one node.
@@ -251,7 +251,7 @@ pub fn evaluate(
     graph: &Graph,
     targets: &[String],
     progress: &mut dyn FnMut(&str, &Status),
-) -> Result<Evaluation, EvalError> {
+) -> Result<Evaluation, Report<EvalError>> {
     evaluate_with(cx, graph, targets, Budget::detect(), progress)
 }
 
@@ -342,7 +342,7 @@ enum Done {
         remake: Option<(BTreeMap<String, Id>, String)>,
     },
     /// An object and its closure from remote number `remote`.
-    Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
+    Download { oh: Id, remote: usize, result: Result<Fetched, Report<FetchError>> },
     /// A new version of the graph (D-53).
     Version(Box<Version>),
     /// The watcher is done.
@@ -541,10 +541,10 @@ struct Run {
 }
 
 impl Run {
-    fn new(cx: &Context, version: Version, estimates: &mut Estimates) -> Result<Run, EvalError> {
+    fn new(cx: &Context, version: Version, estimates: &mut Estimates) -> Result<Run, Report<EvalError>> {
         let graph = version.graph.clone();
         let targets = version.targets.as_deref();
-        let order = topo_order(&graph, targets)?;
+        let order = topo_order(&graph, targets).pass()?;
         let needs = graph.needs(order.iter().map(String::as_str));
         *estimates = learn(cx.store, &graph, &order);
         let mut priority = critical_paths(&graph, &needs, &order, estimates);
@@ -705,7 +705,7 @@ pub fn evaluate_with(
     targets: &[String],
     budget: Budget,
     progress: &mut dyn FnMut(&str, &Status),
-) -> Result<Evaluation, EvalError> {
+) -> Result<Evaluation, Report<EvalError>> {
     let mut out = None;
     let targets = (!targets.is_empty()).then(|| targets.to_vec());
     evaluate_versions(cx, Version::new(graph.clone(), targets), budget, None, progress, &mut |_, _| {}, &mut |_, e| {
@@ -739,9 +739,9 @@ pub fn evaluate_versions(
     watch: Option<&mut dyn Watch>,
     progress: &mut dyn FnMut(&str, &Status),
     started: &mut dyn FnMut(&Version, &[Carried]),
-    done: &mut dyn FnMut(&Version, Evaluation) -> Result<(), EvalError>,
-) -> Result<(), EvalError> {
-    let mut lock = LockFile::load(cx.lock)?;
+    done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
+) -> EvalResult<()> {
+    let mut lock = LockFile::load(cx.lock).pass()?;
     let forbidden = forbidden(cx.root);
     let mut estimates = Estimates::default();
     let mut run = Run::new(cx, first, &mut estimates)?;
@@ -753,7 +753,7 @@ pub fn evaluate_versions(
     let mut in_flight = 0usize;
     // When each running task started (any version).
     let mut task_started: HashMap<u64, std::time::Instant> = HashMap::new();
-    let mut fatal: Option<EvalError> = None;
+    let mut fatal: Option<Report<EvalError>> = None;
     let mut transfers = Transfers::new(cx.remotes.len());
     let mut retried: BTreeSet<String> = BTreeSet::new();
     let mut next_task = 0u64;
@@ -1004,7 +1004,7 @@ pub fn evaluate_versions(
                         match hosts.free(cx.store, &mut admission, &wanted) {
                             Ok(true) => continue,
                             Ok(false) => {}
-                            Err(e) => fatal = Some(e.into()),
+                            Err(e) => fatal = Some(passed(e)),
                         }
                         break;
                     };
@@ -1081,7 +1081,7 @@ pub fn evaluate_versions(
                 run.reported = true;
                 let mut e = run.evaluation(&mut transfers, false);
                 e.lock_used = lock.used().clone();
-                if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&run.version, e)) {
+                if let Err(e) = lock.save().pass().and_then(|()| done(&run.version, e)) {
                     fatal = Some(e);
                 }
             }
@@ -1097,7 +1097,7 @@ pub fn evaluate_versions(
                 e.interrupted = true;
                 e.cancelled = cancelled;
                 e.lock_used = lock.used().clone();
-                if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&run.version, e)) {
+                if let Err(e) = lock.save().pass().and_then(|()| done(&run.version, e)) {
                     fatal = Some(e);
                 }
                 break;
@@ -1127,7 +1127,7 @@ pub fn evaluate_versions(
             let queued: HashSet<Id> = queue.iter().filter_map(|q| if let Work::Build(r) = &q.work { r.host } else { None }).collect();
             let needed = |ih: &Id, host: &str| queued.contains(ih) || run.host_pending(host);
             if let Err(e) = hosts.poll(cx.store, &mut admission, &needed, &mut report_host) {
-                fatal.get_or_insert(e.into());
+                fatal.get_or_insert(passed(e));
             }
             let Some(first) = first else { continue };
             for message in std::iter::once(first).chain(rx.try_iter()) {
@@ -1158,14 +1158,14 @@ pub fn evaluate_versions(
                             let mut e = old.evaluation(&mut transfers, true);
                             e.cancelled = cancelled;
                             e.lock_used = lock.used().clone();
-                            if let Err(e) = lock.save().map_err(EvalError::from).and_then(|()| done(&old.version, e)) {
+                            if let Err(e) = lock.save().pass().and_then(|()| done(&old.version, e)) {
                                 fatal = Some(e);
                                 continue;
                             }
                         }
                         // Pins as they are now: `xin lock update`, an IFD round's (D-108).
                         if let Err(e) = lock.reload() {
-                            fatal = Some(e.into());
+                            fatal = Some(passed(e));
                             continue;
                         }
                         let mut carried: Vec<Carried> = run.sched.statuses.iter().map(|(id, s)| (id.clone(), s.clone())).collect();
@@ -1316,8 +1316,8 @@ pub fn evaluate_versions(
                                 t.received += f.received;
                                 transfers.arrived(oh)
                             }
-                            Err(FetchError::Store(e)) => {
-                                fatal.get_or_insert(e.into());
+                            Err(e) if matches!(e.current_context(), FetchError::Store(_)) => {
+                                fatal.get_or_insert(passed_as::<StoreError, _, _>(e));
                                 vec![]
                             }
                             Err(e) => {
@@ -1365,7 +1365,7 @@ pub fn evaluate_versions(
         stop.store(true, Ordering::Relaxed);
     });
     if let Err(e) = hosts.poll(cx.store, &mut admission, &|_, _| true, &mut report_host).and_then(|()| hosts.stop_all(cx.store, &mut admission)) {
-        fatal.get_or_insert(e.into());
+        fatal.get_or_insert(passed(e));
     }
     if let Some(e) = fatal {
         let _ = lock.save();
@@ -1611,7 +1611,9 @@ impl Sched {
     }
 }
 
-type NodeResult = Result<(Status, Option<BTreeMap<String, Ref>>), EvalError>;
+type EvalResult<T> = Result<T, Report<EvalError>>;
+
+type NodeResult = Result<(Status, Option<BTreeMap<String, Ref>>), Report<EvalError>>;
 /// A node's status and value (its outputs), once it is settled.
 type Settled = (Status, Option<BTreeMap<String, Ref>>);
 /// A lookup's answer for one build: its status and value if it needs no run.
@@ -1672,7 +1674,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
             if !p.exists() {
                 return failed(format!("{} does not exist", p.display()));
             }
-            let (oh, how) = cx.store.ingest_from(&p, cx.attached)?;
+            let (oh, how) = cx.store.ingest_from(&p, cx.attached).pass()?;
             Ok((Status::Ingested { oh, how }, out(Ref::Object(oh))))
         }
         Node::Literal { files } => {
@@ -1693,7 +1695,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                 },
                 _ => None,
             });
-            match cx.store.reference(&p, pin.as_ref())? {
+            match cx.store.reference(&p, pin.as_ref()).pass()? {
                 Ok((oh, how)) => {
                     lock.pin(&spec, Value::object([("oh", Value::id(oh))]), Some(id));
                     Ok((Status::Referenced { oh, how }, out(Ref::Object(oh))))
@@ -1718,7 +1720,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                     Ok([path]) => Ok((Status::Resolved { path: path.clone(), how: r.how }, out(Ref::Nix(path)))),
                     Err(paths) => failed(several_outputs(select, &paths)),
                 },
-                Err(xin_sandbox::NixError::Store(e)) => Err(e.into()),
+                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
                 Err(e) => failed(e.to_string()),
             }
         }
@@ -1733,7 +1735,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                         paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(", ")
                     )),
                 },
-                Err(xin_sandbox::NixError::Store(e)) => Err(e.into()),
+                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
                 Err(e) => failed(e.to_string()),
             }
         }
@@ -1748,7 +1750,7 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                 },
                 out(Ref::Object(f.oh)),
             )),
-            Err(xin_sandbox::FetchError::Store(e)) => Err(e.into()),
+            Err(e) if matches!(e.current_context(), xin_sandbox::FetchError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
             Err(e) => failed(e.to_string()),
         },
         Node::Build(_) => unreachable!("builds are not leaves"),
@@ -1756,19 +1758,19 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
 }
 
 /// Write a literal's files (D-85) into a stage and commit them: the object and whether it is new.
-fn write_literal(store: &Store, files: &BTreeMap<String, (String, bool)>) -> Result<(Id, bool), EvalError> {
+fn write_literal(store: &Store, files: &BTreeMap<String, (String, bool)>) -> Result<(Id, bool), Report<EvalError>> {
     use std::os::unix::fs::PermissionsExt;
-    let st = store.stage()?;
+    let st = store.stage().pass()?;
     let root = st.payload();
-    fs::create_dir(&root).map_err(xin_store::StoreError::from)?;
+    fs::create_dir(&root).pass::<xin_store::StoreError>().pass()?;
     for (path, (text, exec)) in files {
         let p = root.join(path);
-        fs::create_dir_all(p.parent().expect("below the root")).map_err(xin_store::StoreError::from)?;
-        fs::write(&p, text).map_err(xin_store::StoreError::from)?;
+        fs::create_dir_all(p.parent().expect("below the root")).pass::<xin_store::StoreError>().pass()?;
+        fs::write(&p, text).pass::<xin_store::StoreError>().pass()?;
         let mode = if *exec { 0o755 } else { 0o644 };
-        fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).map_err(xin_store::StoreError::from)?;
+        fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).pass::<xin_store::StoreError>().pass()?;
     }
-    let c = store.commit(&st, &xin_store::ScanSpec::default())?;
+    let c = store.commit(&st, &xin_store::ScanSpec::default()).pass()?;
     Ok((c.oh, !c.already_present))
 }
 
@@ -1812,9 +1814,9 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
 /// missing. Hits in an attached store are glued into the project store (D-42); remote hits
 /// are not downloaded here: the closure the remote announced is noted in `transfers`
 /// (D-50). A remote that is down answers soft misses, noted there too.
-fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, EvalError> {
+fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, Report<EvalError>> {
     let ihs: Vec<Id> = wave.iter().map(|r| r.ih).collect();
-    let local = cx.store.lookup_many(&ihs)?;
+    let local = cx.store.lookup_many(&ihs).pass()?;
     let usable = |r: &Ready| {
         local.get(&r.ih).is_some_and(|real| {
             real.conflicted
@@ -1827,7 +1829,7 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
         if rest.is_empty() {
             break;
         }
-        let found = s.lookup_many(&rest)?;
+        let found = s.lookup_many(&rest).pass()?;
         rest.retain(|ih| !found.contains_key(ih));
         elsewhere.extend(found.into_keys());
     }
@@ -1872,9 +1874,9 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
                     Some((Status::Cached { ih: r.ih, outputs, from: None }, Some(value)))
                 }
                 _ if elsewhere.contains(&r.ih) => {
-                    match cx.store.lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter()))? {
+                    match cx.store.lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter())).pass()? {
                         AttachedHit::Glued { from, outputs } => {
-                            cx.store.put_recipe(&r.identity())?;
+                            cx.store.put_recipe(&r.identity()).pass()?;
                             let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
                             Some((Status::Cached { ih: r.ih, outputs, from: Some(from) }, Some(value)))
                         }
@@ -1885,7 +1887,7 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
                 _ => match remote_hits.get(&r.ih) {
                     Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
-                        cx.store.put_recipe(&r.identity())?;
+                        cx.store.put_recipe(&r.identity()).pass()?;
                         let outputs = h.outputs.clone();
                         let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
                         let from = Some(cx.remotes[*i].name.clone());
@@ -1914,8 +1916,8 @@ fn trace_turned_on(old: &Node, new: &Node) -> bool {
 }
 
 /// Whether `ih` has a successful traced run in `store` (D-57).
-fn traced(store: &Store, ih: &Id) -> Result<bool, EvalError> {
-    Ok(store.exec_records(ih)?.iter().any(|(_, rec)| {
+fn traced(store: &Store, ih: &Id) -> Result<bool, Report<EvalError>> {
+    Ok(store.exec_records(ih).pass()?.iter().any(|(_, rec)| {
         matches!(rec, Value::Object(m) if m.get("status") == Some(&Value::str("ok"))
             && matches!(m.get("accessed"), Some(Value::Object(_))))
     }))
@@ -1983,7 +1985,7 @@ fn run_build_inner(
     let hints_check = hints.check.is_some();
     let o = match xin_sandbox::run_build_into(cx.store, target, cx.sup, &r.job, &hints) {
         Ok(o) => o,
-        Err(xin_sandbox::exec::ExecError::Store(e)) => return Err(e.into()),
+        Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => return Err(passed_as::<StoreError, _, _>(e)),
         Err(e) => return failed_ih(Some(ih), e.to_string()),
     };
     Ok(match o.status {
@@ -2081,7 +2083,7 @@ fn checked_cold(cx: &Context, id: &str) -> bool {
 /// A lookup's answer in a check (D-93): `Ok` to go on as usual (a job to check that has its
 /// result now misses, keeping that result in `checked`), or `Err` with the job's final status.
 #[allow(clippy::type_complexity)]
-fn check_lookup(cx: &Context, mut ready: Ready, hit: Hit) -> Result<Result<(Ready, Hit), (String, Status)>, EvalError> {
+fn check_lookup(cx: &Context, mut ready: Ready, hit: Hit) -> Result<Result<(Ready, Hit), (String, Status)>, Report<EvalError>> {
     let Some(c) = cx.check else { return Ok(Ok((ready, hit))) };
     match (c.jobs.get(&ready.id), hit) {
         (Some(j), _) if j.ih != ready.ih => {
@@ -2128,30 +2130,32 @@ fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &No
             };
             Ok((Status::Built { ih: f.ih, outputs: [("out".to_owned(), f.oh)].into(), claim: f.claim, wall: f.wall, into: None, again_for: None }, value))
         }
-        Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Store(e), .. }) => Err(e.into()),
-        Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Mismatch { what, expected, got, .. }, record }) => {
-            let key = what.split_once(' ').map_or("pin", |(k, _)| k).to_owned();
-            Ok((
-                Status::Differs {
-                    ih: xin_sandbox::fetch::ih_of(spec, &pin),
-                    before: [(key.clone(), expected)].into(),
-                    now: [(key, got)].into(),
-                    record,
-                },
-                None,
-            ))
-        }
-        Err(e) => Ok((failed_status(Some(xin_sandbox::fetch::ih_of(spec, &pin)), e.error.to_string()), None)),
+        Err(xin_sandbox::fetch::RefetchError { error, record }) => match error.current_context() {
+            xin_sandbox::FetchError::Store(_) => Err(passed_as::<StoreError, _, _>(error)),
+            xin_sandbox::FetchError::Mismatch { what, expected, got, .. } => {
+                let key = what.split_once(' ').map_or("pin", |(k, _)| k).to_owned();
+                Ok((
+                    Status::Differs {
+                        ih: xin_sandbox::fetch::ih_of(spec, &pin),
+                        before: [(key.clone(), expected.clone())].into(),
+                        now: [(key, got.clone())].into(),
+                        record,
+                    },
+                    None,
+                ))
+            }
+            _ => Ok((failed_status(Some(xin_sandbox::fetch::ih_of(spec, &pin)), error.to_string()), None)),
+        },
     }
 }
 
 /// Whether some store has a claim for `ih` (its outputs may be gone).
-fn has_claim(cx: &Context, ih: &Id) -> Result<bool, EvalError> {
-    if cx.store.lookup(ih)?.is_some() {
+fn has_claim(cx: &Context, ih: &Id) -> Result<bool, Report<EvalError>> {
+    if cx.store.lookup(ih).pass()?.is_some() {
         return Ok(true);
     }
     for (_, s) in cx.attached {
-        if s.lookup(ih)?.is_some() {
+        if s.lookup(ih).pass()?.is_some() {
             return Ok(true);
         }
     }

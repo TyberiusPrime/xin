@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use xin_sandbox::fork::{Fork, HostSpec};
 use xin_sandbox::host::{self, Host, Phase};
 use xin_sandbox::{BuildJob, ForkHint, Limits, Supervisor};
-use xin_store::{Id, Store, StoreError};
+use xin_store::{Id, Report, Store, StoreError};
 
 use crate::sched::Admission;
 
@@ -161,7 +161,7 @@ impl Hosts {
         admission: &mut Admission,
         needed: &dyn Fn(&Id, &str) -> bool,
         events: &mut dyn FnMut(HostEvent),
-    ) -> Result<(), StoreError> {
+    ) -> Result<(), Report<StoreError>> {
         let mut stop = vec![];
         for (ih, e) in &mut self.by {
             let phase = e.host.phase();
@@ -200,7 +200,7 @@ impl Hosts {
 
     /// Stop idle hosts no queued job needs (`wanted`: the identities of the queue): their
     /// memory is needed. Whether any was stopped.
-    pub fn free(&mut self, store: &Store, admission: &mut Admission, wanted: &[Id]) -> Result<bool, StoreError> {
+    pub fn free(&mut self, store: &Store, admission: &mut Admission, wanted: &[Id]) -> Result<bool, Report<StoreError>> {
         let idle: Vec<Id> = self.by.iter().filter(|(ih, e)| e.running == 0 && !wanted.contains(ih)).map(|(ih, _)| *ih).collect();
         for ih in &idle {
             self.stop(store, admission, ih)?;
@@ -209,7 +209,7 @@ impl Hosts {
     }
 
     /// Stop every host (the evaluation is done).
-    pub fn stop_all(&mut self, store: &Store, admission: &mut Admission) -> Result<(), StoreError> {
+    pub fn stop_all(&mut self, store: &Store, admission: &mut Admission) -> Result<(), Report<StoreError>> {
         let all: Vec<Id> = self.by.keys().copied().collect();
         let mut first = Ok(());
         for ih in all {
@@ -220,12 +220,15 @@ impl Hosts {
         first
     }
 
-    fn stop(&mut self, store: &Store, admission: &mut Admission, ih: &Id) -> Result<(), StoreError> {
+    fn stop(&mut self, store: &Store, admission: &mut Admission, ih: &Id) -> Result<(), Report<StoreError>> {
         let Some(e) = self.by.remove(ih) else { return Ok(()) };
         admission.release(e.hold);
         match e.host.stop(store) {
             Ok(_) => Ok(()),
-            Err(xin_sandbox::exec::ExecError::Store(e)) => Err(e),
+            Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => {
+                let why = e.to_string();
+                Err(e.change_context(StoreError::Invalid(why)))
+            }
             // Recording it failed otherwise (its cgroup, say): nothing to do about it.
             Err(_) => Ok(()),
         }

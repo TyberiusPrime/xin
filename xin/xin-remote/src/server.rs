@@ -7,7 +7,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use xin_store::{HashKind, Id, Store, StoreError, Value, archive};
+use xin_store::{HashKind, Id, Report, Store, StoreError, Value, archive};
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
 use crate::sign::SecretKey;
@@ -61,7 +61,7 @@ fn err(status: u16, why: impl Into<String>) -> Reply {
 
 impl Server {
     /// Listen on `addr` (`host:port`; port 0 picks one), serving `store`.
-    pub fn bind(addr: &str, store: Store, key: SecretKey, threads: usize) -> Result<Server, ServerError> {
+    pub fn bind(addr: &str, store: Store, key: SecretKey, threads: usize) -> Result<Server, Report<ServerError>> {
         let http = tiny_http::Server::http(addr).map_err(|e| ServerError::Listen {
             addr: addr.to_owned(),
             why: e.to_string(),
@@ -236,7 +236,7 @@ impl Server {
 
     /// Hits are claims whose outputs this store has; they come signed, with the
     /// runtime closure of their outputs.
-    pub fn lookup(&self, ihs: &[Id]) -> Result<LookupAnswer, StoreError> {
+    pub fn lookup(&self, ihs: &[Id]) -> Result<LookupAnswer, Report<StoreError>> {
         let mut a = LookupAnswer::default();
         for (ih, r) in self.store.lookup_many(ihs)? {
             if !r.outputs.values().all(|oh| self.store.available(oh)) {
@@ -260,7 +260,7 @@ impl Server {
         Ok(a)
     }
 
-    fn object_info(&self, oh: &Id) -> Result<ObjectInfo, StoreError> {
+    fn object_info(&self, oh: &Id) -> Result<ObjectInfo, Report<StoreError>> {
         let m: BTreeMap<String, Value> = self.store.manifest(oh)?;
         let n = |k: &str| match m.get(k) {
             Some(Value::Int(n)) if *n >= 0 => *n as u64,

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use fs_err as fs;
 
+use xin_store::{Pass, Passed, Report, passed};
+
 #[derive(Debug, thiserror::Error)]
 pub enum CgroupError {
     #[error(
@@ -23,19 +25,19 @@ pub enum CgroupError {
     #[error("controller {0:?} is not available in the delegated scope")]
     MissingController(&'static str),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error("cgroup {0} did not become empty after kill")]
     KillTimeout(PathBuf),
 }
 
-type Result<T, E = CgroupError> = std::result::Result<T, E>;
+type Result<T, E = Report<CgroupError>> = std::result::Result<T, E>;
 
 fn write(path: &Path, value: &str) -> Result<()> {
-    Ok(fs::write(path, value)?)
+    fs::write(path, value).pass()
 }
 
 fn read(path: &Path) -> Result<String> {
-    Ok(fs::read_to_string(path)?)
+    fs::read_to_string(path).pass()
 }
 
 /// How the `cores` limit is enforced (recorded in the execution record).
@@ -92,7 +94,7 @@ impl Supervisor {
         let meta = fs::metadata(&scope).map_err(|e| CgroupError::NotDelegated(format!("{}: {e}", scope.display())))?;
         // systemd chowns a delegated scope to the user.
         if meta.uid() != unsafe { libc::geteuid() } {
-            return Err(CgroupError::NotDelegated(format!("{} is not owned by us", scope.display())));
+            return Err(Report::new(CgroupError::NotDelegated(format!("{} is not owned by us", scope.display()))));
         }
         // A scope we can take over contains only us. An owned cgroup with other processes
         // in it (e.g. a login session or a container's init cgroup) is not delegated to us.
@@ -103,24 +105,24 @@ impl Supervisor {
             .map(str::to_owned)
             .collect();
         if !others.is_empty() {
-            return Err(CgroupError::NotDelegated(format!(
+            return Err(Report::new(CgroupError::NotDelegated(format!(
                 "{} also contains other processes ({})",
                 scope.display(),
                 others.len()
-            )));
+            ))));
         }
         let available = read(&scope.join("cgroup.controllers"))?;
         let has = |c: &str| available.split_whitespace().any(|x| x == c);
         for c in ["memory", "pids", "cpu", "io"] {
             if !has(c) {
-                return Err(CgroupError::MissingController(c));
+                return Err(Report::new(CgroupError::MissingController(c)));
             }
         }
         let sup = scope.join("supervisor");
         match fs::create_dir(&sup) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         }
         // Writing "0" moves the writing process (all its threads).
         write(&sup.join("cgroup.procs"), "0")?;
@@ -145,7 +147,7 @@ impl Supervisor {
     /// Create a job cgroup with the given limits.
     pub fn job(&self, name: &str, limits: &Limits) -> Result<JobCgroup> {
         let dir = self.scope.join(format!("job-{name}"));
-        fs::create_dir(&dir)?;
+        fs::create_dir(&dir).pass()?;
         let mut cg = JobCgroup {
             dir,
             affinity: None,
@@ -235,7 +237,7 @@ impl JobCgroup {
     /// An open handle on `cgroup.procs`, for the child to move itself in before exec.
     pub fn procs_fd(&self) -> Result<OwnedFd> {
         let p = self.dir.join("cgroup.procs");
-        let f = fs::OpenOptions::new().write(true).open(&p)?;
+        let f = fs::OpenOptions::new().write(true).open(&p).pass()?;
         Ok(f.into_file().into())
     }
 
@@ -270,7 +272,7 @@ impl JobCgroup {
                 return Ok(());
             }
             if start.elapsed() > timeout {
-                return Err(CgroupError::KillTimeout(self.dir.clone()));
+                return Err(Report::new(CgroupError::KillTimeout(self.dir.clone())));
             }
             std::thread::sleep(Duration::from_millis(10));
         }

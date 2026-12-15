@@ -16,12 +16,12 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use fs_err as fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use xin_store::Id;
+use xin_store::{Id, Pass, Passed, Report};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] Passed<std::io::Error>),
     #[error("{what}: expected `<name>:<base64 of 32 bytes>`")]
     Format { what: String },
 }
@@ -31,13 +31,13 @@ fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn parse_named(s: &str, what: &str) -> Result<(String, [u8; 32]), KeyError> {
+fn parse_named(s: &str, what: &str) -> Result<(String, [u8; 32]), Report<KeyError>> {
     let bad = || KeyError::Format { what: what.to_owned() };
     let (name, b64) = s.trim().split_once(':').ok_or_else(bad)?;
     let bytes = B64.decode(b64).map_err(|_| bad())?;
     let bytes: [u8; 32] = bytes.try_into().map_err(|_| bad())?;
     if !valid_name(name) {
-        return Err(bad());
+        return Err(Report::new(bad()));
     }
     Ok((name.to_owned(), bytes))
 }
@@ -56,20 +56,20 @@ impl std::fmt::Debug for SecretKey {
 
 impl SecretKey {
     /// A new random key.
-    pub fn generate(name: &str) -> Result<SecretKey, KeyError> {
+    pub fn generate(name: &str) -> Result<SecretKey, Report<KeyError>> {
         if !valid_name(name) {
-            return Err(KeyError::Format { what: format!("key name {name:?}") });
+            return Err(Report::new(KeyError::Format { what: format!("key name {name:?}") }));
         }
         let mut seed = [0u8; 32];
-        fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+        fs::File::open("/dev/urandom").pass()?.read_exact(&mut seed).pass()?;
         Ok(SecretKey {
             name: name.to_owned(),
             key: SigningKey::from_bytes(&seed),
         })
     }
 
-    pub fn load(path: &Path) -> Result<SecretKey, KeyError> {
-        let (name, seed) = parse_named(&fs::read_to_string(path)?, &path.display().to_string())?;
+    pub fn load(path: &Path) -> Result<SecretKey, Report<KeyError>> {
+        let (name, seed) = parse_named(&fs::read_to_string(path).pass()?, &path.display().to_string())?;
         Ok(SecretKey {
             name,
             key: SigningKey::from_bytes(&seed),
@@ -77,11 +77,11 @@ impl SecretKey {
     }
 
     /// Write it to a new file only the owner can read.
-    pub fn save(&self, path: &Path) -> Result<(), KeyError> {
+    pub fn save(&self, path: &Path) -> Result<(), Report<KeyError>> {
         use fs_err::os::unix::fs::OpenOptionsExt;
         use std::io::Write;
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-        writeln!(f, "{}:{}", self.name, B64.encode(self.key.to_bytes()))?;
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).pass()?;
+        writeln!(f, "{}:{}", self.name, B64.encode(self.key.to_bytes())).pass()?;
         Ok(())
     }
 
@@ -108,7 +108,7 @@ pub struct PublicKey {
 }
 
 impl PublicKey {
-    pub fn parse(s: &str) -> Result<PublicKey, KeyError> {
+    pub fn parse(s: &str) -> Result<PublicKey, Report<KeyError>> {
         let what = || KeyError::Format { what: format!("public key {s:?}") };
         let (name, bytes) = parse_named(s, &format!("public key {s:?}"))?;
         Ok(PublicKey {

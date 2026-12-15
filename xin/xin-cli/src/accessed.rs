@@ -1,11 +1,12 @@
 //! `xin job accessed`: what a traced run of a job used, per input (D-57, H-2).
 
-use anyhow::{Context, anyhow};
+use crate::err;
+use crate::error::Context;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use xin_sandbox::{Input, Ref};
-use xin_store::{HashKind, Id, Producer, Store, Value};
+use xin_store::{HashKind, Id, Pass, Producer, Store, Value};
 
 use crate::Res;
 use crate::log::{Target, find, utc};
@@ -13,9 +14,9 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
         Target::Job(ih) => ih,
-        Target::Hosts(_) => return Err(anyhow!("{what} is a fork host: it runs its jobs' prelude, which is not traced")),
+        Target::Hosts(_) => return Err(err!("{what} is a fork host: it runs its jobs' prelude, which is not traced")),
         Target::Object(oh) | Target::Ingested { oh, .. } => store
-            .producers(&oh)?
+            .producers(&oh).pass()?
             .into_iter()
             .find_map(|p| match p {
                 Producer::Job(ih) => Some(ih),
@@ -25,7 +26,7 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
     };
     // The latest successful traced run.
     let run = store
-        .exec_records(&ih)?
+        .exec_records(&ih).pass()?
         .into_iter()
         .filter_map(|(_, r)| match r {
             Value::Object(m) if m.get("status") == Some(&Value::str("ok")) => match m.get("accessed") {
@@ -43,7 +44,7 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
         );
         return Ok(false);
     };
-    let job = xin_sandbox::stored_job(store, &ih)?;
+    let job = xin_sandbox::stored_job(store, &ih).pass()?;
     let empty = BTreeMap::new();
     let objects = match acc.get("objects") {
         Some(Value::Object(o)) => o,

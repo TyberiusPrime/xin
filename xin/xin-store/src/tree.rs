@@ -20,6 +20,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::hash::{Digest, HashKind, Id};
+use crate::report::{Pass, Passed, Report};
 
 pub const FILE_TAG: &[u8] = b"xin-file\0";
 pub const LINK_TAG: &[u8] = b"xin-link\0";
@@ -28,7 +29,7 @@ pub const DIR_TAG: &[u8] = b"xin-dir\0";
 #[derive(Debug, thiserror::Error)]
 pub enum TreeError {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error("{0}: unsupported file type (only files, directories and symlinks)")]
     Unsupported(PathBuf),
     #[error("invalid entry name {0:?}")]
@@ -90,13 +91,13 @@ impl Node {
     /// A directory node. Fails on an invalid or duplicate name.
     pub fn dir<N: Into<Vec<u8>>>(
         entries: impl IntoIterator<Item = (N, Node)>,
-    ) -> Result<Self, TreeError> {
+    ) -> Result<Self, Report<TreeError>> {
         let mut map = BTreeMap::new();
         for (name, node) in entries {
             let name = name.into();
             check_name(&name)?;
             if map.contains_key(&name) {
-                return Err(TreeError::BadName(name));
+                return Err(Report::new(TreeError::BadName(name)));
             }
             map.insert(name, node);
         }
@@ -148,29 +149,29 @@ impl Node {
 }
 
 /// Validate an entry name: arbitrary bytes, except `/` and NUL; not empty, `.` or `..`.
-pub fn check_name(name: &[u8]) -> Result<(), TreeError> {
+pub fn check_name(name: &[u8]) -> Result<(), Report<TreeError>> {
     if name.is_empty() || name == b"." || name == b".." || name.iter().any(|&b| b == b'/' || b == 0)
     {
-        return Err(TreeError::BadName(name.to_vec()));
+        return Err(Report::new(TreeError::BadName(name.to_vec())));
     }
     Ok(())
 }
 
 /// Hash a file, directory or symlink on disk. Symlinks are never followed.
-pub fn hash_path(path: &Path) -> Result<Node, TreeError> {
-    let meta = fs::symlink_metadata(path)?;
+pub fn hash_path(path: &Path) -> Result<Node, Report<TreeError>> {
+    let meta = fs::symlink_metadata(path).pass()?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        let target = fs::read_link(path)?;
+        let target = fs::read_link(path).pass()?;
         Ok(Node::symlink(target.as_os_str().as_bytes()))
     } else if ft.is_file() {
         let exec = meta.permissions().mode() & 0o100 != 0;
-        let mut f = fs::File::open(path)?;
+        let mut f = fs::File::open(path).pass()?;
         let mut h = blake3::Hasher::new();
         let mut size = 0u64;
         let mut buf = vec![0u8; 1 << 20];
         loop {
-            let n = f.read(&mut buf)?;
+            let n = f.read(&mut buf).pass()?;
             if n == 0 {
                 break;
             }
@@ -184,21 +185,22 @@ pub fn hash_path(path: &Path) -> Result<Node, TreeError> {
         ))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
-        for e in fs::read_dir(path)? {
-            let e = e?;
+        for e in fs::read_dir(path).pass()? {
+            let e = e.pass()?;
             let name = e.file_name().as_bytes().to_vec();
             check_name(&name)?;
             entries.insert(name, hash_path(&e.path())?);
         }
         Ok(Node::dir_from_map(entries))
     } else {
-        Err(TreeError::Unsupported(path.to_owned()))
+        Err(Report::new(TreeError::Unsupported(path.to_owned())))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::AsContext;
     use std::fs::Permissions;
     use fs_err::os::unix::fs::symlink;
 
@@ -336,6 +338,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("s");
         let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert!(matches!(hash_path(&sock), Err(TreeError::Unsupported(_))));
+        assert!(matches!(hash_path(&sock).as_context(), Err(TreeError::Unsupported(_))));
     }
 }

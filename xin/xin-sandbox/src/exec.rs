@@ -19,8 +19,9 @@ use serde_with::serde_as;
 
 use fs_err as fs;
 
+use xin_store::{Pass, Passed, Report};
 use xin_store::{
-    CanonBytes, CanonError, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value,
+    CanonBytes, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value,
 };
 
 use crate::bwrap::{self, SandboxSpec};
@@ -47,22 +48,16 @@ const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"]
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
     #[error(transparent)]
-    Cgroup(#[from] CgroupError),
+    Cgroup(#[from] Passed<CgroupError>),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     /// Process management (spawn, wait), which has no path to report.
     #[error("{what}: {source}")]
     Process { what: String, source: io::Error },
-}
-
-impl From<CanonError> for ExecError {
-    fn from(e: CanonError) -> Self {
-        ExecError::Store(e.into())
-    }
 }
 
 pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
@@ -70,7 +65,7 @@ pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecE
     move |source| ExecError::Process { what, source }
 }
 
-pub(crate) type Result<T, E = ExecError> = std::result::Result<T, E>;
+pub(crate) type Result<T, E = Report<ExecError>> = std::result::Result<T, E>;
 
 /// Something a job depends on: a xin object or an imported Nix store path (D-35).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -311,7 +306,7 @@ impl BuildJob {
         let net = match r.kind.as_str() {
             "build" => false,
             "netbuild" => true,
-            _ => return Err(bad("not a build recipe")),
+            _ => return Err(Report::new(bad("not a build recipe"))),
         };
         Ok(BuildJob {
             base: r.base,
@@ -330,39 +325,39 @@ impl BuildJob {
         let name_ok = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let label_ok = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         if self.outputs.is_empty() {
-            return Err(ExecError::Invalid("a build job needs at least one output".into()));
+            return Err(Report::new(ExecError::Invalid("a build job needs at least one output".into())));
         }
         for n in self.inputs.keys().chain(&self.outputs) {
             if !name_ok(n) {
-                return Err(ExecError::Invalid(format!("invalid input/output name {n:?} ([A-Za-z0-9_]+)")));
+                return Err(Report::new(ExecError::Invalid(format!("invalid input/output name {n:?} ([A-Za-z0-9_]+)"))));
             }
         }
         for input in self.inputs.values() {
             if let Input::Labelled(m) = input
                 && let Some(l) = m.keys().find(|l| !label_ok(l))
             {
-                return Err(ExecError::Invalid(format!("invalid label {l:?} ([A-Za-z0-9._-]+)")));
+                return Err(Report::new(ExecError::Invalid(format!("invalid label {l:?} ([A-Za-z0-9._-]+)"))));
             }
         }
         for (i, n) in self.path.iter().enumerate() {
             if !self.inputs.contains_key(n) {
-                return Err(ExecError::Invalid(format!("path entry {n:?} is not an input")));
+                return Err(Report::new(ExecError::Invalid(format!("path entry {n:?} is not an input"))));
             }
             if self.path[..i].contains(n) {
-                return Err(ExecError::Invalid(format!("duplicate path entry {n:?}")));
+                return Err(Report::new(ExecError::Invalid(format!("duplicate path entry {n:?}"))));
             }
         }
         let mut seen = BTreeSet::new();
         for n in &self.outputs {
             if !seen.insert(n) {
-                return Err(ExecError::Invalid(format!("duplicate output {n:?}")));
+                return Err(Report::new(ExecError::Invalid(format!("duplicate output {n:?}"))));
             }
         }
         if self.argv.is_empty() {
-            return Err(ExecError::Invalid("empty argv".into()));
+            return Err(Report::new(ExecError::Invalid("empty argv".into())));
         }
         if self.net && self.outputs != ["out"] {
-            return Err(ExecError::Invalid("a netbuild has one output, `out`".into()));
+            return Err(Report::new(ExecError::Invalid("a netbuild has one output, `out`".into())));
         }
         Ok(())
     }
@@ -498,49 +493,49 @@ pub(crate) fn prepare(
     store.protect(refs.iter().filter_map(|r| match r {
         Ref::Object(oh) => Some(*oh),
         Ref::Nix(_) => None,
-    }))?;
+    })).pass()?;
     store.protect_nix(refs.iter().filter_map(|r| match r {
         Ref::Nix(p) => Some(p),
         Ref::Object(_) => None,
-    }))?;
+    })).pass()?;
     let mut objects = Vec::new();
     let mut nix_roots = Vec::new();
     for r in refs {
         match r {
             Ref::Object(oh) if store.available(&oh) => objects.push(oh),
-            Ref::Object(oh) => return Err(ExecError::Invalid(format!("{oh} is not available in this store"))),
+            Ref::Object(oh) => return Err(Report::new(ExecError::Invalid(format!("{oh} is not available in this store")))),
             Ref::Nix(p) if store.nix_available(&p) => nix_roots.push(p),
             Ref::Nix(p) => {
-                return Err(ExecError::Invalid(format!(
+                return Err(Report::new(ExecError::Invalid(format!(
                     "Nix path {p} is not imported into this store (resolve its nix node first)"
-                )));
+                ))));
             }
         }
     }
-    let closure = store.closure(objects)?;
+    let closure = store.closure(objects).pass()?;
     // Runtime Nix dependencies of xin objects come along too.
     for oh in &closure {
-        nix_roots.extend(store.nix_refs(oh)?);
+        nix_roots.extend(store.nix_refs(oh).pass()?);
     }
-    let nix_closure = store.nix_closure(nix_roots)?;
+    let nix_closure = store.nix_closure(nix_roots).pass()?;
     let scratch = dir_stage(store)?;
     let etc = dir_stage(store)?;
     for (name, content) in bwrap::etc_files() {
         let p = etc.payload().join(name);
-        fs::write(&p, content)?;
+        fs::write(&p, content).pass()?;
     }
     let xin_etc = etc.payload().join("xin");
-    fs::create_dir(&xin_etc)?;
+    fs::create_dir(&xin_etc).pass()?;
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     if job.net {
         // D-83: name resolution and certificates of the host; its proxies.
         if let Ok(r) = fs::read("/etc/resolv.conf") {
-            fs::write(etc.payload().join("resolv.conf"), r)?;
+            fs::write(etc.payload().join("resolv.conf"), r).pass()?;
         }
         if let Some(ca) = bwrap::host_ca_bundle() {
             let at = etc.payload().join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
-            fs::create_dir_all(at.parent().expect("a file in a directory"))?;
-            fs::copy(&ca, &at)?;
+            fs::create_dir_all(at.parent().expect("a file in a directory")).pass()?;
+            fs::copy(&ca, &at).pass()?;
             env.push(("SSL_CERT_FILE".into(), bwrap::CA_BUNDLE.into()));
         }
         for k in bwrap::PROXY_VARS {
@@ -565,17 +560,17 @@ pub(crate) fn prepare(
         }
         described.insert(name.clone(), json);
     }
-    fs::write(xin_etc.join("inputs.json"), to_value(&described)?.pretty())?;
+    fs::write(xin_etc.join("inputs.json"), to_value(&described).pass::<StoreError>().pass()?.pretty()).pass()?;
     // A script runs from a file, so its length doesn't count against the command line (D-71).
     let argv = if argv.len() == SCRIPT_PREFIX.len() + 1 && argv.iter().zip(SCRIPT_PREFIX).all(|(a, p)| a.as_bytes() == p) {
-        fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes())?;
+        fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes()).pass()?;
         let mut a: Vec<OsString> = SCRIPT_PREFIX[..4].iter().map(|p| OsString::from_vec(p.to_vec())).collect();
         a.push(SCRIPT_FILE.into());
         a
     } else {
         argv
     };
-    fs::write(xin_etc.join("rerun"), shell_script(&job.argv))?;
+    fs::write(xin_etc.join("rerun"), shell_script(&job.argv)).pass()?;
     env.push(("XIN_INPUTS".into(), INPUTS_FILE.into()));
     env.push(("XIN_ROOT".into(), format!("/xin-{nonce}/o").into()));
     for name in &job.outputs {
@@ -594,18 +589,18 @@ pub(crate) fn prepare(
 
     let objects = closure
         .iter()
-        .map(|oh| Ok((store.mount_source(oh)?, oh.digest.sharded_path())))
+        .map(|oh| Ok((store.mount_source(oh).pass()?, oh.digest.sharded_path())))
         .collect::<Result<_>>()?;
     let nix = nix_closure
         .iter()
-        .map(|p| Ok((store.nix_mount_source(p)?, p.as_str().to_owned())))
+        .map(|p| Ok((store.nix_mount_source(p).pass()?, p.as_str().to_owned())))
         .collect::<Result<_>>()?;
     let mut path: Vec<String> =
         job.path.iter().flat_map(|n| job.inputs[n].refs()).map(|r| r.bin_dir(nonce)).collect();
     let (base, bin_sh) = match &job.base {
         Ref::Object(oh) => {
             path.push("/xin-base/bin".into());
-            (Some(store.mount_source(oh)?), "/xin-base/bin/sh".to_owned())
+            (Some(store.mount_source(oh).pass()?), "/xin-base/bin/sh".to_owned())
         }
         Ref::Nix(p) => {
             path.push(format!("{p}/bin"));
@@ -652,7 +647,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let placed = target.header().store_id != store.header().store_id;
     // A netbuild's recipe hash is not its IH (D-83): that is known once the output is,
     // from the graph or the lock, or after the run.
-    let recipe_ih = store.put_recipe(&job.recipe())?;
+    let recipe_ih = store.put_recipe(&job.recipe()).pass()?;
     let mut ih = match (job.net, hints.expected) {
         (true, Some(oh)) => netbuild_ih(&oh),
         _ => recipe_ih,
@@ -690,8 +685,8 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
-    let cg = sup.job(&random_hex(8), &hints.limits)?;
-    let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p)?.into_file()) };
+    let cg = sup.job(&random_hex(8), &hints.limits).pass()?;
+    let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p).pass()?.into_file()) };
     let fork_outcome = fork.as_ref().map(|(_, _, why)| why.as_ref().map_or_else(|| "forked".to_owned(), |w| format!("cold: {w}")));
     let start_wall = Timestamp::now();
     let start = Instant::now();
@@ -703,12 +698,12 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
                 // A deadlock in a forked job may be the fork's doing: the host forks no more,
                 // and the job runs cold (D-82). If it deadlocks again, it is its own.
                 h.poison();
-                cg.kill_and_wait(Duration::from_secs(10))?;
+                cg.kill_and_wait(Duration::from_secs(10)).pass()?;
                 return run_build_into(store, target, sup, job, &cold(hints, "it deadlocked in the fork host"));
             }
             Ok(r) => ran = Some(r),
             Err(why) => {
-                cg.kill_and_wait(Duration::from_secs(10))?;
+                cg.kill_and_wait(Duration::from_secs(10)).pass()?;
                 return run_build_into(store, target, sup, job, &cold(hints, &why));
             }
         }
@@ -727,11 +722,11 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
                 // A process group of its own: the terminal's Ctrl-C is for xin, which cancels
                 // the job (it would die of the signal, and look like it failed).
                 .process_group(0);
-            let hook = cg.pre_exec_hook()?;
+            let hook = cg.pre_exec_hook().pass()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };
             if hints.trace {
-                let t = Tracer::start()?;
+                let t = Tracer::start().pass()?;
                 // SAFETY: prctl(2), seccomp(2), sendmsg(2) and close(2). It runs last: the calls
                 // it traces wait for the tracer thread from then on.
                 unsafe { cmd.pre_exec(t.pre_exec_hook()) };
@@ -742,16 +737,16 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     };
     let wall = start.elapsed();
     // Sealing requires that no process of the job survives (D-28 step 2).
-    cg.kill_and_wait(Duration::from_secs(10))?;
-    let usage = cg.usage()?;
+    cg.kill_and_wait(Duration::from_secs(10)).pass()?;
+    let usage = cg.usage().pass()?;
     drop(cg);
     let accessed = match tracer {
-        Some(t) => accessed(&t.finish()?, job, &prep, &nonce),
+        Some(t) => accessed(&t.finish().pass()?, job, &prep, &nonce),
         None => Value::Null,
     };
 
-    let stdout = store.put_log_file(&stdout_p)?;
-    let stderr = store.put_log_file(&stderr_p)?;
+    let stdout = store.put_log_file(&stdout_p).pass()?;
+    let stderr = store.put_log_file(&stderr_p).pass()?;
 
     let mut failure = if stopped == Some(Failure::Cancelled) {
         stopped
@@ -768,7 +763,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     // The data of references can change underneath a running job (D-62).
     if failure.is_none() {
         for oh in prep.closure.iter().filter(|o| store.is_reference(o)) {
-            if let Some(c) = store.reference_changed(oh)? {
+            if let Some(c) = store.reference_changed(oh).pass()? {
                 let at = c.path.display();
                 failure = Some(Failure::InputChanged(format!("{at} changed while the job ran: {}\n{}", c.describe(), c.details().join("\n"))));
                 break;
@@ -803,7 +798,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
                     outputs.insert(name.clone(), c.oh);
                 }
                 Err(e) => {
-                    if let StoreError::Capture { captures: c, total } = &e {
+                    if let StoreError::Capture { captures: c, total } = e.current_context() {
                         captures = c.clone();
                         captures_total = *total;
                     }
@@ -826,10 +821,10 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled) {
         let attempt = format!("{}-{}", unix_now(), random_hex(4));
         for (name, st) in out_stages {
-            failed = Some(store.keep_failed(st, &recipe_ih, &attempt, &name)?);
+            failed = Some(store.keep_failed(st, &recipe_ih, &attempt, &name).pass()?);
         }
         if let Some(rel) = &failed {
-            store.link_failed_logs(rel, &stdout, &stderr)?;
+            store.link_failed_logs(rel, &stdout, &stderr).pass()?;
         }
     }
 
@@ -865,27 +860,27 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         }
         r => r,
     };
-    let record_path = store.put_exec_record(&ih, &record)?;
+    let record_path = store.put_exec_record(&ih, &record).pass()?;
 
     let status = match failure {
         Some(f) => Status::Failed(f),
         None if placed => {
-            target.put_recipe(&job.recipe())?;
+            target.put_recipe(&job.recipe()).pass()?;
             if job.net {
-                target.put_recipe(&netbuild_identity(&outputs["out"]))?;
+                target.put_recipe(&netbuild_identity(&outputs["out"])).pass()?;
             }
-            let claim = target.claim(&ih, &outputs, None)?;
+            let claim = target.claim(&ih, &outputs, None).pass()?;
             let outs: Vec<Id> = outputs.values().copied().collect();
-            if !store.glue_closure(target, &outs)? {
-                return Err(ExecError::Invalid(format!("outputs placed into {} vanished", target.root().display())));
+            if !store.glue_closure(target, &outs).pass()? {
+                return Err(Report::new(ExecError::Invalid(format!("outputs placed into {} vanished", target.root().display()))));
             }
             Status::Built { outputs, claim }
         }
         None => {
             if job.net {
-                store.put_recipe(&netbuild_identity(&outputs["out"]))?;
+                store.put_recipe(&netbuild_identity(&outputs["out"])).pass()?;
             }
-            let claim = store.claim(&ih, &outputs, Some(&record_path))?;
+            let claim = store.claim(&ih, &outputs, Some(&record_path)).pass()?;
             Status::Built { outputs, claim }
         }
     };
@@ -928,7 +923,7 @@ fn run_cold(mut cmd: Command, tracer: &mut Option<Tracer>, cg: &JobCgroup, hints
             return Ok((st.into(), None));
         }
         if let Some(stopped) = should_stop(hints, start, &mut watchdog, cg)? {
-            cg.kill_and_wait(Duration::from_secs(10))?;
+            cg.kill_and_wait(Duration::from_secs(10)).pass()?;
             return Ok((child.wait().map_err(io_ctx("waiting for bwrap"))?.into(), Some(stopped)));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -943,7 +938,7 @@ fn should_stop(hints: &Hints, start: Instant, watchdog: &mut deadlock::Watchdog,
     } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
         Some(Failure::Timeout)
     } else {
-        watchdog.poll(|| cg.procs())?.map(|s| Failure::Deadlock(s.describe()))
+        watchdog.poll(|| cg.procs()).pass()?.map(|s| Failure::Deadlock(s.describe()))
     })
 }
 
@@ -965,7 +960,7 @@ fn run_forked(
         return Ok(Err(format!("the host is not ready: {}", host.phase())));
     }
     host::write_parts(&prep.spec.scratch, fork)?;
-    let procs = cg.procs_fd()?;
+    let procs = cg.procs_fd().pass()?;
     let (_, events) = match host.submit(&prep.spec, &host::body_words(fork), procs.as_fd(), cg.affinity(), [logs[0].as_fd(), logs[1].as_fd()])? {
         Ok(x) => x,
         Err(why) => return Ok(Err(why)),
@@ -990,7 +985,7 @@ fn run_forked(
         match &stopped {
             None => {
                 if let Some(f) = should_stop(hints, start, &mut watchdog, cg)? {
-                    cg.kill_and_wait(Duration::from_secs(10))?;
+                    cg.kill_and_wait(Duration::from_secs(10)).pass()?;
                     stopped = Some((f, Instant::now()));
                 }
             }
@@ -1006,7 +1001,7 @@ fn run_forked(
 /// Import into `target` the Nix paths a placed job's outputs may reference: the job's own
 /// Nix inputs and the Nix references of its object closure (D-43). Rooted, like a
 /// resolve (D-14); paths already imported there are skipped.
-fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTreeSet<Id>) -> Result<(), crate::NixError> {
+fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTreeSet<Id>) -> Result<(), Report<crate::NixError>> {
     let mut paths: BTreeSet<NixPath> = job
         .all_refs()
         .into_iter()
@@ -1016,7 +1011,7 @@ fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTre
         })
         .collect();
     for oh in closure {
-        paths.extend(store.nix_refs(oh)?);
+        paths.extend(store.nix_refs(oh).pass()?);
     }
     let missing: Vec<NixPath> = paths.into_iter().filter(|p| !target.nix_available(p)).collect();
     if missing.is_empty() {
@@ -1032,16 +1027,16 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
     let bad = || ExecError::Invalid(format!("not a failed attempt: {failed:?} (expected failed/<ih-prefix>/<attempt>)"));
     let mut parts = failed.trim_end_matches('/').split('/');
     let (Some("failed"), Some(name), Some(_attempt), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return Err(bad());
+        return Err(Report::new(bad()));
     };
-    let ih = store.failed_ih(name)?.ok_or_else(bad)?;
+    let ih = store.failed_ih(name).pass()?.ok_or_else(bad)?;
     let job = stored_job(store, &ih)?;
     let dir = store.root().join(failed);
     let mut outputs = Vec::new();
     for name in &job.outputs {
         let p = dir.join(name);
         if !p.exists() {
-            fs::create_dir(&p)?;
+            fs::create_dir(&p).pass()?;
         }
         outputs.push((name.clone(), p));
     }
@@ -1058,12 +1053,12 @@ pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<
 /// D-83), the recipe its latest run here recorded.
 pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
     let missing = || ExecError::Invalid(format!("the recipe of {ih} is not in this store"));
-    let v = store.recipe(ih)?.ok_or_else(missing)?;
+    let v = store.recipe(ih).pass()?.ok_or_else(missing)?;
     let is_identity = matches!(&v, Value::Object(m) if m.get("kind") == Some(&Value::str("netbuild")) && !m.contains_key("builder"));
     if !is_identity {
         return BuildJob::from_recipe(&v);
     }
-    let recipe = store.exec_records(ih)?.into_iter().rev().find_map(|(_, rec)| match rec {
+    let recipe = store.exec_records(ih).pass()?.into_iter().rev().find_map(|(_, rec)| match rec {
         Value::Object(m) => match m.get("recipe") {
             Some(Value::Str(r)) => Id::parse_as(HashKind::Ih, r).ok(),
             _ => None,
@@ -1071,9 +1066,9 @@ pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
         _ => None,
     });
     let Some(recipe) = recipe else {
-        return Err(ExecError::Invalid(format!("{ih} is a netbuild that didn't run in this store: its recipe is not known here")));
+        return Err(Report::new(ExecError::Invalid(format!("{ih} is a netbuild that didn't run in this store: its recipe is not known here"))));
     };
-    BuildJob::from_recipe(&store.recipe(&recipe)?.ok_or_else(missing)?)
+    BuildJob::from_recipe(&store.recipe(&recipe).pass()?.ok_or_else(missing)?)
 }
 
 /// Re-create the sandbox of a built job, with **writable copies** of its outputs in a temporary
@@ -1087,7 +1082,7 @@ pub fn enter_built(store: &Store, sup: &Supervisor, ih: &Id, built: &BTreeMap<St
         let p = scratch.payload().join(name);
         match built.get(name) {
             Some(oh) => copy_writable(&store.object_path(oh), &p)?,
-            None => fs::create_dir(&p)?,
+            None => fs::create_dir(&p).pass()?,
         }
         outputs.push((name.clone(), p));
     }
@@ -1103,19 +1098,19 @@ pub fn enter_built(store: &Store, sup: &Supervisor, ih: &Id, built: &BTreeMap<St
 
 /// Copy a store object (read-only) to `to`, owner-writable.
 fn copy_writable(from: &Path, to: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(from)?;
+    let meta = fs::symlink_metadata(from).pass()?;
     if meta.file_type().is_symlink() {
-        fs_err::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        fs_err::os::unix::fs::symlink(fs::read_link(from).pass()?, to).pass()?;
     } else if meta.is_dir() {
-        fs::create_dir(to)?;
-        for e in fs::read_dir(from)? {
-            let e = e?;
+        fs::create_dir(to).pass()?;
+        for e in fs::read_dir(from).pass()? {
+            let e = e.pass()?;
             copy_writable(&e.path(), &to.join(e.file_name()))?;
         }
-        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700))?;
+        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700)).pass()?;
     } else {
-        fs::copy(from, to)?;
-        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o600))?;
+        fs::copy(from, to).pass()?;
+        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o600)).pass()?;
     }
     Ok(())
 }
@@ -1127,16 +1122,16 @@ fn enter(store: &Store, sup: &Supervisor, job: &BuildJob, outputs: Vec<(String, 
     let nonce = random_hex(8);
     let mut prep = prepare(store, job, &nonce, outputs, &Limits::default(), argv, interactive)?;
     prep.spec.env.push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
-    let cg = sup.job(&nonce, &Limits::default())?;
+    let cg = sup.job(&nonce, &Limits::default()).pass()?;
     let mut cmd = Command::new("bwrap");
     let args = bwrap::args(&prep.spec);
     check_total(&args)?;
     cmd.args(args);
-    let hook = cg.pre_exec_hook()?;
+    let hook = cg.pre_exec_hook().pass()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
     let status = cmd.status().map_err(io_ctx("spawning bwrap"))?;
-    cg.kill_and_wait(Duration::from_secs(10))?;
+    cg.kill_and_wait(Duration::from_secs(10)).pass()?;
     Ok(status)
 }
 
@@ -1424,7 +1419,7 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
         }
         let k = k.to_string_lossy();
         let input = k.strip_prefix("in_").map(|i| i.strip_suffix("_labels").unwrap_or(i));
-        return Err(ExecError::Invalid(match input {
+        return Err(Report::new(ExecError::Invalid(match input {
             Some(i) => format!(
                 "input {i}: ${k} is {} KiB, more than Linux allows for one environment variable ({} KiB); \
                  give the job list_env=False and read the paths from $XIN_INPUTS (D-71)",
@@ -1432,14 +1427,14 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
                 kib(MAX_ARG_STRLEN)
             ),
             None => format!("env {k} is {} KiB, more than Linux allows for one environment variable ({} KiB)", kib(n), kib(MAX_ARG_STRLEN)),
-        }));
+        })));
     }
     if let Some((i, a)) = argv.iter().enumerate().find(|(_, a)| a.len() + 1 > MAX_ARG_STRLEN) {
-        return Err(ExecError::Invalid(format!(
+        return Err(Report::new(ExecError::Invalid(format!(
             "argument {i} of the command is {} KiB, more than Linux allows for one argument ({} KiB): pass it in a file",
             kib(a.len() + 1),
             kib(MAX_ARG_STRLEN)
-        )));
+        ))));
     }
     Ok(())
 }
@@ -1453,23 +1448,23 @@ fn check_total(args: &[OsString]) -> Result<()> {
     // bwrap's own limit (MAX_ARGS in bubblewrap.c): each mounted object takes three.
     if args.len() > BWRAP_MAX_ARGS {
         let objects = args.iter().filter(|a| *a == "--ro-bind").count();
-        return Err(ExecError::Invalid(format!(
+        return Err(Report::new(ExecError::Invalid(format!(
             "the job's sandbox needs {} bwrap arguments ({objects} mounts: its inputs and everything they refer to), \
              more than bwrap allows ({BWRAP_MAX_ARGS}); a job can use about {} objects",
             args.len(),
             BWRAP_MAX_ARGS / 3 - 50
-        )));
+        ))));
     }
     let need: usize = args.iter().map(|a| a.len() + 1 + 8).sum::<usize>() + 16;
     if need + ours > max {
-        return Err(ExecError::Invalid(format!(
+        return Err(Report::new(ExecError::Invalid(format!(
             "the job's sandbox needs a {} KiB command line (its mounts, environment and command), \
              more than Linux allows ({} KiB, less {} KiB of xin's own environment); \
              with many list inputs, give the job list_env=False (D-71)",
             need / 1024,
             max / 1024,
             ours / 1024
-        )));
+        ))));
     }
     Ok(())
 }
@@ -1495,8 +1490,8 @@ fn shell_script(argv: &[Vec<u8>]) -> Vec<u8> {
 }
 
 pub(crate) fn dir_stage(store: &Store) -> Result<Stage> {
-    let st = store.stage()?;
-    fs::create_dir(st.payload())?;
+    let st = store.stage().pass()?;
+    fs::create_dir(st.payload()).pass()?;
     Ok(st)
 }
 
@@ -1515,14 +1510,14 @@ pub(crate) fn random_hex(n: usize) -> String {
 /// Build a base environment object (D-16) from a static busybox: `bin/busybox` plus
 /// one symlink per applet.
 pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result<Id> {
-    let st = store.stage()?;
+    let st = store.stage().pass()?;
     let bin = st.payload().join("bin");
-    fs::create_dir_all(&bin)?;
-    fs::copy(busybox, bin.join("busybox"))?;
+    fs::create_dir_all(&bin).pass()?;
+    fs::copy(busybox, bin.join("busybox")).pass()?;
     for a in applets {
-        fs_err::os::unix::fs::symlink("busybox", bin.join(a))?;
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).pass()?;
     }
-    Ok(store.commit(&st, &ScanSpec::default())?.oh)
+    Ok(store.commit(&st, &ScanSpec::default()).pass()?.oh)
 }
 
 #[cfg(test)]

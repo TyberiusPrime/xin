@@ -348,7 +348,7 @@ impl Graph {
     }
 
     /// Open the declared `stores` (D-42), relative paths against the project `root`.
-    pub fn open_stores(&self, root: &std::path::Path, project: &xin_store::Store) -> Result<Vec<(String, xin_store::Store)>, xin_store::StoreError> {
+    pub fn open_stores(&self, root: &std::path::Path, project: &xin_store::Store) -> Result<Vec<(String, xin_store::Store)>, xin_store::Report<xin_store::StoreError>> {
         let list: Vec<xin_store::Attachment> = self
             .stores
             .iter()

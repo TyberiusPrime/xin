@@ -17,6 +17,7 @@ serde_path_to_error = "0.1"
 serde_with = "3"
 thiserror = "2.0.21"
 jiff = "1.1.1"
+error-stack = "0.8.0"
 
 [dev-dependencies]
 fs-err = "3.3.2"

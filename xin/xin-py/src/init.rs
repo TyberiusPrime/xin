@@ -6,6 +6,7 @@ use std::path::Path;
 use fs_err as fs;
 use toml_edit::{Array, DocumentMut, Item, Table, Value as TomlValue};
 
+use xin_store::{Pass, passed};
 use crate::{PROGRAM, PyError, Result};
 
 /// The example program (D-74): builds as written.
@@ -28,12 +29,12 @@ pub struct Report {
 /// Set up the project at `dir` (created if missing).
 pub fn init(dir: &Path) -> Result<Report> {
     let mut r = Report::default();
-    fs::create_dir_all(dir)?;
+    fs::create_dir_all(dir).pass()?;
     let program = dir.join(PROGRAM);
     if program.exists() {
         r.done.push(format!("{PROGRAM}: kept"));
     } else {
-        fs::write(&program, EXAMPLE)?;
+        fs::write(&program, EXAMPLE).pass()?;
         r.done.push(format!("{PROGRAM}: an example (`xin build` runs it)"));
     }
 
@@ -41,18 +42,18 @@ pub fn init(dir: &Path) -> Result<Report> {
     let old = match fs::read_to_string(&path) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(passed(e)),
     };
     let (new, warnings) = pyproject(old.as_deref()).map_err(|why| PyError::Toml { path: path.clone(), why })?;
     r.warnings.extend(warnings.into_iter().map(|w| format!("pyproject.toml: {w}")));
     match &old {
         Some(o) if *o == new => r.done.push("pyproject.toml: up to date".into()),
         Some(_) => {
-            fs::write(&path, &new)?;
+            fs::write(&path, &new).pass()?;
             r.done.push("pyproject.toml: updated (type checkers and ruff)".into());
         }
         None => {
-            fs::write(&path, &new)?;
+            fs::write(&path, &new).pass()?;
             r.done.push("pyproject.toml: written (type checkers and ruff)".into());
         }
     }
@@ -61,15 +62,15 @@ pub fn init(dir: &Path) -> Result<Report> {
     let old = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(passed(e)),
     };
     let new = gitignore(&old);
     if new != old {
-        fs::write(&path, &new)?;
+        fs::write(&path, &new).pass()?;
         r.done.push(format!(".gitignore: ignores {}", IGNORED.join(", ")));
     }
 
-    crate::ignore_xin_dir(dir)?;
+    crate::ignore_xin_dir(dir).pass()?;
     if crate::ensure_stubs(dir)? {
         r.done.push(format!("{PY_TREE}/xin: stubs for editors and type checkers"));
     }

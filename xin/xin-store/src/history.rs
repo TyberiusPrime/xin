@@ -11,6 +11,7 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
+use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
 use crate::store::{Result, Store, StoreError, random_hex, write_file};
 
@@ -30,13 +31,13 @@ pub(crate) fn worktree_of(store: &Path) -> Result<Option<String>> {
             Ok(Some(id))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(passed(e)),
     }
 }
 
 fn check_worktree(id: &str) -> Result<()> {
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(StoreError::Invalid(format!("bad worktree id {id:?} (16 hex digits)")));
+        return Err(Report::new(StoreError::Invalid(format!("bad worktree id {id:?} (16 hex digits)"))));
     }
     Ok(())
 }
@@ -62,7 +63,7 @@ impl Store {
     /// configuration objects, §4.7a). Returns its OH.
     pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Id> {
         let st = self.stage()?;
-        fs::write(st.payload(), bytes)?;
+        fs::write(st.payload(), bytes).pass()?;
         Ok(self.commit(&st, &ScanSpec::default())?.oh)
     }
 
@@ -79,7 +80,7 @@ impl Store {
 
     /// A snapshot as it was recorded when its graph arrived (D-53), without its result.
     pub fn snapshot_record(&self, snap: &Id) -> Result<Value> {
-        Ok(Value::decode_canonical(&fs::read(self.snapshot_path(snap))?)?)
+        Value::decode_canonical(&fs::read(self.snapshot_path(snap)).pass()?).pass()
     }
 
     fn result_path(&self, snap: &Id) -> PathBuf {
@@ -94,9 +95,9 @@ impl Store {
     /// What happened to a snapshot's jobs; `None` while it runs or if it was interrupted.
     pub fn snapshot_result(&self, snap: &Id) -> Result<Option<Value>> {
         match fs::read(self.result_path(snap)) {
-            Ok(b) => Ok(Some(Value::decode_lenient(&b)?)),
+            Ok(b) => Ok(Some(Value::decode_lenient(&b).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
@@ -104,11 +105,11 @@ impl Store {
     /// result, and `finished` (false: running, or interrupted; then `jobs` is empty).
     pub fn snapshot(&self, snap: &Id) -> Result<Value> {
         let Value::Object(mut m) = self.snapshot_record(snap)? else {
-            return Err(StoreError::Invalid(format!("{snap}: not an object")));
+            return Err(Report::new(StoreError::Invalid(format!("{snap}: not an object"))));
         };
         let result = match self.snapshot_result(snap)? {
             Some(Value::Object(r)) => Some(r),
-            Some(_) => return Err(StoreError::Invalid(format!("{snap}: its result is not an object"))),
+            Some(_) => return Err(Report::new(StoreError::Invalid(format!("{snap}: its result is not an object")))),
             None => None,
         };
         m.insert("finished".into(), Value::Bool(result.is_some()));
@@ -159,7 +160,7 @@ impl Store {
         self.ensure_dirs(path.parent().expect("has a parent"))?;
         let tmp = path.with_file_name(format!(".tmp-{}", random_hex(8)));
         write_file(&tmp, root.as_os_str().as_bytes(), 0o640)?;
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, &path).pass()?;
         Ok(())
     }
 
@@ -170,10 +171,10 @@ impl Store {
         let it = match fs::read_dir(self.root().join("refs/worktrees")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let e = e?;
+            let e = e.pass()?;
             let id = e.file_name().to_string_lossy().into_owned();
             if check_worktree(&id).is_err() {
                 continue;
@@ -238,10 +239,10 @@ impl Store {
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let name = e?.file_name().to_string_lossy().into_owned();
+            let name = e.pass()?.file_name().to_string_lossy().into_owned();
             let parsed = name
                 .split_once('-')
                 .and_then(|(t, h)| Some((t.parse::<i64>().ok()?, Digest::from_hex(h).ok()?)));
@@ -270,9 +271,9 @@ impl Store {
     pub fn bookmark_time_ms(&self, name: &str) -> Result<Option<i64>> {
         check_bookmark(name)?;
         match fs::metadata(self.root().join("refs/bookmarks").join(name)) {
-            Ok(m) => Ok(jiff::Timestamp::try_from(m.modified()?).ok().map(|t| t.as_millisecond())),
+            Ok(m) => Ok(jiff::Timestamp::try_from(m.modified().pass()?).ok().map(|t| t.as_millisecond())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
@@ -281,7 +282,7 @@ impl Store {
         match fs::remove_file(self.root().join("refs/bookmarks").join(name)) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
@@ -291,10 +292,10 @@ impl Store {
         let it = match fs::read_dir(self.root().join("refs/bookmarks")) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         for e in it {
-            let name = e?.file_name().to_string_lossy().into_owned();
+            let name = e.pass()?.file_name().to_string_lossy().into_owned();
             if let Some(id) = self.bookmark(&name).ok().flatten() {
                 out.push((name, id));
             }
@@ -310,7 +311,7 @@ impl Store {
         self.ensure_dirs(&dir)?;
         let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
         write_file(&tmp, &record.pretty(), 0o640)?;
-        fs::rename(&tmp, dir.join(format!("{time_ms:015}-{session}.json")))?;
+        fs::rename(&tmp, dir.join(format!("{time_ms:015}-{session}.json"))).pass()?;
         Ok(())
     }
 
@@ -318,16 +319,16 @@ impl Store {
     pub fn check_sessions(&self) -> Result<Vec<(String, Value)>> {
         let dir = self.root().join("refs/checks");
         let mut names: Vec<String> = match fs::read_dir(&dir) {
-            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?,
+            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>().pass()?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(passed(e)),
         };
         names.retain(|n| !n.starts_with('.') && n.ends_with(".json"));
         names.sort();
         let mut out = vec![];
         for n in names {
             let session = n.trim_end_matches(".json").split_once('-').map_or("", |(_, s)| s).to_owned();
-            out.push((session, Value::decode_lenient(&fs::read(dir.join(&n))?)?));
+            out.push((session, Value::decode_lenient(&fs::read(dir.join(&n)).pass()?).pass()?));
         }
         Ok(out)
     }
@@ -338,16 +339,16 @@ impl Store {
         self.ensure_dirs(parent)?;
         let tmp = parent.join(format!(".tmp-{}", random_hex(8)));
         write_file(&tmp, format!("{snap}\n").as_bytes(), 0o640)?;
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, &path).pass()?;
         Ok(())
     }
 
     fn get_ref(&self, rel: &Path) -> Result<Option<Id>> {
         let path = self.root().join("refs").join(rel);
         match fs::read_to_string(&path) {
-            Ok(s) => Ok(Some(Id::parse_as(HashKind::Snap, s.trim())?)),
+            Ok(s) => Ok(Some(Id::parse_as(HashKind::Snap, s.trim()).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 }
@@ -368,7 +369,7 @@ fn check_bookmark(name: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {
-        Err(StoreError::Invalid(format!("invalid bookmark name {name:?} ([A-Za-z0-9._+-]+)")))
+        Err(Report::new(StoreError::Invalid(format!("invalid bookmark name {name:?} ([A-Za-z0-9._+-]+)"))))
     }
 }
 

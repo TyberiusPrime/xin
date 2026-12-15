@@ -13,7 +13,7 @@ use std::time::Duration;
 use fs_err as fs;
 use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
 use serde::{Deserialize, Deserializer, Serialize};
-use xin_store::{HashKind, Id, NixPath, ScanSpec, Store, StoreError, Value};
+use xin_store::{HashKind, Id, NixPath, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed};
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
 use crate::sign::PublicKey;
@@ -24,9 +24,9 @@ const MAX_RESUMES: usize = 5;
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
     #[error(transparent)]
-    Archive(#[from] ArchiveError),
+    Archive(#[from] Passed<ArchiveError>),
     #[error("{oh} references Nix paths this machine doesn't have: {}", paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" "))]
     MissingNix { oh: Id, paths: Vec<NixPath> },
     #[error("remote {name}: {why}")]
@@ -299,12 +299,12 @@ impl Remote {
     /// resumed where a broken connection left it, then committed like any object (it must
     /// hash the same). Objects `store` has are skipped. The Nix paths they reference must be
     /// on this machine already.
-    pub fn fetch_closure(&self, store: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<Fetched, FetchError> {
+    pub fn fetch_closure(&self, store: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<Fetched, Report<FetchError>> {
         if let Some(why) = self.down() {
-            return Err(FetchError::Remote {
+            return Err(Report::new(FetchError::Remote {
                 name: self.name.clone(),
                 why,
-            });
+            }));
         }
         let mut done = std::collections::BTreeSet::new();
         let mut stats = Fetched::default();
@@ -320,18 +320,18 @@ impl Remote {
         oh: Id,
         done: &mut std::collections::BTreeSet<Id>,
         stats: &mut Fetched,
-    ) -> Result<(), FetchError> {
+    ) -> Result<(), Report<FetchError>> {
         if !done.insert(oh) {
             return Ok(());
         }
-        store.protect([oh])?;
+        store.protect([oh]).pass()?;
         if store.has_object(&oh) {
             return Ok(());
         }
         let manifest = self.get_json(&format!("/v1/m/{oh}")).map_err(|why| self.failed(why))?;
-        let node = tree_from_manifest(&manifest)?;
+        let node = tree_from_manifest(&manifest).pass()?;
         if node.oh() != oh {
-            return Err(FetchError::WrongManifest { oh, got: node.oh() });
+            return Err(Report::new(FetchError::WrongManifest { oh, got: node.oh() }));
         }
         let strings = |k: &str| -> Vec<String> {
             match &manifest {
@@ -346,14 +346,14 @@ impl Remote {
         let nix: Vec<NixPath> = strings("nix_refs").iter().filter_map(|s| NixPath::new(s).ok()).collect();
         let missing: Vec<NixPath> = nix.iter().filter(|p| !store.nix_available(p)).cloned().collect();
         if !missing.is_empty() {
-            return Err(FetchError::MissingNix { oh, paths: missing });
+            return Err(Report::new(FetchError::MissingNix { oh, paths: missing }));
         }
         for r in &refs {
             self.fetch_one(store, *r, done, stats)?;
         }
         // What an earlier process received is kept (D-51); another one downloading it
         // right now is waited for.
-        let partial = store.partial(&oh)?;
+        let partial = store.partial(&oh).pass()?;
         if store.has_object(&oh) {
             partial.finish();
             return Ok(());
@@ -363,8 +363,8 @@ impl Remote {
             Err(_) => {
                 // Something unexpected is there (an older layout, a file where a
                 // directory goes): start over.
-                partial.discard().map_err(StoreError::from)?;
-                Unpacker::new(partial.payload(), &node)?
+                partial.discard().pass::<StoreError>().pass()?;
+                Unpacker::new(partial.payload(), &node).pass()?
             }
         };
         let mut resumes = usize::from(u.offset() > 0);
@@ -375,13 +375,13 @@ impl Remote {
                 Ok(()) => {}
                 Err(StreamError::Archive(e)) => {
                     let _ = partial.discard();
-                    return Err(e.into());
+                    return Err(passed(e));
                 }
                 Err(StreamError::Transport(why)) => {
                     // Resume a stream that made progress; a dead one marks the remote
                     // down. What arrived stays for the next attempt.
                     if u.offset() == before || retries == MAX_RESUMES {
-                        return Err(self.failed(why));
+                        return Err(Report::new(self.failed(why)));
                     }
                     retries += 1;
                     resumes += 1;
@@ -389,17 +389,17 @@ impl Remote {
             }
         }
         drop(u);
-        let stage = store.stage()?;
-        fs::rename(partial.payload(), stage.payload()).map_err(StoreError::from)?;
+        let stage = store.stage().pass()?;
+        fs::rename(partial.payload(), stage.payload()).pass::<StoreError>().pass()?;
         partial.finish();
         let scan = ScanSpec {
             candidates: refs.iter().map(|r| r.digest).collect(),
             nix: nix.into_iter().map(|p| (p.hash_part(), p)).collect(),
             forbidden: Vec::new(),
         };
-        let got = store.commit(&stage, &scan)?.oh;
+        let got = store.commit(&stage, &scan).pass()?.oh;
         if got != oh {
-            return Err(StoreError::Invalid(format!("{oh} downloaded from {} hashes as {got}", self.url)).into());
+            return Err(passed(StoreError::Invalid(format!("{oh} downloaded from {} hashes as {got}", self.url))));
         }
         stats.objects += 1;
         stats.bytes += node.total_size();
@@ -458,5 +458,5 @@ impl<R: Read> Read for Counting<'_, R> {
 
 enum StreamError {
     Transport(String),
-    Archive(ArchiveError),
+    Archive(Report<ArchiveError>),
 }

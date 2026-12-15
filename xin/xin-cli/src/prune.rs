@@ -1,11 +1,12 @@
 //! `xin store pruned-clone` (D-100): a new store with what a build of some targets needs.
 
-use anyhow::{Context, anyhow};
+use crate::err;
+use crate::error::{Context, Wrap};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use fs_err as fs;
-use xin_store::{HashKind, Id, Store, Value};
+use xin_store::{HashKind, Id, Pass, Store, Value};
 
 use crate::snapshot::{jobs, snap8};
 use crate::{Res, human, project_of};
@@ -15,25 +16,25 @@ use crate::{Res, human, project_of};
 pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>, ingest_references: bool) -> Res<()> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history()?.last().map(|e| e.snap).context("no build yet: nothing to clone")?,
+        None => store.history().pass()?.last().map(|e| e.snap).context("no build yet: nothing to clone")?,
     };
     let (m, _) = jobs(store, &snap)?;
     let graph = match m.get("graph") {
         Some(Value::Str(g)) => {
-            let text = fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g)?))?;
-            xin_graph::parse(&text).map_err(|e| anyhow!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
+            let text = fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g).pass()?)).pass()?;
+            xin_graph::parse(&text).wrap(|e| format!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
         }
-        _ => return Err(anyhow!("snapshot {} has no graph", snap8(&snap))),
+        _ => return Err(err!("snapshot {} has no graph", snap8(&snap))),
     };
-    let target = graph.target(targets)?;
-    let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs))?.into_iter().collect();
+    let target = graph.target(targets).pass()?;
+    let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs)).pass()?.into_iter().collect();
     // Results placed in the project's other stores (D-43) are copied from there.
     let attached = match project_of(store_path) {
-        Some(root) if !graph.stores.is_empty() => graph.open_stores(&root, store)?,
+        Some(root) if !graph.stores.is_empty() => graph.open_stores(&root, store).pass()?,
         _ => vec![],
     };
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
-    let p = store.pruned_clone(dest, &snap, targets, &needed, &others, ingest_references)?;
+    let p = store.pruned_clone(dest, &snap, targets, &needed, &others, ingest_references).pass()?;
     if p.nix_roots > 0 {
         // D-106: those paths stay in this host's Nix store only.
         eprintln!(
@@ -41,7 +42,7 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
              the clone needs this host's Nix for them. `xin store nix archive` before cloning makes it self-contained.",
             p.nix_roots
         );
-        let to = Store::open(dest, None)?;
+        let to = Store::open(dest, None).pass()?;
         if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {
             eprintln!("xin: {}: couldn't register its Nix GC roots ({e}); `xin store attach` there does it", dest.display());
         }

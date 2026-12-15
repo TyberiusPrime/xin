@@ -11,16 +11,16 @@ use std::process::Command;
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
-use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value, from_value, to_value};
+use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Pass, Passed, Report, Store, StoreError, Value, from_value, to_value};
 
 use crate::exec::PLATFORM;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NixError {
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
     #[error(transparent)]
-    Lock(#[from] LockError),
+    Lock(#[from] Passed<LockError>),
     #[error("running `{cmd}`: {source}")]
     Spawn { cmd: String, source: io::Error },
     // The command, then its error on lines of their own: it is shown as a job's failure.
@@ -64,7 +64,7 @@ pub enum NixError {
     },
 }
 
-type Result<T, E = NixError> = std::result::Result<T, E>;
+type Result<T, E = Report<NixError>> = std::result::Result<T, E>;
 
 /// What to take from the flake.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,12 +162,12 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
         let failed = |why: String| NixError::Input { name: name.clone(), why };
         let (path, nar_hash) = match input {
             ExprInput::Object(oh) => {
-                let p = store.mount_source(oh)?;
-                (p.to_string_lossy().into_owned(), store.object_nar_hash(oh)?)
+                let p = store.mount_source(oh).pass()?;
+                (p.to_string_lossy().into_owned(), store.object_nar_hash(oh).pass()?)
             }
-            ExprInput::Nix(p) => match store.nix_import(p)? {
+            ExprInput::Nix(p) => match store.nix_import(p).pass()? {
                 Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
-                None => return Err(failed(format!("{p} is not imported into this store"))),
+                None => return Err(Report::new(failed(format!("{p} is not imported into this store")))),
             },
         };
         attrs.push_str(&format!(
@@ -213,7 +213,7 @@ impl ExprSpec {
 pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by: Option<&str>) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_paths(&e.pin)).transpose()?;
-    store.protect(input_objects(&spec.inputs))?;
+    store.protect(input_objects(&spec.inputs)).pass()?;
     let (paths, how) = match pinned {
         Some(p) if p.iter().all(|p| present(store, p)) => (p, How::Pinned),
         pinned => {
@@ -223,7 +223,7 @@ pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by
             if let Some(p) = pinned
                 && p != got
             {
-                return Err(NixError::ExprPinMismatch { pinned: p, got });
+                return Err(Report::new(NixError::ExprPinMismatch { pinned: p, got }));
             }
             (got, How::Resolved)
         }
@@ -280,7 +280,7 @@ pub struct Resolved {
 pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Option<&str>) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_pin(&e.pin)).transpose()?;
-    store.protect(input_objects(&spec.inputs))?;
+    store.protect(input_objects(&spec.inputs)).pass()?;
     let build = |locked: &str| build(spec.dir.as_deref(), locked, &spec.select, &input_attrs(store, &spec.inputs)?);
 
     let resolved = match pinned {
@@ -303,11 +303,11 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
     if resolved.how != How::Resolved && !resolved.paths.iter().all(|p| present(store, p)) {
         let got = build(&resolved.locked)?;
         if got != resolved.paths {
-            return Err(NixError::PinMismatch {
+            return Err(Report::new(NixError::PinMismatch {
                 flake: spec.flake.clone(),
                 pinned: resolved.paths,
                 got,
-            });
+            }));
         }
     }
     lock.pin(&key, pin_value(&resolved), used_by);
@@ -353,9 +353,9 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     }
     let paths = &paths[..];
     // A concurrent GC of a shared store must not release the roots we are adding (D-42).
-    store.protect_nix(paths)?;
+    store.protect_nix(paths).pass()?;
     for p in paths {
-        let link = store.nix_root_link(p)?;
+        let link = store.nix_root_link(p).pass()?;
         if !link.exists() {
             nix(Command::new("nix-store").arg("--realise").arg(p.as_str()).arg("--add-root").arg(&link))?;
         }
@@ -365,8 +365,8 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     let infos = path_info(&mut cmd)?;
     for rec in infos {
         // An existing copied import stays copied.
-        if store.nix_import(&rec.path)?.is_none_or(|old| old.mode == ImportMode::Rooted) {
-            store.put_nix_import(&rec)?;
+        if store.nix_import(&rec.path).pass()?.is_none_or(|old| old.mode == ImportMode::Rooted) {
+            store.put_nix_import(&rec).pass()?;
         }
     }
     Ok(())
@@ -380,7 +380,7 @@ const AUTO_ROOTS: &str = "/nix/var/nix/gcroots/auto";
 /// Nix records the *path* of each root link, so a moved link is no root at all.
 /// Returns the paths re-registered.
 pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
-    let links = store.nix_root_links()?;
+    let links = store.nix_root_links().pass()?;
     if links.is_empty() {
         return Ok(Vec::new());
     }
@@ -397,13 +397,13 @@ pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
             }
         }
     }
-    let dir = fs::canonicalize(store.root().join("roots/nix")).map_err(StoreError::from)?;
+    let dir = fs::canonicalize(store.root().join("roots/nix")).pass::<StoreError>().pass()?;
     let mut done = Vec::new();
     for (link, p) in links {
         if known.contains(&dir.join(link.file_name().expect("a root link has a name"))) {
             continue;
         }
-        store.protect_nix([&p])?;
+        store.protect_nix([&p]).pass()?;
         nix(Command::new("nix-store").arg("--realise").arg(p.as_str()).arg("--add-root").arg(&link))?;
         done.push(p);
     }
@@ -476,16 +476,18 @@ pub(crate) fn nix(cmd: &mut Command) -> Result<Vec<u8>> {
             stderr.push_str("\n\n");
             stderr.push_str(hint);
         }
-        return Err(NixError::Failed { cmd: describe(cmd), stderr });
+        return Err(Report::new(NixError::Failed { cmd: describe(cmd), stderr }));
     }
     Ok(out.stdout)
 }
 
 pub(crate) fn json(cmd: &mut Command) -> Result<Value> {
     let out = nix(cmd)?;
-    Value::decode_lenient(&out).map_err(|e| NixError::Parse {
-        cmd: describe(cmd),
-        why: e.to_string(),
+    Value::decode_lenient(&out).map_err(|e| {
+        Report::new(NixError::Parse {
+            cmd: describe(cmd),
+            why: e.to_string(),
+        })
     })
 }
 
@@ -499,15 +501,14 @@ pub(crate) fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String,
     }
     cmd.args(["flake", "metadata", "--json", "--no-update-lock-file", flake]);
     let v = match json(&mut cmd) {
-        Err(NixError::Failed { cmd, stderr }) if needs_relock(&stderr) => {
+        Err(e) if matches!(e.current_context(), NixError::Failed { stderr, .. } if needs_relock(stderr)) => {
+            let NixError::Failed { cmd, stderr } = e.current_context() else { unreachable!() };
             return Err(match lock_changes(dir, flake) {
-                Some(changes) => NixError::StaleFlakeLock {
-                    cmd,
-                    stderr,
-                    flake: flake.to_owned(),
-                    changes,
-                },
-                None => NixError::Failed { cmd, stderr },
+                Some(changes) => {
+                    let stale = NixError::StaleFlakeLock { cmd: cmd.clone(), stderr: stderr.clone(), flake: flake.to_owned(), changes };
+                    e.change_context(stale)
+                }
+                None => e,
             });
         }
         r => r?,
@@ -516,10 +517,10 @@ pub(crate) fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String,
         cmd: describe(&cmd),
         why: why.to_owned(),
     };
-    let Value::Object(m) = v else { return Err(bad("not an object")) };
-    let Some(Value::Str(url)) = m.get("url") else { return Err(bad("no locked url")) };
-    let Some(Value::Object(locked)) = m.get("locked") else { return Err(bad("no locked")) };
-    let Some(Value::Str(nar_hash)) = locked.get("narHash") else { return Err(bad("no narHash")) };
+    let Value::Object(m) = v else { return Err(Report::new(bad("not an object"))) };
+    let Some(Value::Str(url)) = m.get("url") else { return Err(Report::new(bad("no locked url"))) };
+    let Some(Value::Object(locked)) = m.get("locked") else { return Err(Report::new(bad("no locked"))) };
+    let Some(Value::Str(nar_hash)) = locked.get("narHash") else { return Err(Report::new(bad("no narHash"))) };
     Ok((url.clone(), nar_hash.clone()))
 }
 
@@ -606,7 +607,7 @@ pub(crate) fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {
         cmd: describe(cmd),
         why: why.to_owned(),
     };
-    let Value::Array(results) = v else { return Err(bad("not an array")) };
+    let Value::Array(results) = v else { return Err(Report::new(bad("not an array"))) };
     let mut paths = Vec::new();
     for r in &results {
         // A store path that is no derivation's output (`builtins.toFile`, a source) is itself.
@@ -614,15 +615,15 @@ pub(crate) fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {
             paths.push(NixPath::new(p).map_err(|e| bad(&e.to_string()))?);
             continue;
         }
-        let Value::Object(m) = r else { return Err(bad("result is not an object")) };
-        let Some(Value::Object(outputs)) = m.get("outputs") else { return Err(bad("no outputs")) };
+        let Value::Object(m) = r else { return Err(Report::new(bad("result is not an object"))) };
+        let Some(Value::Object(outputs)) = m.get("outputs") else { return Err(Report::new(bad("no outputs"))) };
         for p in outputs.values() {
-            let Value::Str(p) = p else { return Err(bad("output path")) };
+            let Value::Str(p) = p else { return Err(Report::new(bad("output path"))) };
             paths.push(NixPath::new(p).map_err(|e| bad(&e.to_string()))?);
         }
     }
     if paths.is_empty() {
-        return Err(bad("no output paths"));
+        return Err(Report::new(bad("no output paths")));
     }
     Ok(paths)
 }
@@ -642,42 +643,42 @@ pub(crate) fn path_info(cmd: &mut Command) -> Result<Vec<NixImport>> {
             .map(|e| match e {
                 Value::Object(m) => match m.get("path") {
                     Some(Value::Str(p)) => Ok((p.clone(), e)),
-                    _ => Err(bad("entry without path".into())),
+                    _ => Err(Report::new(bad("entry without path".into()))),
                 },
-                _ => Err(bad("entry is not an object".into())),
+                _ => Err(Report::new(bad("entry is not an object".into()))),
             })
             .collect::<Result<_>>()?,
-        _ => return Err(bad("not an object or array".into())),
+        _ => return Err(Report::new(bad("not an object or array".into()))),
     };
     entries
         .into_iter()
         .map(|(p, info)| {
             let path = NixPath::new(&p).map_err(|e| bad(e.to_string()))?;
-            let Value::Object(m) = info else { return Err(bad(format!("{p}: not valid in the Nix store"))) };
+            let Value::Object(m) = info else { return Err(Report::new(bad(format!("{p}: not valid in the Nix store")))) };
             let strs = |k: &str| match m.get(k) {
                 Some(Value::Array(a)) => a
                     .iter()
                     .map(|x| match x {
                         Value::Str(s) => Ok(s.clone()),
-                        _ => Err(bad(format!("{p}: {k}"))),
+                        _ => Err(Report::new(bad(format!("{p}: {k}")))),
                     })
                     .collect::<Result<Vec<_>>>(),
                 None | Some(Value::Null) => Ok(vec![]),
-                _ => Err(bad(format!("{p}: {k}"))),
+                _ => Err(Report::new(bad(format!("{p}: {k}")))),
             };
             let refs = strs("references")?
                 .iter()
                 .filter(|r| **r != p)
-                .map(|r| NixPath::new(r).map_err(|e| bad(e.to_string())))
+                .map(|r| NixPath::new(r).map_err(|e| Report::new(bad(e.to_string()))))
                 .collect::<Result<Vec<_>>>()?;
             Ok(NixImport {
                 nar_hash: match m.get("narHash") {
                     Some(Value::Str(h)) => h.clone(),
-                    _ => return Err(bad(format!("{p}: narHash"))),
+                    _ => return Err(Report::new(bad(format!("{p}: narHash")))),
                 },
                 nar_size: match m.get("narSize") {
                     Some(Value::Int(n)) if *n >= 0 => *n as u64,
-                    _ => return Err(bad(format!("{p}: narSize"))),
+                    _ => return Err(Report::new(bad(format!("{p}: narSize")))),
                 },
                 refs,
                 sigs: strs("signatures")?,

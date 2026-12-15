@@ -17,6 +17,7 @@ use crate::canon::Value;
 use crate::hash::{HashKind, Id};
 use crate::history::HistoryEntry;
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
+use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
 use crate::store::{InitOptions, Result, Store, StoreError};
 
@@ -130,7 +131,7 @@ impl<'a> Plan<'a> {
         let m = from.snapshot(snap)?;
         let m = obj(&m).ok_or_else(|| StoreError::Invalid(format!("{snap}: not an object")))?;
         if m.get("finished") != Some(&Value::Bool(true)) {
-            return Err(StoreError::Invalid(format!("snapshot {snap} has no result (xin was killed, or is still running)")));
+            return Err(Report::new(StoreError::Invalid(format!("snapshot {snap} has no result (xin was killed, or is still running)"))));
         }
         let all_jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
         let mut bad = Vec::new();
@@ -158,12 +159,12 @@ impl<'a> Plan<'a> {
             kept.insert(id.clone(), Value::Object(j.clone()));
         }
         if !bad.is_empty() {
-            return Err(StoreError::Invalid(format!(
+            return Err(Report::new(StoreError::Invalid(format!(
                 "no result in snapshot {} for {} job(s) the clone needs: {}",
                 &snap.digest.to_hex()[..8],
                 bad.len(),
                 bad.join(", ")
-            )));
+            ))));
         }
         // The snapshot's own objects: graph, source files. The locks are cut down below.
         if let Some(id) = str_of(m, "graph").and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
@@ -197,7 +198,7 @@ impl<'a> Plan<'a> {
         };
         for ih in &ihs {
             let Some(si) = srcs.iter().position(|s| s.claim_path(ih).exists()) else {
-                return Err(StoreError::Invalid(format!("{ih}: no realisation in this store or the ones it uses")));
+                return Err(Report::new(StoreError::Invalid(format!("{ih}: no realisation in this store or the ones it uses"))));
             };
             let s = srcs[si];
             let claim = sharded("r", ih, ".json");
@@ -215,10 +216,10 @@ impl<'a> Plan<'a> {
                 crate::gc::collect_refs(&recipe, &mut roots, &mut nix_roots);
             }
             // The attempt that made the claim: its record and logs.
-            let c = Value::decode_lenient(&fs::read(s.root().join(&claim))?)?;
+            let c = Value::decode_lenient(&fs::read(s.root().join(&claim)).pass()?).pass()?;
             let exec = obj(&c).and_then(|c| str_of(c, "exec")).map(str::to_owned);
             if let Some(rel) = exec.filter(|r| r.starts_with("x/") && !r.contains("..") && s.root().join(r).exists()) {
-                let rec = Value::decode_lenient(&fs::read(s.root().join(&rel))?)?;
+                let rec = Value::decode_lenient(&fs::read(s.root().join(&rel)).pass()?).pass()?;
                 for l in obj(&rec).and_then(|r| r.get("logs")).and_then(obj).into_iter().flat_map(|l| l.values()) {
                     if let Value::Str(l) = l
                         && let Ok(log) = Id::parse_as(HashKind::Log, l)
@@ -319,7 +320,7 @@ impl<'a> Plan<'a> {
         pruned.pins_by_name = matches!(keep, KeepPins::UsedBy(_));
         let record = match from.snapshot_record(snap)? {
             Value::Object(r) => r,
-            _ => return Err(StoreError::Invalid(format!("{snap}: not an object"))),
+            _ => return Err(Report::new(StoreError::Invalid(format!("{snap}: not an object")))),
         };
         let lock = |v: Option<&Value>| -> Result<Option<(Vec<u8>, usize, usize)>> {
             let Some(oh) = v.and_then(|v| match v {
@@ -330,7 +331,7 @@ impl<'a> Plan<'a> {
             };
             let si = find(&oh).ok_or(StoreError::MissingRef(oh))?;
             let path = srcs[si].mount_source(&oh)?;
-            let mut l = crate::lock::LockFile::parse(Path::new("xin.lock"), &fs::read(&path)?)
+            let mut l = crate::lock::LockFile::parse(Path::new("xin.lock"), &fs::read(&path).pass()?)
                 .map_err(|e| StoreError::Invalid(format!("snapshot {snap}: its lock: {e}")))?;
             let before = l.entries().count();
             match &keep {
@@ -389,7 +390,7 @@ impl<'a> Plan<'a> {
 
     fn write(self, to: &Store) -> Result<Pruned> {
         let mut pruned = self.pruned;
-        let copy_rel = |si: usize, rel: &str| -> Result<()> { to.put_immutable(&to.root().join(rel), &fs::read(self.srcs[si].root().join(rel))?) };
+        let copy_rel = |si: usize, rel: &str| -> Result<()> { to.put_immutable(&to.root().join(rel), &fs::read(self.srcs[si].root().join(rel)).pass()?) };
         // Nix imports first: committing an object checks that its Nix references are known.
         for rec in self.nix.values() {
             to.put_nix_import(rec)?;
@@ -401,7 +402,7 @@ impl<'a> Plan<'a> {
             to.put_nix_archive(a)?;
         }
         for p in &self.nix_links {
-            fs_err::os::unix::fs::symlink(p.as_path(), to.nix_root_link(p)?)?;
+            fs_err::os::unix::fs::symlink(p.as_path(), to.nix_root_link(p)?).pass()?;
         }
         for (oh, si) in &self.objects {
             let s = self.srcs[*si];
@@ -409,7 +410,7 @@ impl<'a> Plan<'a> {
             if let Some(data) = reference.clone().filter(|_| !self.ingest_references) {
                 // A reference stays one: the stub, its manifest, where its data is.
                 to.ensure_dirs(to.object_path(oh).parent().expect("sharded path"))?;
-                fs_err::os::unix::fs::symlink(&data, to.object_path(oh))?;
+                fs_err::os::unix::fs::symlink(&data, to.object_path(oh)).pass()?;
                 for rel in [sharded("m", oh, ".json"), sharded("m", oh, ".tree"), sharded("ext", oh, ".json")] {
                     copy_rel(*si, &rel)?;
                 }
@@ -426,15 +427,15 @@ impl<'a> Plan<'a> {
             let got = to.commit(&st, &scan)?.oh;
             if let Some(data) = reference {
                 if got != *oh {
-                    return Err(StoreError::Invalid(format!(
+                    return Err(Report::new(StoreError::Invalid(format!(
                         "{}: the data changed since the build read it (it was {oh}, it is {got} now); build again first",
                         data.display()
-                    )));
+                    ))));
                 }
                 to.index_ingest(oh, &data)?;
                 pruned.ingested.push(data);
             } else if got != *oh {
-                return Err(StoreError::Invalid(format!("{oh} copied from {} hashes as {got}", s.root().display())));
+                return Err(Report::new(StoreError::Invalid(format!("{oh} copied from {} hashes as {got}", s.root().display()))));
             }
             pruned.objects += 1;
             pruned.bytes += match s.manifest(oh)?.get("size") {
@@ -486,8 +487,8 @@ enum KeepPins {
 /// The names in a directory; none if it doesn't exist.
 fn read_dir_names(dir: &Path) -> Result<Vec<String>> {
     match fs::read_dir(dir) {
-        Ok(it) => Ok(it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?),
+        Ok(it) => Ok(it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>().pass()?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(passed(e)),
     }
 }

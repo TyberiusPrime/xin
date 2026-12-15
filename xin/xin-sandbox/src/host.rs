@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use jiff::Timestamp;
 use serde::Serialize;
-use xin_store::{Id, Stage, Store, Value, to_value};
+use xin_store::{Id, Pass, Stage, Store, Value, to_value};
 
 use crate::bwrap::{self, Mount};
 use crate::cgroup::{JobCgroup, Limits, Supervisor, Usage};
@@ -140,7 +140,7 @@ impl Host {
     /// Start a host for `spec` in `store`, with `limits` for its own cgroup. Returns at once;
     /// [`Host::wait_ready`] waits for the prelude.
     pub fn start(store: &Store, sup: &Supervisor, spec: HostSpec, limits: &Limits) -> Result<Host> {
-        let identity = store.put_recipe(&spec.recipe())?;
+        let identity = store.put_recipe(&spec.recipe()).pass()?;
         let nonce = random_hex(8);
         let exposed = vec![
             (PathBuf::from("/nix/store"), false),
@@ -151,16 +151,16 @@ impl Host {
         let mut prep = prepare(store, &spec.job, &nonce, vec![], limits, argv, false)?;
         prep.spec.fork_host = Some(exposed.clone());
         prep.spec.env.push((HOST_VAR.into(), SERVER_PATH.into()));
-        fs::write(prep.spec.etc.join("xin/fork-host.py"), SERVER)?;
+        fs::write(prep.spec.etc.join("xin/fork-host.py"), SERVER).pass()?;
 
         let logs = dir_stage(store)?;
-        let open_log = |name: &str| -> Result<std::fs::File> { Ok(fs::File::create(logs.payload().join(name))?.into_file()) };
-        let cg = sup.job(&format!("host-{nonce}"), limits)?;
-        let (conn, theirs) = Conn::pair()?;
+        let open_log = |name: &str| -> Result<std::fs::File> { Ok(fs::File::create(logs.payload().join(name)).pass()?.into_file()) };
+        let cg = sup.job(&format!("host-{nonce}"), limits).pass()?;
+        let (conn, theirs) = Conn::pair().pass()?;
         let mut cmd = Command::new("bwrap");
         // Its own process group, as a cold job's: the terminal's Ctrl-C is for xin.
         cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null()).stdout(open_log("stdout")?).stderr(open_log("stderr")?).process_group(0);
-        let mut hook = cg.pre_exec_hook()?;
+        let mut hook = cg.pre_exec_hook().pass()?;
         let fd = theirs.as_raw_fd();
         // SAFETY: write(2), sched_setaffinity(2) and dup2(2).
         unsafe {
@@ -186,7 +186,7 @@ impl Host {
             }),
             changed: Condvar::new(),
         });
-        let mut reader = conn.try_clone()?;
+        let mut reader = conn.try_clone().pass()?;
         let sh = shared.clone();
         std::thread::spawn(move || read_events(&mut reader, &sh, start));
         Ok(Host {
@@ -367,13 +367,13 @@ impl Host {
         let _ = self.conn.lock().expect("not poisoned").shutdown();
         self.shared.set(Phase::Gone("it was stopped".into()));
         let wall = self.start.elapsed();
-        self.cg.kill_and_wait(Duration::from_secs(10))?;
+        self.cg.kill_and_wait(Duration::from_secs(10)).pass()?;
         let _ = self.child.lock().expect("not poisoned").wait();
-        let usage = self.cg.usage()?;
-        let stdout = store.put_log_file(&self.logs.payload().join("stdout"))?;
-        let stderr = store.put_log_file(&self.logs.payload().join("stderr"))?;
+        let usage = self.cg.usage().pass()?;
+        let stdout = store.put_log_file(&self.logs.payload().join("stdout")).pass()?;
+        let stderr = store.put_log_file(&self.logs.payload().join("stderr")).pass()?;
         let record = host_record(&self.identity, &self.spec.id, self.start_wall, wall, ready_after, &phase, self.spec.cpus, forked, &usage, stdout, stderr);
-        let record = store.put_exec_record(&self.identity, &record)?;
+        let record = store.put_exec_record(&self.identity, &record).pass()?;
         let r = HostRecord {
             record,
             outcome: phase,
@@ -459,14 +459,14 @@ pub(crate) fn body_words(fork: &crate::fork::Fork) -> String {
 /// Write what the cold script's here-documents would write into the job's `/tmp`.
 pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()> {
     let text = |t: &str| if t.ends_with('\n') { t.to_owned() } else { format!("{t}\n") };
-    fs::write(scratch.join("xin-run.py"), crate::fork::RUNNER)?;
+    fs::write(scratch.join("xin-run.py"), crate::fork::RUNNER).pass()?;
     for (i, p) in fork.prelude.iter().enumerate() {
         if let crate::fork::Part::Text(t) = p {
-            fs::write(scratch.join(format!("xin-prelude-{}.py", i + 1)), text(t))?;
+            fs::write(scratch.join(format!("xin-prelude-{}.py", i + 1)), text(t)).pass()?;
         }
     }
     if let crate::fork::Part::Text(t) = &fork.body {
-        fs::write(scratch.join("xin-script.py"), text(t))?;
+        fs::write(scratch.join("xin-script.py"), text(t)).pass()?;
     }
     Ok(())
 }
@@ -474,7 +474,7 @@ pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()
 /// Whether a host of `identity` was found unsafe before (D-82): its prelude left threads
 /// running at the fork. Then no host of it is started again (the verdict is the prelude's).
 pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
-    Ok(store.exec_records(identity)?.into_iter().rev().find_map(|(_, r)| match r {
+    Ok(store.exec_records(identity).pass()?.into_iter().rev().find_map(|(_, r)| match r {
         Value::Object(m) if m.get("status") == Some(&Value::str("unsafe")) => match m.get("detail") {
             Some(Value::Str(d)) => Some(d.clone()),
             _ => Some("its prelude left threads running".into()),

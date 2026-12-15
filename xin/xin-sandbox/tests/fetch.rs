@@ -7,7 +7,7 @@ use std::process::Command;
 use fs_err as fs;
 use xin_sandbox::fetch::How;
 use xin_sandbox::{FetchError, FetchSpec, Unpack, fetch};
-use xin_store::{InitOptions, LockFile, Store};
+use xin_store::{AsContext, InitOptions, LockFile, Store};
 
 fn store(dir: &Path, name: &str) -> Store {
     Store::init(&dir.join(name), InitOptions::default()).unwrap()
@@ -46,8 +46,8 @@ fn url_tofu_pin_and_mismatch() {
 
     // A fresh store with the same lock: the download no longer matches the pin.
     let s2 = store(tmp.path(), "store2");
-    match fetch(&s2, &mut lock, &spec, None) {
-        Err(FetchError::Mismatch { pinned: true, expected, .. }) => assert_eq!(expected, first.pin),
+    match fetch(&s2, &mut lock, &spec, None).as_context() {
+        Err(FetchError::Mismatch { pinned: true, expected, .. }) => assert_eq!(*expected, first.pin),
         other => panic!("{other:?}"),
     }
     // The failed attempt is on record, with curl's log: other content than the pin.
@@ -95,8 +95,8 @@ fn a_changed_url_is_fetched_again_unless_the_graph_names_the_hash() {
     assert_eq!((named.how, named.oh), (How::Cached, first.oh));
     // Without that content in the store, the URL is asked, and must give the hash's bytes.
     let s2 = store(tmp.path(), "store2");
-    match fetch(&s2, &mut lock, &url_spec(&b, Some(&sha), Unpack::None), Some("src")) {
-        Err(FetchError::Mismatch { pinned: false, expected, .. }) => assert_eq!(expected, sha),
+    match fetch(&s2, &mut lock, &url_spec(&b, Some(&sha), Unpack::None), Some("src")).as_context() {
+        Err(FetchError::Mismatch { pinned: false, expected, .. }) => assert_eq!(*expected, sha),
         other => panic!("{other:?}"),
     }
 }
@@ -122,7 +122,7 @@ fn url_mirrors_are_tried_in_order() {
     // A mirror with other content is a mismatch, not skipped.
     fs::write(&archive, "tampered\n").unwrap();
     let s2 = store(tmp.path(), "store2");
-    assert!(matches!(fetch(&s2, &mut lock, &spec, None), Err(FetchError::Mismatch { pinned: true, .. })));
+    assert!(matches!(fetch(&s2, &mut lock, &spec, None).as_context(), Err(FetchError::Mismatch { pinned: true, .. })));
 
     // None downloads: every URL's failure is named.
     let FetchSpec::Url { mirrors, .. } = &mut spec else { unreachable!() };
@@ -161,7 +161,7 @@ fn url_with_explicit_sha256_and_tar() {
     let wrong = "0".repeat(64);
     let s2 = store(tmp.path(), "store2");
     assert!(matches!(
-        fetch(&s2, &mut empty_lock, &url_spec(&mirror, Some(&wrong), Unpack::Tar { strip: 1 }), None),
+        fetch(&s2, &mut empty_lock, &url_spec(&mirror, Some(&wrong), Unpack::Tar { strip: 1 }), None).as_context(),
         Err(FetchError::Mismatch { pinned: false, .. })
     ));
 }

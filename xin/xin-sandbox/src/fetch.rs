@@ -22,16 +22,16 @@ use base64::Engine;
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use xin_store::{AttachedHit, HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value};
+use xin_store::{AttachedHit, HashKind, Id, LockError, LockFile, Pass, Passed, Report, ScanSpec, Stage, Store, StoreError, Value, from_value, passed, to_value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] Passed<StoreError>),
     #[error(transparent)]
-    Lock(#[from] LockError),
+    Lock(#[from] Passed<LockError>),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error("{0}")]
     Invalid(String),
     // The command, then its error on lines of their own: it is shown as a job's failure.
@@ -46,7 +46,7 @@ pub enum FetchError {
     },
 }
 
-type Result<T, E = FetchError> = std::result::Result<T, E>;
+type Result<T, E = Report<FetchError>> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,7 +169,7 @@ pub fn normalize_sha256(h: &str) -> Result<String> {
     {
         return Ok(raw.iter().map(|b| format!("{b:02x}")).collect());
     }
-    Err(FetchError::Invalid(format!("bad sha256 {h:?} (64 hex characters or sha256-<base64>)")))
+    Err(Report::new(FetchError::Invalid(format!("bad sha256 {h:?} (64 hex characters or sha256-<base64>)"))))
 }
 
 /// Fetch `spec` into `store`: answer from the store if the content is known (from the
@@ -198,7 +198,7 @@ pub fn fetch_from(
 
     if let Some(pin) = &known {
         let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
-        if let Some(r) = store.lookup(&ih)?
+        if let Some(r) = store.lookup(&ih).pass()?
             && let Some(oh) = r.outputs.get("out")
             && store.protect([*oh]).is_ok()
             && store.available(oh)
@@ -215,9 +215,9 @@ pub fn fetch_from(
             });
         }
         let only_out = |o: &std::collections::BTreeMap<String, Id>| o.len() == 1 && o.contains_key("out");
-        match store.lookup_attached(attached, &ih, only_out)? {
+        match store.lookup_attached(attached, &ih, only_out).pass()? {
             AttachedHit::Glued { from, outputs } => {
-                store.put_recipe(&spec.identity(pin))?;
+                store.put_recipe(&spec.identity(pin)).pass()?;
                 if explicit.is_none() {
                     lock.pin(&key, pin_value(spec, pin), job_id);
                 }
@@ -237,26 +237,26 @@ pub fn fetch_from(
     // Download. The record and stderr log are kept for failures too (`xin job log`).
     let start = Timestamp::now();
     let t0 = Instant::now();
-    let st = store.stage()?;
+    let st = store.stage().pass()?;
     let mut log = Vec::new();
     let res = download(store, &st, spec, known.as_deref(), explicit.is_none() && locked.is_some(), &mut log);
     let log_path = st.payload().with_file_name("stderr");
-    fs::write(&log_path, &log)?;
-    let stderr = store.put_log_file(&log_path)?;
+    fs::write(&log_path, &log).pass()?;
+    let stderr = store.put_log_file(&log_path).pass()?;
     let (pin, oh) = match res {
         Ok(x) => x,
         Err(e) => {
             if let Some(pin) = &known {
                 let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
-                record(store, &ih, job_id, None, spec, start, t0, stderr, Err(&e))?;
+                record(store, &ih, job_id, None, spec, start, t0, stderr, Err(e.current_context()))?;
             }
             return Err(e);
         }
     };
     let ih = spec.identity(&pin).encode_with_id(HashKind::Ih).1;
-    store.put_recipe(&spec.identity(&pin))?;
+    store.put_recipe(&spec.identity(&pin)).pass()?;
     let rec = record(store, &ih, job_id, None, spec, start, t0, stderr, Ok(&oh))?;
-    store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec))?;
+    store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec)).pass()?;
     if explicit.is_none() {
         lock.pin(&key, pin_value(spec, &pin), job_id);
     }
@@ -295,7 +295,7 @@ pub struct Refetched {
 /// source served other content than the pin.
 #[derive(Debug)]
 pub struct RefetchError {
-    pub error: FetchError,
+    pub error: Report<FetchError>,
     pub record: Option<String>,
 }
 
@@ -305,17 +305,17 @@ pub fn refetch(store: &Store, spec: &FetchSpec, pin: &str, job_id: Option<&str>,
     let ih = ih_of(spec, pin);
     let start = Timestamp::now();
     let t0 = Instant::now();
-    let plain = |error: FetchError| RefetchError { error, record: None };
-    let st = store.stage().map_err(|e| plain(e.into()))?;
+    let plain = |error: Report<FetchError>| RefetchError { error, record: None };
+    let st = store.stage().map_err(|e| plain(passed(e)))?;
     let mut log = Vec::new();
     let res = download(store, &st, spec, Some(pin), false, &mut log);
     let log_path = st.payload().with_file_name("stderr");
-    fs::write(&log_path, &log).map_err(|e| plain(e.into()))?;
-    let stderr = store.put_log_file(&log_path).map_err(|e| plain(e.into()))?;
-    let rec = record(store, &ih, job_id, Some(session), spec, start, t0, stderr, res.as_ref().map(|(_, oh)| oh)).map_err(plain)?;
+    fs::write(&log_path, &log).map_err(|e| plain(passed(e)))?;
+    let stderr = store.put_log_file(&log_path).map_err(|e| plain(passed(e)))?;
+    let rec = record(store, &ih, job_id, Some(session), spec, start, t0, stderr, res.as_ref().map(|(_, oh)| oh).map_err(Report::current_context)).map_err(plain)?;
     let (_, oh) = res.map_err(|error| RefetchError { error, record: Some(rec.clone()) })?;
-    store.put_recipe(&spec.identity(pin)).map_err(|e| plain(e.into()))?;
-    let claim = store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec)).map_err(|e| plain(e.into()))?;
+    store.put_recipe(&spec.identity(pin)).map_err(|e| plain(passed(e)))?;
+    let claim = store.claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec)).map_err(|e| plain(passed(e)))?;
     Ok(Refetched { ih, oh, claim, wall: t0.elapsed() })
 }
 
@@ -343,7 +343,7 @@ fn parse_pin(spec: &FetchSpec, v: &Value) -> Result<String> {
         FetchSpec::Git { .. } => ("commit", |p| p.commit),
     };
     let pin: Pin = from_value(v).map_err(|e| FetchError::Invalid(format!("xin.lock: {e}")))?;
-    pick(pin).ok_or_else(|| FetchError::Invalid(format!("xin.lock: pin without {k}")))
+    Ok(pick(pin).ok_or_else(|| FetchError::Invalid(format!("xin.lock: pin without {k}")))?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,7 +359,7 @@ fn record(
     result: std::result::Result<&Id, &FetchError>,
 ) -> Result<String> {
     let rec = record_value(ih, job_id, check, spec, start, t0.elapsed().as_millis(), stderr, result);
-    Ok(store.put_exec_record(ih, &rec)?)
+    store.put_exec_record(ih, &rec).pass()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -434,10 +434,10 @@ fn run(cmd: &mut Command, log: &mut Vec<u8>) -> Result<Vec<u8>> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let lines: Vec<&str> = err.lines().collect();
-        return Err(FetchError::Failed {
+        return Err(Report::new(FetchError::Failed {
             cmd: desc,
             stderr: lines[lines.len().saturating_sub(15)..].join("\n"),
-        });
+        }));
     }
     Ok(out.stdout)
 }
@@ -476,27 +476,27 @@ fn download(
             if !failures.is_empty() {
                 return Err(match failures.len() {
                     1 => failures.remove(0),
-                    _ => FetchError::Invalid(format!(
+                    _ => Report::new(FetchError::Invalid(format!(
                         "no URL could be downloaded:\n{}",
                         failures.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")
-                    )),
+                    ))),
                 });
             }
             let got = sha256_file(&file)?;
             if let Some(exp) = expected
                 && exp != got
             {
-                return Err(FetchError::Mismatch {
+                return Err(Report::new(FetchError::Mismatch {
                     what: format!("sha256 of {url}"),
                     expected: exp.to_owned(),
                     got,
                     pinned: from_lock,
-                });
+                }));
             }
             match unpack {
-                Unpack::None => fs::rename(&file, st.payload())?,
+                Unpack::None => fs::rename(&file, st.payload()).pass()?,
                 Unpack::Tar { strip } => {
-                    fs::create_dir(st.payload())?;
+                    fs::create_dir(st.payload()).pass()?;
                     run(
                         Command::new("tar")
                             .arg("-xf")
@@ -507,10 +507,10 @@ fn download(
                             .args(["--no-same-owner", "--no-same-permissions"]),
                         log,
                     )?;
-                    fs::remove_file(&file)?;
+                    fs::remove_file(&file).pass()?;
                 }
             }
-            let oh = store.commit(st, &ScanSpec::default())?.oh;
+            let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
             Ok((got, oh))
         }
         FetchSpec::Git { url, rev, submodules } => {
@@ -519,7 +519,7 @@ fn download(
                 None => ls_remote(url, rev.as_deref(), log)?,
             };
             let dir = st.payload();
-            fs::create_dir(&dir)?;
+            fs::create_dir(&dir).pass()?;
             let git = |args: &[&str]| {
                 let mut c = Command::new("git");
                 c.arg("-C")
@@ -545,18 +545,18 @@ fn download(
             run(&mut git(&["checkout", "-q", &commit]), log)?;
             let head = String::from_utf8_lossy(&run(&mut git(&["rev-parse", "HEAD"]), log)?).trim().to_owned();
             if head != commit {
-                return Err(FetchError::Mismatch {
+                return Err(Report::new(FetchError::Mismatch {
                     what: format!("commit of {url}"),
                     expected: commit,
                     got: head,
                     pinned: from_lock,
-                });
+                }));
             }
             if *submodules {
                 run(&mut git(&["submodule", "update", "--init", "--recursive", "--depth", "1"]), log)?;
             }
             remove_git_dirs(&dir)?;
-            let oh = store.commit(st, &ScanSpec::default())?.oh;
+            let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
             Ok((commit, oh))
         }
     }
@@ -588,19 +588,19 @@ fn ls_remote(url: &str, rev: Option<&str>, log: &mut Vec<u8>) -> Result<String> 
     candidates
         .iter()
         .find_map(|c| refs.get(c).cloned())
-        .ok_or_else(|| FetchError::Invalid(format!("{url}: no branch or tag {want:?} (use a full commit hash for commits)")))
+        .ok_or_else(|| Report::new(FetchError::Invalid(format!("{url}: no branch or tag {want:?} (use a full commit hash for commits)"))))
 }
 
 /// Remove `.git` directories and files (submodules have `.git` files).
 fn remove_git_dirs(dir: &std::path::Path) -> Result<()> {
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let ft = e.file_type()?;
+    for e in fs::read_dir(dir).pass()? {
+        let e = e.pass()?;
+        let ft = e.file_type().pass()?;
         if e.file_name() == ".git" {
             if ft.is_dir() {
-                fs::remove_dir_all(e.path())?;
+                fs::remove_dir_all(e.path()).pass()?;
             } else {
-                fs::remove_file(e.path())?;
+                fs::remove_file(e.path()).pass()?;
             }
         } else if ft.is_dir() {
             remove_git_dirs(&e.path())?;
@@ -610,11 +610,11 @@ fn remove_git_dirs(dir: &std::path::Path) -> Result<()> {
 }
 
 fn sha256_file(path: &std::path::Path) -> Result<String> {
-    let mut f = fs::File::open(path)?;
+    let mut f = fs::File::open(path).pass()?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = f.read(&mut buf).pass()?;
         if n == 0 {
             break;
         }

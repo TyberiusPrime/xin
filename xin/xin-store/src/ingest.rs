@@ -23,6 +23,8 @@ use crate::archive::TreeRec;
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, from_value, to_value};
 use crate::hash::{Digest, HashKind, Id};
+use crate::report::{Pass, io_kind, passed};
+use crate::seal::SealError;
 use crate::store::{Result, Store, StoreError};
 use crate::tree::{Node, TreeError, check_name};
 
@@ -103,12 +105,12 @@ fn stat_string(m: &std::fs::Metadata) -> String {
 }
 
 fn hash_file(path: &Path) -> Result<(u64, Digest)> {
-    let mut f = fs::File::open(path)?;
+    let mut f = fs::File::open(path).pass()?;
     let mut h = blake3::Hasher::new();
     let mut size = 0u64;
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = f.read(&mut buf).pass()?;
         if n == 0 {
             break;
         }
@@ -122,10 +124,10 @@ fn hash_file(path: &Path) -> Result<(u64, Digest)> {
 /// files whose stat differs from `prev`; the others keep their known hash.
 pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
     fn walk(path: &Path, rel: &[u8], prev: &BTreeMap<Vec<u8>, FileStat>, out: &mut Scan) -> Result<Node> {
-        let m = fs::symlink_metadata(path)?;
+        let m = fs::symlink_metadata(path).pass()?;
         let ft = m.file_type();
         if ft.is_symlink() {
-            Ok(Node::symlink(fs::read_link(path)?.as_os_str().as_bytes()))
+            Ok(Node::symlink(fs::read_link(path).pass()?.as_os_str().as_bytes()))
         } else if ft.is_file() {
             let exec = m.mode() & 0o100 != 0;
             let stat = stat_string(&m);
@@ -140,16 +142,16 @@ pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
             Ok(Node::file_from_parts(exec, size, blob))
         } else if ft.is_dir() {
             let mut entries = BTreeMap::new();
-            for e in fs::read_dir(path)? {
-                let name = e?.file_name().as_bytes().to_vec();
-                check_name(&name).map_err(|e| StoreError::Seal(e.into()))?;
+            for e in fs::read_dir(path).pass()? {
+                let name = e.pass()?.file_name().as_bytes().to_vec();
+                check_name(&name).pass::<SealError>().pass()?;
                 let child_rel = if rel.is_empty() { name.clone() } else { [rel, b"/", &name].concat() };
                 let child = walk(&path.join(std::ffi::OsStr::from_bytes(&name)), &child_rel, prev, out)?;
                 entries.insert(name, child);
             }
-            Ok(Node::dir(entries).map_err(|e| StoreError::Seal(e.into()))?)
+            Ok(Node::dir(entries).pass::<SealError>().pass()?)
         } else {
-            Err(StoreError::Seal(TreeError::Unsupported(path.to_owned()).into()))
+            Err(passed(passed::<_, SealError>(TreeError::Unsupported(path.to_owned()))))
         }
     }
     let mut out = Scan { node: Node::symlink(b""), files: BTreeMap::new(), read: Vec::new() };
@@ -243,7 +245,7 @@ fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
         }
     }
     let mut out = HashMap::new();
-    if let Ok(t) = store.tree_value(oh).and_then(|t| Ok(from_value::<TreeRec>(&t)?)) {
+    if let Ok(t) = store.tree_value(oh).and_then(|t| from_value::<TreeRec>(&t).pass()) {
         walk(&t, b"", &mut out);
     }
     out
@@ -259,7 +261,7 @@ impl Store {
     /// [`Self::ingest`], but data that an attached store already has is glued in from
     /// there instead of copied (D-42).
     pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Id, Ingested)> {
-        let src = fs::canonicalize(src)?;
+        let src = fs::canonicalize(src).pass()?;
         let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
         let cache_path = self.root().join("cache/ingest").join(format!("{key}.json"));
         let (cached_oh, cached_files) = read_stat_cache(&cache_path);
@@ -308,7 +310,7 @@ impl Store {
             known: &mut HashMap<PathBuf, Digest>,
         ) -> Result<()> {
             match node {
-                Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), dst)?,
+                Node::Symlink { target, .. } => fs_err::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), dst).pass()?,
                 Node::File { exec, blob, .. } => {
                     let linked = match (prev_root, reuse.get(rel)) {
                         (Some(root), Some((x, b))) if x == exec && b == blob => match fs::hard_link(join_rel(root, rel), dst) {
@@ -321,11 +323,11 @@ impl Store {
                     if linked {
                         known.insert(PathBuf::from(std::ffi::OsStr::from_bytes(rel)), *blob);
                     } else {
-                        fs::copy(src, dst)?;
+                        fs::copy(src, dst).pass()?;
                     }
                 }
                 Node::Dir { entries, .. } => {
-                    fs::create_dir(dst)?;
+                    fs::create_dir(dst).pass()?;
                     for (name, child) in entries {
                         let n = std::ffi::OsStr::from_bytes(name);
                         let child_rel = if rel.is_empty() { name.clone() } else { [rel, b"/", name].concat() };
@@ -338,7 +340,7 @@ impl Store {
         match place(node, src, &st.payload(), b"", &reuse, prev_root.as_deref(), &mut known) {
             Ok(()) => {}
             // The tree changed since it was hashed (an entry went away): stage it plainly.
-            Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if matches!(e.current_context(), StoreError::Io(_)) && io_kind(&e) == Some(io::ErrorKind::NotFound) => {
                 let st = self.stage()?;
                 copy_tree(src, &st.payload())?;
                 return Ok(self.commit(&st, &Default::default())?.oh);
@@ -355,7 +357,7 @@ impl Store {
 pub fn fingerprint(root: &Path) -> Result<Digest> {
     let mut h = blake3::Hasher::new();
     fn walk(path: &Path, rel: &[u8], h: &mut blake3::Hasher) -> Result<()> {
-        let m = fs::symlink_metadata(path)?;
+        let m = fs::symlink_metadata(path).pass()?;
         h.update(&(rel.len() as u64).to_le_bytes());
         h.update(rel);
         for x in [m.size(), m.ino(), m.dev(), m.mode() as u64] {
@@ -365,9 +367,9 @@ pub fn fingerprint(root: &Path) -> Result<Digest> {
             h.update(&x.to_le_bytes());
         }
         if m.file_type().is_symlink() {
-            h.update(fs::read_link(path)?.as_os_str().as_bytes());
+            h.update(fs::read_link(path).pass()?.as_os_str().as_bytes());
         } else if m.is_dir() {
-            let mut names: Vec<_> = fs::read_dir(path)?.map(|e| e.map(|e| e.file_name())).collect::<io::Result<_>>()?;
+            let mut names: Vec<_> = fs::read_dir(path).pass()?.map(|e| e.map(|e| e.file_name())).collect::<io::Result<_>>().pass()?;
             names.sort();
             for n in names {
                 let child_rel = [rel, b"/", n.as_bytes()].concat();
@@ -382,20 +384,20 @@ pub fn fingerprint(root: &Path) -> Result<Digest> {
 
 /// Copy a file or tree (reflink/copy, never hardlink). Keeps the exec bit and symlinks.
 pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    let m = fs::symlink_metadata(src)?;
+    let m = fs::symlink_metadata(src).pass()?;
     let ft = m.file_type();
     if ft.is_symlink() {
-        fs_err::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
+        fs_err::os::unix::fs::symlink(fs::read_link(src).pass()?, dst).pass()?;
     } else if ft.is_file() {
-        fs::copy(src, dst)?;
+        fs::copy(src, dst).pass()?;
     } else if ft.is_dir() {
-        fs::create_dir(dst)?;
-        for e in fs::read_dir(src)? {
-            let e = e?;
+        fs::create_dir(dst).pass()?;
+        for e in fs::read_dir(src).pass()? {
+            let e = e.pass()?;
             copy_tree(&e.path(), &dst.join(e.file_name()))?;
         }
     } else {
-        return Err(StoreError::Seal(TreeError::Unsupported(src.to_owned()).into()));
+        return Err(passed(passed::<_, SealError>(TreeError::Unsupported(src.to_owned()))));
     }
     Ok(())
 }

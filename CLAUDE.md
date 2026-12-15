@@ -39,11 +39,24 @@ generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xi
   no `chrono`/`time`. `std::time::{Instant, Duration}` stay for timeouts and elapsed time,
   and `SystemTime` only where a std API demands it (`set_modified`, `Metadata::modified`:
   convert with `Timestamp::try_from`).
-- **Errors**: one `thiserror` enum per crate/module. `#[error(transparent)]` for I/O,
-  with context variants only where they add meaning beyond the path. The exception is
-  `xin-cli`, which uses `anyhow` (`Res<T>` = `anyhow::Result<T>`; `anyhow!(…)`,
-  `.context(…)`/`.with_context(…)` on `Option`s), so that `RUST_BACKTRACE=1` prints where
-  an error entered the CLI.
+- **Errors are `error_stack` reports** (`xin_store::report`): one `thiserror` enum per
+  crate/module, and functions return `Result<T, Report<ThatEnum>>`, so every error records
+  where it began (and a backtrace) and each module it passes through.
+  - Wrapping variants hold a `Passed<Inner>` (`Io(#[from] Passed<io::Error>)`,
+    `#[error(transparent)]`): the message of the error below, which stays in the report.
+  - Pass an error on with `.pass()?` (a plain error or another module's report); a variant
+    of your own with `Err(MyError::X(..))?` or `Report::new(..)`. `passed(e)` for an error
+    at hand, `passed_as::<Inner, _, _>(report)` to pass a report on as the variant for
+    `Inner`. Keep the report when replacing a message: `e.change_context(..)`, not a new
+    error from `e.to_string()`.
+  - Match on variants with `e.current_context()` or `result.as_context()`; find an error
+    anywhere below with `e.downcast_ref::<T>()`, an I/O error's kind with `io_kind(&e)`.
+  - Pure value errors (`CanonError`, `IdError`, `FormatError`, `Glob::new`'s `String`) stay
+    plain; `.pass()` starts their report at the caller.
+  - `xin-cli`: `Res<T>` is `Result<T, Report<CliError>>`; `err!(…)` makes one,
+    `.context(…)`/`.with_context(…)` on `Option`s, `.wrap(|e| format!(…))` to say more
+    about an error while keeping it. `RUST_BACKTRACE=1` (or `RUST_LIB_BACKTRACE=1`) shows
+    each error's trace: every layer's `file:line` and the backtrace where it began.
 - **The store format is frozen by `xin-store/tests/vectors/`.** Any change to
   `expected.json` is a format change: discuss it, then regenerate with
   `XIN_REGEN_VECTORS=1 cargo test --test golden` and re-check with

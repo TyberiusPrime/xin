@@ -479,6 +479,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "error-stack"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d01a8d4d427153bae0c38ca68d7912cbf9903fdcc97ecac18801738b3656a46d"
+dependencies = [
+ "anyhow",
+ "rustc_version",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1827,7 +1837,6 @@ dependencies = [
 name = "xin-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "clap_complete",
  "fs-err",
@@ -1921,6 +1930,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "blake3",
+ "error-stack",
  "fs-err",
  "insta",
  "jiff 1.1.1",

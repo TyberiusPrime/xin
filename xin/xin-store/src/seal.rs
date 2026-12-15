@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::hash::Digest;
 use crate::nix::{NIX_HASH_LEN, NixPath, is_nix_base32};
+use crate::report::{Pass, Passed, Report, passed};
 use crate::tree::{Node, TreeError, check_name};
 
 /// mtime of every committed file, directory and symlink: 1980-01-01T00:00:00Z (D-26).
@@ -25,9 +26,9 @@ const HASH_HEX_LEN: usize = 64;
 #[derive(Debug, thiserror::Error)]
 pub enum SealError {
     #[error(transparent)]
-    Tree(#[from] TreeError),
+    Tree(#[from] Passed<TreeError>),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
 }
 
 /// Who may read committed objects (store header `read`, D-26).
@@ -129,25 +130,25 @@ pub struct ScanResult {
 /// mode and mtime, **except the root directory, which stays owner-writable**:
 /// moving a directory to a different parent needs write permission on the directory
 /// itself. The caller finishes it with [`finish_root`] after placing it.
-pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, ScanResult), SealError> {
+pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, ScanResult), Report<SealError>> {
     seal_reusing(root, policy, spec, &HashMap::new())
 }
 
 /// [`seal`], but the files in `known` (path relative to the root → `blob_` hash) are not
 /// read: they are hard links of files of committed objects (D-62), whose content is known
 /// and can't have changed. Only for objects that are not scanned (an empty `spec`).
-pub fn seal_reusing(root: &Path, policy: ReadPolicy, spec: &ScanSpec, known: &HashMap<PathBuf, Digest>) -> Result<(Node, ScanResult), SealError> {
+pub fn seal_reusing(root: &Path, policy: ReadPolicy, spec: &ScanSpec, known: &HashMap<PathBuf, Digest>) -> Result<(Node, ScanResult), Report<SealError>> {
     let mut res = ScanResult::default();
     let node = walk(root, Path::new(""), true, policy, spec, known, &mut res)?;
     Ok((node, res))
 }
 
 /// Final mode and mtime of an object's root directory, after it has been placed.
-pub fn finish_root(root: &Path, policy: ReadPolicy) -> Result<(), SealError> {
-    let meta = fs::symlink_metadata(root)?;
+pub fn finish_root(root: &Path, policy: ReadPolicy) -> Result<(), Report<SealError>> {
+    let meta = fs::symlink_metadata(root).pass()?;
     if meta.is_dir() {
         fs::set_permissions(root, Permissions::from_mode(policy.exec_mode()))
-            ?;
+            .pass()?;
         set_mtime(root)?;
     }
     Ok(())
@@ -161,11 +162,11 @@ fn walk(
     spec: &ScanSpec,
     known: &HashMap<PathBuf, Digest>,
     res: &mut ScanResult,
-) -> Result<Node, SealError> {
-    let meta = fs::symlink_metadata(path)?;
+) -> Result<Node, Report<SealError>> {
+    let meta = fs::symlink_metadata(path).pass()?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        let target = fs::read_link(path)?;
+        let target = fs::read_link(path).pass()?;
         let target = target.as_os_str().as_bytes();
         let mut sc = Scanner::new(spec);
         sc.feed(target, rel, res);
@@ -177,13 +178,13 @@ fn walk(
             // Already sealed: right mode and mtime.
             return Ok(Node::file_from_parts(exec, meta.len(), *blob));
         }
-        let mut f = fs::File::open(path)?;
+        let mut f = fs::File::open(path).pass()?;
         let mut h = blake3::Hasher::new();
         let mut sc = Scanner::new(spec);
         let mut size = 0u64;
         let mut buf = vec![0u8; CHUNK];
         loop {
-            let n = f.read(&mut buf)?;
+            let n = f.read(&mut buf).pass()?;
             if n == 0 {
                 break;
             }
@@ -193,29 +194,29 @@ fn walk(
         }
         drop(f);
         let mode = if exec { policy.exec_mode() } else { policy.file_mode() };
-        fs::set_permissions(path, Permissions::from_mode(mode))?;
+        fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
         set_mtime(path)?;
         Ok(Node::file_from_parts(exec, size, Digest(*h.finalize().as_bytes())))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
-        for e in fs::read_dir(path)? {
-            let e = e?;
+        for e in fs::read_dir(path).pass()? {
+            let e = e.pass()?;
             let name = e.file_name();
-            check_name(name.as_bytes())?;
+            check_name(name.as_bytes()).pass()?;
             let child = walk(&e.path(), &rel.join(&name), false, policy, spec, known, res)?;
             entries.insert(name.as_bytes().to_vec(), child);
         }
         let mode = if is_root { policy.exec_mode() | 0o200 } else { policy.exec_mode() };
-        fs::set_permissions(path, Permissions::from_mode(mode))?;
+        fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
         set_mtime(path)?;
-        Ok(Node::dir(entries)?)
+        Ok(Node::dir(entries).pass()?)
     } else {
-        Err(TreeError::Unsupported(path.to_owned()).into())
+        Err(passed(TreeError::Unsupported(path.to_owned())))
     }
 }
 
 /// Set atime and mtime to [`NORMALIZED_MTIME`] without following symlinks.
-pub fn set_mtime(path: &Path) -> Result<(), SealError> {
+pub fn set_mtime(path: &Path) -> Result<(), Report<SealError>> {
     let c = CString::new(path.as_os_str().as_bytes()).expect("path without NUL");
     let t = libc::timespec {
         tv_sec: NORMALIZED_MTIME as libc::time_t,
@@ -226,7 +227,7 @@ pub fn set_mtime(path: &Path) -> Result<(), SealError> {
     let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
     if r != 0 {
         let e = io::Error::last_os_error();
-        return Err(io::Error::new(e.kind(), format!("setting mtime of {}: {e}", path.display())).into());
+        return Err(passed(io::Error::new(e.kind(), format!("setting mtime of {}: {e}", path.display()))));
     }
     Ok(())
 }

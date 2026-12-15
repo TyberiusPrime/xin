@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fs_err as fs;
 use xin_remote::{FetchError, Remote, SecretKey, Server};
-use xin_store::{InitOptions, ScanSpec, Store};
+use xin_store::{AsContext, InitOptions, ScanSpec, Store};
 
 /// Forwards connections to `to`; the first response that passes `cut_after` bytes is cut
 /// there (once).
@@ -127,7 +127,7 @@ fn a_new_process_resumes_a_broken_download() {
 
     // The server goes away after about a megabyte: the download fails, what came stays.
     let dying = Remote::new("lab", &format!("http://{}", dying_proxy(direct, 1_000_000)), vec![], &marks);
-    assert!(matches!(dying.fetch_closure(&local, [a]), Err(FetchError::Remote { .. })));
+    assert!(matches!(dying.fetch_closure(&local, [a]).as_context(), Err(FetchError::Remote { .. })));
     assert!(!local.has_object(&a));
     let partial = local.root().join("cache/partial").join(a.digest.to_hex());
     let kept = fs::metadata(partial.join("sub/big")).unwrap().len();
@@ -210,12 +210,12 @@ fn objects_download_with_their_references_and_resume() {
     fs::write(&big, data).unwrap();
     let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
     let e = direct_remote.fetch_closure(&other, [a]).unwrap_err();
-    assert!(matches!(e, FetchError::Archive(_)), "{e}");
+    assert!(matches!(e.current_context(), FetchError::Archive(_)), "{e}");
     snap!(e.to_string(), @"sub/big: content does not match the manifest (hash)");
     assert!(!other.has_object(&a));
 
     // Unknown objects: the server says 404, which marks it down like any failure.
     let missing = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"x"));
-    assert!(matches!(direct_remote.fetch_closure(&other, [missing]), Err(FetchError::Remote { .. })));
+    assert!(matches!(direct_remote.fetch_closure(&other, [missing]).as_context(), Err(FetchError::Remote { .. })));
     server.stop();
 }

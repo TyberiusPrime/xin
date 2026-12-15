@@ -20,11 +20,12 @@ use serde::{Deserialize, Serialize};
 use crate::canon::{CanonError, Value};
 use crate::codec::{from_slice, to_value};
 use crate::hash::{HashKind, Id};
+use crate::report::{Pass, Passed, Report, passed};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error("{path}: {source}")]
     Canon { path: PathBuf, source: CanonError },
     #[error("{path}: corrupt lock file: {why}")]
@@ -88,7 +89,7 @@ pub struct LockFile {
 
 impl LockFile {
     /// Load `path`; a missing file is an empty lock.
-    pub fn load(path: &Path) -> Result<Self, LockError> {
+    pub fn load(path: &Path) -> Result<Self, Report<LockError>> {
         match fs::read(path) {
             Ok(d) => Self::parse(path, &d),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LockFile {
@@ -97,12 +98,12 @@ impl LockFile {
                 used: BTreeMap::new(),
                 touched: BTreeMap::new(),
             }),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(passed(e)),
         }
     }
 
     /// A lock file's content (`path`: where it belongs, for messages and [`LockFile::save`]).
-    pub fn parse(path: &Path, data: &[u8]) -> Result<Self, LockError> {
+    pub fn parse(path: &Path, data: &[u8]) -> Result<Self, Report<LockError>> {
         let mut lock = LockFile {
             path: path.to_owned(),
             entries: BTreeMap::new(),
@@ -115,12 +116,12 @@ impl LockFile {
         };
         let doc: LockDoc = from_slice(data).map_err(|source| LockError::Canon { path: path.to_owned(), source })?;
         if doc.v != 1 {
-            return Err(corrupt("unsupported version"));
+            return Err(Report::new(corrupt("unsupported version")));
         }
         for e in doc.entries {
             let key = Self::key(&e.spec);
             if e.key != key {
-                return Err(corrupt(&format!("key does not match the spec (expected {key})")));
+                return Err(Report::new(corrupt(&format!("key does not match the spec (expected {key})"))));
             }
             lock.entries.insert(
                 key,
@@ -265,7 +266,7 @@ impl LockFile {
 
     /// The file as it is now, with what this process did since it last read or wrote it
     /// applied over it (D-108).
-    fn merged(&self) -> Result<BTreeMap<Id, LockEntry>, LockError> {
+    fn merged(&self) -> Result<BTreeMap<Id, LockEntry>, Report<LockError>> {
         let mut now = Self::load(&self.path)?.entries;
         for (k, t) in &self.touched {
             Self::apply(&mut now, *k, *t, self.entries.get(k).cloned());
@@ -275,7 +276,7 @@ impl LockFile {
 
     /// Read the file again (`xin watch`, before a new version): others' changes since, with
     /// this process's unsaved ones over them (D-108).
-    pub fn reload(&mut self) -> Result<(), LockError> {
+    pub fn reload(&mut self) -> Result<(), Report<LockError>> {
         self.entries = self.merged()?;
         Ok(())
     }
@@ -302,7 +303,7 @@ impl LockFile {
 
     /// Write what this process did over the file as it is now (D-108), atomically (temp file
     /// + rename next to it); not at all if that changes nothing.
-    pub fn save(&mut self) -> Result<(), LockError> {
+    pub fn save(&mut self) -> Result<(), Report<LockError>> {
         self.entries = self.merged()?;
         self.touched.clear();
         let text = self.render();
@@ -311,8 +312,8 @@ impl LockFile {
         }
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-        fs::write(&tmp, text)?;
-        fs::rename(&tmp, &self.path)?;
+        fs::write(&tmp, text).pass()?;
+        fs::rename(&tmp, &self.path).pass()?;
         Ok(())
     }
 }

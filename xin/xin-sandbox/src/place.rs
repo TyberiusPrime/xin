@@ -11,21 +11,21 @@ use std::time::Instant;
 use jiff::Timestamp;
 
 use serde::Serialize;
-use xin_store::{ClaimOutcome, Id, NixPath, Store, Value, to_value};
+use xin_store::{ClaimOutcome, Id, NixPath, Pass, Passed, Report, Store, Value, to_value};
 
 use crate::nix::NixError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlaceError {
     #[error(transparent)]
-    Store(#[from] xin_store::StoreError),
+    Store(#[from] Passed<xin_store::StoreError>),
     #[error("importing Nix paths into {store}: {source}")]
-    Nix { store: String, source: NixError },
+    Nix { store: String, source: Passed<NixError> },
     #[error("{0}")]
     Invalid(String),
 }
 
-type Result<T, E = PlaceError> = std::result::Result<T, E>;
+type Result<T, E = Report<PlaceError>> = std::result::Result<T, E>;
 
 /// What [`copy_result`] did.
 #[derive(Debug)]
@@ -55,34 +55,34 @@ pub fn copy_result(
     let outs: Vec<Id> = outputs.values().copied().collect();
     for oh in &outs {
         if !project.available(oh) {
-            return Err(PlaceError::Invalid(format!("{oh} is not available in the project store")));
+            return Err(Report::new(PlaceError::Invalid(format!("{oh} is not available in the project store"))));
         }
     }
     // The Nix paths the outputs' closure references need a GC root at the destination.
     let mut nix: BTreeSet<NixPath> = BTreeSet::new();
-    for oh in project.closure(outs.iter().copied())? {
-        nix.extend(project.nix_refs(&oh)?);
+    for oh in project.closure(outs.iter().copied()).pass()? {
+        nix.extend(project.nix_refs(&oh).pass()?);
     }
     let unrooted: Vec<NixPath> =
         nix.into_iter().filter(|p| !to.root().join("roots/nix").join(p.basename()).exists()).collect();
     if !unrooted.is_empty() {
-        crate::nix::import_rooted(to, &unrooted).map_err(|source| PlaceError::Nix {
-            store: to.root().display().to_string(),
-            source,
+        crate::nix::import_rooted(to, &unrooted).map_err(|e| {
+            let nix = PlaceError::Nix { store: to.root().display().to_string(), source: Passed::new(e.to_string()) };
+            e.change_context(nix)
         })?;
     }
-    let objects = to.copy_closure_from(project, outs.iter().copied())?;
-    if let Some(recipe) = project.recipe(ih)? {
-        to.put_recipe(&recipe)?;
+    let objects = to.copy_closure_from(project, outs.iter().copied()).pass()?;
+    if let Some(recipe) = project.recipe(ih).pass()? {
+        to.put_recipe(&recipe).pass()?;
     }
     let rec = copy_record(ih, job_id, from, to_name, &to.header().store_id, objects, start, t0.elapsed().as_millis(), outputs);
-    let record = project.put_exec_record(ih, &rec)?;
+    let record = project.put_exec_record(ih, &rec).pass()?;
     let at_dest = if to.header().store_id == project.header().store_id {
         record.clone()
     } else {
-        to.put_exec_record(ih, &rec)?
+        to.put_exec_record(ih, &rec).pass()?
     };
-    let claim = to.claim(ih, outputs, Some(&at_dest))?;
+    let claim = to.claim(ih, outputs, Some(&at_dest)).pass()?;
     Ok(Copied { objects, claim, record })
 }
 

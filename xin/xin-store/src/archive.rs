@@ -21,18 +21,19 @@ use crate::canon::Value;
 use crate::codec::{CanonBytes, from_value, to_value};
 use crate::hash::{Blob, Digest, HashKind, Id};
 use crate::tree::Node;
+use crate::report::{Pass, Passed, Report};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(#[from] Passed<io::Error>),
     #[error("manifest: {0}")]
     Manifest(String),
     #[error("{path}: content does not match the manifest ({why})")]
     Mismatch { path: String, why: String },
 }
 
-type Result<T, E = ArchiveError> = std::result::Result<T, E>;
+type Result<T, E = Report<ArchiveError>> = std::result::Result<T, E>;
 
 fn bad(why: impl Into<String>) -> ArchiveError {
     ArchiveError::Manifest(why.into())
@@ -41,7 +42,7 @@ fn bad(why: impl Into<String>) -> ArchiveError {
 /// The tree a manifest describes (the inverse of `manifest_value`), from a whole manifest as
 /// remotes send it. Its OH is computed, not read: compare it with the one you asked for.
 pub fn tree_from_manifest(m: &Value) -> Result<Node> {
-    let Value::Object(m) = m else { return Err(bad("expected an object")) };
+    let Value::Object(m) = m else { return Err(Report::new(bad("expected an object"))) };
     tree_from_value(m.get("tree").ok_or_else(|| bad("no tree"))?)
 }
 
@@ -92,7 +93,7 @@ impl TreeRec {
             TreeRec::Symlink { to } => Ok(Node::symlink(&to)),
             TreeRec::Dir { e } => {
                 let entries = e.into_iter().map(|(n, c)| Ok((n, c.into_node()?))).collect::<Result<Vec<_>>>()?;
-                Node::dir(entries).map_err(|e| bad(e.to_string()))
+                Ok(Node::dir(entries).map_err(|e| bad(e.to_string()))?)
             }
         }
     }
@@ -113,7 +114,7 @@ impl TreeRec {
                 let mut entries = std::collections::BTreeMap::new();
                 for (name, child) in e {
                     if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." {
-                        return Err(bad("layout: bad entry name"));
+                        return Err(Report::new(bad("layout: bad entry name")));
                     }
                     entries.insert(name, child.into_layout()?);
                 }
@@ -351,7 +352,7 @@ pub struct Unpacker {
 impl Unpacker {
     /// Create the skeleton (directories, symlinks) of `node` at `dest`.
     pub fn new(dest: &Path, node: &Node) -> Result<Unpacker> {
-        skeleton(node, dest, false)?;
+        skeleton(node, dest, false).pass()?;
         let mut u = Unpacker {
             dest: dest.to_owned(),
             files: stream_files(node),
@@ -365,7 +366,7 @@ impl Unpacker {
 
     /// Create the skeleton of `layout` at `dest`; its files are not checked one by one (D-52).
     pub fn of_layout(dest: &Path, layout: &Layout) -> Result<Unpacker> {
-        layout.skeleton(dest)?;
+        layout.skeleton(dest).pass()?;
         let mut u = Unpacker {
             dest: dest.to_owned(),
             files: layout.files(),
@@ -385,7 +386,7 @@ impl Unpacker {
         if fs::symlink_metadata(dest).is_err() {
             return Unpacker::new(dest, node);
         }
-        skeleton(node, dest, true)?;
+        skeleton(node, dest, true).pass()?;
         let mut u = Unpacker {
             dest: dest.to_owned(),
             files: stream_files(node),
@@ -397,17 +398,17 @@ impl Unpacker {
             let f = &u.files[u.at];
             let path = under(dest, &f.rel);
             let Ok(mut file) = fs::File::open(&path) else { break };
-            let len = file.metadata()?.len();
+            let len = file.metadata().pass()?.len();
             if len > f.size {
                 break;
             }
             let mut hasher = blake3::Hasher::new();
-            let copied = io::copy(&mut (&mut file).take(len), &mut hasher)?;
+            let copied = io::copy(&mut (&mut file).take(len), &mut hasher).pass()?;
             if copied != len {
                 break;
             }
             if len < f.size {
-                let append = fs::OpenOptions::new().append(true).open(&path)?;
+                let append = fs::OpenOptions::new().append(true).open(&path).pass()?;
                 u.open = Some((append, hasher, f.size - len));
                 u.offset += len;
                 break;
@@ -415,7 +416,7 @@ impl Unpacker {
             if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
                 break;
             }
-            fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
+            fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 })).pass()?;
             u.offset += len;
             u.at += 1;
         }
@@ -436,7 +437,7 @@ impl Unpacker {
     fn advance(&mut self) -> Result<()> {
         while self.open.is_none() && self.at < self.files.len() {
             let f = &self.files[self.at];
-            let file = fs::File::create(under(&self.dest, &f.rel))?;
+            let file = fs::File::create(under(&self.dest, &f.rel)).pass()?;
             self.open = Some((file, blake3::Hasher::new(), f.size));
             if f.size == 0 {
                 self.finish_file()?;
@@ -447,17 +448,17 @@ impl Unpacker {
 
     fn finish_file(&mut self) -> Result<()> {
         let (mut file, hasher, _) = self.open.take().expect("a file is open");
-        file.flush()?;
+        file.flush().pass()?;
         drop(file);
         let f = &self.files[self.at];
         let path = under(&self.dest, &f.rel);
         if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
-            return Err(ArchiveError::Mismatch {
+            return Err(Report::new(ArchiveError::Mismatch {
                 path: f.rel.display().to_string(),
                 why: "hash".into(),
-            });
+            }));
         }
-        fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
+        fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 })).pass()?;
         self.at += 1;
         Ok(())
     }
@@ -466,13 +467,13 @@ impl Unpacker {
     pub fn write(&mut self, mut data: &[u8]) -> Result<()> {
         while !data.is_empty() {
             let Some((file, hasher, left)) = self.open.as_mut() else {
-                return Err(ArchiveError::Mismatch {
+                return Err(Report::new(ArchiveError::Mismatch {
                     path: self.dest.display().to_string(),
                     why: "more content than the manifest says".into(),
-                });
+                }));
             };
             let n = data.len().min(usize::try_from(*left).unwrap_or(usize::MAX));
-            file.write_all(&data[..n])?;
+            file.write_all(&data[..n]).pass()?;
             hasher.update(&data[..n]);
             *left -= n as u64;
             self.offset += n as u64;

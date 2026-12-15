@@ -1,12 +1,12 @@
 //! `xin job log`: find the runs behind an object or a job and show their logs (D-37).
 
-use anyhow::anyhow;
+use crate::err;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
 use fs_err as fs;
-use xin_store::{Digest, HashKind, Id, Producer, Store, Value};
+use xin_store::{Digest, HashKind, Id, Pass, Producer, Store, Value};
 
 use crate::Res;
 
@@ -52,7 +52,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                 if let Some(hosts) = crate::snapshot::hosts(store, job, Some(snap))? {
                     return Ok(Target::Hosts(hosts));
                 }
-                return Err(anyhow!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)));
+                return Err(err!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)));
             }
         },
     };
@@ -69,17 +69,17 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                     Some(from) => format!("Nix has its build log (from {from}): nix log {path}"),
                     None => "Nix has no build log for it either".to_owned(),
                 };
-                return Err(anyhow!("{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}"));
+                return Err(err!("{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}"));
             }
             Some(state @ ("ingested" | "referenced")) => {
                 let oh = match j.get("outputs") {
                     Some(Value::Object(o)) => match o.get("out") {
-                        Some(Value::Str(oh)) => Id::parse_as(HashKind::Oh, oh)?,
-                        _ => return Err(anyhow!("{job}: snapshot entry without an output")),
+                        Some(Value::Str(oh)) => Id::parse_as(HashKind::Oh, oh).pass()?,
+                        _ => return Err(err!("{job}: snapshot entry without an output")),
                     },
-                    _ => return Err(anyhow!("{job}: snapshot entry without an output")),
+                    _ => return Err(err!("{job}: snapshot entry without an output")),
                 };
-                let time_ms = store.history()?.iter().rev().find(|e| e.snap == snap).map_or(0, |e| e.time_ms);
+                let time_ms = store.history().pass()?.iter().rev().find(|e| e.snap == snap).map_or(0, |e| e.time_ms);
                 let changed = j.get("changed") == Some(&Value::Bool(true));
                 let reference = state == "referenced";
                 return Ok(Target::Ingested { oh, snap, time_ms, changed, reference });
@@ -93,8 +93,8 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         }
         if let Some(Value::Object(outs)) = j.get("outputs") {
             return match outs.get(output) {
-                Some(Value::Str(oh)) => Ok(Target::Object(Id::parse_as(HashKind::Oh, oh)?)),
-                _ => Err(anyhow!(
+                Some(Value::Str(oh)) => Ok(Target::Object(Id::parse_as(HashKind::Oh, oh).pass()?)),
+                _ => Err(err!(
                     "{job} has no output {output:?}; pick one with {job}:<output> ({})",
                     outs.keys().cloned().collect::<Vec<_>>().join(", ")
                 )),
@@ -112,7 +112,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             Some(why) => format!("it was {state} in snapshot {snap}: {why}"),
             None => format!("it was {state} in snapshot {snap}"),
         };
-        return Err(anyhow!("{job}{declared} has no log: {because}"));
+        return Err(err!("{job}{declared} has no log: {because}"));
     }
     // A fork host's id (D-91), in the latest build's graph.
     if let Some(hosts) = crate::snapshot::hosts(store, what, None)? {
@@ -129,7 +129,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         _ => (&[HashKind::Oh, HashKind::Ih], what),
     };
     if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(anyhow!(
+        return Err(err!(
             "{what:?}: not a job, not a path into the store (in {} or another result view) and \
              not a hash prefix (≥ 4 hex characters). Failed jobs have no result; use the ih \
              from `xin build` or `xin failed list`",
@@ -154,10 +154,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         }
     }
     match &found[..] {
-        [] => Err(anyhow!("nothing in the store matches {what:?}")),
+        [] => Err(err!("nothing in the store matches {what:?}")),
         [id] if id.kind == HashKind::Oh => Ok(Target::Object(*id)),
         [id] => Ok(Target::Job(*id)),
-        many => Err(anyhow!(
+        many => Err(err!(
             "{what:?} is ambiguous: {}",
             many.iter().map(|i| format!("{}_{}", i.kind.prefix(), &i.digest.to_hex()[..12])).collect::<Vec<_>>().join(", ")
         )),
@@ -182,7 +182,7 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
     }
     let Some(oh) = path_object(results, what) else { return Ok(None) };
     let mut seen = std::collections::BTreeSet::new();
-    for e in store.history()?.iter().rev() {
+    for e in store.history().pass()?.iter().rev() {
         if !seen.insert(e.snap) {
             continue;
         }
@@ -198,7 +198,7 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
             }
         }
     }
-    Err(anyhow!("{what} is object oh_{}, but no job in the history has it as an output", short(&oh)))
+    Err(err!("{what} is object oh_{}, but no job in the history has it as an output", short(&oh)))
 }
 
 /// A field of an execution record's measured usage (`resources.used`, D-32).
@@ -259,7 +259,7 @@ pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
 fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
     let mut seen = std::collections::BTreeSet::new();
     let mut ihs = Vec::new();
-    for e in store.history()? {
+    for e in store.history().pass()? {
         if !seen.insert(e.snap) {
             continue;
         }
@@ -318,50 +318,50 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     let mut err = std::io::stderr().lock();
     let target = if history {
         if let Some((job, _)) = what.split_once(':') {
-            return Err(anyhow!("--history takes a job id, not an output: {job}"));
+            return Err(err!("--history takes a job id, not an output: {job}"));
         }
         let ihs = versions(store, what)?;
         if ihs.is_empty() {
-            return Err(anyhow!("{what}: no snapshot has a job with this id that ran (see `xin job history {}`)", xin_graph::shell_word(what)));
+            return Err(err!("{what}: no snapshot has a job with this id that ran (see `xin job history {}`)", xin_graph::shell_word(what)));
         }
-        writeln!(err, "{what}: {} version(s) over the history", ihs.len())?;
+        writeln!(err, "{what}: {} version(s) over the history", ihs.len()).pass()?;
         Target::Hosts(ihs)
     } else {
         find(store, results, what, snap)?
     };
     match target {
         Target::Ingested { oh, snap, time_ms, changed, reference: true } => {
-            writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.")?;
-            writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&oh))?;
+            writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.").pass()?;
+            writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&oh)).pass()?;
             match store.reference_path(&oh) {
-                Some(p) => writeln!(err, "  at        {}", p.display())?,
-                None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)")?,
+                Some(p) => writeln!(err, "  at        {}", p.display()).pass()?,
+                None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)").pass()?,
             }
             let new = if changed { ", newly pinned" } else { ", unchanged" };
-            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap))?;
+            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap)).pass()?;
             return Ok(true);
         }
         Target::Ingested { oh, snap, time_ms, changed, .. } => {
-            writeln!(err, "{what} is an ingest node: xin copied it in, nothing ran, so there is no log.")?;
-            writeln!(err, "  content   oh_{}", short(&oh))?;
-            for p in store.producers(&oh)? {
+            writeln!(err, "{what} is an ingest node: xin copied it in, nothing ran, so there is no log.").pass()?;
+            writeln!(err, "  content   oh_{}", short(&oh)).pass()?;
+            for p in store.producers(&oh).pass()? {
                 if let Producer::Ingest { path, first_seen } = p {
                     writeln!(
                         err,
                         "  from      {}  (this content first seen there {} UTC)",
                         String::from_utf8_lossy(&path),
                         utc(first_seen * 1000)
-                    )?;
+                    ).pass()?;
                 }
             }
             let new = if changed { ", new content" } else { ", unchanged" };
-            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap))?;
+            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap)).pass()?;
             return Ok(true);
         }
         Target::Object(oh) => {
-            let producers = store.producers(&oh)?;
+            let producers = store.producers(&oh).pass()?;
             if producers.is_empty() {
-                writeln!(err, "oh_{}: no producer recorded", short(&oh))?;
+                writeln!(err, "oh_{}: no producer recorded", short(&oh)).pass()?;
             }
             for p in producers {
                 match p {
@@ -373,10 +373,10 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                             short(&oh),
                             String::from_utf8_lossy(&path),
                             utc(first_seen * 1000)
-                        )?;
+                        ).pass()?;
                     }
                     Producer::Job(ih) => {
-                        for (rel, rec) in store.exec_records(&ih)? {
+                        for (rel, rec) in store.exec_records(&ih).pass()? {
                             let Value::Object(rec) = rec else { continue };
                             let r = Run { ih, rel, rec };
                             if r.produced(&oh) {
@@ -388,27 +388,27 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             }
         }
         Target::Job(ih) => {
-            for (rel, rec) in store.exec_records(&ih)? {
+            for (rel, rec) in store.exec_records(&ih).pass()? {
                 if let Value::Object(rec) = rec {
                     runs.push(Run { ih, rel, rec });
                 }
             }
             if runs.is_empty() {
-                writeln!(err, "ih_{}: no runs recorded", short(&ih))?;
+                writeln!(err, "ih_{}: no runs recorded", short(&ih)).pass()?;
             }
         }
         // All runs of these IHs: a fork host's (D-91; its log is its prelude's output), or with
         // `history` a job id's versions.
         Target::Hosts(ids) => {
             for ih in &ids {
-                for (rel, rec) in store.exec_records(ih)? {
+                for (rel, rec) in store.exec_records(ih).pass()? {
                     if let Value::Object(rec) = rec {
                         runs.push(Run { ih: *ih, rel, rec });
                     }
                 }
             }
             if runs.is_empty() && !history {
-                writeln!(err, "{what} is a fork host; none was started for its jobs yet (they ran cold, or not here)")?;
+                writeln!(err, "{what} is a fork host; none was started for its jobs yet (they ran cold, or not here)").pass()?;
             }
         }
     }
@@ -441,7 +441,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             r.str("job_id"),
             short(&r.ih),
             r.rel
-        )?;
+        ).pass()?;
     }
     if list_only || runs.is_empty() {
         return Ok(ingested || !runs.is_empty());
@@ -449,10 +449,10 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     let n = runs.len();
     let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
     let shown: Vec<&Run> = match run {
-        Some(k) if k == 0 || k > n => return Err(anyhow!("there is no run {k}: {what} has {n} run(s), numbered 1 to {n}")),
+        Some(k) if k == 0 || k > n => return Err(err!("there is no run {k}: {what} has {n} run(s), numbered 1 to {n}")),
         Some(k) => {
             if let Some(u) = usage_detail(&runs[k - 1].rec) {
-                writeln!(err, "run {k}/{n} used {u}")?;
+                writeln!(err, "run {k}/{n} used {u}").pass()?;
             }
             vec![&runs[k - 1]]
         }
@@ -465,7 +465,7 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
         for which in streams {
             let log = r.log(which).map(|id| store.log_path(&id));
             let size = match &log {
-                Some(p) => fs::metadata(p)?.len(),
+                Some(p) => fs::metadata(p).pass()?.len(),
                 None => 0,
             };
             let empty = match (&log, size) {
@@ -475,17 +475,17 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             };
             // A single stream of a single run is printed bare.
             if streams.len() > 1 || all {
-                writeln!(err, "── {which} of run {idx}/{n}{empty} ──")?;
-                err.flush()?;
+                writeln!(err, "── {which} of run {idx}/{n}{empty} ──").pass()?;
+                err.flush().pass()?;
             } else if log.is_none() {
-                writeln!(err, "run {idx}/{n} has no {which} recorded")?;
+                writeln!(err, "run {idx}/{n} has no {which} recorded").pass()?;
             }
             if let Some(p) = log.filter(|_| size > 0) {
-                std::io::copy(&mut fs::File::open(p)?, &mut out)?;
-                out.flush()?;
+                std::io::copy(&mut fs::File::open(p).pass()?, &mut out).pass()?;
+                out.flush().pass()?;
             }
         }
-        out.flush()?;
+        out.flush().pass()?;
     }
     Ok(true)
 }

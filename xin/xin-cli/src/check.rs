@@ -4,7 +4,8 @@
 //! before the rest of it. `xin check report` says how far a tree is checked, `xin check diff`
 //! which files differ.
 
-use anyhow::{Context, anyhow};
+use crate::err;
+use crate::error::{Context, Wrap};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
-use xin_store::{ClaimOutcome, HashKind, Id, Store, Value};
+use xin_store::{ClaimOutcome, HashKind, Id, Pass, Store, Value, passed};
 
 use crate::Res;
 use crate::snapshot::{jobs, latest_job, parse_id, snap8};
@@ -81,9 +82,9 @@ fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
 /// The evidence for `ih`: its claim in `claims` (`None` if there is none), the runs recorded in
 /// `store`. A job placed in another store (D-43) is claimed there, its runs are recorded here.
 pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>> {
-    let Some(real) = claims.lookup(ih)? else { return Ok(None) };
+    let Some(real) = claims.lookup(ih).pass()? else { return Ok(None) };
     let mut e = Evidence { outputs: real.outputs, conflicted: real.conflicted, ..Evidence::default() };
-    for (_, r) in store.exec_records(ih)? {
+    for (_, r) in store.exec_records(ih).pass()? {
         let Value::Object(r) = r else { continue };
         // A netbuild or fetch the network answered with other content than its pin.
         if str_of(&r, "status") == "mismatch" {
@@ -128,7 +129,7 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>>
         };
     }
     if e.conflicted && e.differ == 0 {
-        e.differ = claims.alternates(ih)?.len().max(1);
+        e.differ = claims.alternates(ih).pass()?.len().max(1);
     }
     Ok(Some(e))
 }
@@ -254,11 +255,11 @@ impl Scope {
 fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<Graph> {
     match m.get("graph") {
         Some(Value::Str(g)) => {
-            let oh = Id::parse_as(HashKind::Oh, g)?;
-            let text = fs::read_to_string(store.object_path(&oh))?;
-            Ok(xin_graph::parse(&text).map_err(|e| anyhow!("the graph of snapshot {} doesn't parse any more: {e}", snap8(snap)))?)
+            let oh = Id::parse_as(HashKind::Oh, g).pass()?;
+            let text = fs::read_to_string(store.object_path(&oh)).pass()?;
+            Ok(xin_graph::parse(&text).wrap(|e| format!("the graph of snapshot {} doesn't parse any more: {e}", snap8(snap)))?)
         }
-        _ => Err(anyhow!("snapshot {} has no graph", snap8(snap))),
+        _ => Err(err!("snapshot {} has no graph", snap8(snap))),
     }
 }
 
@@ -267,7 +268,7 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
 fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String], kinds: &Kinds) -> Res<Scope> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history()?.last().map(|e| e.snap).context("nothing built yet: no snapshot to check")?,
+        None => store.history().pass()?.last().map(|e| e.snap).context("nothing built yet: no snapshot to check")?,
     };
     let (m, entries) = jobs(store, &snap)?;
     let graph = snapshot_graph(store, &snap, &m)?;
@@ -282,8 +283,8 @@ fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String
     let all: Vec<String> = if targets.is_empty() {
         entries.keys().filter(|id| graph.nodes.contains_key(*id)).cloned().collect()
     } else {
-        let t = graph.target(targets).map_err(|e| anyhow!("in snapshot {}: {e}", snap8(&snap)))?;
-        xin_graph::topo_order(&graph, Some(&t.jobs))?
+        let t = graph.target(targets).wrap(|e| format!("in snapshot {}: {e}", snap8(&snap)))?;
+        xin_graph::topo_order(&graph, Some(&t.jobs)).pass()?
     };
     let mut ids = vec![];
     let mut left: BTreeMap<Kind, usize> = BTreeMap::new();
@@ -300,11 +301,11 @@ fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String
         for (k, n) in &left {
             why.push_str(&format!("; {} left out (--include {})", k.plural(*n), k.flag()));
         }
-        return Err(anyhow!("{what}: no job to check ({why})"));
+        return Err(err!("{what}: no job to check ({why})"));
     }
     ids.sort();
     let attached = match crate::project_of(store_path) {
-        Some(root) if ids.iter().any(|id| matches!(&graph.nodes[id], Node::Build(b) if b.store.is_some())) => graph.open_stores(&root, store)?,
+        Some(root) if ids.iter().any(|id| matches!(&graph.nodes[id], Node::Build(b) if b.store.is_some())) => graph.open_stores(&root, store).pass()?,
         _ => vec![],
     };
     Ok(Scope { snap, time_ms, graph, lock, entries, ids, left, attached })
@@ -407,7 +408,7 @@ fn varied(ran: usize) -> usize {
 pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &RunArgs) -> Res<ExitCode> {
     let root = crate::project_of(store_path).context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
     let sc = scope(store, store_path, a.snap.as_ref(), &a.targets, &a.kinds)?;
-    let skip: Vec<xin_graph::glob::Glob> = a.skip.iter().map(|g| xin_graph::glob::Glob::new(g)).collect::<Result<_, _>>().map_err(anyhow::Error::msg)?;
+    let skip: Vec<xin_graph::glob::Glob> = a.skip.iter().map(|g| xin_graph::glob::Glob::new(g)).collect::<Result<_, _>>().map_err(|e| err!("{e}"))?;
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
 
     // What there is to know already, and what to run.
@@ -468,7 +469,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
         && budget.cpus.len() < 2
         && todo.iter().any(|t| t.cpus == Some(Cpus::Count(2)))
     {
-        return Err(anyhow!("--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)"));
+        return Err(err!("--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)"));
     }
 
     // The order (D-93): least checked first; in a group, the cheapest first, and the groups'
@@ -528,7 +529,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             ("skipped", Value::Array(skipped_by_user.iter().map(Value::str).collect())),
             ("jobs", Value::Object(jobs.collect())),
         ]);
-        store.write_check_session(start_ms, &session, &v)?;
+        store.write_check_session(start_ms, &session, &v).pass()?;
         Ok(())
     };
 
@@ -564,12 +565,12 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
 
     if !order.is_empty() {
         record(&outcomes, None)?;
-        let attached = if sc.attached.is_empty() { sc.graph.open_stores(&root, store)? } else { vec![] };
+        let attached = if sc.attached.is_empty() { sc.graph.open_stores(&root, store).pass()? } else { vec![] };
         let attached = if sc.attached.is_empty() { &attached } else { &sc.attached };
         let remotes = sc.graph.open_remotes(&xin_remote::default_marks_dir());
         let lock = TempLock(root.join(format!(".xin/check-{session}.lock")));
         if let Some(oh) = &sc.lock {
-            fs::write(&lock.0, fs::read(store.object_path(oh))?)?;
+            fs::write(&lock.0, fs::read(store.object_path(oh)).pass()?).pass()?;
         }
         let host_line = crate::host_line;
         let deadline = a.budget.map(|d| Instant::now() + d);
@@ -642,7 +643,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             );
             if let Err(e) = result {
                 record(&outcomes, Some(jiff::Timestamp::now().as_millisecond()))?;
-                return Err(e.into());
+                return Err(passed(e));
             }
         }
         record(&outcomes, Some(jiff::Timestamp::now().as_millisecond()))?;
@@ -855,7 +856,7 @@ pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[S
     for note in sc.left_notes() {
         println!("{note}");
     }
-    if let Some((session, v)) = store.check_sessions()?.last() {
+    if let Some((session, v)) = store.check_sessions().pass()?.last() {
         let Value::Object(m) = v else { return Ok(ExitCode::SUCCESS) };
         let start = match m.get("start_ms") {
             Some(Value::Int(t)) => crate::log::utc(*t),
@@ -914,17 +915,17 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
     // A placed job (D-43) is claimed in the store it is placed in.
     let attached = match (str_of(&entry, "store"), crate::project_of(store_path)) {
         ("", _) | (_, None) => vec![],
-        (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?.open_stores(&root, store)?,
+        (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?.open_stores(&root, store).pass()?,
     };
     let claims = match str_of(&entry, "store") {
         "" => store,
         name => attached.iter().find(|(n, _)| n == name).map(|(_, s)| s).with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
     };
     let ev = evidence(store, claims, &ih)?.with_context(|| format!("{job} has no result in this store"))?;
-    let mut alternates = claims.alternates(&ih)?;
+    let mut alternates = claims.alternates(&ih).pass()?;
     // Netbuilds and fetches the network answered differently (D-93): their records say what came.
     let mut unkept = vec![];
-    for (_, r) in store.exec_records(&ih)? {
+    for (_, r) in store.exec_records(&ih).pass()? {
         let Value::Object(r) = r else { continue };
         if str_of(&r, "status") != "mismatch" {
             continue;
