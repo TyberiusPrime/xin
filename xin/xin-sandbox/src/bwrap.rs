@@ -271,35 +271,47 @@ mod tests {
     }
 
     fn joined(a: &[OsString]) -> String {
-        a.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        a.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ").replace(" --", "\n--")
     }
 
     #[test]
     fn profile_shape() {
         let a = joined(&args(&spec()));
-        for needle in [
-            "--unshare-all --die-with-parent --clearenv",
-            "--new-session",
-            "--uid 1000 --gid 100",
-            "--bind /st/tmp/l/s3/obj /tmp",
-            "--ro-bind /st/o/af/af00 /xin-abc/o/af/af00",
-            "--bind /st/tmp/l/s1/obj /xin-abc/o/_out/out",
-            "--bind /st/tmp/l/s2/obj /xin-abc/o/_out/plots",
-            "--chdir /xin-abc/o/_out/out",
-            "--setenv SOURCE_DATE_EPOCH 315532800",
-            "--setenv in_reads ../../af/af00",
-            "--ro-bind /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool",
-            "--symlink /xin-base/bin/sh /bin/sh",
-            "--setenv PATH /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin",
-            "-- /bin/sh -c true",
-        ] {
-            assert!(a.contains(needle), "missing {needle:?} in {a}");
-        }
-        assert!(!a.contains("--share-net"));
-        assert!(!a.contains("tmpfs"), "no tmpfs anywhere (D-31)");
-        assert!(a.contains("--remount-ro / --chdir"));
-        // Job env may not override the fixed profile.
-        assert!(!a.contains("Europe/Berlin") && !a.contains("/evil"));
+        insta::assert_snapshot!(a, @"
+        --unshare-all
+        --die-with-parent
+        --clearenv
+        --hostname xin
+        --uid 1000
+        --gid 100
+        --proc /proc
+        --dev /dev
+        --dir /homeless
+        --new-session
+        --ro-bind /st/tmp/l/s4/obj /etc
+        --bind /st/tmp/l/s3/obj /tmp
+        --ro-bind /st/o/11/1100 /xin-base
+        --ro-bind /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool
+        --symlink /xin-base/bin/sh /bin/sh
+        --ro-bind /st/o/af/af00 /xin-abc/o/af/af00
+        --bind /st/tmp/l/s1/obj /xin-abc/o/_out/out
+        --bind /st/tmp/l/s2/obj /xin-abc/o/_out/plots
+        --remount-ro /
+        --chdir /xin-abc/o/_out/out
+        --setenv HOME /homeless
+        --setenv USER xin
+        --setenv LOGNAME xin
+        --setenv TZ UTC
+        --setenv LC_ALL C
+        --setenv SOURCE_DATE_EPOCH 315532800
+        --setenv TMPDIR /tmp
+        --setenv GIT_CONFIG_COUNT 1
+        --setenv GIT_CONFIG_KEY_0 safe.directory
+        --setenv GIT_CONFIG_VALUE_0 *
+        --setenv PATH /nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin
+        --setenv in_reads ../../af/af00
+        -- /bin/sh -c true
+        ");
     }
 
     #[test]
@@ -309,16 +321,16 @@ mod tests {
             ..spec()
         };
         let a = joined(&args(&spec));
-        assert!(a.starts_with("--unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --cap-add CAP_SYS_ADMIN --die-with-parent"), "{a}");
-        assert!(a.contains("--dir /xin-abc/o/_out/_host --dir /xin-abc/.host/root"), "{a}");
-        assert!(a.contains("--ro-bind /st/o /xin-abc/.host/0 --bind /st/tmp /xin-abc/.host/1"), "{a}");
+        assert!(a.starts_with("--unshare-user\n--unshare-ipc\n--unshare-pid\n--unshare-net\n--unshare-uts\n--cap-add CAP_SYS_ADMIN\n--die-with-parent"), "{a}");
+        assert!(a.contains("--dir /xin-abc/o/_out/_host\n--dir /xin-abc/.host/root"), "{a}");
+        assert!(a.contains("--ro-bind /st/o /xin-abc/.host/0\n--bind /st/tmp /xin-abc/.host/1"), "{a}");
         assert!(a.contains("--chdir /xin-abc/o/_out/_host"), "{a}");
     }
 
     #[test]
     fn netbuilds_share_the_network() {
         let a = joined(&args(&SandboxSpec { net: true, ..spec() }));
-        assert!(a.contains("--unshare-all --die-with-parent"));
+        assert!(a.contains("--unshare-all\n--die-with-parent"));
         assert!(a.contains("--share-net"));
     }
 
