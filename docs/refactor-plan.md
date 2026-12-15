@@ -80,6 +80,12 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
   overflow the stack. Replaces `Store::closure` (`store.rs:1318`), the visits in `prune.rs:290`,
   `push.rs:229`, `nix_archive.rs:325`, `gc.rs` `nix_closure_lenient`, and `elf.rs` `closure`.
 
+- **Status (done):** `Graph::needs` (a petgraph `DiGraphMap`, built once per run) serves
+  `topo_order`, the scheduler's dependents, `critical_paths`, `wanted` and `xin check`'s
+  `upstream_of`; same orders as before (checked on 300 random graphs). `xin_store::walk::{reach,
+  post_order}` replaced the store-object walks in store, prune, push, nix_archive, gc and elf.
+  The scheduler's waiting counters stay: they are run state, not graph structure.
+
 ## Phase 1d: split `eval.rs`
 
 - `evaluate_versions` is one function of about 640 lines; reproducibility checks (D-93) are
