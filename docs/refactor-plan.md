@@ -53,6 +53,14 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 - Try `serde_json_canonicalizer` for `canon.rs` (D-24 is RFC 8785 restricted to integers);
   keep the float rejection ours. Adopt only if the vectors are byte-identical.
 - Error-message tests that check exact wording get updated deliberately, in the same commit.
+- **Status (done for xin-store, xin-sandbox, xin-remote and the graph parser):** every
+  converted writer was checked byte for byte against the old one before the old one was deleted;
+  the golden vectors are unchanged. The line count did not fall (Rust sources +≈450, mostly
+  the record types and `codec.rs`): the gain is that each record's fields, optionality and
+  byte handling are declared once, and readers no longer take records apart by hand. Left for
+  later: the callers in `xin-graph` (`snapshot.rs`, `eval.rs`), `xin-cli` and `xin-py` that still
+  read snapshots and execution records field by field; required graph fields as plain (not
+  `Option`) types, so serde reports them missing.
 
 ## Phase 1c: graphs
 
