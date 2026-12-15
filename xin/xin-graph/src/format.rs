@@ -1485,6 +1485,7 @@ mod tests {
     /// `meta.fork` (D-91) is kept only if it renders to the job's script.
     #[test]
     fn fork_must_describe_the_script() {
+        let mut errors = Vec::new();
         let fork = Fork {
             host: "h".into(),
             lang: "python".into(),
@@ -1507,73 +1508,110 @@ mod tests {
         let g = parse(&graph(&fork.script(true), "h")).unwrap();
         assert!(matches!(&g.nodes["j"], Node::Build(b) if b.fork.as_ref() == Some(&fork)));
         let e = err(&graph(&fork.script(true).replace("print(X)", "print(2)"), "h"));
-        assert!(e.contains("j.meta.fork: doesn't describe the job's script"), "{e}");
+        errors.push(e);
         let e = err(&graph(&fork.script(true), "b"));
-        assert!(e.contains("j.meta.fork.host: \"b\" is a job"), "{e}");
+        errors.push(e);
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        j.meta.fork: doesn't describe the job's script (it renders to another one)
+        j.meta.fork.host: "b" is a job: a fork host's id can't be one
+        "#);
     }
 
     #[test]
     fn errors_name_the_place() {
+        let mut errors = Vec::new();
         let wrap = |nodes: &str| {
             format!(
                 r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#
             )
         };
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inptus":{}}}"#)).contains("a.drv: unknown field `inptus`"));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inptus":{}}}"#)));
         // `url`: one, or mirrors (D-88).
-        assert!(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":[]}}"#)).contains("f.drv.url: expected a URL, or a non-empty list"));
-        assert!(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":["https://a", 1]}}"#)).contains("f.drv.url"));
+        errors.push(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":[]}}"#)));
+        errors.push(err(&wrap(r#""f":{"kind":"fetch","drv":{"url":["https://a", 1]}}"#)));
         let g = parse(&wrap(r#""f":{"kind":"fetch","drv":{"url":["https://a/x","https://b/x"]}}"#)).unwrap();
         let Node::Fetch(xin_sandbox::fetch::FetchSpec::Url { url, mirrors, .. }) = &g.nodes["f"] else { panic!() };
         assert_eq!((url.as_str(), mirrors.as_slice()), ("https://a/x", &["https://b/x".to_owned()][..]));
-        for (files, want) in [
-            (r#"{"../x":"t"}"#, "without empty, `.` or `..` segments"),
-            (r#"{"/x":"t"}"#, "without empty"),
-            (r#"{"a//b":"t"}"#, "without empty"),
-            (r#"{}"#, "at least one file"),
-            (r#"{"a":"t","a/b":"t"}"#, "\"a\" is a file, so \"a/b\" can't be below it"),
-            (r#"{"a":1}"#, "l.drv.files.a: invalid type"),
+        for files in [
+            r#"{"../x":"t"}"#,
+            r#"{"/x":"t"}"#,
+            r#"{"a//b":"t"}"#,
+            r#"{}"#,
+            r#"{"a":"t","a/b":"t"}"#,
+            r#"{"a":1}"#,
         ] {
             let e = err(&wrap(&format!(r#""l":{{"kind":"literal","drv":{{"files":{files}}}}}"#)));
-            assert!(e.contains(want), "{files}: {e}");
+            errors.push(e);
         }
-        assert!(err(&wrap(r#""l":{"kind":"literal","drv":{"files":{"a":"t"},"executable":["b"]}}"#)).contains("\"b\" is not one of the files"));
+        errors.push(err(&wrap(r#""l":{"kind":"literal","drv":{"files":{"a":"t"},"executable":["b"]}}"#)));
         assert!(parse(&wrap(r#""l":{"kind":"literal","drv":{"files":{"with space/a.toml":"t"}}}"#)).is_ok());
         // Hints are not part of the result: they go in `meta`, not `drv`.
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","resources":{}}}"#)).contains("a.drv: unknown field `resources`"));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field `salt`"));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","resources":{}}}"#)));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)));
         // D-71: `list_env` is part of the recipe, a bool.
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","list_env":"no"}}"#)).contains("a.drv.list_env: invalid type"));
-        assert!(err(&wrap(r#""a":{"kind":"build"}"#)).contains("a: missing field `drv`"));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","list_env":"no"}}"#)));
+        errors.push(err(&wrap(r#""a":{"kind":"build"}"#)));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#)));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:plots"}}}"#)));
         let cyc = wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"c"}}},"c":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"a"}}}"#);
-        assert!(err(&cyc).contains("dependency cycle: a -> c -> a"), "{}", err(&cyc));
-        assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv: missing field `base`"));
-        assert!(err(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{}}"#).contains("drv"), "defaults.drv is gone");
+        errors.push(err(&cyc));
+        errors.push(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#));
+        errors.push(err(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{}}"#));
         // `sources` (D-66): paths, kept in the snapshot.
         assert_eq!(parse(r#"{"xin":1,"sources":["main.py","lib/qc.py"],"nodes":{}}"#).unwrap().sources, ["main.py", "lib/qc.py"]);
-        assert!(err(r#"{"xin":1,"sources":"main.py","nodes":{}}"#).contains("graph.sources: invalid type"));
-        assert!(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#).contains("graph.sources: not a path"));
-        assert!(err(r#"{"xin":1,"locations":{"a":["x.py:1"]},"nodes":{}}"#).contains("locations.a: no node has this id"));
-        assert!(err(r#"{"xin":1,"locations":{"a":"x.py:1"},"nodes":{}}"#).contains("locations.a: invalid type"));
+        errors.push(err(r#"{"xin":1,"sources":"main.py","nodes":{}}"#));
+        errors.push(err(r#"{"xin":1,"sources":[""],"nodes":{}}"#));
+        errors.push(err(r#"{"xin":1,"locations":{"a":["x.py:1"]},"nodes":{}}"#));
+        errors.push(err(r#"{"xin":1,"locations":{"a":"x.py:1"},"nodes":{}}"#));
         let g = parse(r#"{"xin":1,"locations":{"a":["main.py:9","lib.py:3"],"b":["main.py:2"]},"nodes":{
             "a":{"kind":"ingest","drv":{"path":"a"}},"b":{"kind":"ingest","drv":{"path":"b"}},"c":{"kind":"ingest","drv":{"path":"c"}}}}"#)
         .unwrap();
         assert_eq!(g.declared("a").as_deref(), Some("lib.py:3, called from main.py:9"));
         assert_eq!(g.declared("b").as_deref(), Some("main.py:2"));
         assert_eq!(g.declared("c"), None);
-        assert!(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)).contains("invalid job id"));
-        assert!(err(r#"{"xin":2,"nodes":{}}"#).contains("format version"));
-        assert!(err(r#"{"xin":1,"nodes":{} "#).contains("invalid JSON"));
-        assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"store":"archive"}}"#)).contains("a.meta.store: no store \"archive\""));
+        errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));
+        errors.push(err(r#"{"xin":2,"nodes":{}}"#));
+        errors.push(err(r#"{"xin":1,"nodes":{} "#));
+        errors.push(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"store":"archive"}}"#)));
         let cpus = |c: &str| wrap(&format!(r#""a":{{"kind":"build","drv":{{"base":"b","script":"x"}},"meta":{{"resources":{{"cpus":{c}}}}}}}"#));
         assert!(matches!(&parse(&cpus("\"all\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::All));
         assert!(matches!(&parse(&cpus("\"exclusive\"")).unwrap().nodes["a"], Node::Build(b) if b.resources.cpus == Cpus::Exclusive));
-        assert!(err(&cpus("\"most\"")).contains("a.meta.resources.cpus: expected a positive integer"));
-        assert!(err(&cpus("0")).contains("a.meta.resources.cpus"));
+        errors.push(err(&cpus("\"most\"")));
+        errors.push(err(&cpus("0")));
         let twice = r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
-        assert!(err(twice).contains("stores[1].name: store \"l\" is declared twice"));
+        errors.push(err(twice));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        a.drv: unknown field `inptus`, expected one of `base`, `script`, `argv`, `env`, `inputs`, `path`, `outputs`, `salt`, `list_env`, `oh`
+        f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
+        f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
+        l.drv.files."../x": a relative path without empty, `.` or `..` segments
+        l.drv.files."/x": a relative path without empty, `.` or `..` segments
+        l.drv.files."a//b": a relative path without empty, `.` or `..` segments
+        l.drv.files: empty: at least one file
+        l.drv.files: "a" is a file, so "a/b" can't be below it
+        l.drv.files.a: invalid type: integer `1`, expected a string
+        l.drv.executable: "b" is not one of the files
+        a.drv: unknown field `resources`, expected one of `base`, `script`, `argv`, `env`, `inputs`, `path`, `outputs`, `salt`, `list_env`, `oh`
+        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `ephemeral`, `fork`
+        a.drv.list_env: invalid type: string "no", expected a boolean
+        a: missing field `drv`
+        a.drv.inputs.i: no node "nope"
+        a.drv.inputs.i: "b" has no output "plots" (it has: out)
+        a: dependency cycle: a -> c -> a
+        a.drv: missing field `base`
+        defaults: unknown field `drv`, expected `meta`
+        graph.sources: invalid type: string "main.py", expected a sequence
+        graph.sources: not a path: ""
+        locations.a: no node has this id
+        locations.a: invalid type: string "x.py:1", expected a sequence
+        ../x: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
+        graph.xin: expected format version 1
+        invalid JSON: EOF while parsing an object at line 1 column 20
+        a.meta.store: no store "archive" in `stores` (declared: lab)
+        a.meta.resources.cpus: expected a positive integer, "all" or "exclusive"
+        a.meta.resources.cpus: expected a positive integer, "all" or "exclusive"
+        stores[1].name: store "l" is declared twice
+        "#);
     }
 
     #[test]
@@ -1595,6 +1633,7 @@ mod tests {
 
     #[test]
     fn remotes_need_trusted_keys() {
+        let mut errors = Vec::new();
         let key = xin_remote::SecretKey::generate("lab-1").unwrap().public().to_string();
         let g = parse(&format!(
             r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],
@@ -1604,21 +1643,30 @@ mod tests {
         assert_eq!(g.remotes.len(), 1);
         assert_eq!((g.remotes[0].name.as_str(), g.remotes[0].keys[0].to_string()), ("cache", key.clone()));
         let remote = |r: &str| format!(r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"remotes":[{r}],"nodes":{{}}}}"#);
-        assert!(err(&remote(r#"{"name":"c","url":"https://x"}"#)).contains("remotes[0]: missing field `keys`"));
+        errors.push(err(&remote(r#"{"name":"c","url":"https://x"}"#)));
         let with_ssh = |t: &str| remote(&format!(r#"{{"name":"c","url":"https://x","keys":["{key}"],"ssh":"{t}"}}"#));
         assert_eq!(parse(&with_ssh("me@cache:/srv/xin")).unwrap().remotes[0].ssh_target(), Some(("me@cache", "/srv/xin")));
-        assert!(err(&with_ssh("cache:srv/xin")).contains("remotes[0].ssh"));
-        assert!(err(&remote(r#"{"name":"c","url":"https://x","keys":["nope"]}"#)).contains("remotes[0].keys"));
-        assert!(err(&remote(&format!(r#"{{"name":"c","url":"ftp://x","keys":["{key}"]}}"#))).contains("remotes[0].url"));
-        assert!(err(&remote(&format!(r#"{{"name":"lab","url":"https://x","keys":["{key}"]}}"#))).contains("declared twice"));
+        errors.push(err(&with_ssh("cache:srv/xin")));
+        errors.push(err(&remote(r#"{"name":"c","url":"https://x","keys":["nope"]}"#)));
+        errors.push(err(&remote(&format!(r#"{{"name":"c","url":"ftp://x","keys":["{key}"]}}"#))));
+        errors.push(err(&remote(&format!(r#"{{"name":"lab","url":"https://x","keys":["{key}"]}}"#))));
         let placed = format!(
             r#"{{"xin":1,"remotes":[{{"name":"c","url":"https://x","keys":["{key}"]}}],"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},"a":{{"kind":"build","drv":{{"base": "b", "script":"x"}},"meta":{{"store":"c"}}}}}}}}"#
         );
-        assert!(err(&placed).contains("a.meta.store: \"c\" is a remote"), "{}", err(&placed));
+        errors.push(err(&placed));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        remotes[0]: missing field `keys`
+        remotes[0].ssh: expected `[user@]host:/absolute/path/of/the/store`
+        remotes[0].keys: public key "nope": expected `<name>:<base64 of 32 bytes>`
+        remotes[0].url: expected an http:// or https:// URL
+        remotes[0].name: store "lab" is declared twice
+        a.meta.store: "c" is a remote: outputs can't be placed there
+        "#);
     }
 
     #[test]
     fn groups_explicit_and_automatic() {
+        let mut errors = Vec::new();
         let g = |nodes: &str| parse(&format!(r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},{nodes}}}}}"#)).unwrap();
         let sample = |id: &str, n: &str, extra: &str| {
             format!(r#""{id}":{{"kind":"build","drv":{{"base":"b","script":"align $in_r","inputs":{{"r":"b"}},"env":{{"SAMPLE":"{n}"}}}}{extra}}}"#)
@@ -1643,17 +1691,19 @@ mod tests {
         assert_ne!(group("align/s1"), group("align/qc"));
         assert_eq!(group("align/s4"), "aligners");
         let bad = format!(r#"{{"xin":1,"nodes":{{"a":{{"kind":"build","drv":{{"base":"b","script":"x","base":"oh_{}"}},"meta":{{"group":"../x"}}}}}}}}"#, "0".repeat(64));
-        assert!(err(&bad).contains("a.meta.group"), "{}", err(&bad));
+        errors.push(err(&bad));
         // `meta` is not the recipe.
         let (Node::Build(a), Node::Build(b)) = (&graph.nodes["align/s1"], &graph.nodes["align/s4"]) else { panic!() };
         let mut a2 = (**a).clone();
         a2.group = Some("x".into());
         a2.resources.memory_bytes = Some(1);
         assert!(a.same_recipe(&a2) && !a.same_recipe(b));
+        insta::assert_snapshot!(errors.join("\n"), @"a.meta.group: invalid group (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])");
     }
 
     #[test]
     fn exports_and_targets() {
+        let mut errors = Vec::new();
         let g = |exports: &str| {
             parse(&format!(
                 r#"{{"xin":1,{exports}"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"x"}}}},
@@ -1672,31 +1722,45 @@ mod tests {
         // A union: a named job with all its outputs, merged with the export's.
         let adhoc = ok.target(&["default".into(), "a".into()]).unwrap();
         assert_eq!((adhoc.view.as_str(), at(&adhoc)), ("xin-results-adhoc", vec!["a/out".to_owned(), "a/pdf".into(), "u".into()]));
-        assert!(ok.target(&["qc/x".into(), "a".into()]).unwrap_err().to_string().contains("lies inside \"a\""));
-        assert!(ok.target(&["nope".into()]).unwrap_err().to_string().contains("no such node or export"));
+        errors.push(ok.target(&["qc/x".into(), "a".into()]).unwrap_err().to_string());
+        errors.push(ok.target(&["nope".into()]).unwrap_err().to_string());
         // Without a default: every node nothing uses (`a` and `b` are used).
         let plain = g("").unwrap();
         assert_eq!(at(&plain.target(&[]).unwrap()), ["a/c", "u"]);
 
         let e = |exports: &str| g(&format!(r#""exports":{{{exports}}},"#)).unwrap_err().to_string();
-        assert!(e(r#""d":{"a":["out"],"a/c":["out"]}"#).contains("lies inside \"a\""));
-        assert!(e(r#""d":{"a":["svg"]}"#).contains("has no output \"svg\""));
-        assert!(e(r#""d":{"a":[]}"#).contains("no outputs"));
-        assert!(e(r#""d":{"nope":["out"]}"#).contains("no such node"));
-        assert!(e(r#""u":{"a":["out"]}"#).contains("namespace"));
-        assert!(e(r#""d-live":{}"#).contains("-live"));
-        assert!(e(r#""p/q":{},"p-q":{}"#).contains("view"));
+        errors.push(e(r#""d":{"a":["out"],"a/c":["out"]}"#));
+        errors.push(e(r#""d":{"a":["svg"]}"#));
+        errors.push(e(r#""d":{"a":[]}"#));
+        errors.push(e(r#""d":{"nope":["out"]}"#));
+        errors.push(e(r#""u":{"a":["out"]}"#));
+        errors.push(e(r#""d-live":{}"#));
+        errors.push(e(r#""p/q":{},"p-q":{}"#));
         let input = parse(r#"{"xin":1,"exports":{"e":{}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
             "x":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"e"}}}}}"#);
-        assert!(input.unwrap_err().to_string().contains("exports can't be inputs"));
+        errors.push(input.unwrap_err().to_string());
         // A job's output `c` and the job `a/c`: both unused, so they meet in the default view.
         let clash = parse(r#"{"xin":1,"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
             "a":{"kind":"build","drv":{"base": "b", "script":"x","outputs":["out","c"]}},"a/c":{"kind":"build","drv":{"base": "b", "script":"x"}}}}"#).unwrap();
-        assert!(clash.target(&[]).unwrap_err().to_string().contains("declare one"));
+        errors.push(clash.target(&[]).unwrap_err().to_string());
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        targets: "a/c" lies inside "a", which is exported too
+        nope: no such node or export
+        exports.d: "a/c" lies inside "a", which is exported too
+        exports.d.a: "a" has no output "svg" (it has: out, pdf)
+        exports.d.a: no outputs: name at least one
+        exports.d.nope: no such node
+        exports.u: a node has this id too (exports share the namespace of job ids)
+        exports.d-live: export names can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)
+        exports.p/q: its view xin-results-p-q is also "p-q"'s
+        x.drv.inputs.i: "e" is an export: exports can't be inputs
+        graph: "a/c" lies inside "a", which is exported too: without a `default` export, every node nothing uses is shown by its job id; declare one
+        "#);
     }
 
     #[test]
     fn retention_is_read_and_checked() {
+        let mut errors = Vec::new();
         let g = |r: &str| format!(r#"{{"xin":1,"retention":{r},"nodes":{{}}}}"#);
         assert_eq!(parse(r#"{"xin":1,"nodes":{}}"#).unwrap().retention, None);
         let r = parse(&g(r#"{"days":null,"last":10,"prune_pins":false}"#)).unwrap().retention.unwrap();
@@ -1704,8 +1768,12 @@ mod tests {
         assert!(!r.prune_pins);
         let r = parse(&g(r#"{"last_per_target":3}"#)).unwrap().retention.unwrap();
         assert_eq!(r.keep, xin_store::Retention { days: Some(30), last: 0, last_per_target: 3 });
-        assert!(err(&g(r#"{"last":0}"#)).contains("retention.last: expected a whole number of at least 1"));
-        assert!(err(&g(r#"{"keep":1}"#)).contains("retention: unknown field `keep`"));
+        errors.push(err(&g(r#"{"last":0}"#)));
+        errors.push(err(&g(r#"{"keep":1}"#)));
+        insta::assert_snapshot!(errors.join("\n"), @"
+        retention.last: expected a whole number of at least 1, or null
+        retention: unknown field `keep`, expected one of `days`, `last`, `last_per_target`, `prune_pins`
+        ");
     }
 
     #[test]
