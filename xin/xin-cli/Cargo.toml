@@ -22,4 +22,5 @@ name = "xin"
 path = "src/main.rs"
 
 [dev-dependencies]
+insta = { version = "1", features = ["filters"] }
 tempfile = "3.27.0"

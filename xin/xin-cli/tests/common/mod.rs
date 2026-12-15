@@ -36,3 +36,17 @@ pub fn project(dir: &Path, jobs: &[(&str, &str, &str)]) {
     }
     fs::write(dir.join("xin.json"), format!("{{\"xin\": 1, \"nodes\": {{{}}}}}", nodes.join(",\n"))).unwrap();
 }
+
+/// An inline snapshot with what varies between runs (temp dirs, hashes, times) redacted.
+#[allow(unused_macros)]
+macro_rules! snap {
+    ($value:expr, @$expected:literal) => {
+        insta::with_settings!({filters => vec![
+            (r"[/\w.-]*/\.tmp\w+", "[tmp]"),
+            (r"\b(oh|ih|snap|log)_[0-9a-f]{12,64}", "${1}_[hash]"),
+            (r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "[time]"),
+        ]}, {
+            insta::assert_snapshot!($value, @$expected);
+        })
+    };
+}

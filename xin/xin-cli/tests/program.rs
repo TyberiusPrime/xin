@@ -8,6 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[macro_use]
+mod common;
+
 use fs_err as fs;
 
 const XIN: &str = env!("CARGO_BIN_EXE_xin");
@@ -844,8 +847,13 @@ fn init_is_idempotent() {
     let o = xin(tmp.path(), &["init", "project"]);
     assert!(o.status.success(), "{}", text(&o));
     let out = text(&o);
-    assert!(out.contains("xinfile.py: an example"), "{out}");
-    assert!(out.contains("next: cd project && xin build"), "{out}");
+    snap!(out, @"
+    xinfile.py: an example (`xin build` runs it)
+    pyproject.toml: written (type checkers and ruff)
+    .gitignore: ignores xin-results*, xin.json
+    .xin/py/xin: stubs for editors and type checkers
+    next: cd project && xin build
+    ");
     let pyproject = fs::read_to_string(dir.join("pyproject.toml")).unwrap();
     assert!(pyproject.contains("extra-paths = [\".xin/py\"]"), "{pyproject}");
     assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains("xin.json\n"));
@@ -858,14 +866,20 @@ fn init_is_idempotent() {
     let o = xin(&dir, &["init"]);
     assert!(o.status.success(), "{}", text(&o));
     let out = text(&o);
-    assert!(out.contains("xinfile.py: kept"), "{out}");
-    assert!(out.contains("pyproject.toml: updated"), "{out}");
-    assert!(out.contains("warning: pyproject.toml: requires-python = \">=3.10,<3.13\" excludes Python 3.14"), "{out}");
-    assert!(!out.contains(".gitignore"), "unchanged: {out}");
-    assert!(!out.contains("stubs"), "up to date: {out}");
+    snap!(out, @r#"
+    xinfile.py: kept
+    pyproject.toml: updated (type checkers and ruff)
+    next: xin build
+    xin: warning: pyproject.toml: requires-python = ">=3.10,<3.13" excludes Python 3.14, which the graph program (xinfile.py) is checked with: the type checkers' settings below apply to the whole project
+    "#);
     assert_eq!(fs::read_to_string(dir.join("xinfile.py")).unwrap(), "import xin\n");
     let o = xin(&dir, &["init"]);
-    assert!(text(&o).contains("pyproject.toml: up to date"), "{}", text(&o));
+    snap!(text(&o), @r#"
+    xinfile.py: kept
+    pyproject.toml: up to date
+    next: xin build
+    xin: warning: pyproject.toml: requires-python = ">=3.10,<3.13" excludes Python 3.14, which the graph program (xinfile.py) is checked with: the type checkers' settings below apply to the whole project
+    "#);
 }
 
 /// The example `xin init` writes builds as written: fetch, Nix, IFD, a Python job (D-74).
