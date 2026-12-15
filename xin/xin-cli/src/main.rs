@@ -1481,6 +1481,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             root: &root,
             sources: &graph.sources,
             leaves: Some(&target.leaves),
+            ephemeral: &graph.ephemeral_jobs(),
         },
     )?;
     let mut watcher = match watching {
@@ -1498,6 +1499,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         snapshot: Some(snap),
         changed: Default::default(),
         targets: Some(target.jobs.clone()),
+        linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
     };
     let mut failed_nodes = 0;
     // The view of the version being evaluated, assembled as its jobs settle (D-60).
@@ -2478,6 +2480,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                         root: &root,
                         sources: &graph.sources,
                         leaves: None,
+                        ephemeral: &graph.ephemeral_jobs(),
                     },
                     lock.as_deref(),
                     &eval,

@@ -3528,7 +3528,8 @@ in its recipe was needed only to build it.
 - `xin store gc -v` says which: `HEAD, today (build closure)`, `today (targets)`.
 - Later: a policy to choose (D-116), and where the runtime closure ends for nested projects.
 
-**D-115. Ephemeral jobs: outputs nothing keeps, made again only when needed** (refines D-41,
+**D-115. Ephemeral jobs: outputs nothing keeps, made again only when needed** (implemented:
+`lazy` and `Transfers::makers` in `xin-graph/src/eval.rs`, `xin-store/src/gc.rs`; refines D-41,
 D-114). Some intermediates are too big to keep even for HEAD: an unpacked archive, an unsorted
 BAM. Leaving them to GC alone is not enough: a build makes a collected output again whether or
 not anything needs it, so the next `xin build` would run the job again.

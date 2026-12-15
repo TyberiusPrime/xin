@@ -277,6 +277,7 @@ impl<'a> FileWatch<'a> {
                 root: &self.root,
                 sources: &graph.sources,
                 leaves: Some(&target.leaves),
+                ephemeral: &graph.ephemeral_jobs(),
             },
         ) {
             Ok((snap, _)) => snap,
@@ -309,6 +310,7 @@ impl<'a> FileWatch<'a> {
             graph: Arc::new(graph),
             snapshot: Some(snapshot),
             changed,
+            linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
             targets: Some(target.jobs),
         })
     }

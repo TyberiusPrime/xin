@@ -33,6 +33,11 @@ intermediates are rebuilt if you go back to them. The latest build of each set o
 counts as HEAD here, so switching between `xin build qc` and `xin build report` rebuilds
 nothing.
 
+An intermediate too big to keep even for the latest build (an unpacked archive, an unsorted
+BAM): mark its job `ephemeral=True`. `xin store gc` then collects its outputs whenever no
+result view links them. A build doesn't make them again just because they're gone, only when
+a job that uses them has to run.
+
 `xin store gc -v` lists the snapshots it keeps, each with `(build closure)` or `(targets)`.
 Results you want to keep with everything that made them: bookmark their snapshot.
 

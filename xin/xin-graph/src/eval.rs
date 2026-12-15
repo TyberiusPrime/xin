@@ -254,6 +254,7 @@ pub fn evaluate(
 }
 
 /// A build node whose inputs are known: its job and IH.
+#[derive(Clone)]
 struct Ready {
     id: String,
     job: BuildJob,
@@ -271,6 +272,9 @@ struct Ready {
     /// A job to check (D-93) that runs although it has a result: that result, kept if the
     /// check's deadline passes before it starts.
     checked: Option<Box<Settled>>,
+    /// An ephemeral job run again because a job that uses it has to run (D-115): the
+    /// outputs it is expected to make.
+    remake: Option<Vec<Id>>,
 }
 
 impl Ready {
@@ -332,6 +336,8 @@ enum Done {
         used: Option<Learned>,
         /// A netbuild's first result (D-83): its lock key and output, to pin.
         pin: Option<(Value, Id)>,
+        /// An ephemeral job run again (D-115): the outputs it was to make.
+        remake: Option<Vec<Id>>,
     },
     /// An object and its closure from remote number `remote`.
     Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
@@ -364,6 +370,12 @@ struct Transfers {
     pending: HashMap<String, (After, BTreeSet<Id>)>,
     stats: BTreeMap<String, Fetched>,
     soft_misses: BTreeMap<String, SoftMisses>,
+    /// Objects an ephemeral job made, collected since (D-115): the job that makes them again.
+    makers: HashMap<Id, Box<Ready>>,
+    /// Ephemeral jobs asked to run again in this version, by job id.
+    making: HashSet<String>,
+    /// Those of them to queue.
+    to_make: Vec<Ready>,
 }
 
 impl Transfers {
@@ -377,23 +389,41 @@ impl Transfers {
             pending: HashMap::new(),
             stats: BTreeMap::new(),
             soft_misses: BTreeMap::new(),
+            makers: HashMap::new(),
+            making: HashSet::new(),
+            to_make: Vec::new(),
         }
     }
 
     fn idle(&self) -> bool {
-        self.running.iter().all(|n| *n == 0) && self.queues.iter().all(VecDeque::is_empty)
+        self.running.iter().all(|n| *n == 0) && self.queues.iter().all(VecDeque::is_empty) && self.to_make.is_empty()
+    }
+
+    /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
+    fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Id>) {
+        let expected: Vec<Id> = outputs.values().copied().collect();
+        let maker = Box::new(Ready { remake: Some(expected), ..r.clone() });
+        for oh in outputs.values() {
+            self.makers.insert(*oh, maker.clone());
+        }
     }
 
     /// Job `id` needs `missing` before `after`. Objects no remote announced can't be
     /// downloaded and are left out; if that leaves nothing, `after` is returned to go on now.
     fn need(&mut self, id: String, after: After, missing: BTreeSet<Id>) -> Option<After> {
-        let missing: BTreeSet<Id> = missing.into_iter().filter(|o| self.sources.contains_key(o)).collect();
+        let missing: BTreeSet<Id> = missing.into_iter().filter(|o| self.sources.contains_key(o) || self.makers.contains_key(o)).collect();
         if missing.is_empty() {
             return Some(after);
         }
         for oh in &missing {
-            // Queued or running already (perhaps for a superseded version): wait for it.
-            if !self.tried.contains_key(oh) {
+            if !self.sources.contains_key(oh) {
+                // Made again by its ephemeral job, once per version (D-115).
+                let maker = &self.makers[oh];
+                if self.making.insert(maker.id.clone()) {
+                    self.to_make.push((**maker).clone());
+                }
+            } else if !self.tried.contains_key(oh) {
+                // Queued or running already (perhaps for a superseded version): wait for it.
                 let i = self.sources[oh][0];
                 self.tried.insert(*oh, 0);
                 self.queues[i].push_back(*oh);
@@ -408,6 +438,10 @@ impl Transfers {
     fn forget_jobs(&mut self) {
         self.pending.clear();
         self.waiters.clear();
+        // Queued runs of ephemeral jobs are dropped with the queue; one that runs still
+        // reports what it made.
+        self.making.clear();
+        self.to_make.clear();
     }
 
     /// `oh` is here: the jobs that waited for nothing else.
@@ -454,6 +488,9 @@ pub struct Version {
     /// The job ids to evaluate, with what they need (the jobs of the target export, D-61);
     /// `None`: every node.
     pub targets: Option<Vec<String>>,
+    /// The jobs the result view links (D-115): an ephemeral one among them is made even when
+    /// no job needs it.
+    pub linked: BTreeSet<String>,
 }
 
 impl Version {
@@ -463,6 +500,7 @@ impl Version {
             snapshot: None,
             changed: BTreeSet::new(),
             targets,
+            linked: BTreeSet::new(),
         }
     }
 }
@@ -484,6 +522,9 @@ struct Run {
     sched: Sched,
     priority: HashMap<String, u64>,
     wanted: BTreeSet<String>,
+    /// Ephemeral jobs that may stay without their outputs (D-115): only builds use them, and
+    /// the view doesn't link them.
+    lazy: HashSet<String>,
     /// Running tasks that belong to this version, by task number.
     tasks: HashMap<u64, String>,
     reported: bool,
@@ -505,6 +546,18 @@ impl Run {
             check_priorities(&mut priority, c);
         }
         let wanted = wanted(&graph, &order, targets);
+        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+        for id in &order {
+            for d in graph.nodes[id].deps() {
+                users.entry(d).or_default().push(id);
+            }
+        }
+        let lazy = order
+            .iter()
+            .filter(|id| matches!(&graph.nodes[*id], Node::Build(b) if b.ephemeral && !b.net) && !version.linked.contains(*id))
+            .filter(|id| users.get(id.as_str()).is_some_and(|u| u.iter().all(|u| matches!(graph.nodes[*u], Node::Build(_)))))
+            .cloned()
+            .collect();
         let mut host_jobs: HashMap<String, (Vec<String>, Option<Option<u64>>)> = HashMap::new();
         for id in order.iter().rev() {
             if let Node::Build(b) = &graph.nodes[id]
@@ -524,6 +577,7 @@ impl Run {
             order,
             priority,
             wanted,
+            lazy,
             tasks: HashMap::new(),
             reported: false,
             demoted: HashSet::new(),
@@ -825,7 +879,7 @@ pub fn evaluate_versions(
                         }
                         wave.push(r);
                     }
-                    match lookup_wave(cx, wave, &mut transfers) {
+                    match lookup_wave(cx, wave, &run.lazy, &mut transfers) {
                         Err(e) => fatal = Some(e),
                         Ok(results) => {
                             for (ready, hit) in results.into_iter().chain(unpinned) {
@@ -844,7 +898,9 @@ pub fn evaluate_versions(
                                     Some((s, v)) => {
                                         // A remote hit: its outputs are only fetched for a target.
                                         let absent = match &s {
-                                            Status::Cached { outputs, .. } if run.wanted.contains(&ready.id) => absent(cx, outputs.values()),
+                                            Status::Cached { outputs, .. } if run.wanted.contains(&ready.id) && !run.lazy.contains(&ready.id) => {
+                                                absent(cx, outputs.values())
+                                            }
                                             _ => BTreeSet::new(),
                                         };
                                         let id = ready.id;
@@ -887,6 +943,23 @@ pub fn evaluate_versions(
                     }
                     // Finished hits may have readied more nodes: look them up first.
                     continue;
+                }
+                // Ephemeral jobs a job that has to run needs (D-115): queued like it, after
+                // what they need in turn.
+                while let Some(r) = transfers.to_make.pop() {
+                    let Node::Build(b) = &run.graph().nodes[&r.id] else { unreachable!() };
+                    let missing = absent(cx, job_objects(&r.job).iter());
+                    let id = r.id.clone();
+                    let q = Queued {
+                        cpus: job_cpus(cx, &id, b),
+                        reserve: reservation(b, estimates.get(&id, &b.group(&id))),
+                        priority: run.priority[&id],
+                        alone: false,
+                        work: Work::Build(Box::new(r)),
+                    };
+                    if let Some(after) = transfers.need(id.clone(), After::Run(q), missing) {
+                        proceed(&mut run.sched, &mut queue, id, after, progress);
+                    }
                 }
                 // Group estimates grow as members finish (D-53).
                 for q in &mut queue {
@@ -980,8 +1053,9 @@ pub fn evaluate_versions(
                                     }
                                     _ => None,
                                 };
+                                let remake = r.remake.clone();
                                 let oom = oom.then_some(r);
-                                let _ = tx.send(Done::Build { task, id, token, result, oom, used, pin });
+                                let _ = tx.send(Done::Build { task, id, token, result, oom, used, pin, remake });
                             });
                         }
                         Work::Leaf(id) => {
@@ -1121,7 +1195,7 @@ pub fn evaluate_versions(
                         }
                         (id, result)
                     }
-                    Done::Build { task, id, token, result, oom, used, pin } => {
+                    Done::Build { task, id, token, result, oom, used, pin, remake } => {
                         in_flight -= 1;
                         task_started.remove(&task);
                         admission.release(token);
@@ -1135,6 +1209,45 @@ pub fn evaluate_versions(
                             && let Some(Node::Build(b)) = run.graph().nodes.get(&id)
                         {
                             estimates.record(cx.store, &b.group(&id), &id, l);
+                        }
+                        // An ephemeral job made again (D-115): what waited for its outputs
+                        // goes on, or fails. Its own status was settled before.
+                        if let Some(expected) = remake {
+                            let ours = run.tasks.remove(&task).is_some();
+                            let why = match &result {
+                                Ok((s @ Status::Built { .. }, _)) => {
+                                    if ours {
+                                        run.sched.statuses.insert(id.clone(), s.clone());
+                                        progress(&id, s);
+                                    }
+                                    "gave other outputs than before".to_owned()
+                                }
+                                Ok((Status::Failed { why, .. }, _)) => format!("failed: {why}"),
+                                Ok((s, _)) => s.state().to_owned(),
+                                Err(e) => format!("failed: {e}"),
+                            };
+                            if let Err(e) = result {
+                                fatal.get_or_insert(e);
+                            }
+                            let mut go_on = vec![];
+                            for oh in expected {
+                                if cx.store.available(&oh) {
+                                    go_on.extend(transfers.arrived(oh));
+                                } else {
+                                    let why = format!("needs {oh} of the ephemeral job {id}, whose outputs were collected; running it again {why}");
+                                    go_on.extend(transfers.failed(oh).into_iter().map(|(wid, after)| {
+                                        let ih = match &after {
+                                            After::Run(Queued { work: Work::Build(r), .. }) => Some(r.ih),
+                                            _ => None,
+                                        };
+                                        (wid, After::Finish(failed_status(ih, why.clone()), None))
+                                    }));
+                                }
+                            }
+                            for (wid, after) in go_on {
+                                proceed(&mut run.sched, &mut queue, wid, after, progress);
+                            }
+                            continue;
                         }
                         if interrupted.is_none()
                             && asked()
@@ -1415,7 +1528,17 @@ impl Sched {
                     None => job.recipe().encode_with_id(HashKind::Ih).1,
                 };
                 self.ihs.insert(id.to_owned(), ih);
-                self.lookups.push(Ready { id: id.to_owned(), job, ih, trace: b.trace, expected: b.expect, host: None, fork: None, checked: None });
+                self.lookups.push(Ready {
+                    id: id.to_owned(),
+                    job,
+                    ih,
+                    trace: b.trace,
+                    expected: b.expect,
+                    host: None,
+                    fork: None,
+                    checked: None,
+                    remake: None,
+                });
             }
             Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
                 let resolved = inputs
@@ -1680,7 +1803,7 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
 /// missing. Hits in an attached store are glued into the project store (D-42); remote hits
 /// are not downloaded here: the closure the remote announced is noted in `transfers`
 /// (D-50). A remote that is down answers soft misses, noted there too.
-fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, EvalError> {
+fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, EvalError> {
     let ihs: Vec<Id> = wave.iter().map(|r| r.ih).collect();
     let local = cx.store.lookup_many(&ihs)?;
     let usable = |r: &Ready| {
@@ -1759,7 +1882,16 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, transfers: &mut Transfers) -> Res
                         let from = Some(cx.remotes[*i].name.clone());
                         Some((Status::Cached { ih: r.ih, outputs, from }, Some(value)))
                     }
-                    _ => None,
+                    // Ephemeral, its outputs collected (D-115): known, made again if needed.
+                    _ => match local.get(&r.ih) {
+                        Some(real) if lazy.contains(&r.id) && real.outputs.keys().eq(r.job.outputs.iter()) => {
+                            transfers.can_make(&r, &real.outputs);
+                            let outputs = real.outputs.clone();
+                            let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+                            Some((Status::Cached { ih: r.ih, outputs, from: None }, Some(value)))
+                        }
+                        _ => None,
+                    },
                 },
             };
             Ok((r, hit))

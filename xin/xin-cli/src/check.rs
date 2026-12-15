@@ -625,6 +625,8 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
                 snapshot: Some(sc.snap),
                 changed: Default::default(),
                 targets: Some(this.iter().map(|t| t.id.clone()).collect()),
+                // A check runs what it checks: nothing stays absent.
+                linked: this.iter().map(|t| t.id.clone()).collect(),
             };
             let result = xin_graph::eval::evaluate_versions(
                 &cx,

@@ -190,6 +190,9 @@ pub struct BuildNode {
     pub group: Option<String>,
     /// `meta.trace` (D-57): record which files the job opens. Not hashed.
     pub trace: bool,
+    /// `meta.ephemeral` (D-115): no snapshot keeps its outputs; made again only when needed.
+    /// Not hashed.
+    pub ephemeral: bool,
     /// A `netbuild` (D-83): network in the sandbox, one output, identified by it.
     pub net: bool,
     /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
@@ -355,6 +358,13 @@ impl Graph {
     /// `default` export, else every node no other node uses; one export, that export;
     /// otherwise the union (a job named on its own with all its outputs), in
     /// `xin-results-adhoc`.
+    /// The ephemeral jobs (D-115), sorted.
+    pub fn ephemeral_jobs(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.nodes.iter().filter(|(_, n)| matches!(n, Node::Build(b) if b.ephemeral)).map(|(id, _)| id.clone()).collect();
+        v.sort();
+        v
+    }
+
     pub fn target(&self, targets: &[String]) -> Result<Target> {
         let all_outputs = |id: &str| self.nodes[id].outputs().into_iter().collect::<BTreeSet<_>>();
         let (view, export) = match targets {
@@ -827,6 +837,9 @@ fn parse_node(id: &str, v: &J, defaults: &Defaults, stores: &[StoreDecl], remote
             if b.fork.is_some() {
                 return invalid(meta.at("fork"), "a netbuild has no prelude: it always runs in a sandbox of its own");
             }
+            if b.ephemeral {
+                return invalid(meta.at("ephemeral"), "a netbuild's output is its pin: it can't be ephemeral");
+            }
             Node::Build(Box::new(BuildNode { net: true, expect, ..b }))
         }
         other => return invalid(node_f.at("kind"), format!("unknown kind {other:?} (build, fetch, ingest, literal, netbuild, nix, reference)")),
@@ -1059,6 +1072,11 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         Some(J::Bool(b)) => *b,
         Some(_) => return invalid(meta.at("trace"), "expected true or false"),
     };
+    let ephemeral = match meta.get("ephemeral") {
+        None => false,
+        Some(J::Bool(b)) => *b,
+        Some(_) => return invalid(meta.at("ephemeral"), "expected true or false"),
+    };
     let fork = match meta.get("fork") {
         None => None,
         Some(v) => Some(parse_fork(meta.at("fork"), v, &argv, &inputs, &env)?),
@@ -1076,6 +1094,7 @@ fn parse_build(f: &mut Fields, meta: &mut Fields, defaults: &Defaults, stores: &
         store,
         group,
         trace,
+        ephemeral,
         net: false,
         expect: None,
         fork,

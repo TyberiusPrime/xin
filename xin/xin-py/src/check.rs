@@ -74,7 +74,7 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
     let (d, m): (&[&str], &[&str]) = match kind {
         "build" => (
             &["script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env"],
-            &["resources", "store", "group", "trace", "fork"],
+            &["resources", "store", "group", "trace", "fork", "ephemeral"],
         ),
         "netbuild" => (
             &["script", "argv", "base", "inputs", "path", "oh", "env", "salt", "list_env"],

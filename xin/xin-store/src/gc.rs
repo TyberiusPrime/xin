@@ -385,19 +385,45 @@ impl Store {
                 }
                 continue;
             }
-            for j in m.get("jobs").and_then(obj).into_iter().flat_map(|j| j.values()).filter_map(obj) {
-                if let Some(o) = j.get("outputs") {
-                    collect_refs(o, &mut objects, &mut nix);
+            // Ephemeral jobs (D-115): their outputs are no root, not even as another job's
+            // input, unless the view links them.
+            let linked = m.get("target_outputs").and_then(obj);
+            let ephemeral: BTreeSet<&str> = match m.get("ephemeral") {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|v| if let Value::Str(s) = v { Some(s.as_str()) } else { None })
+                    .filter(|id| !linked.is_some_and(|l| l.contains_key(*id)))
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            let jobs = m.get("jobs").and_then(obj);
+            let mut dropped = BTreeSet::new();
+            for (id, j) in jobs.into_iter().flatten() {
+                let Some(j) = obj(j) else { continue };
+                if ephemeral.contains(id.as_str())
+                    && let Some(o) = j.get("outputs")
+                {
+                    collect_refs(o, &mut dropped, &mut BTreeSet::new());
                 }
-                if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
-                    nix.insert(p);
+            }
+            for (id, j) in jobs.into_iter().flatten() {
+                let Some(j) = obj(j) else { continue };
+                if !ephemeral.contains(id.as_str()) {
+                    if let Some(o) = j.get("outputs") {
+                        collect_refs(o, &mut objects, &mut nix);
+                    }
+                    if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
+                        nix.insert(p);
+                    }
                 }
                 // The recipe's inputs and base: what it takes to run the job again.
                 if let Some(ih) = str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok())
                     && let Ok(data) = fs::read(self.recipe_path(&ih))
                     && let Ok(recipe) = Value::decode_lenient(&data)
                 {
-                    collect_refs(&recipe, &mut objects, &mut nix);
+                    let mut inputs = BTreeSet::new();
+                    collect_refs(&recipe, &mut inputs, &mut nix);
+                    objects.extend(inputs.difference(&dropped));
                 }
             }
         }

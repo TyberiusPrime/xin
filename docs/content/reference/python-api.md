@@ -217,6 +217,7 @@ def build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     export: bool | str | Mapping[str, bool] = False,
 ) -> Node
 ```
@@ -256,7 +257,10 @@ Hints (changing them never rebuilds):
 - `store`: which of the project's stores the outputs go to (`xin.store`; default: the
   project store, or the one declared with `default=True`);
 - `group`: which jobs are alike, for time and memory estimates (default: the same template);
-- `trace`: record which inputs the job actually uses (`xin job accessed`).
+- `trace`: record which inputs the job actually uses (`xin job accessed`);
+- `ephemeral`: an intermediate too big to keep: `xin store gc` collects its outputs even for
+  the latest build, unless a result view links them, and a build makes them again only when
+  a job that uses them has to run.
 
 `export` adds the job to an export, as `xin.export` does: `True` its `out` to
 `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
@@ -592,6 +596,7 @@ def Builder.build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    ephemeral: bool | None = None,
     export: bool | str | Mapping[str, bool] = False,
 ) -> Node
 ```

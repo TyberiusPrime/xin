@@ -769,6 +769,7 @@ class Builder:
         store: str | Store | None = None,
         group: str | None = None,
         trace: bool | None = None,
+        ephemeral: bool | None = None,
         export: bool | str | Mapping[str, bool] = False,
     ) -> Node:
         """A job whose script is in this builder's language, with its base; takes what `xin.build`
@@ -946,7 +947,7 @@ DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "li
 NET_DRV = tuple(k for k in DRV if k != "outputs") + ("oh",)  # D-83: one output; `oh` pins it
 BUILDS = ("build", "netbuild")
 RESOURCES = ("cpus", "memory", "pids", "walltime")
-META = ("store", "group", "trace", "fork")
+META = ("store", "group", "trace", "fork", "ephemeral")
 
 
 class NodeDef:

@@ -31,6 +31,8 @@ pub struct SnapshotInput<'a> {
     /// The outputs the targets' view links (D-114): what an older snapshot keeps in GC.
     /// `None`: no view (a move), GC keeps everything.
     pub leaves: Option<&'a [Leaf]>,
+    /// The ephemeral jobs (D-115): GC keeps their outputs only where `leaves` name them.
+    pub ephemeral: &'a [String],
 }
 
 fn now_ms() -> i64 {
@@ -62,6 +64,9 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
         }
         let v = by_job.into_iter().map(|(j, o)| (j.to_owned(), Value::Array(o.into_iter().map(Value::str).collect())));
         fields.push(("target_outputs", Value::object(v)));
+    }
+    if !input.ephemeral.is_empty() {
+        fields.push(("ephemeral", Value::Array(input.ephemeral.iter().map(Value::str).collect())));
     }
     if !input.sources.is_empty() {
         fields.push(("sources", sources(store, input)?));

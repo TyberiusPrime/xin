@@ -217,7 +217,8 @@ takes, D-53): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was gi
 `graph` is the graph file and `config_before` the lock file, stored as single-file objects in
 `o/`. `sources` (D-66; only if the graph names any) are the files the graph was made from,
 stored the same way (`null`: the file was gone). `target_outputs` (D-114) are the job outputs
-the build's result view links, by job id: what GC keeps of an older snapshot. In a jj repository, `project_vcs` is
+the build's result view links, by job id: what GC keeps of an older snapshot. `ephemeral`
+(D-115) lists the ephemeral jobs, whose outputs GC keeps only where `target_outputs` names them. In a jj repository, `project_vcs` is
 `{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-copy commit and the operation
 after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
