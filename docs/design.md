@@ -3596,6 +3596,24 @@ was the old one's, and the program never ran again for it.
 - After a run, a file the run was made from that changed already (in a directory not yet
   watched while it ran) is looked at at once, without waiting for another event.
 
+**D-118. Refactoring: DRY, and the ecosystem where it does as well** (planned:
+`docs/refactor-plan.md`). The codebase grew a decision at a time; the same traversals,
+syscall wrappers and record conversions were written several times, and much of it by hand
+where a maintained crate does the same.
+- **No feature goes and no behaviour changes;** the store format stays byte-identical (the
+  golden vectors are the check). One commit per step, each green.
+- **Crates where they fit:** `serde` (derive) for records and the graph format, with hashed
+  records still encoded canonically through `Value` (D-24); `petgraph` for the job graph; one
+  fallible, lazy traversal helper in `xin-store` for store objects; `rustix`, `inotify`,
+  `signal-hook`, `anstyle`/`anstream`, `getrandom`, `bytesize` and `jiff`'s duration parsing in
+  place of raw `libc` and duplicate helpers.
+- **One copy of each mechanism:** one removal engine (roots to keep, then sweep) under gc,
+  `store prune`, `forget` and pruned clones; a scheduling core in `eval.rs` with checks and
+  transfers as hooks; Nix code in one place; the node kinds' fields defined once for Rust and
+  Python.
+- **Kept ours:** hashing, sealing and the content stream (they are the format), cgroup v2,
+  bubblewrap, the deadlock watchdog, fetching through the real tools (D-29).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

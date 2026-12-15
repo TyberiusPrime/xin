@@ -1,0 +1,142 @@
+# Refactoring plan: DRY, maintainable, built on the ecosystem (D-118)
+
+Goal: a smaller, easier to maintain codebase with **the same features and the same
+behaviour**. Fewer lines are a consequence, not the target: we remove duplication and hand-written
+code that a well-maintained crate does as well or better.
+
+Baseline (December 2026): Rust source ≈30.7k lines in six crates (store 8.0k, cli 7.5k,
+sandbox 5.8k, graph 5.6k, py 2.1k, remote 1.6k); integration tests ≈7.2k, inline tests ≈1.7k;
+Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
+
+## Ground rules
+
+- **No feature is removed and no behaviour changes.** Output text may change only where a test
+  shows it was unintended, and then in a commit of its own.
+- **The store format stays byte-identical:** `xin-store/tests/vectors/` passes unchanged after
+  every step; `python3 tools/xin_ref.py xin/xin-store/tests/vectors` too.
+- One commit per step (per swapped crate, per merged helper), each with `cargo nextest run` and
+  `cargo clippy --all-targets` clean, so any step can be reverted on its own.
+- The CLAUDE.md rules stay: `fs-err` for file access, `jiff` for time, `thiserror` per module,
+  `Value::pretty()` for non-hashed JSON, colour only in `style.rs`. A syscall wrapper that
+  replaces raw `libc` still names its path in its error.
+- After CLI or `xin` package changes: `python3 docs/gen_reference.py target_claude/debug/xin`.
+
+## Phase 0: measure (half a day)
+
+- `cargo llvm-cov nextest`: code no test runs is either dead or untested; both are findings.
+- `cargo machete`; `pub` items used only inside their crate.
+- Count lines and `unsafe` per crate before and after each phase.
+
+## Phase 1a: local swaps for crates (low risk, each one commit)
+
+| Hand-written now | Replacement |
+|---|---|
+| Raw `libc`: `flock` (`store.rs`), `renameat2` (`results.rs`), termios, signal masks, `sched_setaffinity`, `prctl`, `poll`, `waitpid`, `dup2`, `sendmsg` with fds | `rustix` |
+| inotify in `xin-cli/src/watch.rs` | `inotify` (Linux only, thin) |
+| Signal handling in `xin-cli/src/interrupt.rs` (the first Ctrl-C stops cleanly, a second kills: stays ours) | `signal-hook` |
+| Colour detection and styling in `xin-cli/src/style.rs` (`NO_COLOR`, `CLICOLOR_FORCE`, `--color`); D-77 and D-81 stay | `anstyle` + `anstream` (already pulled in by clap); `supports-hyperlinks` for D-81 |
+| `/dev/urandom` read in four places (`store.rs`, `exec.rs`, `check.rs`, `sign.rs`) | `getrandom` (already in the tree) |
+| `parse_duration` twice (`main.rs`, `format.rs`) | `jiff`'s friendly duration format; first pin down which forms the graph format accepts |
+| `human()` (`main.rs`), `parse_size` (`format.rs`) | `bytesize`; same check of accepted units |
+| `unix_now`, `random_hex` defined in both `xin-store` and `xin-sandbox` | one copy in `xin-store` |
+
+## Phase 1b: serde for records and the graph format
+
+- `xin-graph/src/format.rs` (1.65k lines) validates every field by hand (`Fields`), and about ten
+  hand-written `to_value`/`from_value` pairs live in store, sandbox and remote (`Layout`,
+  `NixImport`, `NixArchive`, `LookupAnswer`, `Signature`, exec records, attachments, …).
+- Replace them with `#[derive(Serialize, Deserialize)]`, `deny_unknown_fields`, and
+  `serde_path_to_error` for messages that name the field (`a.drv: unknown field "inptus"`).
+- Hashed records still go through `xin_store::Value` and the canonical encoding (D-24): a serde
+  serializer into `Value`, so hashing does not depend on serde_json's output. The golden vectors
+  prove it.
+- Try `serde_json_canonicalizer` for `canon.rs` (D-24 is RFC 8785 restricted to integers);
+  keep the float rejection ours. Adopt only if the vectors are byte-identical.
+- Error-message tests that check exact wording get updated deliberately, in the same commit.
+
+## Phase 1c: graphs
+
+- **Job graph (in memory): `petgraph`.** `DiGraphMap<&str, ()>`, built in `BTreeMap` order so
+  results stay deterministic. `algo::toposort` replaces `topo_order` (`format.rs:1314`); on a
+  cycle, `kosaraju_scc` recovers the full path for the message (`a -> b -> a`). `Sched`'s
+  hand-kept `waiting` counts and `dependents` lists (`eval.rs`) become edges in both
+  directions (`neighbors_directed`), and the longest-remaining-path priority is one reverse
+  pass over the topological order. Ties are broken by job id where output depends on order.
+- **Store objects (lazy, fallible): one helper in `xin-store`,** not petgraph, because the edges
+  are read from disk on demand and every read can fail:
+  ```rust
+  fn reach<N: Ord + Clone, E>(roots, succ: impl FnMut(&N) -> Result<impl IntoIterator<Item = N>, E>) -> Result<BTreeSet<N>, E>
+  fn post_order<N: Ord + Clone, E>(roots, succ: …) -> Result<Vec<N>, E> // dependencies first
+  ```
+  Each written with its own stack rather than recursion, so deep reference chains can't
+  overflow the stack. Replaces `Store::closure` (`store.rs:1318`), the visits in `prune.rs:290`,
+  `push.rs:229`, `nix_archive.rs:325`, `gc.rs` `nix_closure_lenient`, and `elf.rs` `closure`.
+
+## Phase 1d: split `eval.rs`
+
+- `evaluate_versions` is one function of about 640 lines; reproducibility checks (D-93) are
+  threaded through the scheduler (`Check`, `CheckJob`, `check_lookup`, `check_fetch`,
+  `checked_cold`, `check_priorities`), and remote transfers (`Transfers`) likewise.
+- Pull out a scheduling core on top of the petgraph job graph; checks and transfers become
+  hooks around it. Same behaviour, smaller functions, each part testable on its own.
+
+## Phase 1e: one engine for removal
+
+- Five overlapping mechanisms: `xin-store` `gc.rs` (805), `prune.rs` (506),
+  `history_prune.rs` (405); `xin-cli` `prune.rs`, `forget.rs`; plus the retention rules (D-113,
+  D-114, D-116).
+- One model: compute the roots to keep, sweep the rest. gc, `store prune`, `forget` and
+  pruned clones (D-100) become different root sets (and actions) over the same traversal
+  helpers from Phase 1c. Every existing command and flag stays.
+
+## Phase 1f: CLI structure
+
+- `xin-cli/src/main.rs` (2.6k lines; `run` and `build` about 400 lines each): one module per
+  subcommand group; one shared "open the store, find the project, open the lock file" context
+  instead of the repeated preamble.
+
+## Phase 1g: Nix in one place
+
+- `xin-store/src/nix.rs`, `xin-sandbox/src/nix.rs`, `xin-sandbox/src/nix_archive.rs`, and `Flake`
+  / `Packages` in `_core.py`: one module with one clear boundary (store paths and import records
+  in `xin-store`, everything that runs `nix` in `xin-sandbox`).
+
+## Phase 1h: Python `xin` package
+
+- `State` (364 lines), `Builder` and `Packages` in `_core.py` restate the node kinds that
+  `format.rs` defines. Share the field tables: generate the Python side from the Rust
+  definitions (or a common schema) so a new field is added once.
+
+## Phase 1i: terminal UI and low-level crates (each tried, kept only if smaller and equal)
+
+| Hand-written now | Candidate | Caveat |
+|---|---|---|
+| Raw key mode (`keys.rs`), escape codes and window size in `statusbar.rs` | `crossterm`; perhaps `indicatif` for the bottom status line | Our redraw rules (D-107) are specific; try first |
+| ELF parsing (`xin-py/src/elf.rs`) | `goblin` or `object` | Resolving through RUNPATH stays ours |
+| seccomp filter and user notification (`trace.rs`, 17 `unsafe`) | `libseccomp` | Needs the C library (from Nix); `seccompiler` lacks user notification |
+| Job-id globs (`xin-graph/src/glob.rs`) | `globset` with `literal_separator(true)` | Check `**` edge cases against the existing tests |
+
+## Phase 1j: tests
+
+- One shared fixture crate for the integration tests (`xin-cli/tests/common` and its siblings).
+- Table-driven parser tests (`format.rs` has ≈290 lines of inline tests).
+- `insta` snapshots and `assert_cmd` for CLI output.
+- Remove tests that check the same behaviour at both the unit and integration level.
+
+## Kept hand-written, on purpose
+
+- Hashing, sealing, the content stream (`tree.rs`, `seal.rs`, `archive.rs`): the store format.
+- cgroup v2 (`cgroup.rs`): `cgroups-rs` is large and built around v1; delegation under v2 is a
+  few file writes.
+- bubblewrap arguments, the deadlock watchdog (D-82), fetching through curl, git and tar (D-29).
+
+## Order
+
+0 → 1a → 1b → 1c → 1d → 1e → 1f → 1g → 1h → 1i → 1j. Phase 1a first: local, covered by the
+existing tests, and it removes most `unsafe`. 1c before 1d, so the eval split starts from a
+smaller `Sched`; 1d before 1e, so removal reuses the traversal helpers.
+
+## Optional: the design document
+
+`docs/design.md` (3.7k lines): decisions that only renamed commands and were later superseded
+(e.g. D-73, D-104) can shrink to one-line pointers. No decision is renumbered.
