@@ -530,7 +530,7 @@ struct RawGraph {
     #[serde(default)]
     remotes: Vec<RawRemote>,
     defaults: Option<RawDefaults>,
-    nodes: Option<BTreeMap<String, RawNode>>,
+    nodes: BTreeMap<String, RawNode>,
     #[serde(default)]
     exports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     #[serde(default)]
@@ -543,17 +543,17 @@ struct RawGraph {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStore {
-    name: Option<String>,
-    path: Option<String>,
+    name: String,
+    path: String,
     id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRemote {
-    name: Option<String>,
-    url: Option<String>,
-    keys: Option<Vec<String>>,
+    name: String,
+    url: String,
+    keys: Vec<String>,
     ssh: Option<String>,
 }
 
@@ -577,21 +577,22 @@ struct RawRetention {
     days: Option<Option<u64>>,
     last: Option<u64>,
     last_per_target: Option<u64>,
-    prune_pins: Option<bool>,
+    #[serde(default = "yes")]
+    prune_pins: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawNode {
     kind: String,
-    drv: Option<J>,
+    drv: J,
     meta: Option<J>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PathDrv {
-    path: Option<String>,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -600,14 +601,16 @@ struct NixDrv {
     flake: Option<String>,
     attr: Option<String>,
     expr: Option<String>,
-    inputs: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LiteralDrv {
-    files: Option<BTreeMap<String, String>>,
-    executable: Option<Vec<String>>,
+    files: BTreeMap<String, String>,
+    #[serde(default)]
+    executable: Vec<String>,
 }
 
 /// `url`: one, or a list of mirrors tried in order (D-88).
@@ -643,15 +646,21 @@ enum InputRaw {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuildDrv {
-    base: Option<String>,
+    base: String,
     script: Option<String>,
     argv: Option<Vec<String>>,
-    env: Option<BTreeMap<String, String>>,
-    inputs: Option<BTreeMap<String, InputRaw>>,
-    path: Option<Vec<String>>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    inputs: BTreeMap<String, InputRaw>,
+    #[serde(default)]
+    path: Vec<String>,
+    /// Absent: `["out"]`; a netbuild has none.
     outputs: Option<Vec<String>>,
-    salt: Option<String>,
-    list_env: Option<bool>,
+    #[serde(default)]
+    salt: String,
+    #[serde(default = "yes")]
+    list_env: bool,
     oh: Option<String>,
 }
 
@@ -666,22 +675,27 @@ struct BuildMeta {
     resources: Option<ResourcesRaw>,
     store: Option<String>,
     group: Option<String>,
-    trace: Option<bool>,
-    ephemeral: Option<bool>,
+    #[serde(default)]
+    trace: bool,
+    #[serde(default)]
+    ephemeral: bool,
     fork: Option<ForkMeta>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ForkMeta {
-    host: Option<String>,
-    lang: Option<String>,
-    interpreter: Option<String>,
-    prelude: Option<Vec<PartRaw>>,
-    body: Option<PartRaw>,
-    args: Option<String>,
-    inputs: Option<Vec<String>>,
-    env: Option<Vec<String>>,
+    host: String,
+    lang: String,
+    interpreter: String,
+    prelude: Vec<PartRaw>,
+    body: PartRaw,
+    #[serde(default)]
+    args: String,
+    #[serde(default)]
+    inputs: Vec<String>,
+    #[serde(default)]
+    env: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +733,10 @@ enum MemoryRaw {
 enum WalltimeRaw {
     Seconds(u64),
     Text(String),
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Decode `v` as `T`; an error names its place: `at` and the serde path below it (`a.drv` +
@@ -785,9 +803,6 @@ pub fn parse(text: &str) -> Result<Graph> {
         None => Defaults::default(),
         Some(m) => Defaults { store: parse_store_name("defaults.meta.store", m.store.as_deref(), &stores, &remotes)? },
     };
-    let Some(raw_nodes) = raw.nodes else {
-        return invalid("graph.nodes", "expected an object of nodes by job id");
-    };
     if let Some(bad) = raw.sources.iter().find(|p| p.is_empty() || p.contains('\0')) {
         return invalid("graph.sources", format!("not a path: {bad:?}"));
     }
@@ -799,7 +814,7 @@ pub fn parse(text: &str) -> Result<Graph> {
     let retention = raw.retention.map(parse_retention).transpose()?;
 
     let mut nodes = BTreeMap::new();
-    for (id, n) in raw_nodes {
+    for (id, n) in raw.nodes {
         if !valid_job_id(&id) {
             return invalid(id, "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])");
         }
@@ -834,7 +849,7 @@ fn parse_retention(r: RawRetention) -> Result<RetentionDecl> {
     let days = r.days.unwrap_or(Some(30));
     let last = count("last", r.last, 1)?;
     let last_per_target = count("last_per_target", r.last_per_target, 1)?;
-    Ok(RetentionDecl { keep: xin_store::Retention { days: days.map(|d| d as usize), last, last_per_target }, prune_pins: r.prune_pins.unwrap_or(true) })
+    Ok(RetentionDecl { keep: xin_store::Retention { days: days.map(|d| d as usize), last, last_per_target }, prune_pins: r.prune_pins })
 }
 
 /// `exports` (D-61): name → job id → output names.
@@ -891,18 +906,17 @@ fn parse_stores(raw: Vec<RawStore>) -> Result<Vec<StoreDecl>> {
     let mut out: Vec<StoreDecl> = Vec::new();
     for (i, s) in raw.into_iter().enumerate() {
         let at = |k: &str| format!("stores[{i}].{k}");
-        let name = match s.name {
-            Some(n) if store_name_ok(&n) => n,
-            _ => return invalid(at("name"), "required: [A-Za-z0-9._-]+"),
-        };
+        let name = s.name;
+        if !store_name_ok(&name) {
+            return invalid(at("name"), "expected [A-Za-z0-9._-]+");
+        }
         if out.iter().any(|s| s.name == name) {
             return invalid(at("name"), format!("store {name:?} is declared twice"));
         }
-        let path = match s.path {
-            Some(p) if !p.is_empty() => PathBuf::from(p),
-            _ => return invalid(at("path"), "required"),
-        };
-        out.push(StoreDecl { name, path, id: s.id });
+        if s.path.is_empty() {
+            return invalid(at("path"), "empty");
+        }
+        out.push(StoreDecl { name, path: PathBuf::from(s.path), id: s.id });
     }
     Ok(out)
 }
@@ -912,26 +926,25 @@ fn parse_remotes(raw: Vec<RawRemote>, stores: &[StoreDecl]) -> Result<Vec<Remote
     let mut out: Vec<RemoteDecl> = Vec::new();
     for (i, r) in raw.into_iter().enumerate() {
         let at = |k: &str| format!("remotes[{i}].{k}");
-        let name = match r.name {
-            Some(n) if store_name_ok(&n) => n,
-            _ => return invalid(at("name"), "required: [A-Za-z0-9._-]+"),
-        };
+        let name = r.name;
+        if !store_name_ok(&name) {
+            return invalid(at("name"), "expected [A-Za-z0-9._-]+");
+        }
         if out.iter().any(|s| s.name == name) || stores.iter().any(|s| s.name == name) {
             return invalid(at("name"), format!("store {name:?} is declared twice"));
         }
-        let url = match r.url {
-            Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
-            _ => return invalid(at("url"), "required: an http:// or https:// URL"),
-        };
+        let url = r.url;
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return invalid(at("url"), "expected an http:// or https:// URL");
+        }
         let keys = r
             .keys
-            .unwrap_or_default()
             .iter()
             .map(|k| xin_remote::PublicKey::parse(k).or_else(|e| invalid(at("keys"), e.to_string())))
             .collect::<Result<Vec<_>>>()?;
         if keys.is_empty() {
             // Unsigned claims are never used (D-48): without a key it could never hit.
-            return invalid(at("keys"), "required: the public keys whose signatures this project trusts (`<name>:<base64>`)");
+            return invalid(at("keys"), "empty: name the public keys whose signatures this project trusts (`<name>:<base64>`)");
         }
         let ssh = match r.ssh {
             None => None,
@@ -946,15 +959,15 @@ fn parse_remotes(raw: Vec<RawRemote>, stores: &[StoreDecl]) -> Result<Vec<Remote
 /// A node: `kind`, `drv` (what determines its result; for builds exactly the hashed recipe,
 /// D-2) and `meta` (hints that don't change the result).
 fn parse_node(id: &str, raw: RawNode, defaults: &Defaults, stores: &[StoreDecl], remotes: &[RemoteDecl]) -> Result<Node> {
-    let Some(drv) = raw.drv else { return invalid(format!("{id}.drv"), "required") };
+    let drv = raw.drv;
     let at = |k: &str| format!("{id}.drv.{k}");
     Ok(match raw.kind.as_str() {
         kind @ ("ingest" | "reference") => {
             let (d, NoMeta {}): (PathDrv, _) = node_parts(id, drv, raw.meta)?;
-            let path = match d.path {
-                Some(p) if !p.is_empty() => PathBuf::from(p),
-                _ => return invalid(at("path"), "required"),
-            };
+            if d.path.is_empty() {
+                return invalid(at("path"), "empty");
+            }
+            let path = PathBuf::from(d.path);
             match kind {
                 "ingest" => Node::Ingest { path },
                 _ => Node::Reference { path },
@@ -978,7 +991,7 @@ fn parse_node(id: &str, raw: RawNode, defaults: &Defaults, stores: &[StoreDecl],
                         (None, Some(e)) => Select::Expr(e),
                     };
                     // D-87: an expression over the flake may have inputs too.
-                    if matches!(select, Select::Attr(_)) && d.inputs.is_some() {
+                    if matches!(select, Select::Attr(_)) && !d.inputs.is_empty() {
                         return invalid(at("inputs"), "only with an `expr` (it gets them as `inputs`), not an `attr`");
                     }
                     Node::Nix { flake, select, inputs: parse_nix_inputs(id, d.inputs)? }
@@ -1026,9 +1039,9 @@ fn parse_node(id: &str, raw: RawNode, defaults: &Defaults, stores: &[StoreDecl],
 }
 
 /// A nix node's `inputs` (D-84, D-87): name → reference.
-fn parse_nix_inputs(id: &str, raw: Option<BTreeMap<String, String>>) -> Result<BTreeMap<String, RefExpr>> {
+fn parse_nix_inputs(id: &str, raw: BTreeMap<String, String>) -> Result<BTreeMap<String, RefExpr>> {
     let mut inputs = BTreeMap::new();
-    for (name, r) in raw.unwrap_or_default() {
+    for (name, r) in raw {
         let at = format!("{id}.drv.inputs.{name}");
         if !name_ok(&name) || name == "system" {
             return invalid(at, "input names are [A-Za-z0-9_]+, and not `system` (the expression gets that too)");
@@ -1041,9 +1054,9 @@ fn parse_nix_inputs(id: &str, raw: Option<BTreeMap<String, String>>) -> Result<B
 /// A literal's `files` and `executable` (D-85).
 fn parse_literal(id: &str, d: LiteralDrv) -> Result<BTreeMap<String, (String, bool)>> {
     let at = format!("{id}.drv");
-    let raw = d.files.unwrap_or_default();
+    let raw = d.files;
     if raw.is_empty() {
-        return invalid(format!("{at}.files"), "required: at least one file");
+        return invalid(format!("{at}.files"), "empty: at least one file");
     }
     let mut files = BTreeMap::new();
     for (path, text) in raw {
@@ -1063,7 +1076,7 @@ fn parse_literal(id: &str, d: LiteralDrv) -> Result<BTreeMap<String, (String, bo
             d = parent;
         }
     }
-    for x in d.executable.unwrap_or_default() {
+    for x in d.executable {
         match files.get_mut(&x) {
             Some(e) => e.1 = true,
             None => return invalid(format!("{at}.executable"), format!("{x:?} is not one of the files")),
@@ -1143,17 +1156,16 @@ fn parse_build(id: &str, d: BuildDrv, m: BuildMeta, defaults: &Defaults, stores:
     let here = format!("{id}.drv");
     let at = |k: &str| format!("{here}.{k}");
     let meta_at = |k: &str| format!("{id}.meta.{k}");
-    let Some(base) = &d.base else { return invalid(at("base"), "required") };
-    let base = parse_ref(&at("base"), base)?;
+    let base = parse_ref(&at("base"), &d.base)?;
     let argv: Vec<Vec<u8>> = match (d.script, d.argv) {
         (Some(_), Some(_)) => return invalid(&here, "`script` and `argv` are mutually exclusive"),
         (Some(s), None) => SCRIPT_PREFIX.iter().map(|a| a.to_vec()).chain([s.into_bytes()]).collect(),
         (None, Some(a)) if !a.is_empty() => a.into_iter().map(String::into_bytes).collect(),
         _ => return invalid(&here, "needs `script` or a non-empty `argv`"),
     };
-    let env: BTreeMap<String, Vec<u8>> = d.env.unwrap_or_default().into_iter().map(|(k, v)| (k, v.into_bytes())).collect();
+    let env: BTreeMap<String, Vec<u8>> = d.env.into_iter().map(|(k, v)| (k, v.into_bytes())).collect();
     let mut inputs = BTreeMap::new();
-    for (name, v) in d.inputs.unwrap_or_default() {
+    for (name, v) in d.inputs {
         let at = at(&format!("inputs.{name}"));
         if !name_ok(&name) {
             return invalid(at, "input names are [A-Za-z0-9_]+");
@@ -1176,7 +1188,7 @@ fn parse_build(id: &str, d: BuildDrv, m: BuildMeta, defaults: &Defaults, stores:
         };
         inputs.insert(name, input);
     }
-    let path = d.path.unwrap_or_default();
+    let path = d.path;
     for (i, p) in path.iter().enumerate() {
         if !inputs.contains_key(p) {
             return invalid(at("path"), format!("{p:?} is not an input"));
@@ -1211,13 +1223,13 @@ fn parse_build(id: &str, d: BuildDrv, m: BuildMeta, defaults: &Defaults, stores:
         inputs,
         path,
         outputs,
-        salt: d.salt.unwrap_or_default(),
-        list_env: d.list_env.unwrap_or(true),
+        salt: d.salt,
+        list_env: d.list_env,
         resources,
         store,
         group,
-        trace: m.trace.unwrap_or(false),
-        ephemeral: m.ephemeral.unwrap_or(false),
+        trace: m.trace,
+        ephemeral: m.ephemeral,
         net: false,
         expect: None,
         fork,
@@ -1228,30 +1240,23 @@ fn parse_build(id: &str, d: BuildDrv, m: BuildMeta, defaults: &Defaults, stores:
 /// it names, so a description of something else could change a result.
 fn parse_fork(at: String, f: ForkMeta, argv: &[Vec<u8>], inputs: &BTreeMap<String, InputExpr>, env: &BTreeMap<String, Vec<u8>>) -> Result<Fork> {
     let here = |k: &str| format!("{at}.{k}");
-    let host = match f.host {
-        Some(h) if valid_job_id(&h) => h,
-        Some(_) => return invalid(here("host"), "invalid host id (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])"),
-        None => return invalid(here("host"), "required"),
-    };
-    let lang = match f.lang {
-        Some(l) if xin_sandbox::fork::LANGS.contains(&l.as_str()) => l,
-        Some(l) => return invalid(here("lang"), format!("no fork host runs {l:?} (only: {})", xin_sandbox::fork::LANGS.join(", "))),
-        None => return invalid(here("lang"), "required"),
-    };
-    let Some(interpreter) = f.interpreter else { return invalid(here("interpreter"), "required") };
+    if !valid_job_id(&f.host) {
+        return invalid(here("host"), "invalid host id (job id syntax: `/`-separated segments of [A-Za-z0-9._+-])");
+    }
+    if !xin_sandbox::fork::LANGS.contains(&f.lang.as_str()) {
+        return invalid(here("lang"), format!("no fork host runs {:?} (only: {})", f.lang, xin_sandbox::fork::LANGS.join(", ")));
+    }
     let part = |at: String, p: PartRaw| match (p.text, p.file) {
         (Some(t), None) => Ok(Part::Text(t)),
         (None, Some(x)) => Ok(Part::File(x)),
         _ => invalid(at, "needs exactly one of `text` and `file`"),
     };
-    let prelude = match f.prelude {
-        Some(a) if !a.is_empty() => a.into_iter().enumerate().map(|(i, x)| part(here(&format!("prelude[{i}]")), x)).collect::<Result<Vec<_>>>()?,
-        _ => return invalid(here("prelude"), "expected a non-empty array of parts"),
-    };
-    let Some(body) = f.body else { return invalid(here("body"), "required") };
-    let body = part(here("body"), body)?;
-    let names = |k: &str, v: Option<Vec<String>>, known: &dyn Fn(&str) -> bool| -> Result<Vec<String>> {
-        let v = v.unwrap_or_default();
+    if f.prelude.is_empty() {
+        return invalid(here("prelude"), "expected a non-empty array of parts");
+    }
+    let prelude = f.prelude.into_iter().enumerate().map(|(i, x)| part(here(&format!("prelude[{i}]")), x)).collect::<Result<Vec<_>>>()?;
+    let body = part(here("body"), f.body)?;
+    let names = |k: &str, v: Vec<String>, known: &dyn Fn(&str) -> bool| -> Result<Vec<String>> {
         match v.iter().find(|n| !known(n)) {
             Some(n) => invalid(here(k), format!("{n:?} is not one of the job's")),
             None => Ok(v),
@@ -1259,7 +1264,7 @@ fn parse_fork(at: String, f: ForkMeta, argv: &[Vec<u8>], inputs: &BTreeMap<Strin
     };
     let fork_inputs = names("inputs", f.inputs, &|n| inputs.contains_key(n))?;
     let fork_env = names("env", f.env, &|n| env.contains_key(n))?;
-    let fork = Fork { host, lang, interpreter, prelude, body, args: f.args.unwrap_or_default(), inputs: fork_inputs, env: fork_env };
+    let fork = Fork { host: f.host, lang: f.lang, interpreter: f.interpreter, prelude, body, args: f.args, inputs: fork_inputs, env: fork_env };
     let script = match argv.split_last() {
         Some((script, rest)) if rest.iter().map(Vec::as_slice).eq(SCRIPT_PREFIX) => script.as_slice(),
         _ => return invalid(at, "a job with a prelude has a `script`"),
@@ -1539,12 +1544,12 @@ mod tests {
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x"},"meta":{"salt":"1"}}"#)).contains("a.meta: unknown field `salt`"));
         // D-71: `list_env` is part of the recipe, a bool.
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","list_env":"no"}}"#)).contains("a.drv.list_env: invalid type"));
-        assert!(err(&wrap(r#""a":{"kind":"build"}"#)).contains("a.drv: required"));
+        assert!(err(&wrap(r#""a":{"kind":"build"}"#)).contains("a: missing field `drv`"));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"nope"}}}"#)).contains("a.drv.inputs.i: no node \"nope\""));
         assert!(err(&wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"b:plots"}}}"#)).contains("has no output \"plots\""));
         let cyc = wrap(r#""a":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"c"}}},"c":{"kind":"build","drv":{"base":"b","script":"x","inputs":{"i":"a"}}}"#);
         assert!(err(&cyc).contains("dependency cycle: a -> c -> a"), "{}", err(&cyc));
-        assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv.base: required"));
+        assert!(err(r#"{"xin":1,"nodes":{"a":{"kind":"build","drv":{"script":"x"}}}}"#).contains("a.drv: missing field `base`"));
         assert!(err(r#"{"xin":1,"defaults":{"drv":{"base":"b"}},"nodes":{}}"#).contains("drv"), "defaults.drv is gone");
         // `sources` (D-66): paths, kept in the snapshot.
         assert_eq!(parse(r#"{"xin":1,"sources":["main.py","lib/qc.py"],"nodes":{}}"#).unwrap().sources, ["main.py", "lib/qc.py"]);
@@ -1599,7 +1604,7 @@ mod tests {
         assert_eq!(g.remotes.len(), 1);
         assert_eq!((g.remotes[0].name.as_str(), g.remotes[0].keys[0].to_string()), ("cache", key.clone()));
         let remote = |r: &str| format!(r#"{{"xin":1,"stores":[{{"name":"lab","path":"/l"}}],"remotes":[{r}],"nodes":{{}}}}"#);
-        assert!(err(&remote(r#"{"name":"c","url":"https://x"}"#)).contains("remotes[0].keys: required"));
+        assert!(err(&remote(r#"{"name":"c","url":"https://x"}"#)).contains("remotes[0]: missing field `keys`"));
         let with_ssh = |t: &str| remote(&format!(r#"{{"name":"c","url":"https://x","keys":["{key}"],"ssh":"{t}"}}"#));
         assert_eq!(parse(&with_ssh("me@cache:/srv/xin")).unwrap().remotes[0].ssh_target(), Some(("me@cache", "/srv/xin")));
         assert!(err(&with_ssh("cache:srv/xin")).contains("remotes[0].ssh"));
