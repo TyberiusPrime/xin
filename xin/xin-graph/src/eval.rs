@@ -44,7 +44,8 @@ pub enum Status {
     /// store it was found in (its outputs are glued into the project store, D-42).
     Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
     /// `into`: the attached store the outputs were placed into (D-43).
-    Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration, into: Option<String> },
+    /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
+    Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration, into: Option<String>, again_for: Option<String> },
     /// Copied into the store the graph wants it in (`xin store locations makeitso`, D-45):
     /// `from` where the project had it, `into` where it is now (`None`: the project store).
     Placed { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String>, into: Option<String> },
@@ -273,8 +274,8 @@ struct Ready {
     /// check's deadline passes before it starts.
     checked: Option<Box<Settled>>,
     /// An ephemeral job run again because a job that uses it has to run (D-115): the
-    /// outputs it is expected to make.
-    remake: Option<Vec<Id>>,
+    /// outputs it is expected to make, and the first job that needed them.
+    remake: Option<(Vec<Id>, String)>,
 }
 
 impl Ready {
@@ -336,8 +337,8 @@ enum Done {
         used: Option<Learned>,
         /// A netbuild's first result (D-83): its lock key and output, to pin.
         pin: Option<(Value, Id)>,
-        /// An ephemeral job run again (D-115): the outputs it was to make.
-        remake: Option<Vec<Id>>,
+        /// An ephemeral job run again (D-115): the outputs it was to make, and for whom.
+        remake: Option<(Vec<Id>, String)>,
     },
     /// An object and its closure from remote number `remote`.
     Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
@@ -402,7 +403,7 @@ impl Transfers {
     /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
     fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Id>) {
         let expected: Vec<Id> = outputs.values().copied().collect();
-        let maker = Box::new(Ready { remake: Some(expected), ..r.clone() });
+        let maker = Box::new(Ready { remake: Some((expected, String::new())), ..r.clone() });
         for oh in outputs.values() {
             self.makers.insert(*oh, maker.clone());
         }
@@ -420,7 +421,11 @@ impl Transfers {
                 // Made again by its ephemeral job, once per version (D-115).
                 let maker = &self.makers[oh];
                 if self.making.insert(maker.id.clone()) {
-                    self.to_make.push((**maker).clone());
+                    let mut r = (**maker).clone();
+                    if let Some((_, by)) = &mut r.remake {
+                        by.clone_from(&id);
+                    }
+                    self.to_make.push(r);
                 }
             } else if !self.tried.contains_key(oh) {
                 // Queued or running already (perhaps for a superseded version): wait for it.
@@ -1212,13 +1217,21 @@ pub fn evaluate_versions(
                         }
                         // An ephemeral job made again (D-115): what waited for its outputs
                         // goes on, or fails. Its own status was settled before.
-                        if let Some(expected) = remake {
+                        if let Some((expected, by)) = remake {
                             let ours = run.tasks.remove(&task).is_some();
                             let why = match &result {
-                                Ok((s @ Status::Built { .. }, _)) => {
+                                Ok((Status::Built { ih, outputs, claim, wall, into, .. }, _)) => {
                                     if ours {
-                                        run.sched.statuses.insert(id.clone(), s.clone());
-                                        progress(&id, s);
+                                        let s = Status::Built {
+                                            ih: *ih,
+                                            outputs: outputs.clone(),
+                                            claim: claim.clone(),
+                                            wall: *wall,
+                                            into: into.clone(),
+                                            again_for: Some(by),
+                                        };
+                                        progress(&id, &s);
+                                        run.sched.statuses.insert(id.clone(), s);
                                     }
                                     "gave other outputs than before".to_owned()
                                 }
@@ -1995,6 +2008,7 @@ fn run_build_inner(
                     claim,
                     wall: o.wall,
                     into: b.store.clone(),
+                    again_for: None,
                 },
                 Some(value),
             )
@@ -2116,7 +2130,7 @@ fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &No
                 ClaimOutcome::Conflict { .. } => None,
                 _ => out(Ref::Object(f.oh)),
             };
-            Ok((Status::Built { ih: f.ih, outputs: [("out".to_owned(), f.oh)].into(), claim: f.claim, wall: f.wall, into: None }, value))
+            Ok((Status::Built { ih: f.ih, outputs: [("out".to_owned(), f.oh)].into(), claim: f.claim, wall: f.wall, into: None, again_for: None }, value))
         }
         Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Store(e), .. }) => Err(e.into()),
         Err(xin_sandbox::fetch::RefetchError { error: xin_sandbox::FetchError::Mismatch { what, expected, got, .. }, record }) => {

@@ -1566,7 +1566,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 format!("cached    {id}  {}  (on remote {s}{})", outs(outputs), if here { ", downloaded" } else { "" })
             }
             Status::Cached { from: Some(s), outputs, .. } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
-            Status::Built { wall, claim, ih, into, outputs, .. } => {
+            Status::Built { wall, claim, ih, into, outputs, again_for, .. } => {
                 let conflict = match claim {
                     xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
                     _ => String::new(),
@@ -1575,6 +1575,10 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 // An early cutoff as it happens: the job ran (its recipe is new) and gave what
                 // it gave the last time, so what uses it stays cached.
                 let same = match before.borrow_mut().outputs(id) {
+                    // D-115: why an ephemeral job that counted as cached ran after all.
+                    _ if again_for.is_some() && conflict.is_empty() => {
+                        format!("  (ephemeral, its outputs were collected: {} needs them)", again_for.as_deref().unwrap_or_default())
+                    }
                     Some(prev) if conflict.is_empty() => {
                         let same: Vec<&str> = outputs.iter().filter(|(n, oh)| prev.get(*n).is_some_and(|p| *p == oh.to_string())).map(|(n, _)| n.as_str()).collect();
                         match (same.len(), outputs.len()) {

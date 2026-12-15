@@ -244,7 +244,8 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.lines().any(|l| l.contains("built") && l.contains("mid")), "{out}");
+    let line = out.lines().find(|l| l.starts_with("built") && l.contains("mid")).unwrap_or_else(|| panic!("{out}"));
+    assert!(line.ends_with("(ephemeral, its outputs were collected: top needs them)"), "{line}");
     assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap().lines().count(), 3000);
 }
 

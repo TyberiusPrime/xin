@@ -3543,7 +3543,8 @@ not anything needs it, so the next `xin build` would run the job again.
   `cached` (its outputs' hashes are known: the jobs that use it get their recipes and are looked
   up as usual) when only build jobs use it in this evaluation and the view doesn't link it.
   Should one of them have to run, the ephemeral job runs first and that job after it, as a
-  remote object is downloaded first (D-50). Its line then says `built`. If that run fails, or
+  remote object is downloaded first (D-50). Its line then says `built … (ephemeral, its outputs were collected: <job> needs
+  them)`, naming one job that needed it. If that run fails, or
   gives other outputs than before (nondeterministic: D-4), the job that needed it fails and
   says why.
 - Removing the outputs as soon as every job that uses them has succeeded, without waiting for
