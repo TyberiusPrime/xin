@@ -188,12 +188,18 @@ mod tests {
     #[test]
     fn checks() {
         assert!(node("a/b", &n(r#"{"kind":"build","drv":{"base":"t","script":"x"}}"#)).is_ok());
-        assert!(node("a//b", &n(r#"{"kind":"build","drv":{"script":"x"}}"#)).unwrap_err().contains("is not a job id"));
-        let e = node("a", &n(r#"{"kind":"build","drv":{"scirpt":"x"}}"#)).unwrap_err();
-        assert!(e.contains(r#"unknown field "scirpt""#), "{e}");
-        let e = node("a", &n(r#"{"kind":"build","drv":{"script":"x","inputs":{"i":{"a/b":"x"}}}}"#)).unwrap_err();
-        assert!(e.contains("label \"a/b\""), "{e}");
-        assert!(node("f", &n(r#"{"kind":"fetch","drv":{}}"#)).unwrap_err().contains("exactly one of `url` and `git`"));
+        let errors = [
+            node("a//b", &n(r#"{"kind":"build","drv":{"script":"x"}}"#)).unwrap_err(),
+            node("a", &n(r#"{"kind":"build","drv":{"scirpt":"x"}}"#)).unwrap_err(),
+            node("a", &n(r#"{"kind":"build","drv":{"script":"x","inputs":{"i":{"a/b":"x"}}}}"#)).unwrap_err(),
+            node("f", &n(r#"{"kind":"fetch","drv":{}}"#)).unwrap_err(),
+        ];
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        "a//b" is not a job id: `/`-separated segments of [A-Za-z0-9._+-]
+        drv: unknown field "scirpt" (known: script, argv, base, inputs, path, outputs, env, salt, list_env)
+        input i: label "a/b": use [A-Za-z0-9._-]
+        fetch: needs exactly one of `url` and `git`
+        "#);
         assert!(node("t", &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":"e"}}"#)).is_err());
         assert!(node("t", &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":null}}"#)).is_ok());
     }

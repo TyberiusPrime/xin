@@ -445,7 +445,7 @@ root = "mine"
         fs::create_dir_all(d.path().join("lib/pkgconfig")).unwrap();
         assert_eq!(site_packages(d.path()).unwrap(), (Some("lib/python3.12/site-packages".into()), Some("3.12".into())));
         fs::create_dir_all(d.path().join("lib/python3.13/site-packages")).unwrap();
-        assert!(site_packages(d.path()).unwrap_err().contains("more than one"));
+        insta::assert_snapshot!(site_packages(d.path()).unwrap_err().replace(&d.path().display().to_string(), "[dir]"), @"it has more than one site-packages (lib/python3.12/site-packages, lib/python3.13/site-packages): which one is meant?");
     }
 
     #[test]

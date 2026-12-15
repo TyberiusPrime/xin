@@ -237,26 +237,24 @@ mod tests {
     fn new_pyproject() {
         let (text, warnings) = pyproject(None).unwrap();
         assert!(warnings.is_empty());
-        assert_eq!(
-            text,
-            r#"[tool.ty.environment]
-extra-paths = [".xin/py"]
-python-version = "3.14"
+        insta::assert_snapshot!(text, @r#"
+        [tool.ty.environment]
+        extra-paths = [".xin/py"]
+        python-version = "3.14"
 
-[tool.pyright]
-extraPaths = [".xin/py"]
-pythonVersion = "3.14"
+        [tool.pyright]
+        extraPaths = [".xin/py"]
+        pythonVersion = "3.14"
 
-[tool.ruff.lint]
-extend-select = ["ISC001", "ISC002", "B023"]
+        [tool.ruff.lint]
+        extend-select = ["ISC001", "ISC002", "B023"]
 
-[tool.ruff.lint.per-file-ignores]
-"xinfile.py" = ["E402", "E501"]
+        [tool.ruff.lint.per-file-ignores]
+        "xinfile.py" = ["E402", "E501"]
 
-[tool.ruff.per-file-target-version]
-"xinfile.py" = "py314"
-"#
-        );
+        [tool.ruff.per-file-target-version]
+        "xinfile.py" = "py314"
+        "#);
         // Again: nothing changes.
         assert_eq!(pyproject(Some(&text)).unwrap().0, text);
     }
@@ -280,15 +278,39 @@ extra-paths = ["src"]
 python-version = "3.12"
 "#;
         let (text, warnings) = pyproject(Some(old)).unwrap();
-        assert!(text.starts_with("# my project\n[project]\nname = \"analysis\""), "{text}");
-        assert!(text.contains("line-length = 100  # wide"), "{text}");
-        assert!(text.contains(r#"extra-paths = ["src", ".xin/py"]"#), "{text}");
-        assert!(text.contains(r#"extend-select = ["B023", "ISC001", "ISC002"]"#), "{text}");
-        assert!(text.contains(r#"select = ["E", "F"]"#), "{text}");
-        assert!(text.contains(r#"python-version = "3.14""#), "{text}");
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert!(warnings[0].contains("requires-python = \">=3.11,<3.13\" excludes Python 3.14"), "{warnings:?}");
-        assert!(warnings[1].contains("tool.ty.environment.python-version was \"3.12\""), "{warnings:?}");
+        insta::assert_snapshot!(text, @r#"
+        # my project
+        [project]
+        name = "analysis"
+        requires-python = ">=3.11,<3.13"
+
+        [tool.ruff]
+        line-length = 100  # wide
+
+        [tool.ruff.lint]
+        select = ["E", "F"]
+        extend-select = ["B023", "ISC001", "ISC002"]
+
+        [tool.ruff.lint.per-file-ignores]
+        "xinfile.py" = ["E402", "E501"]
+
+        [tool.ruff.per-file-target-version]
+        "xinfile.py" = "py314"
+
+        [tool.ty.environment]
+        extra-paths = ["src", ".xin/py"]
+        python-version = "3.14"
+
+        [tool.pyright]
+        extraPaths = [".xin/py"]
+        pythonVersion = "3.14"
+        "#);
+        insta::assert_debug_snapshot!(warnings, @r#"
+        [
+            "requires-python = \">=3.11,<3.13\" excludes Python 3.14, which the graph program (xinfile.py) is checked with: the type checkers' settings below apply to the whole project",
+            "tool.ty.environment.python-version was \"3.12\", now \"3.14\": the graph program needs Python 3.14",
+        ]
+        "#);
         let (again, warnings) = pyproject(Some(&text)).unwrap();
         assert_eq!(again, text);
         assert_eq!(warnings.len(), 1, "only requires-python is left: {warnings:?}");
@@ -304,8 +326,17 @@ python-version = "3.12"
 
     #[test]
     fn gitignore_lines() {
-        assert_eq!(gitignore(""), "# xin: generated (xin.lock is not: commit it)\nxin-results*\nxin.json\n");
-        assert_eq!(gitignore("target"), "target\n# xin: generated (xin.lock is not: commit it)\nxin-results*\nxin.json\n");
+        insta::assert_snapshot!(gitignore(""), @"
+        # xin: generated (xin.lock is not: commit it)
+        xin-results*
+        xin.json
+        ");
+        insta::assert_snapshot!(gitignore("target"), @"
+        target
+        # xin: generated (xin.lock is not: commit it)
+        xin-results*
+        xin.json
+        ");
         let both = "xin.json\nxin-results*\n";
         assert_eq!(gitignore(both), both);
     }
