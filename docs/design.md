@@ -557,7 +557,8 @@ A lock file has known problems, and each one is addressed:
   - `xin lock promote <job>` prints the pinned spec, ready to paste into the source and make it explicit.
 - **Format:** entries sorted by key, one self-contained block per entry, deterministic
   serialization. That keeps diffs minimal and makes VCS merge conflicts rare and local.
-- **The project's lock is never pruned** (corrected; this said "pruned on write" before). Which
+- **The project's lock is never pruned by builds** (corrected; this said "pruned on write"
+  before; `xin store prune` does, D-113). Which
   entries the graph still uses isn't knowable from the graph alone (a netbuild's key is its
   recipe, known only once its inputs are built; a partial build never asks most nodes), and a
   pin dropped by mistake is silently re-pinned to whatever the source serves then: exactly what
@@ -3482,6 +3483,26 @@ IFD results through them. They cluttered the project and its completions.
 - **The old directories go:** the next evaluation of the program removes
   `xin-results-xin-ifd*/` and `xin-results-xin-editor*/` (their links and the directories that
   leaves empty, as `remove_view` does), so existing projects are cleaned up too.
+
+**D-113. `xin store prune` forgets the pins only pruned snapshots used** (refines D-23, D-100,
+D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
+can't be told from the graph alone, and a pin dropped by mistake is silently pinned again to
+whatever the source serves then. So it only grew: every URL, branch and netbuild recipe ever
+tried stayed. Prune knows better than the graph: snapshot results name the lock keys each job
+used (D-100), and prune decides which snapshots stay.
+- **What goes:** entries of the project's `xin.lock` (the store's project root) that no kept
+  snapshot used, in any history of the store, and that were pinned before the oldest kept
+  snapshot. A kept snapshot's result names its keys per job (`lock_per_job`); one from before
+  that keeps the entries whose `used_by` names one of its jobs (as a pruned clone does); one
+  without a result (killed) keeps every entry of the lock it started with (`config_before`).
+  An entry pinned since the oldest kept snapshot stays whatever used it (`xin nix resolve`, a
+  check).
+- **Said and confirmed with the rest:** `pins:      12 in xin.lock, 3 would be removed (used only
+  by pruned snapshots)`, with `-v` each one's kind and jobs. The lock is written as other
+  writers do (D-108). It is committed, so the removal shows in its diff and can be undone
+  there; a pin removed and needed again is pinned anew, with the build's `pinned in xin.lock`.
+- Other working copies' `xin.lock` (clones, D-68) are theirs: prune in each.
+- D-23's "never pruned" stays true of builds: nothing else removes entries.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

@@ -139,3 +139,51 @@ fn references_stay_references_unless_ingested() {
     assert!(!o.status.success() && out.contains("the data changed since the build read it"), "{out}");
     assert!(!dir.join("late").exists());
 }
+
+/// D-113: `xin store prune` removes the pins only pruned snapshots used, and says so; a dry run
+/// changes nothing.
+#[test]
+fn prune_forgets_pins_only_pruned_snapshots_used() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for n in ["a", "b"] {
+        fs::write(dir.join(format!("{n}.txt")), n).unwrap();
+    }
+    let graph = |ids: &[&str]| {
+        let nodes: Vec<String> =
+            ids.iter().map(|n| format!(r#""{n}": {{"kind": "fetch", "drv": {{"url": "file://{}/{n}.txt"}}}}"#, dir.display())).collect();
+        fs::write(dir.join("xin.json"), format!(r#"{{"xin": 1, "nodes": {{{}}}}}"#, nodes.join(", "))).unwrap();
+    };
+    // The old snapshot fetched a and b, the new one only a.
+    graph(&["a", "b"]);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let cut = jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%Y-%m-%d %H:%M:%S").to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    graph(&["a"]);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let lock = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    assert!(lock.contains("b.txt") && lock.contains("a.txt"), "{lock}");
+
+    let o = xin(dir, &["store", "prune", "-n", "-v", "--before", &cut]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("pins:      2 in xin.lock, 1 would be removed (used only by pruned snapshots)"), "{out}");
+    assert!(out.contains("  fetch  b"), "{out}");
+    assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
+
+    let o = xin(dir, &["store", "prune", "-y", "--before", &cut]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("1 pin(s)"), "{out}");
+    let after = fs::read_to_string(dir.join("xin.lock")).unwrap();
+    assert!(after.contains("a.txt") && !after.contains("b.txt"), "{after}");
+    // Nothing more to forget.
+    let out = text(&xin(dir, &["store", "prune", "-n", "--before", &cut]));
+    assert!(out.contains("pins:      1 in xin.lock, 0 would be removed"), "{out}");
+}
