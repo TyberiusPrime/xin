@@ -1,5 +1,6 @@
 //! `xin job accessed`: what a traced run of a job used, per input (D-57, H-2).
 
+use anyhow::{Context, anyhow};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -12,7 +13,7 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
         Target::Job(ih) => ih,
-        Target::Hosts(_) => return Err(format!("{what} is a fork host: it runs its jobs' prelude, which is not traced").into()),
+        Target::Hosts(_) => return Err(anyhow!("{what} is a fork host: it runs its jobs' prelude, which is not traced")),
         Target::Object(oh) | Target::Ingested { oh, .. } => store
             .producers(&oh)?
             .into_iter()
@@ -20,7 +21,7 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
                 Producer::Job(ih) => Some(ih),
                 Producer::Ingest { .. } => None,
             })
-            .ok_or_else(|| format!("oh_{}: no job produced it", short(&oh)))?,
+            .with_context(|| format!("oh_{}: no job produced it", short(&oh)))?,
     };
     // The latest successful traced run.
     let run = store

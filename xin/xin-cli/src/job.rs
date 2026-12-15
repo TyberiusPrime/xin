@@ -2,6 +2,7 @@
 //! sandbox. (`xin job log`, `accessed` and `history` are in `log.rs`, `accessed.rs` and
 //! `snapshot.rs`.)
 
+use anyhow::anyhow;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -25,9 +26,9 @@ fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
     match snap {
         Some(snap) => match jobs(store, snap)?.1.remove(job) {
             Some(j) => Ok((*snap, j)),
-            None => Err(format!("{job} is not a job of snapshot {} (see `xin job history {}`)", snap8(snap), xin_graph::shell_word(job)).into()),
+            None => Err(anyhow!("{job} is not a job of snapshot {} (see `xin job history {}`)", snap8(snap), xin_graph::shell_word(job))),
         },
-        None => latest_job(store, job)?.ok_or_else(|| format!("{job}: not a job of any snapshot in the history (built yet?)").into()),
+        None => latest_job(store, job)?.ok_or_else(|| anyhow!("{job}: not a job of any snapshot in the history (built yet?)")),
     }
 }
 
@@ -58,15 +59,15 @@ fn short(id: &Id) -> String {
 }
 
 fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
-    let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| {
+    let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| -> anyhow::Error {
         let state = s(j, "state");
         match state {
-            "resolved" | "fetched" | "ingested" | "written" | "referenced" => format!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
-            _ => format!("{job}: no recipe in its snapshot entry (state {state})"),
+            "resolved" | "fetched" | "ingested" | "written" | "referenced" => anyhow!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
+            _ => anyhow!("{job}: no recipe in its snapshot entry (state {state})"),
         }
     })?;
     if store.recipe(&ih)?.is_none() {
-        return Err(format!("{job}: its recipe ih_{} is not in this store", &ih.digest.to_hex()[..12]).into());
+        return Err(anyhow!("{job}: its recipe ih_{} is not in this store", &ih.digest.to_hex()[..12]));
     }
     Ok((ih, xin_sandbox::stored_job(store, &ih)?))
 }
@@ -225,7 +226,7 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
     for ih in ids {
         let recipe = match store.recipe(ih)? {
             Some(Value::Object(m)) => m,
-            _ => return Err(format!("{host}: its record ih_{} is not in this store", &ih.digest.to_hex()[..12]).into()),
+            _ => return Err(anyhow!("{host}: its record ih_{} is not in this store", &ih.digest.to_hex()[..12])),
         };
         let script = match recipe.get("builder") {
             Some(Value::Object(b)) => match b.get("argv") {
@@ -299,7 +300,7 @@ pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Opt
             let outs = outputs(&j);
             if s(&j, "state") == "failed" || outs.is_empty() {
                 let attempt = crate::resolve_attempt(store, &ih.digest.to_hex()).map_err(|_| {
-                    format!("{what}: {} without outputs and without a kept attempt: nothing to enter", s(&j, "state"))
+                    anyhow!("{what}: {} without outputs and without a kept attempt: nothing to enter", s(&j, "state"))
                 })?;
                 xin_sandbox::enter_failed(store, sup, &attempt, None)?
             } else {
@@ -307,7 +308,7 @@ pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Opt
             }
         }
         None => {
-            let attempt = crate::resolve_attempt(store, what).map_err(|e| format!("{what}: not a job of any snapshot, and {e}"))?;
+            let attempt = crate::resolve_attempt(store, what).map_err(|e| anyhow!("{what}: not a job of any snapshot, and {e}"))?;
             xin_sandbox::enter_failed(store, sup, &attempt, None)?
         }
     };

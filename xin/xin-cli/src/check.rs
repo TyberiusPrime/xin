@@ -4,6 +4,7 @@
 //! before the rest of it. `xin check report` says how far a tree is checked, `xin check diff`
 //! which files differ.
 
+use anyhow::{Context, anyhow};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -255,9 +256,9 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
         Some(Value::Str(g)) => {
             let oh = Id::parse_as(HashKind::Oh, g)?;
             let text = fs::read_to_string(store.object_path(&oh))?;
-            Ok(xin_graph::parse(&text).map_err(|e| format!("the graph of snapshot {} doesn't parse any more: {e}", snap8(snap)))?)
+            Ok(xin_graph::parse(&text).map_err(|e| anyhow!("the graph of snapshot {} doesn't parse any more: {e}", snap8(snap)))?)
         }
-        _ => Err(format!("snapshot {} has no graph", snap8(snap)).into()),
+        _ => Err(anyhow!("snapshot {} has no graph", snap8(snap))),
     }
 }
 
@@ -266,7 +267,7 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
 fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String], kinds: &Kinds) -> Res<Scope> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history()?.last().map(|e| e.snap).ok_or("nothing built yet: no snapshot to check")?,
+        None => store.history()?.last().map(|e| e.snap).context("nothing built yet: no snapshot to check")?,
     };
     let (m, entries) = jobs(store, &snap)?;
     let graph = snapshot_graph(store, &snap, &m)?;
@@ -281,7 +282,7 @@ fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String
     let all: Vec<String> = if targets.is_empty() {
         entries.keys().filter(|id| graph.nodes.contains_key(*id)).cloned().collect()
     } else {
-        let t = graph.target(targets).map_err(|e| format!("in snapshot {}: {e}", snap8(&snap)))?;
+        let t = graph.target(targets).map_err(|e| anyhow!("in snapshot {}: {e}", snap8(&snap)))?;
         xin_graph::topo_order(&graph, Some(&t.jobs))?
     };
     let mut ids = vec![];
@@ -299,7 +300,7 @@ fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String
         for (k, n) in &left {
             why.push_str(&format!("; {} left out (--include {})", k.plural(*n), k.flag()));
         }
-        return Err(format!("{what}: no job to check ({why})").into());
+        return Err(anyhow!("{what}: no job to check ({why})"));
     }
     ids.sort();
     let attached = match crate::project_of(store_path) {
@@ -404,9 +405,9 @@ fn varied(ran: usize) -> usize {
 
 /// `xin check [targets…]`: see the module.
 pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &RunArgs) -> Res<ExitCode> {
-    let root = crate::project_of(store_path).ok_or("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
+    let root = crate::project_of(store_path).context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
     let sc = scope(store, store_path, a.snap.as_ref(), &a.targets, &a.kinds)?;
-    let skip: Vec<xin_graph::glob::Glob> = a.skip.iter().map(|g| xin_graph::glob::Glob::new(g)).collect::<Result<_, _>>()?;
+    let skip: Vec<xin_graph::glob::Glob> = a.skip.iter().map(|g| xin_graph::glob::Glob::new(g)).collect::<Result<_, _>>().map_err(anyhow::Error::msg)?;
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
 
     // What there is to know already, and what to run.
@@ -467,7 +468,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
         && budget.cpus.len() < 2
         && todo.iter().any(|t| t.cpus == Some(Cpus::Count(2)))
     {
-        return Err("--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)".into());
+        return Err(anyhow!("--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)"));
     }
 
     // The order (D-93): least checked first; in a group, the cheapest first, and the groups'
@@ -906,10 +907,10 @@ fn tree_of(store: &Store, oh: &Id) -> Option<BTreeMap<String, FileInfo>> {
 /// its runs gave.
 pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> Res<ExitCode> {
     let (snap, entry) = match given {
-        Some(s) => (*s, jobs(store, s)?.1.remove(job).ok_or_else(|| format!("{job} is not a job of snapshot {}", snap8(s)))?),
-        None => latest_job(store, job)?.ok_or_else(|| format!("{job}: not a job of any snapshot in the history (built yet?)"))?,
+        Some(s) => (*s, jobs(store, s)?.1.remove(job).with_context(|| format!("{job} is not a job of snapshot {}", snap8(s)))?),
+        None => latest_job(store, job)?.with_context(|| format!("{job}: not a job of any snapshot in the history (built yet?)"))?,
     };
-    let ih = parse_id(HashKind::Ih, str_of(&entry, "ih")).ok_or_else(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
+    let ih = parse_id(HashKind::Ih, str_of(&entry, "ih")).with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
     // A placed job (D-43) is claimed in the store it is placed in.
     let attached = match (str_of(&entry, "store"), crate::project_of(store_path)) {
         ("", _) | (_, None) => vec![],
@@ -917,9 +918,9 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
     };
     let claims = match str_of(&entry, "store") {
         "" => store,
-        name => attached.iter().find(|(n, _)| n == name).map(|(_, s)| s).ok_or_else(|| format!("{job}: its result is in store {name}, which isn't open"))?,
+        name => attached.iter().find(|(n, _)| n == name).map(|(_, s)| s).with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
     };
-    let ev = evidence(store, claims, &ih)?.ok_or_else(|| format!("{job} has no result in this store"))?;
+    let ev = evidence(store, claims, &ih)?.with_context(|| format!("{job} has no result in this store"))?;
     let mut alternates = claims.alternates(&ih)?;
     // Netbuilds and fetches the network answered differently (D-93): their records say what came.
     let mut unkept = vec![];

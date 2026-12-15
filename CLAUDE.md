@@ -40,7 +40,10 @@ generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xi
   and `SystemTime` only where a std API demands it (`set_modified`, `Metadata::modified`:
   convert with `Timestamp::try_from`).
 - **Errors**: one `thiserror` enum per crate/module. `#[error(transparent)]` for I/O,
-  with context variants only where they add meaning beyond the path.
+  with context variants only where they add meaning beyond the path. The exception is
+  `xin-cli`, which uses `anyhow` (`Res<T>` = `anyhow::Result<T>`; `anyhow!(…)`,
+  `.context(…)`/`.with_context(…)` on `Option`s), so that `RUST_BACKTRACE=1` prints where
+  an error entered the CLI.
 - **The store format is frozen by `xin-store/tests/vectors/`.** Any change to
   `expected.json` is a format change: discuss it, then regenerate with
   `XIN_REGEN_VECTORS=1 cargo test --test golden` and re-check with

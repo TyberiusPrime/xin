@@ -6,6 +6,7 @@ license.workspace = true
 autobins = false
 
 [dependencies]
+anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 fs-err = "3.3.2"

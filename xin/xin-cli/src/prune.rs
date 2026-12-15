@@ -1,5 +1,6 @@
 //! `xin store pruned-clone` (D-100): a new store with what a build of some targets needs.
 
+use anyhow::{Context, anyhow};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -14,15 +15,15 @@ use crate::{Res, human, project_of};
 pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>, ingest_references: bool) -> Res<()> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history()?.last().map(|e| e.snap).ok_or("no build yet: nothing to clone")?,
+        None => store.history()?.last().map(|e| e.snap).context("no build yet: nothing to clone")?,
     };
     let (m, _) = jobs(store, &snap)?;
     let graph = match m.get("graph") {
         Some(Value::Str(g)) => {
             let text = fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g)?))?;
-            xin_graph::parse(&text).map_err(|e| format!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
+            xin_graph::parse(&text).map_err(|e| anyhow!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
         }
-        _ => return Err(format!("snapshot {} has no graph", snap8(&snap)).into()),
+        _ => return Err(anyhow!("snapshot {} has no graph", snap8(&snap))),
     };
     let target = graph.target(targets)?;
     let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs))?.into_iter().collect();

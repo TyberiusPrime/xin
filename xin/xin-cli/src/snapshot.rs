@@ -1,5 +1,6 @@
 //! `xin snapshot list|show|diff|link|clone|bookmark` and `xin job history` (§4.7, D-38, D-55, D-72).
 
+use anyhow::{Context, anyhow};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -17,7 +18,7 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
     if let Some(rest) = what.strip_prefix("HEAD") {
         let n: usize = match rest {
             "" => 0,
-            r => r.strip_prefix('~').and_then(|n| n.parse().ok()).ok_or_else(|| format!("bad snapshot {what:?}"))?,
+            r => r.strip_prefix('~').and_then(|n| n.parse().ok()).with_context(|| format!("bad snapshot {what:?}"))?,
         };
         let h = store.history()?;
         return h
@@ -25,7 +26,7 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
             .rev()
             .nth(n)
             .map(|e| e.snap)
-            .ok_or_else(|| format!("{what}: the history has only {} entries", h.len()).into());
+            .ok_or_else(|| anyhow!("{what}: the history has only {} entries", h.len()));
     }
     if let Ok(Some(id)) = store.bookmark(what) {
         return Ok(id);
@@ -39,10 +40,10 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
         match &found[..] {
             [id] => return Ok(*id),
             [] => {}
-            _ => return Err(format!("{what:?} is ambiguous").into()),
+            _ => return Err(anyhow!("{what:?} is ambiguous")),
         }
     }
-    Err(format!("no snapshot, bookmark or HEAD~n matches {what:?}").into())
+    Err(anyhow!("no snapshot, bookmark or HEAD~n matches {what:?}"))
 }
 
 fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
@@ -68,7 +69,7 @@ fn short(id_str: &str) -> String {
 
 pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
     let v = store.snapshot(snap)?;
-    let m = obj(&v).ok_or("snapshot is not an object")?.clone();
+    let m = obj(&v).context("snapshot is not an object")?.clone();
     let jobs = m
         .get("jobs")
         .and_then(obj)
@@ -83,11 +84,11 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
-        return Err(format!("snapshot {} has no result (xin was killed, or is still running)", snap8(snap)).into());
+        return Err(anyhow!("snapshot {} has no result (xin was killed, or is still running)", snap8(snap)));
     }
     let target = match per_job {
         true => None,
-        false => Some(snapshot_target(store, &m).map_err(|e| format!("snapshot {}: {e} (`xin snapshot link --jobs` lays it out per job)", snap8(snap)))?),
+        false => Some(snapshot_target(store, &m).map_err(|e| anyhow!("snapshot {}: {e} (`xin snapshot link --jobs` lays it out per job)", snap8(snap)))?),
     };
     match target {
         Some(t) => {
@@ -186,8 +187,8 @@ pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
 /// The view a snapshot's build targeted: its graph and targets, parsed again.
 fn snapshot_target(store: &Store, m: &BTreeMap<String, Value>) -> Res<xin_graph::Target> {
     let graph = Id::parse_as(HashKind::Oh, s(m, "graph"))?;
-    let text = fs::read_to_string(store.object_path(&graph)).map_err(|e| format!("its graph: {e}"))?;
-    let g = xin_graph::parse(&text).map_err(|e| format!("its graph doesn't parse any more: {e}"))?;
+    let text = fs::read_to_string(store.object_path(&graph)).map_err(|e| anyhow!("its graph: {e}"))?;
+    let g = xin_graph::parse(&text).map_err(|e| anyhow!("its graph doesn't parse any more: {e}"))?;
     let targets: Vec<String> = match m.get("targets") {
         Some(Value::Array(a)) => a
             .iter()
@@ -297,9 +298,9 @@ fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
 /// starts at the snapshot.
 pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     let m = store.snapshot(snap)?;
-    let m = obj(&m).ok_or("bad snapshot record")?;
+    let m = obj(&m).context("bad snapshot record")?;
     if fs::symlink_metadata(dir).is_ok() {
-        return Err(format!("{}: exists; `xin snapshot clone` only makes a new directory", dir.display()).into());
+        return Err(anyhow!("{}: exists; `xin snapshot clone` only makes a new directory", dir.display()));
     }
     let inside = |p: &str| {
         let rel = Path::new(p);
@@ -312,7 +313,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
         }
     };
     // Everything is checked and read before the directory is made.
-    let graph = object("graph")?.ok_or("the snapshot has no graph")?;
+    let graph = object("graph")?.context("the snapshot has no graph")?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let (mut gone, mut skipped) = (Vec::new(), Vec::new());
     for (path, oh) in sources(m) {
@@ -331,7 +332,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     // Ingested data: the object that snapshot ingested, at the node's path.
     let jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
     let (mut data, mut no_data) = (Vec::new(), Vec::new());
-    let g = Value::decode_lenient(&graph).map_err(|e| format!("the snapshot's graph: {e}"))?;
+    let g = Value::decode_lenient(&graph).map_err(|e| anyhow!("the snapshot's graph: {e}"))?;
     for (id, node) in obj(&g).and_then(|g| g.get("nodes")).and_then(obj).into_iter().flatten() {
         let Some(node) = obj(node).filter(|n| s(n, "kind") == "ingest") else { continue };
         let path = node.get("drv").and_then(obj).map(|d| s(d, "path").to_owned()).unwrap_or_default();
@@ -365,7 +366,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
         let link = dir.join(path);
         let parent = link.parent().expect("in dir");
         fs::create_dir_all(parent)?;
-        let rel = store.object_path(oh).strip_prefix(store.root()).map(Path::to_owned).map_err(|_| "object outside the store")?;
+        let rel = store.object_path(oh).strip_prefix(store.root()).map(Path::to_owned).map_err(|_| anyhow!("object outside the store"))?;
         fs_err::os::unix::fs::symlink(xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent), &link)?;
     }
     println!(
@@ -400,24 +401,23 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
 /// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
 pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
     let m = store.snapshot(snap)?;
-    let m = obj(&m).ok_or("bad snapshot record")?;
+    let m = obj(&m).context("bad snapshot record")?;
     let oh = match source {
         None => Id::parse_as(HashKind::Oh, s(m, "graph"))?,
         Some(path) => {
             let all = sources(m);
             if all.is_empty() {
-                return Err(format!(
+                return Err(anyhow!(
                     "{}: no sources recorded (a hand-written graph has none, and older snapshots don't: see --graph)",
                     snap8(snap)
-                )
-                .into());
+                ));
             }
             match all.get(path) {
                 Some(Some(oh)) => *oh,
-                Some(None) => return Err(format!("{path} was gone when the snapshot was made").into()),
+                Some(None) => return Err(anyhow!("{path} was gone when the snapshot was made")),
                 None => {
                     let known: Vec<&str> = all.keys().map(String::as_str).collect();
-                    return Err(format!("no source {path:?} in this snapshot (sources: {})", known.join(", ")).into());
+                    return Err(anyhow!("no source {path:?} in this snapshot (sources: {})", known.join(", ")));
                 }
             }
         }
@@ -683,7 +683,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
         Some(job) => {
             // A glob (`'align/*'`) shows every matching job, with a JOB column.
             let many = xin_graph::glob::is_glob(job);
-            let glob = xin_graph::glob::Glob::new(job)?;
+            let glob = xin_graph::glob::Glob::new(job).map_err(anyhow::Error::msg)?;
             // Oldest first, as printed: each row's CHANGED compares it with the job's row above.
             let mut rows = Vec::new();
             let mut row_times = Vec::new();

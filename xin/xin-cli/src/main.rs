@@ -14,6 +14,7 @@ mod keys;
 mod statusbar;
 mod watch;
 
+use anyhow::{Context, anyhow};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
@@ -742,7 +743,7 @@ enum FailedCmd {
     },
 }
 
-pub(crate) type Res<T> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Res<T> = anyhow::Result<T>;
 
 fn main() -> ExitCode {
     // Shell completion (D-96): with COMPLETE=<shell> set, answer the shell and exit.
@@ -760,6 +761,11 @@ fn main() -> ExitCode {
         Err(e) if matches!(e.downcast_ref::<xin_py::PyError>(), Some(xin_py::PyError::Reported(_))) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("{} {e}", style::xin_error());
+            // Where the error entered the CLI's `?` chain, with RUST_BACKTRACE=1 (or
+            // RUST_LIB_BACKTRACE=1, to leave panics' backtraces off).
+            if e.backtrace().status() == std::backtrace::BacktraceStatus::Captured {
+                eprintln!("\nbacktrace:\n{}", e.backtrace());
+            }
             ExitCode::FAILURE
         }
     }
@@ -782,7 +788,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
     }
     if let Cmd::Eval { file } = &cli.cmd {
         let ev = run_program(file, cli.store.as_deref())?;
-        let graph = xin_graph::parse(&ev.text).map_err(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
+        let graph = xin_graph::parse(&ev.text).map_err(|e| anyhow!("{}: {e}", file.with_file_name("xin.json").display()))?;
         println!("{}: {} node(s)", file.with_file_name("xin.json").display(), graph.nodes.len());
         return Ok(ExitCode::SUCCESS);
     }
@@ -849,7 +855,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             let snap = snapshot::resolve_snap(&s, &snapshot)?;
             if project_of(&store_path).is_none() || s.header().shared {
-                return Err("not a project store (<project>/.xin/store): `xin snapshot clone` clones a project".into());
+                return Err(anyhow!("not a project store (<project>/.xin/store): `xin snapshot clone` clones a project"));
             }
             snapshot::clone(&s, &snap, &dir)?;
         }
@@ -866,7 +872,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     };
                     root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
                 }
-                (None, None) => return Err("not a project store (<project>/.xin/store): name the directory".into()),
+                (None, None) => return Err(anyhow!("not a project store (<project>/.xin/store): name the directory")),
             };
             snapshot::view(&s, &snap, &dir, project.as_deref(), jobs)?;
         }
@@ -902,7 +908,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 }
                 (Some(n), true) => {
                     if !s.delete_bookmark(&n)? {
-                        return Err(format!("no bookmark {n:?}").into());
+                        return Err(anyhow!("no bookmark {n:?}"));
                     }
                     println!("deleted bookmark {n}");
                     if let Some(root) = project_of(&store_path) {
@@ -921,7 +927,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         && old != id
                         && !force
                     {
-                        return Err(format!("bookmark {n} already exists (→ {}); use -f/--force to move it", snapshot::snap8(&old)).into());
+                        return Err(anyhow!("bookmark {n} already exists (→ {}); use -f/--force to move it", snapshot::snap8(&old)));
                     }
                     // Left alone when unchanged, so its time stays when it was set.
                     if old != Some(id) {
@@ -1107,7 +1113,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None)?;
             let matching: Vec<_> = s.project_roots()?.into_iter().filter(|r| r.project.starts_with(&project)).collect();
             match matching.as_slice() {
-                [] => return Err(format!("no project root matches {project:?}").into()),
+                [] => return Err(anyhow!("no project root matches {project:?}")),
                 [r] => {
                     s.remove_project_root(&r.project)?;
                     println!(
@@ -1117,7 +1123,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         r.objects.len()
                     );
                 }
-                _ => return Err(format!("{project:?} is ambiguous ({} projects)", matching.len()).into()),
+                _ => return Err(anyhow!("{project:?} is ambiguous ({} projects)", matching.len())),
             }
         }
         Cmd::Store(StoreCmd::Rm { path, yes, force }) => {
@@ -1324,7 +1330,7 @@ pub(crate) struct Loaded {
 
 /// Why a graph couldn't be read, and the files to watch for a fix.
 pub(crate) struct NotLoaded {
-    pub error: Box<dyn std::error::Error + Send + Sync>,
+    pub error: anyhow::Error,
     /// With their fingerprints from before they were read (D-109).
     pub watch: xin_py::MadeFrom,
 }
@@ -1340,7 +1346,7 @@ impl NotLoaded {
 
 /// Run the program (if `program`), read the graph file `file` and find `targets` in it.
 pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, targets: &[String]) -> Result<Loaded, NotLoaded> {
-    let fail = |error: Box<dyn std::error::Error + Send + Sync>, watch: &xin_py::MadeFrom| NotLoaded { error, watch: watch.clone() };
+    let fail = |error: anyhow::Error, watch: &xin_py::MadeFrom| NotLoaded { error, watch: watch.clone() };
     let (file, text, made_from) = match program {
         Some(p) => {
             let (r, loaded) = run_program_loaded(p, store, None);
@@ -1355,9 +1361,9 @@ pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, ta
         }
     };
     let watch = if made_from.is_empty() { xin_py::MadeFrom::from([(file.clone(), xin_py::fingerprint(&file))]) } else { made_from.clone() };
-    let graph = xin_graph::parse(&text).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;
+    let graph = xin_graph::parse(&text).map_err(|e| fail(anyhow!("{}: {e}", file.display()), &watch))?;
     // What this build targets (D-61): checked before anything runs.
-    let target = graph.target(targets).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;
+    let target = graph.target(targets).map_err(|e| fail(anyhow!("{}: {e}", file.display()), &watch))?;
     Ok(Loaded { file, text, made_from, graph, target })
 }
 
@@ -1426,13 +1432,12 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 Store::open(&p, None)?
             } else if let Ok(to) = fs::read_link(&p) {
                 // A clone (D-68) whose link no longer leads to its project's store.
-                return Err(format!(
+                return Err(anyhow!(
                     "{}: a clone's store link leads to {}, which is not a xin store; \
                      moved away from its project? point it at the project's .xin/store again",
                     p.display(),
                     to.display()
-                )
-                .into());
+                ));
             } else {
                 eprintln!("xin: creating the project store {}", p.display());
                 fs::create_dir_all(&p)?;
@@ -1443,7 +1448,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     };
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root)?;
-    let attached = graph.open_stores(&root, &store).map_err(|e| format!("{}: {e}", file.display()))?;
+    let attached = graph.open_stores(&root, &store).map_err(|e| anyhow!("{}: {e}", file.display()))?;
     for (name, s) in &attached {
         if !s.writable() {
             eprintln!("xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC");
@@ -1778,7 +1783,7 @@ pub(crate) fn supervisor() -> Res<Supervisor> {
                 .args(std::env::args_os().skip(1).collect::<Vec<OsString>>())
                 .env("XIN_SCOPED", "1")
                 .exec();
-            Err(format!("could not re-execute via systemd-run: {err}").into())
+            Err(anyhow!("could not re-execute via systemd-run: {err}"))
         }
         Err(e) => Err(e.into()),
     }
@@ -1786,7 +1791,7 @@ pub(crate) fn supervisor() -> Res<Supervisor> {
 
 fn confirm(question: &str) -> Res<bool> {
     if !std::io::stdin().is_terminal() {
-        return Err("refusing without confirmation on a non-terminal; pass --yes".into());
+        return Err(anyhow!("refusing without confirmation on a non-terminal; pass --yes"));
     }
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
@@ -1811,15 +1816,15 @@ pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
             Some(a) => of_dir.find(|(_, at, _)| at == a).map(|(_, _, rel)| rel.clone()),
             None => of_dir.next_back().map(|(_, _, rel)| rel.clone()),
         }
-        .ok_or_else(|| format!("no failed attempt {which:?} (see `xin failed list`; deleted by `xin failed gc`?)").into());
+        .ok_or_else(|| anyhow!("no failed attempt {which:?} (see `xin failed list`; deleted by `xin failed gc`?)"));
     }
     let prefix = which.strip_prefix("ih_").unwrap_or(which);
     let matching: Vec<_> = all.iter().filter(|(ih, _, _)| ih.digest.to_hex().starts_with(prefix)).collect();
     let ihs: std::collections::BTreeSet<_> = matching.iter().map(|(ih, _, _)| ih).collect();
     match ihs.len() {
-        0 => Err(format!("no failed attempt matches {which:?} (see `xin failed list`)").into()),
+        0 => Err(anyhow!("no failed attempt matches {which:?} (see `xin failed list`)")),
         1 => Ok(matching.last().expect("non-empty").2.clone()),
-        n => Err(format!("{which:?} is ambiguous ({n} jobs' attempts): give more of the ih").into()),
+        n => Err(anyhow!("{which:?} is ambiguous ({n} jobs' attempts): give more of the ih")),
     }
 }
 
@@ -1870,8 +1875,8 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         .remotes
         .iter()
         .find(|r| r.name == remote)
-        .ok_or_else(|| format!("no remote {remote:?} in the graph's `remotes`"))?;
-    let (host, path) = decl.ssh_target().ok_or_else(|| format!("remote {remote} has no `ssh` (`[user@]host:/path/of/its/store`)"))?;
+        .with_context(|| format!("no remote {remote:?} in the graph's `remotes`"))?;
+    let (host, path) = decl.ssh_target().with_context(|| format!("remote {remote} has no `ssh` (`[user@]host:/path/of/its/store`)"))?;
     let project = Store::open(store_path, None)?;
     let latest = xin_graph::locations::latest_results(&project)?;
     let wanted: Vec<&String> = if jobs.is_empty() {
@@ -1881,16 +1886,16 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         for j in jobs {
             if xin_graph::glob::is_glob(j) {
                 // Every job with a result that matches.
-                let g = xin_graph::glob::Glob::new(j)?;
+                let g = xin_graph::glob::Glob::new(j).map_err(anyhow::Error::msg)?;
                 let found: Vec<&String> = latest.keys().filter(|id| g.matches(id)).collect();
                 if found.is_empty() {
-                    return Err(format!("{j}: matches no job with a result (build first)").into());
+                    return Err(anyhow!("{j}: matches no job with a result (build first)"));
                 }
                 wanted.extend(found);
             } else if latest.contains_key(j) {
                 wanted.push(latest.get_key_value(j).expect("checked").0);
             } else {
-                return Err(format!("{j}: no result to push (build it first)").into());
+                return Err(anyhow!("{j}: no result to push (build it first)"));
             }
         }
         wanted.sort();
@@ -1916,7 +1921,7 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
     }
     let ssh = std::env::var("XIN_SSH").unwrap_or_else(|_| "ssh".into());
     let mut ssh = ssh.split_whitespace();
-    let program = ssh.next().ok_or("XIN_SSH is empty")?;
+    let program = ssh.next().context("XIN_SSH is empty")?;
     let quoted = format!("'{}'", path.replace('\'', r"'\''"));
     let mut child = Command::new(program)
         .args(ssh)
@@ -1925,13 +1930,13 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("running {program}: {e}"))?;
+        .map_err(|e| anyhow!("running {program}: {e}"))?;
     let (r, w) = (child.stdout.take().expect("piped"), child.stdin.take().expect("piped"));
     let pushed = xin_remote::push::send(&project, &todo, remote, std::io::BufReader::new(r), std::io::BufWriter::new(w));
     let status = child.wait()?;
-    let pushed = pushed.map_err(|e| format!("pushing to {remote} ({host}:{path}): {e}"))?;
+    let pushed = pushed.map_err(|e| anyhow!("pushing to {remote} ({host}:{path}): {e}"))?;
     if !status.success() {
-        return Err(format!("{program} to {host} exited with {status}").into());
+        return Err(anyhow!("{program} to {host} exited with {status}"));
     }
     let mut conflicts = 0;
     for (job, outcome) in &pushed.claims {
@@ -1952,10 +1957,10 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
 
 fn project_graph(store_path: &std::path::Path) -> Res<(PathBuf, xin_graph::Graph)> {
     let root = project_of(store_path)
-        .ok_or_else(|| format!("{}: not a project store (<project>/.xin/store)", store_path.display()))?;
+        .with_context(|| format!("{}: not a project store (<project>/.xin/store)", store_path.display()))?;
     let file = root.join("xin.json");
     let text = fs::read_to_string(&file)?;
-    let graph = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let graph = xin_graph::parse(&text).map_err(|e| anyhow!("{}: {e}", file.display()))?;
     Ok((root, graph))
 }
 
@@ -2075,7 +2080,7 @@ fn local_time_ms(s: &str) -> Res<i64> {
         Ok(dt) => dt,
         Err(_) => t
             .parse::<jiff::civil::Date>()
-            .map_err(|_| format!("{s:?}: not a date (2026-11-30) or a date and time (2026-11-30 14:00)"))?
+            .map_err(|_| anyhow!("{s:?}: not a date (2026-11-30) or a date and time (2026-11-30 14:00)"))?
             .to_datetime(jiff::civil::Time::midnight()),
     };
     Ok(jiff::tz::TimeZone::system().to_timestamp(dt)?.as_millisecond())
@@ -2412,7 +2417,7 @@ fn store_label(n: &Option<String>) -> String {
 /// `xin store nix archive` (D-106).
 fn nix_archive(store_path: &std::path::Path, jobs: &[String], dry_run: bool) -> Res<()> {
     use xin_sandbox::nix_archive as na;
-    let root = project_of(store_path).ok_or("`xin store nix archive` works on a project's store: run it in the project")?;
+    let root = project_of(store_path).context("`xin store nix archive` works on a project's store: run it in the project")?;
     let lock = xin_store::LockFile::load(&root.join("xin.lock"))?;
     let nodes = na::pinned_nodes(&lock, &root, jobs)?;
     if nodes.is_empty() {
@@ -2463,7 +2468,7 @@ fn nix_archive(store_path: &std::path::Path, jobs: &[String], dry_run: bool) -> 
         println!("{already} path(s) already archived");
     }
     if failed > 0 {
-        return Err(format!("{failed} nix node(s) not archived").into());
+        return Err(anyhow!("{failed} nix node(s) not archived"));
     }
     Ok(())
 }
