@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod canon;
+pub mod codec;
 pub mod gc;
 pub mod hash;
 pub mod history;
@@ -24,6 +25,7 @@ pub mod tree;
 pub const USER_AGENT: &str = concat!("xin/", env!("CARGO_PKG_VERSION"));
 
 pub use canon::{CanonError, Value};
+pub use codec::{CanonBytes, from_slice, from_value, to_value};
 pub use gc::{GcLock, GcOptions, GcReport, Keep, Retention, RootStatus, SweepReport};
 pub use hash::{Digest, HashKind, Id, IdError};
 pub use history::{HistoryEntry, Worktree};

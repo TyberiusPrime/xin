@@ -55,6 +55,7 @@ fn error_name(e: &CanonError) -> &'static str {
         CanonError::NotBytes => "NotBytes",
         CanonError::BadBase64 => "BadBase64",
         CanonError::NonCanonicalB64 => "NonCanonicalB64",
+        CanonError::Field { .. } => "Field",
     }
 }
 

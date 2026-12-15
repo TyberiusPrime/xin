@@ -39,6 +39,9 @@ pub enum CanonError {
     BadBase64,
     #[error("b64 value decodes to valid UTF-8; it must be written as a plain string")]
     NonCanonicalB64,
+    /// A record that doesn't fit its type (D-118): where, and why.
+    #[error("{}{why}", if at.is_empty() { String::new() } else { format!("{at}: ") })]
+    Field { at: String, why: String },
 }
 
 /// The value model of hashed records. There is deliberately no float variant.
@@ -152,7 +155,7 @@ impl Value {
     }
 }
 
-fn from_json(j: serde_json::Value) -> Result<Value, CanonError> {
+pub(crate) fn from_json(j: serde_json::Value) -> Result<Value, CanonError> {
     use serde_json::Value as J;
     Ok(match j {
         J::Null => Value::Null,
