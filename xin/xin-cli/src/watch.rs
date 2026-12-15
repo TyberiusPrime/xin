@@ -4,6 +4,8 @@
 //! changed: whether it did is decided by comparing the file and the sources' fingerprints.
 //! With a graph program (D-74), the program is run again when a file it was made from or a
 //! source changed (it may have read the source), and the graph file is what it wrote.
+//! `xin.lock` is a source too (D-108): the jobs whose pins are gone or different are
+//! evaluated anew (and the program is run again: its IFD rounds may use them).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -74,6 +76,30 @@ pub struct FileWatch<'a> {
     status: Status,
     /// This look printed something already (after its blank line).
     began: bool,
+    /// `xin.lock`'s pins as last read (D-108).
+    pins: Pins,
+    /// The jobs whose pins went or changed since the last version.
+    lock_jobs: BTreeSet<String>,
+    /// Why `xin.lock` didn't load, as last reported.
+    lock_error: Option<String>,
+}
+
+/// A lock file's pins: key → pin and the jobs that use it.
+type Pins = BTreeMap<xin_store::Id, (xin_store::Value, BTreeSet<String>)>;
+
+fn read_pins(root: &Path) -> Result<Pins, String> {
+    let l = xin_store::LockFile::load(&root.join("xin.lock")).map_err(|e| e.to_string())?;
+    Ok(l.entries().map(|(k, e)| (*k, (e.pin.clone(), e.used_by.clone()))).collect())
+}
+
+/// The jobs whose pins are in `before` but gone from `now`, or different there. New pins
+/// change nothing: xin's own saves, an IFD round's (D-108).
+fn lock_changes(before: &Pins, now: &Pins) -> BTreeSet<String> {
+    before
+        .iter()
+        .filter(|(k, (pin, _))| now.get(*k).is_none_or(|(p, _)| p != pin))
+        .flat_map(|(_, (_, jobs))| jobs.iter().cloned())
+        .collect()
 }
 
 impl<'a> FileWatch<'a> {
@@ -88,6 +114,7 @@ impl<'a> FileWatch<'a> {
         program: Option<Program>,
     ) -> io::Result<Self> {
         let sources = fingerprints(&root, graph);
+        let pins = read_pins(&root).unwrap_or_default();
         let mut w = FileWatch {
             file,
             program,
@@ -103,6 +130,9 @@ impl<'a> FileWatch<'a> {
             dirty: true,
             status: Status::default(),
             began: false,
+            pins,
+            lock_jobs: BTreeSet::new(),
+            lock_error: None,
         };
         w.watch(graph)?;
         Ok(w)
@@ -176,6 +206,22 @@ impl<'a> FileWatch<'a> {
     }
 
     fn look(&mut self) -> Option<Version> {
+        match read_pins(&self.root) {
+            Ok(now) => {
+                self.lock_jobs.extend(lock_changes(&self.pins, &now));
+                self.pins = now;
+                self.lock_error = None;
+            }
+            Err(e) => {
+                if self.lock_error.as_ref() != Some(&e) {
+                    self.begin();
+                    eprintln!("{} {e} ({})", crate::style::xin_error(), self.meanwhile());
+                    self.status.broken(Some("xin.lock doesn't load".into()));
+                    self.lock_error = Some(e);
+                }
+                return None;
+            }
+        }
         let ran = self.rerun();
         let failed = ran == Rerun::Failed;
         let ran = ran != Rerun::No;
@@ -205,14 +251,16 @@ impl<'a> FileWatch<'a> {
         if !failed {
             self.status.broken(None);
         }
-        if text == self.text && sources == self.sources {
+        let lock_changed: BTreeSet<String> = self.lock_jobs.iter().filter(|j| graph.nodes.contains_key(*j)).cloned().collect();
+        self.lock_jobs.clear();
+        if text == self.text && sources == self.sources && lock_changed.is_empty() {
             if ran && !failed {
                 println!("{}", crate::style::header("--- the same graph: nothing to do"));
                 println!("{}", crate::style::quiet("watching for changes"));
             }
             return None;
         }
-        let changed: BTreeSet<String> = sources
+        let sources_changed: BTreeSet<String> = sources
             .iter()
             .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
             .map(|(id, _)| id.clone())
@@ -235,12 +283,19 @@ impl<'a> FileWatch<'a> {
             }
         };
         // After a run of the program, what changed (and when) was said before it (D-80).
-        let what = match (ran, text != self.text, changed.is_empty()) {
-            (true, ..) => String::new(),
-            (false, true, true) => format!("{} {} changed: ", now(), self.what().display()),
-            (false, true, false) => format!("{} {} and the sources of {} changed: ", now(), self.what().display(), names(&changed)),
-            (false, false, _) => format!("{} the sources of {} changed: ", now(), names(&changed)),
-        };
+        let mut what = Vec::new();
+        if text != self.text {
+            what.push(self.what().display().to_string());
+        }
+        if !sources_changed.is_empty() {
+            what.push(format!("the sources of {}", names(&sources_changed)));
+        }
+        let mut what = if what.is_empty() { String::new() } else { format!("{} changed", what.join(" and ")) };
+        if !lock_changed.is_empty() {
+            what.push_str(&format!("{}xin.lock changed for {}", if what.is_empty() { "" } else { ", " }, names(&lock_changed)));
+        }
+        let what = if ran { String::new() } else { format!("{} {what}: ", now()) };
+        let changed: BTreeSet<String> = sources_changed.into_iter().chain(lock_changed).collect();
         if !ran {
             self.begin();
         }
@@ -273,10 +328,11 @@ impl FileWatch<'_> {
             Some(now) => now.iter().filter(|(id, fp)| self.sources.get(*id) != Some(*fp)).map(|(id, _)| id.clone()).collect(),
             None => Vec::new(),
         };
-        let what = match (p.changed(), changed_sources.is_empty()) {
-            (Some(f), _) => format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()),
-            (None, false) => format!("the sources of {} changed", changed_sources.join(", ")),
-            (None, true) => return Rerun::No,
+        let what = match (p.changed(), changed_sources.is_empty(), self.lock_jobs.is_empty()) {
+            (Some(f), ..) => format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()),
+            (None, false, _) => format!("the sources of {} changed", changed_sources.join(", ")),
+            (None, true, false) => format!("xin.lock changed for {}", names(&self.lock_jobs)),
+            (None, true, true) => return Rerun::No,
         };
         let program = p.path.file_name().map_or_else(|| p.path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let path = p.path.clone();

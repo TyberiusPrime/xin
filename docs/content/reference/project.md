@@ -60,6 +60,11 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 `xin lock list` shows the pins; `xin lock update <jobs>` or `--all` forgets them. Entries
 are never removed on their own: one that no job uses costs a few lines.
 
+Several processes may write `xin.lock` at once (`xin watch`, the `xin build` of a program's
+IFD round, `xin lock update`): each writes only the pins it made or removed over the file as
+it is then, so none undoes another's. A running `xin watch` takes `xin lock update` as a
+change: the jobs whose pins it removed run again and pin anew.
+
 ## Job ids
 
 `/`-separated segments of `[A-Za-z0-9._+-]`: `align/sample_07`. A job id is unique within a

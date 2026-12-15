@@ -3382,7 +3382,8 @@ started on a program that didn't run yet.
   - The interactive `xin job enter` shell stays in the foreground group: Ctrl-C is for it.
 
 **D-108. `xin.lock` belongs to everyone who writes it; `xin watch` takes its changes**
-(refines D-23, D-53). The evaluator read `xin.lock` once, when `xin build` or `xin watch`
+(implemented: `LockFile::save`/`reload` in `xin-store/src/lock.rs`, `lock_changes` in
+`xin-cli/src/watch.rs`; refines D-23, D-53). The evaluator read `xin.lock` once, when `xin build` or `xin watch`
 started, and wrote what it held back at the end of every version. Under `xin watch` that undid
 what others wrote meanwhile: `xin lock update dl` removed `dl`'s pin, and the next version's
 save brought it back; pins an IFD round's `xin build` (a child process, D-74) made were dropped
@@ -3404,7 +3405,10 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   `used_by`, those in the graph) are evaluated anew, as an ingest whose source changed is:
   `--- 16:07:04 xin.lock changed for dl: new version, snapshot …`. New keys change nothing (the
   evaluator's own saves, an IFD round's pins), so xin doesn't wake itself. A new version's
-  snapshot records the lock as it found it (`config_before`, D-53).
+  snapshot records the lock as it found it (`config_before`, D-53). With a graph program, such a
+  change runs the program again first (`--- 16:07:04 xin.lock changed for dl: running
+  xinfile.py`): its IFD rounds may use those pins. A `xin.lock` that doesn't load is reported
+  once, like a graph file that doesn't parse, and nothing new starts until it does.
 - Not a lock on the lock file (`flock`): the writers are short read-merge-rename steps, and a
   lost race between two of them loses at most a pin made in the same instant, which the next
   build makes again; holding a lock across a long build would block `xin lock update`.

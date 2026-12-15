@@ -19,7 +19,9 @@ root**: relative paths are resolved against it, the project store defaults to
 `.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`: the jobs of
 the `default` export, by job id (see Exports below).
 `xin watch` does the same and then keeps going: when the graph file or the source of an ingest
-node (or a project-local flake) changes, it takes the new version at once (D-53). Jobs whose
+node (or a project-local flake) changes, it takes the new version at once (D-53). So does a
+change of `xin.lock` that removes or changes pins (`xin lock update`): the jobs that used them
+are evaluated anew (D-108). Jobs whose
 recipe and inputs are unchanged keep running or keep their result; running jobs that are no
 longer wanted are cancelled. A graph that doesn't parse is reported; the previous version
 goes on.

@@ -39,6 +39,18 @@ pub struct LockEntry {
     pub first_pinned: i64,
 }
 
+/// What this process did to a key since the lock was last read or written (D-108): what a
+/// save writes over the file as it is then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touch {
+    /// Found pinned and used as it was: only its `used_by` may have grown.
+    Used,
+    /// Pinned anew (a new key, or a different pin).
+    Pinned,
+    /// Removed (`xin lock update`).
+    Removed,
+}
+
 #[derive(Clone, Debug)]
 pub struct LockFile {
     path: PathBuf,
@@ -46,6 +58,8 @@ pub struct LockFile {
     /// What this process used: job id → the keys it pinned or found pinned. Not written to
     /// the file; the snapshot result records it per job (D-100).
     used: BTreeMap<String, BTreeSet<Id>>,
+    /// The keys this process touched since it last read or wrote the file (D-108).
+    touched: BTreeMap<Id, Touch>,
 }
 
 impl LockFile {
@@ -53,7 +67,12 @@ impl LockFile {
     pub fn load(path: &Path) -> Result<Self, LockError> {
         match fs::read(path) {
             Ok(d) => Self::parse(path, &d),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LockFile { path: path.to_owned(), entries: BTreeMap::new(), used: BTreeMap::new() }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LockFile {
+                path: path.to_owned(),
+                entries: BTreeMap::new(),
+                used: BTreeMap::new(),
+                touched: BTreeMap::new(),
+            }),
             Err(e) => Err(e.into()),
         }
     }
@@ -64,6 +83,7 @@ impl LockFile {
             path: path.to_owned(),
             entries: BTreeMap::new(),
             used: BTreeMap::new(),
+            touched: BTreeMap::new(),
         };
         let corrupt = |why: &str| LockError::Corrupt {
             path: path.to_owned(),
@@ -134,7 +154,13 @@ impl LockFile {
     /// Record `pin` for `spec`. Keeps `first_pinned` if the pin is unchanged.
     pub fn pin(&mut self, spec: &Value, pin: Value, used_by: Option<&str>) {
         let now = jiff::Timestamp::now().as_second();
-        let e = self.entries.entry(Self::key(spec)).or_insert_with(|| LockEntry {
+        let key = Self::key(spec);
+        let touch = match self.entries.get(&key) {
+            Some(e) if e.pin == pin => Touch::Used,
+            _ => Touch::Pinned,
+        };
+        self.touch(key, touch);
+        let e = self.entries.entry(key).or_insert_with(|| LockEntry {
             spec: spec.clone(),
             pin: pin.clone(),
             used_by: BTreeSet::new(),
@@ -158,46 +184,99 @@ impl LockFile {
 
     /// Keep only the entries with these keys. Returns how many were dropped.
     pub fn retain_keys(&mut self, keep: &BTreeSet<Id>) -> usize {
-        let before = self.entries.len();
-        self.entries.retain(|k, _| keep.contains(k));
-        before - self.entries.len()
+        self.remove_where(|k, _| !keep.contains(k))
     }
 
-    /// Take over the pins `other` (a copy of this lock a parallel task worked on) made:
-    /// new entries, and changed pins if newer than ours; job ids are merged.
+    /// A copy for a parallel task, to [`LockFile::merge`] back: it starts with nothing done.
+    pub fn fork(&self) -> Self {
+        LockFile { touched: BTreeMap::new(), used: BTreeMap::new(), ..self.clone() }
+    }
+
+    /// Remember what was done to `key`: pinning it anew outweighs using it, removing it
+    /// outweighs both, and pinning after removing is pinning.
+    fn touch(&mut self, key: Id, t: Touch) {
+        let e = self.touched.entry(key).or_insert(t);
+        *e = match (*e, t) {
+            (Touch::Removed, Touch::Used) => Touch::Removed,
+            (Touch::Pinned, Touch::Used) => Touch::Pinned,
+            _ => t,
+        };
+    }
+
+    /// Take over what `other` (a copy of this lock a parallel task worked on) did: its new
+    /// pins, and changed pins if newer than ours; job ids are merged. Only the keys it
+    /// touched (D-108): a copy made before a key was removed doesn't bring it back.
     pub fn merge(&mut self, other: LockFile) {
         for (job, keys) in other.used {
             self.used.entry(job).or_default().extend(keys);
         }
-        for (k, e) in other.entries {
-            match self.entries.get_mut(&k) {
-                None => {
-                    self.entries.insert(k, e);
-                }
-                Some(m) => {
-                    if m.pin != e.pin && e.first_pinned >= m.first_pinned {
-                        m.pin = e.pin;
-                        m.first_pinned = e.first_pinned;
-                    }
-                    m.used_by.extend(e.used_by);
-                }
+        let LockFile { mut entries, touched, .. } = other;
+        for (k, t) in touched {
+            let theirs = entries.remove(&k);
+            if Self::apply(&mut self.entries, k, t, theirs) {
+                self.touch(k, t);
             }
         }
+    }
+
+    /// Apply to `entries` what was done to key `k` elsewhere (`t`, leaving it as `e`).
+    /// False if it changed nothing because the key is gone here and was only used there.
+    fn apply(entries: &mut BTreeMap<Id, LockEntry>, k: Id, t: Touch, e: Option<LockEntry>) -> bool {
+        match (t, e, entries.get_mut(&k)) {
+            (Touch::Removed, ..) | (_, None, _) => {
+                entries.remove(&k);
+            }
+            (Touch::Used, Some(_), None) => return false,
+            (_, Some(e), None) => {
+                entries.insert(k, e);
+            }
+            (t, Some(e), Some(m)) => {
+                if m.pin == e.pin {
+                    m.used_by.extend(e.used_by);
+                } else if t == Touch::Pinned && e.first_pinned >= m.first_pinned {
+                    *m = e;
+                }
+                // Else someone else pinned it anew since: theirs stays.
+            }
+        }
+        true
     }
 
     /// Drop the entries used by `job_id` (to re-pin them on the next run). Returns how
     /// many were removed.
     pub fn unpin_job(&mut self, job_id: &str) -> usize {
-        let before = self.entries.len();
-        self.entries.retain(|_, e| !e.used_by.contains(job_id));
-        before - self.entries.len()
+        self.remove_where(|_, e| e.used_by.contains(job_id))
     }
 
     /// Drop every entry (`xin lock update --all`). Returns how many were removed.
     pub fn unpin_all(&mut self) -> usize {
-        let n = self.entries.len();
-        self.entries.clear();
-        n
+        self.remove_where(|_, _| true)
+    }
+
+    fn remove_where(&mut self, mut gone: impl FnMut(&Id, &LockEntry) -> bool) -> usize {
+        let keys: Vec<Id> = self.entries.iter().filter(|(k, e)| gone(k, e)).map(|(k, _)| *k).collect();
+        for k in &keys {
+            self.entries.remove(k);
+            self.touch(*k, Touch::Removed);
+        }
+        keys.len()
+    }
+
+    /// The file as it is now, with what this process did since it last read or wrote it
+    /// applied over it (D-108).
+    fn merged(&self) -> Result<BTreeMap<Id, LockEntry>, LockError> {
+        let mut now = Self::load(&self.path)?.entries;
+        for (k, t) in &self.touched {
+            Self::apply(&mut now, *k, *t, self.entries.get(k).cloned());
+        }
+        Ok(now)
+    }
+
+    /// Read the file again (`xin watch`, before a new version): others' changes since, with
+    /// this process's unsaved ones over them (D-108).
+    pub fn reload(&mut self) -> Result<(), LockError> {
+        self.entries = self.merged()?;
+        Ok(())
     }
 
     /// The deterministic serialization: entries sorted by key, pretty-printed (D-40).
@@ -221,11 +300,18 @@ impl LockFile {
         Value::object([("v", Value::Int(1)), ("entries", Value::Array(entries))]).pretty()
     }
 
-    /// Write atomically (temp file + rename next to it).
-    pub fn save(&self) -> Result<(), LockError> {
+    /// Write what this process did over the file as it is now (D-108), atomically (temp file
+    /// + rename next to it); not at all if that changes nothing.
+    pub fn save(&mut self) -> Result<(), LockError> {
+        self.entries = self.merged()?;
+        self.touched.clear();
+        let text = self.render();
+        if fs::read(&self.path).is_ok_and(|now| now == text) {
+            return Ok(());
+        }
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-        fs::write(&tmp, self.render())?;
+        fs::write(&tmp, text)?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
     }

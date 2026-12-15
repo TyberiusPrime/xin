@@ -775,7 +775,7 @@ pub fn evaluate_versions(
                 while fetches_running < FETCH_SLOTS
                     && let Some(id) = fetches.pop_front()
                 {
-                    let (node, mut task_lock, tx) = (run.graph().nodes[&id].clone(), lock.clone(), tx.clone());
+                    let (node, mut task_lock, tx) = (run.graph().nodes[&id].clone(), lock.fork(), tx.clone());
                     fetches_running += 1;
                     in_flight += 1;
                     let task = next_task;
@@ -985,7 +985,7 @@ pub fn evaluate_versions(
                             });
                         }
                         Work::Leaf(id) => {
-                            let (node, mut task_lock) = (run.graph().nodes[&id].clone(), lock.clone());
+                            let (node, mut task_lock) = (run.graph().nodes[&id].clone(), lock.fork());
                             let inputs = run.sched.leaf_inputs.remove(&id);
                             run.tasks.insert(task, id.clone());
                             scope.spawn(move || {
@@ -1084,6 +1084,11 @@ pub fn evaluate_versions(
                                 fatal = Some(e);
                                 continue;
                             }
+                        }
+                        // Pins as they are now: `xin lock update`, an IFD round's (D-108).
+                        if let Err(e) = lock.reload() {
+                            fatal = Some(e.into());
+                            continue;
                         }
                         let mut carried: Vec<Carried> = run.sched.statuses.iter().map(|(id, s)| (id.clone(), s.clone())).collect();
                         carried.sort_by(|a, b| a.0.cmp(&b.0));
