@@ -16,7 +16,12 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
+use crate::archive::TreeRec;
 use crate::canon::Value;
+use crate::codec::{CanonBytes, from_slice, from_value, to_value};
 use crate::hash::{Digest, HashKind, Id};
 use crate::store::{Result, Store, StoreError};
 use crate::tree::{Node, TreeError, check_name};
@@ -169,80 +174,76 @@ pub fn join_rel(root: &Path, rel: &[u8]) -> PathBuf {
     }
 }
 
-/// A list of stat entries as stored: `[[rel, stat, blob_…], …]`.
-pub fn files_value(files: &BTreeMap<Vec<u8>, FileStat>) -> Value {
-    Value::Array(
-        files
-            .iter()
-            .map(|(rel, f)| Value::Array(vec![Value::bytes(rel), Value::str(&f.stat), Value::id(Id::new(HashKind::Blob, f.blob))]))
-            .collect(),
-    )
+/// A stat cache file as written (`cache/ingest/`, `cache/reference/`): the path, the OH it
+/// was for, and the stat list `[[rel, stat, blob_…], …]`.
+#[serde_as]
+#[derive(Serialize)]
+struct StatCacheOut {
+    v: i64,
+    #[serde_as(as = "CanonBytes")]
+    path: Vec<u8>,
+    oh: Id,
+    #[serde_as(as = "Vec<(CanonBytes, _, _)>")]
+    files: Vec<(Vec<u8>, String, Id)>,
 }
 
-/// Read what [`files_value`] wrote (a damaged entry is skipped: it is read again).
-pub fn files_from_value(v: Option<&Value>) -> BTreeMap<Vec<u8>, FileStat> {
-    let Some(Value::Array(a)) = v else { return BTreeMap::new() };
-    a.iter()
-        .filter_map(|e| match e {
-            Value::Array(x) => match x.as_slice() {
-                [rel, Value::Str(stat), Value::Str(blob)] => Some((
-                    rel.as_bytes().ok()?,
-                    FileStat {
-                        stat: stat.clone(),
-                        blob: Id::parse_as(HashKind::Blob, blob).ok()?.digest,
-                    },
-                )),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect()
+/// The stat cache of `src` (`oh`, `files`) as a [`Value`].
+pub(crate) fn stat_cache_value(src: &Path, oh: Id, files: &BTreeMap<Vec<u8>, FileStat>) -> Value {
+    to_value(&StatCacheOut {
+        v: 2,
+        path: src.as_os_str().as_bytes().to_vec(),
+        oh,
+        files: files.iter().map(|(rel, f)| (rel.clone(), f.stat.clone(), Id::new(HashKind::Blob, f.blob))).collect(),
+    })
+    .expect("stat cache")
 }
 
 /// A stat cache file (`cache/ingest/`, `cache/reference/`): the OH it was for, and its
-/// stat list. Missing or unreadable: nothing known.
+/// stat list. Missing or unreadable: nothing known; a damaged entry is skipped (it is
+/// read again).
 pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTreeMap<Vec<u8>, FileStat>) {
-    let m = fs::read(path).ok().and_then(|b| Value::decode_lenient(&b).ok());
-    let Some(Value::Object(m)) = m else { return (None, BTreeMap::new()) };
-    if m.get("v") != Some(&Value::Int(2)) {
-        return (None, BTreeMap::new());
+    #[derive(Deserialize)]
+    struct In {
+        #[serde(default)]
+        v: i64,
+        oh: Option<Value>,
+        #[serde(default)]
+        files: Vec<Value>,
     }
-    let oh = match m.get("oh") {
-        Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
-        _ => None,
+    let Some(c) = fs::read(path).ok().and_then(|b| from_slice::<In>(&b).ok()).filter(|c| c.v == 2) else {
+        return (None, BTreeMap::new());
     };
-    (oh, files_from_value(m.get("files")))
+    let oh = c.oh.and_then(|o| from_value::<Id>(&o).ok()).filter(|id| id.kind == HashKind::Oh);
+    let files = c
+        .files
+        .iter()
+        .filter_map(|e| {
+            let (rel, stat, blob) = from_value::<(Value, String, Id)>(e).ok()?;
+            (blob.kind == HashKind::Blob).then_some(())?;
+            Some((rel.as_bytes().ok()?, FileStat { stat, blob: blob.digest }))
+        })
+        .collect();
+    (oh, files)
 }
 
 /// The files of a committed object, from its manifest: path → (exec, `blob_` hash).
 fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
-    fn walk(t: &Value, rel: &[u8], out: &mut HashMap<Vec<u8>, (bool, Digest)>) {
-        let Value::Object(m) = t else { return };
-        match m.get("t") {
-            Some(Value::Str(k)) if k == "f" => {
-                if let (Some(Value::Bool(x)), Some(Value::Str(h))) = (m.get("x"), m.get("h"))
-                    && let Ok(id) = Id::parse_as(HashKind::Blob, h)
-                {
-                    out.insert(rel.to_vec(), (*x, id.digest));
-                }
+    fn walk(t: &TreeRec, rel: &[u8], out: &mut HashMap<Vec<u8>, (bool, Digest)>) {
+        match t {
+            TreeRec::File { x, h: Some(h), .. } => {
+                out.insert(rel.to_vec(), (*x, h.digest));
             }
-            Some(Value::Str(k)) if k == "d" => {
-                let Some(Value::Array(es)) = m.get("e") else { return };
-                for e in es {
-                    if let Value::Array(pair) = e
-                        && let [name, child] = pair.as_slice()
-                        && let Ok(name) = name.as_bytes()
-                    {
-                        let child_rel = if rel.is_empty() { name } else { [rel, b"/", &name].concat() };
-                        walk(child, &child_rel, out);
-                    }
+            TreeRec::Dir { e } => {
+                for (name, child) in e {
+                    let child_rel = if rel.is_empty() { name.clone() } else { [rel, b"/", name].concat() };
+                    walk(child, &child_rel, out);
                 }
             }
             _ => {}
         }
     }
     let mut out = HashMap::new();
-    if let Ok(t) = store.tree_value(oh) {
+    if let Ok(t) = store.tree_value(oh).and_then(|t| Ok(from_value::<TreeRec>(&t)?)) {
         walk(&t, b"", &mut out);
     }
     out
@@ -283,13 +284,7 @@ impl Store {
         self.index_ingest(&oh, &src)?;
         if how != Ingested::Cached || !scan.read.is_empty() {
             let files = still_current(&src, scan.files);
-            let rec = Value::object([
-                ("v", Value::Int(2)),
-                ("path", Value::bytes(src.as_os_str().as_bytes())),
-                ("oh", Value::id(oh)),
-                ("files", files_value(&files)),
-            ]);
-            self.write_cache_entry(&cache_path, &rec.pretty())?;
+            self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
         }
         Ok((oh, how))
     }

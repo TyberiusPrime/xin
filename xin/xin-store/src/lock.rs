@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
+use serde::{Deserialize, Serialize};
+
 use crate::canon::{CanonError, Value};
+use crate::codec::{from_slice, to_value};
 use crate::hash::{HashKind, Id};
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +29,27 @@ pub enum LockError {
     Canon { path: PathBuf, source: CanonError },
     #[error("{path}: corrupt lock file: {why}")]
     Corrupt { path: PathBuf, why: String },
+}
+
+/// The file: `{"v": 1, "entries": […]}`.
+#[derive(Serialize, Deserialize)]
+struct LockDoc {
+    #[serde(default)]
+    v: i64,
+    entries: Vec<EntryRec>,
+}
+
+/// One entry as written (`kind` is a copy of the spec's, for readers of the file).
+#[derive(Serialize, Deserialize)]
+struct EntryRec {
+    key: Id,
+    kind: Option<Value>,
+    spec: Value,
+    pin: Value,
+    #[serde(default)]
+    used_by: BTreeSet<String>,
+    #[serde(default)]
+    first_pinned: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,45 +113,22 @@ impl LockFile {
             path: path.to_owned(),
             why: why.to_owned(),
         };
-        let doc = Value::decode_lenient(data).map_err(|source| LockError::Canon {
-            path: path.to_owned(),
-            source,
-        })?;
-        let Value::Object(top) = doc else { return Err(corrupt("not an object")) };
-        if top.get("v") != Some(&Value::Int(1)) {
+        let doc: LockDoc = from_slice(data).map_err(|source| LockError::Canon { path: path.to_owned(), source })?;
+        if doc.v != 1 {
             return Err(corrupt("unsupported version"));
         }
-        let Some(Value::Array(entries)) = top.get("entries") else { return Err(corrupt("no entries")) };
-        for e in entries {
-            let Value::Object(m) = e else { return Err(corrupt("entry is not an object")) };
-            let (Some(spec), Some(pin)) = (m.get("spec"), m.get("pin")) else {
-                return Err(corrupt("entry without spec or pin"));
-            };
-            let key = Self::key(spec);
-            if m.get("key") != Some(&Value::id(key)) {
+        for e in doc.entries {
+            let key = Self::key(&e.spec);
+            if e.key != key {
                 return Err(corrupt(&format!("key does not match the spec (expected {key})")));
             }
-            let used_by = match m.get("used_by") {
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .map(|x| match x {
-                        Value::Str(s) => Ok(s.clone()),
-                        _ => Err(corrupt("used_by")),
-                    })
-                    .collect::<Result<_, _>>()?,
-                _ => BTreeSet::new(),
-            };
-            let first_pinned = match m.get("first_pinned") {
-                Some(Value::Int(t)) => *t,
-                _ => 0,
-            };
             lock.entries.insert(
                 key,
                 LockEntry {
-                    spec: spec.clone(),
-                    pin: pin.clone(),
-                    used_by,
-                    first_pinned,
+                    spec: e.spec,
+                    pin: e.pin,
+                    used_by: e.used_by,
+                    first_pinned: e.first_pinned,
                 },
             );
         }
@@ -281,23 +282,22 @@ impl LockFile {
 
     /// The deterministic serialization: entries sorted by key, pretty-printed (D-40).
     pub fn render(&self) -> Vec<u8> {
-        let mut entries = Vec::new();
-        for (key, e) in &self.entries {
-            let kind = match &e.spec {
-                Value::Object(m) => m.get("kind").cloned().unwrap_or(Value::Null),
-                _ => Value::Null,
-            };
-            let entry = Value::object([
-                ("key", Value::id(*key)),
-                ("kind", kind),
-                ("spec", e.spec.clone()),
-                ("pin", e.pin.clone()),
-                ("used_by", Value::Array(e.used_by.iter().map(Value::str).collect())),
-                ("first_pinned", Value::Int(e.first_pinned)),
-            ]);
-            entries.push(entry);
-        }
-        Value::object([("v", Value::Int(1)), ("entries", Value::Array(entries))]).pretty()
+        let entries = self
+            .entries
+            .iter()
+            .map(|(key, e)| EntryRec {
+                key: *key,
+                kind: match &e.spec {
+                    Value::Object(m) => m.get("kind").cloned(),
+                    _ => None,
+                },
+                spec: e.spec.clone(),
+                pin: e.pin.clone(),
+                used_by: e.used_by.clone(),
+                first_pinned: e.first_pinned,
+            })
+            .collect();
+        to_value(&LockDoc { v: 1, entries }).expect("lock file").pretty()
     }
 
     /// Write what this process did over the file as it is now (D-108), atomically (temp file

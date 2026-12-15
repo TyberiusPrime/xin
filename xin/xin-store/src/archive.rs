@@ -14,8 +14,12 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
 use crate::canon::Value;
-use crate::hash::{Digest, HashKind, Id};
+use crate::codec::{CanonBytes, from_value, to_value};
+use crate::hash::{Blob, Digest, HashKind, Id};
 use crate::tree::Node;
 
 #[derive(Debug, thiserror::Error)]
@@ -43,37 +47,80 @@ pub fn tree_from_manifest(m: &Value) -> Result<Node> {
 
 /// The tree a manifest's `tree` describes (`Store::tree_value`). Its OH is computed.
 pub fn tree_from_value(v: &Value) -> Result<Node> {
-    fn node(v: &Value) -> Result<Node> {
-        let Value::Object(m) = v else { return Err(bad("node: expected an object")) };
-        match m.get("t") {
-            Some(Value::Str(t)) if t == "f" => {
-                let exec = matches!(m.get("x"), Some(Value::Bool(true)));
-                let Some(Value::Int(size)) = m.get("size") else { return Err(bad("file without size")) };
-                let Some(Value::Str(h)) = m.get("h") else { return Err(bad("file without h")) };
-                let blob = Id::parse_as(HashKind::Blob, h).map_err(|e| bad(e.to_string()))?;
-                Ok(Node::file_from_parts(exec, u64::try_from(*size).map_err(|_| bad("negative size"))?, blob.digest))
-            }
-            Some(Value::Str(t)) if t == "l" => {
-                let to = m.get("to").ok_or_else(|| bad("symlink without to"))?;
-                Ok(Node::symlink(&to.as_bytes().map_err(|e| bad(e.to_string()))?))
-            }
-            Some(Value::Str(t)) if t == "d" => {
-                let Some(Value::Array(es)) = m.get("e") else { return Err(bad("dir without e")) };
-                let entries = es
-                    .iter()
-                    .map(|e| match e {
-                        Value::Array(pair) if pair.len() == 2 => {
-                            Ok((pair[0].as_bytes().map_err(|e| bad(e.to_string()))?, node(&pair[1])?))
-                        }
-                        _ => Err(bad("dir entry: expected [name, node]")),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Node::dir(entries).map_err(|e| bad(e.to_string()))
-            }
-            _ => Err(bad("node: unknown type")),
+    from_value::<TreeRec>(v).map_err(|e| bad(e.to_string()))?.into_node()
+}
+
+/// A tree node as a manifest writes it (`t` is `f`, `l` or `d`); a [`Layout`] is the same
+/// without `h`.
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t")]
+pub(crate) enum TreeRec {
+    #[serde(rename = "f")]
+    File {
+        #[serde(default)]
+        x: bool,
+        size: u64,
+        #[serde_as(as = "Option<Blob>")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        h: Option<Id>,
+    },
+    #[serde(rename = "l")]
+    Symlink {
+        #[serde_as(as = "CanonBytes")]
+        to: Vec<u8>,
+    },
+    #[serde(rename = "d")]
+    Dir {
+        #[serde_as(as = "Vec<(CanonBytes, _)>")]
+        e: Vec<(Vec<u8>, TreeRec)>,
+    },
+}
+
+impl TreeRec {
+    pub(crate) fn of_node(n: &Node) -> TreeRec {
+        match n {
+            Node::File { exec, size, blob, .. } => TreeRec::File { x: *exec, size: *size, h: Some(Id::new(HashKind::Blob, *blob)) },
+            Node::Symlink { target, .. } => TreeRec::Symlink { to: target.clone() },
+            Node::Dir { entries, .. } => TreeRec::Dir { e: entries.iter().map(|(n, c)| (n.clone(), TreeRec::of_node(c))).collect() },
         }
     }
-    node(v)
+
+    fn into_node(self) -> Result<Node> {
+        match self {
+            TreeRec::File { x, size, h } => Ok(Node::file_from_parts(x, size, h.ok_or_else(|| bad("file without h"))?.digest)),
+            TreeRec::Symlink { to } => Ok(Node::symlink(&to)),
+            TreeRec::Dir { e } => {
+                let entries = e.into_iter().map(|(n, c)| Ok((n, c.into_node()?))).collect::<Result<Vec<_>>>()?;
+                Node::dir(entries).map_err(|e| bad(e.to_string()))
+            }
+        }
+    }
+
+    fn of_layout(l: &Layout) -> TreeRec {
+        match l {
+            Layout::File { exec, size } => TreeRec::File { x: *exec, size: *size, h: None },
+            Layout::Symlink { target } => TreeRec::Symlink { to: target.clone() },
+            Layout::Dir(entries) => TreeRec::Dir { e: entries.iter().map(|(n, c)| (n.clone(), TreeRec::of_layout(c))).collect() },
+        }
+    }
+
+    fn into_layout(self) -> Result<Layout> {
+        Ok(match self {
+            TreeRec::File { x, size, .. } => Layout::File { exec: x, size },
+            TreeRec::Symlink { to } => Layout::Symlink { target: to },
+            TreeRec::Dir { e } => {
+                let mut entries = std::collections::BTreeMap::new();
+                for (name, child) in e {
+                    if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." {
+                        return Err(bad("layout: bad entry name"));
+                    }
+                    entries.insert(name, child.into_layout()?);
+                }
+                Layout::Dir(entries)
+            }
+        })
+    }
 }
 
 /// A file of the stream: its path relative to the object root (empty for a single-file
@@ -124,53 +171,11 @@ impl Layout {
 
     /// Like a manifest's `tree`, without `h`.
     pub fn to_value(&self) -> Value {
-        match self {
-            Layout::File { exec, size } => Value::object([
-                ("t", Value::str("f")),
-                ("x", Value::Bool(*exec)),
-                ("size", Value::Int(i64::try_from(*size).expect("file size within 2^53"))),
-            ]),
-            Layout::Symlink { target } => Value::object([("t", Value::str("l")), ("to", Value::bytes(target))]),
-            Layout::Dir(entries) => Value::object([
-                ("t", Value::str("d")),
-                ("e", Value::Array(entries.iter().map(|(n, c)| Value::Array(vec![Value::bytes(n), c.to_value()])).collect())),
-            ]),
-        }
+        to_value(&TreeRec::of_layout(self)).expect("file size within 2^53")
     }
 
     pub fn from_value(v: &Value) -> Result<Layout> {
-        let bad = |why: &str| ArchiveError::Manifest(format!("layout: {why}"));
-        let Value::Object(m) = v else { return Err(bad("expected an object")) };
-        match m.get("t") {
-            Some(Value::Str(t)) if t == "f" => {
-                let Some(Value::Int(size)) = m.get("size") else { return Err(bad("file without size")) };
-                Ok(Layout::File {
-                    exec: matches!(m.get("x"), Some(Value::Bool(true))),
-                    size: u64::try_from(*size).map_err(|_| bad("negative size"))?,
-                })
-            }
-            Some(Value::Str(t)) if t == "l" => {
-                let to = m.get("to").ok_or_else(|| bad("symlink without to"))?;
-                Ok(Layout::Symlink {
-                    target: to.as_bytes().map_err(|e| bad(&e.to_string()))?,
-                })
-            }
-            Some(Value::Str(t)) if t == "d" => {
-                let Some(Value::Array(es)) = m.get("e") else { return Err(bad("dir without e")) };
-                let mut entries = std::collections::BTreeMap::new();
-                for e in es {
-                    let Value::Array(pair) = e else { return Err(bad("dir entry: expected [name, node]")) };
-                    let [name, child] = pair.as_slice() else { return Err(bad("dir entry: expected [name, node]")) };
-                    let name = name.as_bytes().map_err(|e| bad(&e.to_string()))?;
-                    if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." {
-                        return Err(bad("bad entry name"));
-                    }
-                    entries.insert(name, Layout::from_value(child)?);
-                }
-                Ok(Layout::Dir(entries))
-            }
-            _ => Err(bad("unknown type")),
-        }
+        from_value::<TreeRec>(v).map_err(|e| bad(format!("layout: {e}")))?.into_layout()
     }
 
     /// The files in stream order.

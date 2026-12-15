@@ -11,8 +11,13 @@ use fs_err::os::unix::fs::OpenOptionsExt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
 use crate::canon::{CanonError, Value};
-use crate::hash::{Digest, HashKind, Id, IdError, SHARD_CHARS};
+use crate::codec::{CanonBytes, from_slice, to_value};
+use crate::archive::TreeRec;
+use crate::hash::{Digest, HashKind, Id, IdError, Ih, Oh, SHARD_CHARS};
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
 use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
@@ -103,19 +108,34 @@ pub struct Header {
     pub created: i64,
 }
 
+/// `xin-store.json` as written.
+#[derive(Serialize, Deserialize)]
+struct HeaderRec {
+    xin_store: i64,
+    store_id: String,
+    kind: String,
+    hash: String,
+    encoding: String,
+    shard_chars: i64,
+    read: String,
+    shared: bool,
+    created: i64,
+}
+
 impl Header {
     fn to_value(&self) -> Value {
-        Value::object([
-            ("xin_store", Value::Int(STORE_FORMAT)),
-            ("store_id", Value::str(&self.store_id)),
-            ("kind", Value::str("materialized")),
-            ("hash", Value::str("blake3-256")),
-            ("encoding", Value::str("hex")),
-            ("shard_chars", Value::Int(SHARD_CHARS as i64)),
-            ("read", Value::str(self.read.as_str())),
-            ("shared", Value::Bool(self.shared)),
-            ("created", Value::Int(self.created)),
-        ])
+        to_value(&HeaderRec {
+            xin_store: STORE_FORMAT,
+            store_id: self.store_id.clone(),
+            kind: "materialized".into(),
+            hash: "blake3-256".into(),
+            encoding: "hex".into(),
+            shard_chars: SHARD_CHARS as i64,
+            read: self.read.as_str().into(),
+            shared: self.shared,
+            created: self.created,
+        })
+        .expect("header record")
     }
 
     fn from_bytes(path: &Path, data: &[u8]) -> Result<Self> {
@@ -131,44 +151,20 @@ impl Header {
             path: path.to_owned(),
             why: why.to_owned(),
         };
-        let v = Value::decode_lenient(data).map_err(|e| bad(&e.to_string()))?;
-        let Value::Object(m) = v else {
-            return Err(bad("not an object"));
-        };
-        let get_str = |k: &str| match m.get(k) {
-            Some(Value::Str(s)) => Ok(s.as_str()),
-            _ => Err(bad(&format!("missing or invalid {k:?}"))),
-        };
-        let format = match m.get("xin_store") {
-            Some(Value::Int(v @ (1 | STORE_FORMAT))) => *v,
-            other => return Err(bad(&format!("unknown format version {other:?}"))),
-        };
-        for (k, want) in [("kind", "materialized"), ("hash", "blake3-256"), ("encoding", "hex")] {
-            if get_str(k)? != want {
+        let h: HeaderRec = from_slice(data).map_err(|e| bad(&e.to_string()))?;
+        if !matches!(h.xin_store, 1 | STORE_FORMAT) {
+            return Err(bad(&format!("unknown format version {}", h.xin_store)));
+        }
+        for (k, got, want) in [("kind", &h.kind, "materialized"), ("hash", &h.hash, "blake3-256"), ("encoding", &h.encoding, "hex")] {
+            if got != want {
                 return Err(bad(&format!("{k} must be {want:?}")));
             }
         }
-        if m.get("shard_chars") != Some(&Value::Int(SHARD_CHARS as i64)) {
+        if h.shard_chars != SHARD_CHARS as i64 {
             return Err(bad("unsupported shard_chars"));
         }
-        let read = ReadPolicy::parse(get_str("read")?).ok_or_else(|| bad("bad read policy"))?;
-        let shared = match m.get("shared") {
-            Some(Value::Bool(b)) => *b,
-            _ => return Err(bad("missing shared")),
-        };
-        let created = match m.get("created") {
-            Some(Value::Int(i)) => *i,
-            _ => return Err(bad("missing created")),
-        };
-        Ok((
-            format,
-            Header {
-                store_id: get_str("store_id")?.to_owned(),
-                read,
-                shared,
-                created,
-            },
-        ))
+        let read = ReadPolicy::parse(&h.read).ok_or_else(|| bad("bad read policy"))?;
+        Ok((h.xin_store, Header { store_id: h.store_id, read, shared: h.shared, created: h.created }))
     }
 }
 
@@ -802,23 +798,20 @@ impl Store {
                 return Err(StoreError::OutputNotCommitted(*oh));
             }
         }
-        let outputs_v = outputs_value(outputs);
-        let record = Value::object([
-            ("v", Value::Int(1)),
-            ("ih", Value::id(*ih)),
-            ("outputs", outputs_v.clone()),
-            (
-                "by",
-                Value::object([
-                    ("store_id", Value::str(&self.header.store_id)),
-                    ("host", Value::str(hostname())),
-                    ("uid", Value::Int(i64::from(unsafe { libc::getuid() }))),
-                ]),
-            ),
-            ("first_seen", Value::Int(unix_now())),
-            ("exec", exec.map_or(Value::Null, Value::str)),
-            ("sig", Value::Null),
-        ])
+        let outputs_v = to_value(outputs)?;
+        let record = to_value(&ClaimRec {
+            v: 1,
+            ih: *ih,
+            outputs: outputs.clone(),
+            by: ClaimBy {
+                store_id: self.header.store_id.clone(),
+                host: hostname(),
+                uid: i64::from(unsafe { libc::getuid() }),
+            },
+            first_seen: unix_now(),
+            exec: exec.map(str::to_owned),
+            sig: None,
+        })?
         .pretty();
 
         let tmp = lease.tmp.join(format!("claim-{}", random_hex(8)));
@@ -836,7 +829,7 @@ impl Store {
                     ClaimOutcome::New
                 } else {
                     let canonical = parse_claim_outputs(&dst, &existing)?;
-                    if outputs_value(&canonical) == outputs_v {
+                    if &canonical == outputs {
                         ClaimOutcome::Same
                     } else {
                         self.record_conflict(ih, &tmp, &outputs_v)?;
@@ -863,12 +856,8 @@ impl Store {
     /// Record that `oh` was ingested from `src` (D-37).
     pub(crate) fn index_ingest(&self, oh: &Id, src: &Path) -> Result<()> {
         let name = format!("ingest-{}.json", &Digest::of(src.as_os_str().as_bytes()).to_hex()[..32]);
-        let rec = Value::object([
-            ("v", Value::Int(1)),
-            ("path", Value::bytes(src.as_os_str().as_bytes())),
-            ("first_seen", Value::Int(unix_now())),
-        ]);
-        self.index_producer(oh, &name, &rec.pretty())
+        let rec = IngestRec { v: 1, path: src.as_os_str().as_bytes().to_vec(), first_seen: unix_now() };
+        self.index_producer(oh, &name, &to_value(&rec)?.pretty())
     }
 
     /// What produced `oh` (D-37): the jobs (by IH) whose claims name it, and the paths
@@ -892,19 +881,9 @@ impl Store {
                 let e = e?;
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with("ingest-") {
-                    let corrupt = |why: &str| StoreError::Corrupt {
-                        path: e.path(),
-                        why: why.to_owned(),
-                    };
-                    let Value::Object(m) = Value::decode_lenient(&fs::read(e.path())?)? else {
-                        return Err(corrupt("not an object"));
-                    };
-                    let path = m.get("path").ok_or_else(|| corrupt("path"))?.as_bytes()?;
-                    let first_seen = match m.get("first_seen") {
-                        Some(Value::Int(t)) => *t,
-                        _ => 0,
-                    };
-                    out.push(Producer::Ingest { path, first_seen });
+                    let rec: IngestRec = from_slice(&fs::read(e.path())?)
+                        .map_err(|e2| StoreError::Corrupt { path: e.path(), why: e2.to_string() })?;
+                    out.push(Producer::Ingest { path: rec.path, first_seen: rec.first_seen });
                 } else if let Ok(d) = Digest::from_hex(&name) {
                     let p = Producer::Job(Id::new(HashKind::Ih, d));
                     if !out.contains(&p) {
@@ -1165,27 +1144,30 @@ impl Store {
         Ok(())
     }
 
+    /// A committed object's manifest, read as a `T` (the fields it needs).
+    fn read_manifest_as<T: serde::de::DeserializeOwned>(&self, oh: &Id) -> Result<T> {
+        let path = self.meta_path(oh, "json");
+        from_slice(&fs::read(&path)?).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })
+    }
+
     /// The direct xin references of a committed object (its manifest's `refs`).
     pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
-        let (path, m) = self.read_manifest(oh)?;
-        manifest_strings(&path, &m, "refs")?
-            .iter()
-            .map(|s| Ok(Id::parse_as(HashKind::Oh, s)?))
-            .collect()
+        #[serde_as]
+        #[derive(Deserialize)]
+        struct R {
+            #[serde_as(as = "Vec<Oh>")]
+            refs: Vec<Id>,
+        }
+        Ok(self.read_manifest_as::<R>(oh)?.refs)
     }
 
     /// The Nix paths a committed object references (its manifest's `nix_refs`).
     pub fn nix_refs(&self, oh: &Id) -> Result<Vec<NixPath>> {
-        let (path, m) = self.read_manifest(oh)?;
-        manifest_strings(&path, &m, "nix_refs")?
-            .iter()
-            .map(|s| {
-                NixPath::new(s).map_err(|e| StoreError::Corrupt {
-                    path: path.clone(),
-                    why: e.to_string(),
-                })
-            })
-            .collect()
+        #[derive(Deserialize)]
+        struct R {
+            nix_refs: Vec<NixPath>,
+        }
+        Ok(self.read_manifest_as::<R>(oh)?.nix_refs)
     }
 
     /// `n/<sh>/<basename>.json`, sharded by the first characters of the Nix hash.
@@ -1201,7 +1183,7 @@ impl Store {
         let dst = self.nix_record_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
         let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
-        write_file(&tmp, &rec.to_value().pretty(), self.header.read.file_mode())?;
+        write_file(&tmp, &to_value(rec)?.pretty(), self.header.read.file_mode())?;
         fs::rename(&tmp, &dst)?;
         Ok(())
     }
@@ -1213,8 +1195,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let rec = NixImport::from_value(&Value::decode_lenient(&data)?)
-            .map_err(|why| StoreError::Corrupt { path, why })?;
+        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })?;
         Ok(Some(rec))
     }
 
@@ -1257,7 +1238,7 @@ impl Store {
         let dst = self.nix_archive_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
         let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
-        write_file(&tmp, &rec.to_value().pretty(), self.header.read.file_mode())?;
+        write_file(&tmp, &to_value(rec)?.pretty(), self.header.read.file_mode())?;
         fs::rename(&tmp, &dst)?;
         Ok(())
     }
@@ -1269,7 +1250,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let rec = NixArchive::from_value(&Value::decode_lenient(&data)?).map_err(|why| StoreError::Corrupt { path, why })?;
+        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })?;
         Ok(Some(rec))
     }
 
@@ -1469,8 +1450,8 @@ impl Store {
         if let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) {
             for e in it.flatten() {
                 let Ok(data) = fs::read(e.path()) else { continue };
-                let Ok(Value::Object(m)) = Value::decode_lenient(&data) else { continue };
-                if lease_is_dead(&m) {
+                let Ok(lease) = from_slice::<LeaseInfo>(&data) else { continue };
+                if lease_is_dead(&lease) {
                     let _ = force_remove(&self.root.join("tmp").join(e.file_name()));
                     let _ = fs::remove_file(e.path());
                 }
@@ -1496,86 +1477,88 @@ impl Drop for Store {
     }
 }
 
-fn outputs_value(outputs: &BTreeMap<String, Id>) -> Value {
-    Value::object(outputs.iter().map(|(k, v)| (k.clone(), Value::id(*v))))
+/// A record with its version `v` (D-118): the fields of `rec` beside it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct V1<T> {
+    #[serde(default)]
+    pub v: i64,
+    #[serde(flatten)]
+    pub rec: T,
+}
+
+/// A claim as written (`exec` and `sig` are `null` when absent).
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct ClaimRec {
+    v: i64,
+    #[serde_as(as = "Ih")]
+    ih: Id,
+    #[serde_as(as = "BTreeMap<_, Oh>")]
+    outputs: BTreeMap<String, Id>,
+    by: ClaimBy,
+    first_seen: i64,
+    exec: Option<String>,
+    sig: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ClaimBy {
+    store_id: String,
+    host: String,
+    uid: i64,
+}
+
+/// What readers of a claim need of it.
+#[serde_as]
+#[derive(Deserialize)]
+struct ClaimOutputs {
+    #[serde_as(as = "BTreeMap<_, Oh>")]
+    outputs: BTreeMap<String, Id>,
+}
+
+/// The record `p/<sh>/<oh>/ingest-*.json`: where an object was ingested from (D-37).
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct IngestRec {
+    #[serde(default)]
+    v: i64,
+    #[serde_as(as = "CanonBytes")]
+    path: Vec<u8>,
+    #[serde(default)]
+    first_seen: i64,
 }
 
 fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Id>> {
-    let corrupt = |why: &str| StoreError::Corrupt {
-        path: path.to_owned(),
-        why: why.to_owned(),
-    };
-    let v = Value::decode_lenient(data)?;
-    let Value::Object(m) = v else { return Err(corrupt("not an object")) };
-    let Some(Value::Object(outs)) = m.get("outputs") else {
-        return Err(corrupt("missing outputs"));
-    };
-    outs.iter()
-        .map(|(k, v)| match v {
-            Value::Str(s) => Ok((k.clone(), Id::parse_as(HashKind::Oh, s)?)),
-            _ => Err(corrupt("output is not a string")),
-        })
-        .collect()
-}
-
-fn manifest_strings(path: &Path, m: &BTreeMap<String, Value>, key: &str) -> Result<Vec<String>> {
-    let corrupt = |why: String| StoreError::Corrupt {
-        path: path.to_owned(),
-        why,
-    };
-    let Some(Value::Array(a)) = m.get(key) else {
-        return Err(corrupt(format!("missing {key}")));
-    };
-    a.iter()
-        .map(|x| match x {
-            Value::Str(s) => Ok(s.clone()),
-            _ => Err(corrupt(format!("{key}: not a string"))),
-        })
-        .collect()
+    let c: ClaimOutputs = from_slice(data).map_err(|e| StoreError::Corrupt { path: path.to_owned(), why: e.to_string() })?;
+    Ok(c.outputs)
 }
 
 /// The manifest (§4.4): a pure function of the object and its references. This is the
 /// whole of it, as remotes send it; the store keeps the tree in a file of its own
 /// ([`split_manifest`], D-94).
 pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<NixPath>) -> Value {
-    fn tree(n: &Node) -> Value {
-        match n {
-            Node::File { exec, size, blob, .. } => Value::object([
-                ("t", Value::str("f")),
-                ("x", Value::Bool(*exec)),
-                ("size", Value::Int(i64::try_from(*size).expect("file size within 2^53"))),
-                ("h", Value::id(Id::new(HashKind::Blob, *blob))),
-            ]),
-            Node::Symlink { target, .. } => {
-                Value::object([("t", Value::str("l")), ("to", Value::bytes(target))])
-            }
-            Node::Dir { entries, .. } => Value::object([
-                ("t", Value::str("d")),
-                (
-                    "e",
-                    Value::Array(
-                        entries
-                            .iter()
-                            .map(|(name, child)| Value::Array(vec![Value::bytes(name), tree(child)]))
-                            .collect(),
-                    ),
-                ),
-            ]),
-        }
+    #[derive(Serialize)]
+    struct Manifest<'a> {
+        v: i64,
+        oh: Id,
+        size: u64,
+        files: u64,
+        tree: TreeRec,
+        refs: Vec<Id>,
+        nix_refs: &'a BTreeSet<NixPath>,
+        abs_refs: [(); 0],
     }
-    Value::object([
-        ("v", Value::Int(1)),
-        ("oh", Value::id(node.oh())),
-        ("size", Value::Int(i64::try_from(node.total_size()).expect("size within 2^53"))),
-        ("files", Value::Int(node.file_count() as i64)),
-        ("tree", tree(node)),
-        (
-            "refs",
-            Value::Array(refs.iter().map(|d| Value::id(Id::new(HashKind::Oh, *d))).collect()),
-        ),
-        ("nix_refs", Value::Array(nix_refs.iter().map(|p| Value::str(p.as_str())).collect())),
-        ("abs_refs", Value::Array(vec![])),
-    ])
+    to_value(&Manifest {
+        v: 1,
+        oh: node.oh(),
+        size: node.total_size(),
+        files: node.file_count(),
+        tree: TreeRec::of_node(node),
+        refs: refs.iter().map(|d| Id::new(HashKind::Oh, *d)).collect(),
+        nix_refs,
+        abs_refs: [],
+    })
+    .expect("manifest within 2^53")
 }
 
 /// A whole manifest as the store keeps it (D-94): the manifest without `tree`, and the tree's
@@ -1664,11 +1647,10 @@ fn live_leases(root: &Path, ours: Option<&Path>) -> usize {
     it.flatten()
         .filter(|e| Some(e.path().as_path()) != ours)
         .filter(|e| {
-            let Ok(Value::Object(m)) = fs::read(e.path()).map_err(drop).and_then(|d| Value::decode_lenient(&d).map_err(drop))
-            else {
+            let Ok(lease) = fs::read(e.path()).map_err(drop).and_then(|d| from_slice::<LeaseInfo>(&d).map_err(drop)) else {
                 return true;
             };
-            !lease_is_dead(&m)
+            !lease_is_dead(&lease)
         })
         .count()
 }
@@ -1762,20 +1744,30 @@ fn boot_id() -> String {
 
 /// A lease (or `gc.lock`) of this host whose process is gone. Other hosts' leases
 /// can't be checked and never count as dead.
-pub(crate) fn lease_is_dead(m: &BTreeMap<String, Value>) -> bool {
-    let same_host = m.get("host") == Some(&Value::str(hostname()));
-    let alive = m.get("boot_id") == Some(&Value::str(boot_id()))
-        && matches!(m.get("pid"), Some(Value::Int(p)) if Path::new(&format!("/proc/{p}")).exists());
+pub(crate) fn lease_is_dead(l: &LeaseInfo) -> bool {
+    let same_host = l.host.as_deref() == Some(hostname().as_str());
+    let alive = l.boot_id.as_deref() == Some(boot_id().as_str()) && l.pid.is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
     same_host && !alive
 }
 
+/// What a lease file (`roots/tmp/<name>`) or `gc.lock` says of its owner. A reader accepts
+/// whatever is missing: that lease is never dead.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct LeaseInfo {
+    host: Option<String>,
+    boot_id: Option<String>,
+    pid: Option<i64>,
+    since: Option<i64>,
+}
+
 pub(crate) fn lease_info() -> Value {
-    Value::object([
-        ("host", Value::str(hostname())),
-        ("boot_id", Value::str(boot_id())),
-        ("pid", Value::Int(i64::from(std::process::id()))),
-        ("since", Value::Int(unix_now())),
-    ])
+    let me = LeaseInfo {
+        host: Some(hostname()),
+        boot_id: Some(boot_id()),
+        pid: Some(i64::from(std::process::id())),
+        since: Some(unix_now()),
+    };
+    to_value(&me).expect("lease info")
 }
 
 pub(crate) fn unix_now() -> i64 {

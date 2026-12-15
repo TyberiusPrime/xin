@@ -184,6 +184,38 @@ impl FromStr for Id {
     }
 }
 
+/// `serde_with` adapters for an [`Id`] of one kind (what [`Id::parse_as`] does for readers):
+/// `#[serde_as(as = "Oh")]`, also inside containers (`BTreeMap<_, Oh>`, `Vec<Oh>`). They
+/// write the id as its string, like a plain `Id`, and read only that kind.
+macro_rules! id_of_kind {
+    ($($(#[$doc:meta])* $name:ident),*) => {$(
+        $(#[$doc])*
+        pub struct $name;
+
+        impl serde_with::SerializeAs<Id> for $name {
+            fn serialize_as<S: serde::Serializer>(id: &Id, s: S) -> Result<S::Ok, S::Error> {
+                serde::Serialize::serialize(id, s)
+            }
+        }
+
+        impl<'de> serde_with::DeserializeAs<'de, Id> for $name {
+            fn deserialize_as<D: serde::Deserializer<'de>>(d: D) -> Result<Id, D::Error> {
+                let s = <String as serde::Deserialize>::deserialize(d)?;
+                Id::parse_as(HashKind::$name, &s).map_err(serde::de::Error::custom)
+            }
+        }
+    )*};
+}
+
+id_of_kind!(
+    /// An `oh_` id.
+    Oh,
+    /// An `ih_` id.
+    Ih,
+    /// A `blob_` id.
+    Blob
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

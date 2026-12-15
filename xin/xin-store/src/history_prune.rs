@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
+use serde::{Deserialize, Serialize};
+
 use crate::canon::Value;
+use crate::codec::{from_slice, to_value};
 use crate::gc::{Keep, Window, obj, str_of};
 use crate::hash::{Digest, HashKind, Id};
 use crate::history::HistoryEntry;
-use crate::store::{Result, Store, StoreError, force_remove, random_hex, write_file};
+use crate::store::{Result, Store, StoreError, V1, force_remove, random_hex, write_file};
 
 /// An execution record: its store-relative path and its fields.
 type Record = (String, BTreeMap<String, Value>);
@@ -55,11 +58,15 @@ pub struct PruneReport {
 
 /// A gap in a history (D-105): `count` snapshots made between `first_ms` and `last_ms`
 /// were pruned at `at_ms`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PruneMarker {
+    #[serde(default)]
     pub first_ms: i64,
+    #[serde(default)]
     pub last_ms: i64,
+    #[serde(default)]
     pub count: usize,
+    #[serde(default)]
     pub at_ms: i64,
 }
 
@@ -111,13 +118,8 @@ impl Store {
             if !name.contains("-pruned-") || !name.ends_with(".json") {
                 continue;
             }
-            let Ok(Value::Object(m)) = Value::decode_lenient(&fs::read(e.path())?) else { continue };
-            out.push(PruneMarker {
-                first_ms: int(&m, "first_ms"),
-                last_ms: int(&m, "last_ms"),
-                count: usize::try_from(int(&m, "count")).unwrap_or(0),
-                at_ms: int(&m, "at_ms"),
-            });
+            let Ok(rec) = from_slice::<V1<PruneMarker>>(&fs::read(e.path())?) else { continue };
+            out.push(rec.rec);
         }
         out.sort_by_key(|m| (m.first_ms, m.last_ms, m.at_ms));
         Ok(out)
@@ -380,13 +382,8 @@ impl Store {
         }
         for g in gaps {
             let (first, last) = (g[0].time_ms, g[g.len() - 1].time_ms);
-            let v = Value::object([
-                ("v", Value::Int(1)),
-                ("first_ms", Value::Int(first)),
-                ("last_ms", Value::Int(last)),
-                ("count", Value::Int(g.len() as i64)),
-                ("at_ms", Value::Int(now_ms)),
-            ]);
+            let marker = PruneMarker { first_ms: first, last_ms: last, count: g.len(), at_ms: now_ms };
+            let v = to_value(&V1 { v: 1, rec: marker })?;
             let path = dir.join(format!("{first:015}-pruned-{}.json", random_hex(4)));
             let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
             write_file(&tmp, &v.pretty(), 0o640)?;

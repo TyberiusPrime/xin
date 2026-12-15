@@ -5,7 +5,10 @@ use std::fmt;
 use std::path::Path;
 
 use crate::canon::Value;
-use crate::hash::{HashKind, Id};
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
+use crate::hash::{Id, Oh};
 
 /// `/nix/store` is fixed: it's what makes absolute Nix paths acceptable (D-9.3).
 pub const NIX_STORE: &str = "/nix/store";
@@ -86,7 +89,8 @@ pub enum ImportMode {
 }
 
 /// The record `n/<sh>/<basename>.json` of one imported Nix path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "NixImportRec", into = "NixImportRec")]
 pub struct NixImport {
     pub path: NixPath,
     /// Nix's NAR hash (SRI, `sha256-…`), for verification and placing back into Nix.
@@ -99,66 +103,69 @@ pub struct NixImport {
     pub mode: ImportMode,
 }
 
-impl NixImport {
-    pub fn to_value(&self) -> Value {
-        let (mode, oh) = match &self.mode {
-            ImportMode::Rooted => ("rooted", Value::Null),
-            ImportMode::Copied(oh) => ("copied", Value::id(*oh)),
+/// The record as written: the mode is `mode` and, for `copied`, `oh`.
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct NixImportRec {
+    #[serde(default)]
+    v: i64,
+    store_path: NixPath,
+    nar_hash: String,
+    nar_size: u64,
+    nix_refs: Vec<NixPath>,
+    sigs: Vec<String>,
+    mode: ModeRec,
+    #[serde_as(as = "Option<Oh>")]
+    #[serde(default)]
+    oh: Option<Id>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModeRec {
+    Rooted,
+    Copied,
+}
+
+impl From<NixImport> for NixImportRec {
+    fn from(i: NixImport) -> Self {
+        let (mode, oh) = match i.mode {
+            ImportMode::Rooted => (ModeRec::Rooted, None),
+            ImportMode::Copied(oh) => (ModeRec::Copied, Some(oh)),
         };
-        Value::object([
-            ("v", Value::Int(1)),
-            ("store_path", Value::str(self.path.as_str())),
-            ("nar_hash", Value::str(&self.nar_hash)),
-            ("nar_size", Value::Int(i64::try_from(self.nar_size).expect("NAR size within 2^53"))),
-            ("nix_refs", Value::Array(self.refs.iter().map(|r| Value::str(r.as_str())).collect())),
-            ("sigs", Value::Array(self.sigs.iter().map(Value::str).collect())),
-            ("mode", Value::str(mode)),
-            ("oh", oh),
-        ])
+        NixImportRec { v: 1, store_path: i.path, nar_hash: i.nar_hash, nar_size: i.nar_size, nix_refs: i.refs, sigs: i.sigs, mode, oh }
+    }
+}
+
+impl TryFrom<NixImportRec> for NixImport {
+    type Error = String;
+
+    fn try_from(r: NixImportRec) -> Result<Self, String> {
+        let mode = match (r.mode, r.oh) {
+            (ModeRec::Rooted, _) => ImportMode::Rooted,
+            (ModeRec::Copied, Some(oh)) => ImportMode::Copied(oh),
+            (ModeRec::Copied, None) => return Err("missing oh".into()),
+        };
+        Ok(NixImport { path: r.store_path, nar_hash: r.nar_hash, nar_size: r.nar_size, refs: r.nix_refs, sigs: r.sigs, mode })
+    }
+}
+
+impl NixImport {
+    /// The record as a [`Value`] (for the wire).
+    pub fn to_value(&self) -> Value {
+        crate::to_value(self).expect("NAR size within 2^53")
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        let Value::Object(m) = v else { return Err("not an object".into()) };
-        let s = |k: &str| match m.get(k) {
-            Some(Value::Str(s)) => Ok(s.clone()),
-            _ => Err(format!("missing {k}")),
-        };
-        let strs = |k: &str| match m.get(k) {
-            Some(Value::Array(a)) => a
-                .iter()
-                .map(|x| match x {
-                    Value::Str(s) => Ok(s.clone()),
-                    _ => Err(format!("{k}: not a string")),
-                })
-                .collect::<Result<Vec<_>, _>>(),
-            _ => Err(format!("missing {k}")),
-        };
-        let path = |s: &str| NixPath::new(s).map_err(|e| e.to_string());
-        let mode = match (s("mode")?.as_str(), m.get("oh")) {
-            ("rooted", _) => ImportMode::Rooted,
-            ("copied", Some(Value::Str(oh))) => {
-                ImportMode::Copied(Id::parse_as(HashKind::Oh, oh).map_err(|e| e.to_string())?)
-            }
-            (other, _) => return Err(format!("bad mode {other:?}")),
-        };
-        Ok(NixImport {
-            path: path(&s("store_path")?)?,
-            nar_hash: s("nar_hash")?,
-            nar_size: match m.get("nar_size") {
-                Some(Value::Int(n)) if *n >= 0 => *n as u64,
-                _ => return Err("missing nar_size".into()),
-            },
-            refs: strs("nix_refs")?.iter().map(|r| path(r)).collect::<Result<_, _>>()?,
-            sigs: strs("sigs")?,
-            mode,
-        })
+        crate::from_value(v).map_err(|e| e.to_string())
     }
 }
 
 /// The record `n/<sh>/<basename>.archive.json` of an archived Nix path (D-106): how it was
 /// made. Every path in `paths` is imported (copied); GC and pruned clones keep them with
 /// `path`, jobs don't mount them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "NixArchiveRec", into = "NixArchiveRec")]
 pub struct NixArchive {
     pub path: NixPath,
     /// The derivation that has `path` as an output; `None` for a path that is no
@@ -173,43 +180,27 @@ pub struct NixArchive {
     pub at_ms: i64,
 }
 
-impl NixArchive {
-    pub fn to_value(&self) -> Value {
-        Value::object([
-            ("v", Value::Int(1)),
-            ("store_path", Value::str(self.path.as_str())),
-            ("drv", self.drv.as_ref().map_or(Value::Null, |d| Value::str(d.as_str()))),
-            ("sources", Value::object(self.sources.iter().map(|(k, p)| (k.clone(), Value::str(p.as_str()))))),
-            ("paths", Value::Array(self.paths.iter().map(|p| Value::str(p.as_str())).collect())),
-            ("at_ms", Value::Int(self.at_ms)),
-        ])
-    }
+/// The record as written (`drv` is `null` when absent).
+#[derive(Serialize, Deserialize)]
+struct NixArchiveRec {
+    #[serde(default)]
+    v: i64,
+    store_path: NixPath,
+    drv: Option<NixPath>,
+    sources: BTreeMap<String, NixPath>,
+    paths: Vec<NixPath>,
+    at_ms: i64,
+}
 
-    pub fn from_value(v: &Value) -> Result<Self, String> {
-        let Value::Object(m) = v else { return Err("not an object".into()) };
-        let path = |v: Option<&Value>, k: &str| match v {
-            Some(Value::Str(s)) => NixPath::new(s).map_err(|e| format!("{k}: {e}")),
-            _ => Err(format!("missing {k}")),
-        };
-        Ok(NixArchive {
-            path: path(m.get("store_path"), "store_path")?,
-            drv: match m.get("drv") {
-                None | Some(Value::Null) => None,
-                d => Some(path(d, "drv")?),
-            },
-            sources: match m.get("sources") {
-                Some(Value::Object(s)) => s.iter().map(|(k, v)| Ok((k.clone(), path(Some(v), "sources")?))).collect::<Result<_, String>>()?,
-                _ => return Err("missing sources".into()),
-            },
-            paths: match m.get("paths") {
-                Some(Value::Array(a)) => a.iter().map(|v| path(Some(v), "paths")).collect::<Result<_, _>>()?,
-                _ => return Err("missing paths".into()),
-            },
-            at_ms: match m.get("at_ms") {
-                Some(Value::Int(n)) => *n,
-                _ => return Err("missing at_ms".into()),
-            },
-        })
+impl From<NixArchive> for NixArchiveRec {
+    fn from(a: NixArchive) -> Self {
+        NixArchiveRec { v: 1, store_path: a.path, drv: a.drv, sources: a.sources, paths: a.paths, at_ms: a.at_ms }
+    }
+}
+
+impl From<NixArchiveRec> for NixArchive {
+    fn from(r: NixArchiveRec) -> Self {
+        NixArchive { path: r.store_path, drv: r.drv, sources: r.sources, paths: r.paths, at_ms: r.at_ms }
     }
 }
 

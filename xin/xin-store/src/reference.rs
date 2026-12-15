@@ -11,11 +11,25 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
-use crate::canon::Value;
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
+use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, Id};
 use crate::history::utc;
-use crate::ingest::{FileStat, Scan, files_value, read_stat_cache, scan, still_current};
+use crate::ingest::{FileStat, Scan, read_stat_cache, stat_cache_value, scan, still_current};
 use crate::store::{Result, Store, StoreError, manifest_value, random_hex};
+
+/// The record `ext/<sh>/<hex>.json`: where reference `oh` points.
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+struct ExtRec {
+    #[serde(default)]
+    v: i64,
+    oh: Option<Id>,
+    #[serde_as(as = "CanonBytes")]
+    path: Vec<u8>,
+}
 
 /// How a reference check was answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,13 +197,8 @@ impl Store {
         }
         self.add_reference(&src, &scan)?;
         if cached_oh != Some(oh) || !scan.read.is_empty() {
-            let rec = Value::object([
-                ("v", Value::Int(2)),
-                ("path", Value::bytes(src.as_os_str().as_bytes())),
-                ("oh", Value::id(oh)),
-                ("files", files_value(&still_current(&src, scan.files))),
-            ]);
-            self.write_cache_entry(&cache_path, &rec.pretty())?;
+            let files = still_current(&src, scan.files);
+            self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
         }
         let how = match (pin, scan.read.is_empty()) {
             (None, _) => Referenced::Pinned,
@@ -227,10 +236,10 @@ impl Store {
         if !stale.is_empty() {
             self.sweep_trash();
         }
-        let rec = Value::object([("v", Value::Int(1)), ("oh", Value::id(oh)), ("path", Value::bytes(src.as_os_str().as_bytes()))]);
+        let rec = to_value(&ExtRec { v: 1, oh: Some(oh), path: src.as_os_str().as_bytes().to_vec() })?.pretty();
         let ext = self.ext_path(&oh);
-        if fs::read(&ext).ok().as_deref() != Some(&rec.pretty()[..]) {
-            self.write_cache_entry(&ext, &rec.pretty())?;
+        if fs::read(&ext).ok().as_deref() != Some(&rec[..]) {
+            self.write_cache_entry(&ext, &rec)?;
         }
         if self.manifest_path(&oh).exists() {
             return Ok(());
@@ -242,9 +251,8 @@ impl Store {
     /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points
     /// where its `ext/` record says.
     pub fn reference_path(&self, oh: &Id) -> Option<PathBuf> {
-        let rec = Value::decode_lenient(&fs::read(self.ext_path(oh)).ok()?).ok()?;
-        let Value::Object(m) = rec else { return None };
-        let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(&m.get("path")?.as_bytes().ok()?)));
+        let rec: ExtRec = from_slice(&fs::read(self.ext_path(oh)).ok()?).ok()?;
+        let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(&rec.path)));
         (fs::read_link(self.object_path(oh)).ok()? == path).then_some(path)
     }
 

@@ -658,8 +658,8 @@ impl Store {
 /// Is a GC running? `Some(description)` if `gc.lock` exists and its owner may be alive.
 pub(crate) fn gc_lock_held(path: &Path) -> Option<String> {
     let data = fs::read(path).ok()?;
-    match Value::decode_lenient(&data) {
-        Ok(Value::Object(m)) if crate::store::lease_is_dead(&m) => None,
+    match crate::from_slice::<crate::store::LeaseInfo>(&data) {
+        Ok(lease) if crate::store::lease_is_dead(&lease) => None,
         _ => Some(String::from_utf8_lossy(&data).into_owned()),
     }
 }

@@ -10,10 +10,14 @@ use std::path::{Path, PathBuf};
 use fs_err as fs;
 use fs_err::os::unix::fs::OpenOptionsExt;
 
+use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
+
 use crate::canon::Value;
-use crate::hash::{Digest, HashKind, Id};
+use crate::codec::{CanonBytes, from_slice, to_value};
+use crate::hash::{Digest, HashKind, Id, Oh};
 use crate::nix::{ImportMode, NixPath};
-use crate::store::{Result, Store, StoreError, hostname, random_hex, unix_now, write_file};
+use crate::store::{Result, Store, StoreError, V1, hostname, random_hex, unix_now, write_file};
 
 /// Temp roots, in a lease's directory `tmp/<lease>/`.
 const TEMP_ROOTS: &str = "roots";
@@ -31,13 +35,6 @@ fn corrupt(path: &Path, why: impl Into<String>) -> StoreError {
     StoreError::Corrupt {
         path: path.to_owned(),
         why: why.into(),
-    }
-}
-
-fn read_object(path: &Path) -> Result<std::collections::BTreeMap<String, Value>> {
-    match Value::decode_lenient(&fs::read(path)?)? {
-        Value::Object(m) => Ok(m),
-        _ => Err(corrupt(path, "not an object")),
     }
 }
 
@@ -79,61 +76,30 @@ pub enum AttachedHit {
 }
 
 /// A project's root in a shared store: `roots/<project id>.json` (D-42).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRoot {
     /// The `store_id` of the project store.
     pub project: String,
     /// The project root, a hint for humans.
+    #[serde_as(as = "CanonBytes")]
     pub path: Vec<u8>,
     pub host: String,
     pub uid: i64,
     /// Unix seconds of the last refresh.
     pub updated: i64,
+    #[serde_as(as = "BTreeSet<Oh>")]
     pub objects: BTreeSet<Id>,
 }
 
 impl ProjectRoot {
-    fn to_value(&self) -> Value {
-        Value::object([
-            ("v", Value::Int(1)),
-            ("project", Value::str(&self.project)),
-            ("path", Value::bytes(&self.path)),
-            ("host", Value::str(&self.host)),
-            ("uid", Value::Int(self.uid)),
-            ("updated", Value::Int(self.updated)),
-            ("objects", Value::Array(self.objects.iter().map(|o| Value::id(*o)).collect())),
-        ])
-    }
-
     fn read(path: &Path) -> Result<Self> {
-        let m = read_object(path)?;
-        if m.get("v") != Some(&Value::Int(1)) {
+        let rec: V1<ProjectRoot> =
+            from_slice(&fs::read(path)?).map_err(|e| corrupt(path, e.to_string()))?;
+        if rec.v != 1 {
             return Err(corrupt(path, "unsupported version"));
         }
-        let s = |k: &str| match m.get(k) {
-            Some(Value::Str(s)) => Ok(s.clone()),
-            _ => Err(corrupt(path, format!("missing {k}"))),
-        };
-        let i = |k: &str| match m.get(k) {
-            Some(Value::Int(i)) => Ok(*i),
-            _ => Err(corrupt(path, format!("missing {k}"))),
-        };
-        let Some(Value::Array(objs)) = m.get("objects") else { return Err(corrupt(path, "missing objects")) };
-        let objects = objs
-            .iter()
-            .map(|o| match o {
-                Value::Str(s) => Ok(Id::parse_as(HashKind::Oh, s)?),
-                _ => Err(corrupt(path, "object is not a string")),
-            })
-            .collect::<Result<_>>()?;
-        Ok(ProjectRoot {
-            project: s("project")?,
-            path: m.get("path").ok_or_else(|| corrupt(path, "missing path"))?.as_bytes()?,
-            host: s("host")?,
-            uid: i("uid")?,
-            updated: i("updated")?,
-            objects,
-        })
+        Ok(rec.rec)
     }
 }
 
@@ -175,7 +141,7 @@ impl Store {
         check_project_id(&root.project)?;
         let dir = self.lease_dir().ok_or(StoreError::ReadOnly)?;
         let tmp = dir.join(format!("root-{}", random_hex(8)));
-        write_file(&tmp, &root.to_value().pretty(), self.header().read.file_mode())?;
+        write_file(&tmp, &to_value(&V1 { v: 1, rec: root })?.pretty(), self.header().read.file_mode())?;
         fs::rename(&tmp, self.project_root_path(&root.project))?;
         Ok(())
     }
