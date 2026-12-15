@@ -285,20 +285,7 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        fn visit(oh: Id, deps: &BTreeMap<Id, Vec<Id>>, seen: &mut BTreeSet<Id>, order: &mut Vec<Id>) {
-            if !seen.insert(oh) {
-                return;
-            }
-            for d in &deps[&oh] {
-                visit(*d, deps, seen, order);
-            }
-            order.push(oh);
-        }
-        for oh in deps.keys() {
-            visit(*oh, &deps, &mut seen, &mut order);
-        }
+        let order = crate::walk::post_order(deps.keys().copied(), |oh| Ok::<_, StoreError>(deps[oh].iter().copied()))?;
         let mut nix_links = BTreeSet::new();
         for s in &srcs {
             nix_links.extend(s.nix_root_links()?.into_iter().map(|(_, p)| p).filter(|p| matches!(nix.get(p), Some(r) if r.mode == ImportMode::Rooted)));

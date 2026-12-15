@@ -19,6 +19,7 @@ pub mod seal;
 pub mod shared;
 pub mod store;
 pub mod tree;
+pub mod walk;
 
 /// What xin says it is to servers it downloads from (curl, git, remotes): its name and
 /// version, nothing about the user or the machine.

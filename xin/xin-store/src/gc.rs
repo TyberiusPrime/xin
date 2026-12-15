@@ -17,6 +17,7 @@
 //! then reads the temp roots; writers write their temp root, then check the lock.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -483,14 +484,15 @@ impl Store {
         // Closure over refs; Nix paths of live objects; copied Nix imports are objects.
         let mut live = BTreeSet::new();
         loop {
-            let mut todo: Vec<Id> = objects.iter().copied().filter(|o| !live.contains(o)).collect();
-            while let Some(oh) = todo.pop() {
-                if !live.insert(oh) || !self.available(&oh) {
-                    continue;
+            // Objects not available (glue stubs) are live but have nothing to follow.
+            let roots: Vec<Id> = objects.iter().copied().filter(|o| !live.contains(o)).collect();
+            live.extend(crate::walk::reach(roots, |oh| {
+                if !self.available(oh) {
+                    return Ok(Vec::new());
                 }
-                todo.extend(self.refs(&oh)?);
-                nix.extend(self.nix_refs(&oh)?);
-            }
+                nix.extend(self.nix_refs(oh)?);
+                self.refs(oh)
+            })?);
             let nix_closure = self.nix_closure_lenient(&nix);
             let copied: BTreeSet<Id> = nix_closure
                 .iter()
@@ -590,21 +592,17 @@ impl Store {
     /// The Nix closure from the import records, and what archived paths were made from
     /// (D-106); paths without a record count as leaves.
     fn nix_closure_lenient(&self, roots: &BTreeSet<NixPath>) -> BTreeSet<NixPath> {
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<NixPath> = roots.iter().cloned().collect();
-        while let Some(p) = todo.pop() {
-            if seen.contains(&p) {
-                continue;
+        let next = |p: &NixPath| {
+            let mut out = Vec::new();
+            if let Ok(Some(rec)) = self.nix_import(p) {
+                out.extend(rec.refs);
             }
-            if let Ok(Some(rec)) = self.nix_import(&p) {
-                todo.extend(rec.refs);
+            if let Ok(Some(a)) = self.nix_archive(p) {
+                out.extend(a.paths);
             }
-            if let Ok(Some(a)) = self.nix_archive(&p) {
-                todo.extend(a.paths);
-            }
-            seen.insert(p);
-        }
-        seen
+            Ok::<_, Infallible>(out)
+        };
+        crate::walk::reach(roots.iter().cloned(), next).unwrap_or_else(|e| match e {})
     }
 
     /// Every object (and glue stub) in `o/`.

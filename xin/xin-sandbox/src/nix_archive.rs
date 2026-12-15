@@ -4,6 +4,7 @@
 //! neither the host's Nix store nor the network to know how a tool was built.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::path::Path;
 use std::process::Command;
 
@@ -311,24 +312,12 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
 /// Copy every path of `infos` into `store`, each after its references. Returns how many
 /// were copied now and their NAR size.
 fn copy_closure(store: &Store, infos: &BTreeMap<NixPath, NixImport>) -> Result<(usize, u64)> {
-    let mut done: BTreeSet<&NixPath> = BTreeSet::new();
     let (mut n, mut bytes) = (0, 0);
     // Depth-first, references first; Nix paths have no reference cycles other than to themselves.
-    fn visit<'a>(p: &'a NixPath, infos: &'a BTreeMap<NixPath, NixImport>, done: &mut BTreeSet<&'a NixPath>, order: &mut Vec<&'a NixImport>) {
-        if !done.insert(p) {
-            return;
-        }
-        let Some(rec) = infos.get(p) else { return };
-        for r in &rec.refs {
-            visit(r, infos, done, order);
-        }
-        order.push(rec);
-    }
-    let mut order = Vec::new();
-    for p in infos.keys() {
-        visit(p, infos, &mut done, &mut order);
-    }
-    for rec in order {
+    // A path without a record (outside `infos`) is not copied.
+    let order = xin_store::walk::post_order(infos.keys(), |p| Ok::<_, Infallible>(infos.get(p).into_iter().flat_map(|rec| rec.refs.iter())))
+        .unwrap_or_else(|e| match e {});
+    for rec in order.into_iter().filter_map(|p| infos.get(p)) {
         if copied(store, &rec.path) {
             continue;
         }

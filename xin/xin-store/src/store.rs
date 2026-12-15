@@ -1274,17 +1274,7 @@ impl Store {
 
     /// The Nix closure of `roots`, from the import records.
     pub fn nix_closure(&self, roots: impl IntoIterator<Item = NixPath>) -> Result<BTreeSet<NixPath>> {
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<NixPath> = roots.into_iter().collect();
-        while let Some(p) = todo.pop() {
-            if seen.contains(&p) {
-                continue;
-            }
-            let rec = self.nix_import(&p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
-            todo.extend(rec.refs);
-            seen.insert(p);
-        }
-        Ok(seen)
+        crate::walk::reach(roots, |p| Ok(self.nix_import(p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?.refs))
     }
 
     /// Where the indirect Nix GC root for `p` lives: `roots/nix/<basename>` (D-14).
@@ -1297,14 +1287,7 @@ impl Store {
 
     /// The runtime closure of `roots`: the roots plus everything reachable via `refs`.
     pub fn closure(&self, roots: impl IntoIterator<Item = Id>) -> Result<BTreeSet<Id>> {
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<Id> = roots.into_iter().collect();
-        while let Some(oh) = todo.pop() {
-            if seen.insert(oh) {
-                todo.extend(self.refs(&oh)?);
-            }
-        }
-        Ok(seen)
+        crate::walk::reach(roots, |oh| self.refs(oh))
     }
 
     /// Store a resolved recipe (hashed part) in `d/`; returns its IH (D-24).

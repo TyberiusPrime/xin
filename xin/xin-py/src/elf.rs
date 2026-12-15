@@ -2,7 +2,7 @@
 //! the ELF interpreter, and the dynamic dependencies (`DT_NEEDED`), resolved through each
 //! object's `RUNPATH` (or `RPATH`), as the dynamic loader does.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -116,34 +116,30 @@ fn read_object(path: &Path) -> io::Result<Object> {
 /// in its own search path is taken from one already found by its name (the loader reuses a
 /// loaded library); one found nowhere is an error.
 pub fn closure(roots: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
-    let mut files = BTreeSet::new();
     let mut by_name: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut missing: Vec<(PathBuf, String)> = Vec::new();
-    let mut queue: VecDeque<PathBuf> = roots.iter().cloned().collect();
-    while let Some(path) = queue.pop_front() {
-        if !files.insert(path.clone()) {
-            continue;
-        }
+    let mut leads_to = Vec::new();
+    let mut files = xin_store::walk::reach(roots.iter().cloned(), |path| {
         // A library is often a symlink into another store path: both are needed.
-        if let Ok(real) = fs::canonicalize(&path)
-            && real != path
+        if let Ok(real) = fs::canonicalize(path)
+            && real != *path
         {
-            files.insert(real);
+            leads_to.push(real);
         }
-        let obj = read_object(&path)?;
-        if let Some(i) = obj.interp {
-            queue.push_back(i);
-        }
+        let obj = read_object(path)?;
+        let mut next: Vec<PathBuf> = obj.interp.into_iter().collect();
         for name in obj.needed {
             match obj.search.iter().map(|d| d.join(&name)).find(|p| p.exists()) {
                 Some(p) => {
                     by_name.entry(name).or_insert_with(|| p.clone());
-                    queue.push_back(p);
+                    next.push(p);
                 }
                 None => missing.push((path.clone(), name)),
             }
         }
-    }
+        Ok::<_, io::Error>(next)
+    })?;
+    files.extend(leads_to);
     for (of, name) in missing {
         if !by_name.contains_key(&name) {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{}: needs {name}, which it doesn't find", of.display())));

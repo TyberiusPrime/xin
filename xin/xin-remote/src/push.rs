@@ -244,24 +244,13 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
     }
 
     // Objects, references before the objects that reference them.
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    fn visit(project: &Store, oh: Id, missing: &BTreeSet<Id>, seen: &mut BTreeSet<Id>, order: &mut Vec<Id>) -> Result<()> {
-        if !missing.contains(&oh) || !seen.insert(oh) {
-            return Ok(());
-        }
-        for r in project.refs(&oh)? {
-            visit(project, r, missing, seen, order)?;
-        }
-        order.push(oh);
-        Ok(())
+    if let Some(oh) = missing_objects.iter().find(|oh| !objects.contains(oh)) {
+        return Err(PushError::Protocol(format!("the receiver asked for {oh}, which wasn't offered")));
     }
-    for oh in &missing_objects {
-        if !objects.contains(oh) {
-            return Err(PushError::Protocol(format!("the receiver asked for {oh}, which wasn't offered")));
-        }
-        visit(project, *oh, &missing_objects, &mut seen, &mut order)?;
-    }
+    // Only objects the receiver misses are followed.
+    let order = xin_store::walk::post_order(missing_objects.iter().copied(), |oh| {
+        Ok::<_, StoreError>(project.refs(oh)?.into_iter().filter(|r| missing_objects.contains(r)))
+    })?;
     for oh in order {
         let manifest = project.wire_manifest(&oh)?;
         let node = tree_from_manifest(&Value::Object(manifest.clone()))?;
