@@ -1198,9 +1198,8 @@ Options:
           since, so they can be irreplaceable
 
       --days <DAYS>
-          How many earlier days with changes keep their earliest and median build
-          
-          [default: 30]
+          How many earlier days with changes keep their earliest and median build (default: the
+          program's `xin.retention`, else 30)
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`)
@@ -1255,9 +1254,7 @@ Options:
 
       --days <DAYS>
           How many earlier days with changes keep their earliest and median build (as in `xin store
-          gc`)
-          
-          [default: 30]
+          gc`; default: the program's `xin.retention`, else 30)
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`)

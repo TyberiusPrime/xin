@@ -1044,6 +1044,7 @@ class State:
         self.flakes: dict[str, list[Flake]] = {}  # D-64: by name, one per pin
         self.follows: dict[str, tuple[str, Stack]] = {}  # D-64: name → (url, where)
         self.stores: dict[str, Store | Remote] = {}  # D-69: in declaration order
+        self.retention: tuple[dict[str, Any], Stack] | None = None  # D-116
 
     # declaring
 
@@ -1117,7 +1118,15 @@ class State:
         default = next((s.name for s in self.stores.values() if isinstance(s, Store) and s.default), None)
         if default:
             out["defaults"] = {"meta": {"store": default}}
+        if self.retention is not None:
+            out["retention"] = self.retention[0]
         return out
+
+    def declare_retention(self, policy: dict[str, Any], stack: Stack) -> None:
+        """`xin.retention` (D-116): once per program."""
+        if self.retention is not None:
+            raise XinError(f"xin.retention is declared twice\n{where(self.retention[1], 'declared')}\n{where(stack, 'declared')}")
+        self.retention = (policy, stack)
 
     def check_stores(self, nodes: dict[str, Any]) -> None:
         """Every `store=` names a declared store, not a remote (D-69)."""

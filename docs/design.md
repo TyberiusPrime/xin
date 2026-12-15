@@ -3549,7 +3549,9 @@ not anything needs it, so the next `xin build` would run the job again.
 - Removing the outputs as soon as every job that uses them has succeeded, without waiting for
   GC, is for later: it needs care while `xin watch` may start a new version that wants them.
 
-**D-116. The project declares how long its history keeps results: `xin.retention`** (refines
+**D-116. The project declares how long its history keeps results: `xin.retention`**
+(implemented: `Retention` in `xin-store/src/gc.rs`, `declared_retention` in
+`xin-cli/src/main.rs`; refines
 D-41, D-105, D-113, D-114). GC's activity window (D-41) suits a project worked on now and then;
 one built by a cron job every hour, or a test project, wants "the last 10". The policy belongs
 to the project, like its stores (D-69), not to each `xin store gc` command line: it is

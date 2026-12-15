@@ -27,6 +27,17 @@ rebuild anything. Results are kept for some snapshots only:
   (`--days 60` keeps more);
 - whatever a directory `xin-results*` in the project links to.
 
+A project that's built on a schedule, or a test project, may want other rules. The program
+declares them, and `xin store gc` and `xin store prune` follow them:
+
+```python
+xin.retention(days=None, last=10)        # the last ten builds, and HEAD and bookmarks
+xin.retention(last_per_target=3)         # the window, and the last three of each `xin build <targets>`
+xin.retention(prune_pins=False)          # prune leaves xin.lock alone
+```
+
+A snapshot is kept if any rule keeps it. `--days` on the command line overrides `days`.
+
 HEAD and bookmarks keep everything they were built from. Other kept snapshots keep only their
 results, the outputs their `xin-results*/` view linked, and what those refer to: their
 intermediates are rebuilt if you go back to them. The latest build of each set of targets

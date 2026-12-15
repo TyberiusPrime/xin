@@ -128,6 +128,7 @@ __all__ = [
     "read_tsv",
     "reference",
     "remote",
+    "retention",
     "store",
     "tree",
     "under",
@@ -169,6 +170,30 @@ def store(name: str, path: str, *, id: str | None = None, default: bool = False)
     s = STATE.declare_store(Store(name, path, id, default, user_stack()))
     assert isinstance(s, Store)
     return s
+
+
+def retention(
+    *, days: int | None = 30, last: int | None = None, last_per_target: int | None = None, prune_pins: bool = True
+) -> None:
+    """Which builds `xin store gc` keeps the results of, and `xin store prune` keeps at all:
+    HEAD and bookmarks always, and every snapshot one of these rules keeps:
+    - `days`: today's builds, those of the last earlier day with changes, and the first and the
+      median build of this many earlier days with changes; `None`: none of these;
+    - `last`: the latest builds;
+    - `last_per_target`: the latest builds of each set of targets (`xin build qc`, `xin build`).
+    `prune_pins=False`: `xin store prune` leaves `xin.lock` alone. Once per program; without
+    it, `days=30` alone. `xin.retention(days=None, last=10)` keeps the last ten builds."""
+    for name, v, least in (("days", days, 0), ("last", last, 1), ("last_per_target", last_per_target, 1)):
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < least):
+            raise XinError(f"xin.retention({name}={v!r}): expected a whole number of at least {least}, or None")
+    if not isinstance(prune_pins, bool):
+        raise XinError(f"xin.retention(prune_pins={prune_pins!r}): expected True or False")
+    policy: dict[str, Any] = {"days": days, "prune_pins": prune_pins}
+    if last is not None:
+        policy["last"] = last
+    if last_per_target is not None:
+        policy["last_per_target"] = last_per_target
+    STATE.declare_retention(policy, user_stack())
 
 
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:

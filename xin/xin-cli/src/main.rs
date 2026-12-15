@@ -587,9 +587,10 @@ enum StoreCmd {
         /// have changed since, so they can be irreplaceable.
         #[arg(long)]
         remove_ingested: bool,
-        /// How many earlier days with changes keep their earliest and median build.
-        #[arg(long, default_value_t = 30)]
-        days: usize,
+        /// How many earlier days with changes keep their earliest and median build (default:
+        /// the program's `xin.retention`, else 30).
+        #[arg(long)]
+        days: Option<usize>,
         /// List every kept snapshot.
         #[arg(short, long)]
         verbose: bool,
@@ -619,9 +620,9 @@ enum StoreCmd {
         #[arg(short, long)]
         yes: bool,
         /// How many earlier days with changes keep their earliest and median build (as in
-        /// `xin store gc`).
-        #[arg(long, default_value_t = 30, conflicts_with = "before")]
-        days: usize,
+        /// `xin store gc`; default: the program's `xin.retention`, else 30).
+        #[arg(long, conflicts_with = "before")]
+        days: Option<usize>,
         /// Instead: prune every snapshot made before this local date or time
         /// (`2026-11-30`, `2026-11-30 14:00`).
         #[arg(long, value_name = "DATE")]
@@ -2001,20 +2002,66 @@ fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path
 }
 
 /// Why a snapshot is kept, in words.
-fn keep_words(why: &[xin_store::Keep]) -> String {
+/// The program's `xin.retention` (D-116), from HEAD's graph; `None`: not declared (or no
+/// HEAD, or a graph this xin can't read).
+fn declared_retention(s: &Store) -> Option<xin_graph::format::RetentionDecl> {
+    let head = s.head().ok()??;
+    let snap = s.snapshot(&head).ok()?;
+    let Value::Object(m) = snap else { return None };
+    let Some(Value::Str(g)) = m.get("graph") else { return None };
+    let oh = Id::parse_as(xin_store::HashKind::Oh, g).ok()?;
+    let text = fs::read_to_string(s.object_path(&oh)).ok()?;
+    xin_graph::parse(&text).ok()?.retention
+}
+
+/// The declared retention, `--days` overriding its window.
+fn retention_with(declared: Option<xin_graph::format::RetentionDecl>, days: Option<usize>) -> xin_store::Retention {
+    let mut r = declared.map(|d| d.keep).unwrap_or_default();
+    if days.is_some() {
+        r.days = days;
+    }
+    r
+}
+
+/// `last 10, the days with changes of the last 30`, for a report.
+fn retention_words(r: &xin_store::Retention) -> String {
+    let mut w = vec![];
+    match r.days {
+        Some(d) => w.push(format!("today, the last day with changes and {d} earlier ones")),
+        None => w.push("no days with changes".to_owned()),
+    }
+    if r.last > 0 {
+        w.push(format!("the last {}", r.last));
+    }
+    if r.last_per_target > 0 {
+        w.push(format!("the last {} of each set of targets", r.last_per_target));
+    }
+    w.join(", ")
+}
+
+fn keep_words(why: &[xin_store::Keep], r: &xin_store::Retention) -> String {
     why.iter()
         .map(|k| match k {
-            xin_store::Keep::Head => "HEAD",
-            xin_store::Keep::Bookmark => "bookmark",
-            xin_store::Keep::Today => "today",
-            xin_store::Keep::LastActiveDay => "last day with changes",
-            xin_store::Keep::Earliest => "earliest of its day",
-            xin_store::Keep::Median => "median of its day",
-            xin_store::Keep::After => "after the cut-off",
-            xin_store::Keep::View => "a result view",
+            xin_store::Keep::Last => format!("last {}", r.last),
+            xin_store::Keep::LastOfTarget => format!("last {} of its targets", r.last_per_target),
+            k => keep_word(*k).to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn keep_word(k: xin_store::Keep) -> &'static str {
+    match k {
+        xin_store::Keep::Head => "HEAD",
+        xin_store::Keep::Bookmark => "bookmark",
+        xin_store::Keep::Today => "today",
+        xin_store::Keep::LastActiveDay => "last day with changes",
+        xin_store::Keep::Earliest => "earliest of its day",
+        xin_store::Keep::Median => "median of its day",
+        xin_store::Keep::After => "after the cut-off",
+        xin_store::Keep::View => "a result view",
+        xin_store::Keep::Last | xin_store::Keep::LastOfTarget => "kept by retention",
+    }
 }
 
 /// A local date or date and time (`2026-11-30`, `2026-11-30 14:00`) as Unix ms.
@@ -2055,7 +2102,7 @@ fn view_snapshots(s: &Store, store_path: &std::path::Path) -> Res<Vec<Id>> {
 struct PruneArgs {
     dry_run: bool,
     yes: bool,
-    days: usize,
+    days: Option<usize>,
     before: Option<String>,
     verbose: bool,
     /// Leave `xin.lock` as it is (D-113).
@@ -2065,9 +2112,12 @@ struct PruneArgs {
 fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<ExitCode> {
     let PruneArgs { dry_run, yes, days, ref before, verbose, keep_pins } = *a;
     let before = before.as_deref();
+    let declared = declared_retention(s);
+    let retention = retention_with(declared, days);
+    let keep_pins = keep_pins || declared.is_some_and(|d| !d.prune_pins);
     let opts = xin_store::PruneOptions {
         dry_run: true,
-        active_days: days,
+        retention,
         before_ms: before.map(local_time_ms).transpose()?,
         keep: view_snapshots(s, store_path)?,
     };
@@ -2088,7 +2138,7 @@ fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<
         let all = s.all_history()?;
         for e in all.iter().filter(|e| r.kept.contains_key(&e.snap)) {
             let why: Vec<xin_store::Keep> = r.kept[&e.snap].iter().copied().collect();
-            println!("  {} UTC  {}  {}", log::utc(e.time_ms), &e.snap.to_string()[..17], keep_words(&why));
+            println!("  {} UTC  {}  {}", log::utc(e.time_ms), &e.snap.to_string()[..17], keep_words(&why, &retention));
         }
     }
     let failed = match r.failed_records {
@@ -2219,7 +2269,7 @@ fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store:
 struct GcArgs {
     dry_run: bool,
     remove_ingested: bool,
-    days: usize,
+    days: Option<usize>,
     verbose: bool,
     stale_days: i64,
 }
@@ -2246,10 +2296,15 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
             ),
         }
     }
+    let declared = declared_retention(s);
+    let retention = retention_with(declared, days);
+    if declared.is_some() || days.is_some() {
+        println!("retention: {}", retention_words(&retention));
+    }
     let r = s.gc(&xin_store::GcOptions {
         dry_run,
         remove_ingested,
-        active_days: days,
+        retention,
         extra_roots,
         stale_days,
         only: None,
@@ -2259,7 +2314,7 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
     if verbose {
         for (t, snap, why) in &r.kept {
             let what = if r.full.contains(snap) { "build closure" } else { "targets" };
-            println!("  {} UTC  {}  {} ({what})", log::utc(*t), &snap.to_string()[..17], keep_words(why));
+            println!("  {} UTC  {}  {} ({what})", log::utc(*t), &snap.to_string()[..17], keep_words(why, &retention));
         }
     }
     println!(

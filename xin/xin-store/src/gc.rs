@@ -38,8 +38,8 @@ pub struct GcOptions {
     pub dry_run: bool,
     /// Delete dead objects that were copied in by `ingest` too.
     pub remove_ingested: bool,
-    /// How many earlier days with changes keep their earliest and median snapshot.
-    pub active_days: usize,
+    /// Which snapshots keep their outputs (D-41, D-116).
+    pub retention: Retention,
     /// More live objects (the project's result view).
     pub extra_roots: Vec<Id>,
     /// Project roots not refreshed for this many days are reported as stale (D-42).
@@ -54,11 +54,29 @@ impl Default for GcOptions {
         GcOptions {
             dry_run: false,
             remove_ingested: false,
-            active_days: 30,
+            retention: Retention::default(),
             extra_roots: Vec::new(),
             stale_days: 90,
             only: None,
         }
+    }
+}
+
+/// Which snapshots GC keeps (D-116): HEADs and bookmarks always, and the union of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    /// The activity window (D-41): today, the last earlier day with changes, and the earliest
+    /// and median snapshot of this many earlier days with changes. `None`: no window.
+    pub days: Option<usize>,
+    /// The latest this many snapshots of each history (0: none).
+    pub last: usize,
+    /// The latest this many snapshots of each set of targets in each history (0: none).
+    pub last_per_target: usize,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Retention { days: Some(30), last: 0, last_per_target: 0 }
     }
 }
 
@@ -75,6 +93,10 @@ pub enum Keep {
     After,
     /// A result view in the project is named after it (`xin-results@<snap>/`, D-105).
     View,
+    /// One of the latest of its history ([`Retention::last`], D-116).
+    Last,
+    /// One of the latest of its set of targets ([`Retention::last_per_target`], D-116).
+    LastOfTarget,
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +253,7 @@ pub(crate) struct Window {
 
 impl Store {
     /// HEADs, bookmarks and the activity-based window of every working directory (D-41).
-    pub(crate) fn window(&self, active_days: usize, now_ms: i64) -> Result<Window> {
+    pub(crate) fn window(&self, retention: &Retention, now_ms: i64) -> Result<Window> {
         // Every working directory: the project and its clones (D-68), each with its own
         // history and HEAD.
         let wts: Vec<Option<String>> = std::iter::once(None).chain(self.worktrees()?.into_iter().map(|w| Some(w.id))).collect();
@@ -273,8 +295,23 @@ impl Store {
                     changed,
                 });
             }
-            for (snap, why) in select_window(&entries, now_ms, active_days, local_day) {
-                keep.entry(snap).or_default().extend(why);
+            if let Some(days) = retention.days {
+                for (snap, why) in select_window(&entries, now_ms, days, local_day) {
+                    keep.entry(snap).or_default().extend(why);
+                }
+            }
+            for e in history.iter().rev().take(retention.last) {
+                keep.entry(e.snap).or_default().insert(Keep::Last);
+            }
+            if retention.last_per_target > 0 {
+                let mut seen: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+                for e in history.iter().rev() {
+                    let n = seen.entry(snaps[&e.snap].get("targets").map(Value::encode).unwrap_or_default()).or_default();
+                    if *n < retention.last_per_target {
+                        *n += 1;
+                        keep.entry(e.snap).or_default().insert(Keep::LastOfTarget);
+                    }
+                }
             }
             if let Some(h) = self.head_of(wt.as_deref())? {
                 keep.entry(h).or_default().insert(Keep::Head);
@@ -331,7 +368,7 @@ impl Store {
 
         let mut report = GcReport::default();
         let now = jiff::Timestamp::now();
-        let Window { histories, snaps, keep, full } = self.window(opts.active_days, now.as_millisecond())?;
+        let Window { histories, snaps, keep, full } = self.window(&opts.retention, now.as_millisecond())?;
         report.snapshots = snaps.len();
         let all: Vec<(i64, Id)> = histories.iter().flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap))).collect();
 

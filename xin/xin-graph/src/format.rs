@@ -32,6 +32,14 @@ fn invalid<T>(at: impl Into<String>, why: impl Into<String>) -> Result<T> {
     })
 }
 
+/// The program's `xin.retention` (D-116).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionDecl {
+    pub keep: xin_store::Retention,
+    /// `xin store prune` removes the pins only pruned snapshots used (D-113).
+    pub prune_pins: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Graph {
     /// Other stores the project uses, in lookup order (D-12, D-42).
@@ -45,6 +53,8 @@ pub struct Graph {
     /// The files the graph was made from (D-66), relative to the project root or absolute:
     /// kept in the snapshot, not part of any recipe.
     pub sources: Vec<String>,
+    /// `retention` (D-116): which snapshots GC keeps; `None`: the defaults.
+    pub retention: Option<RetentionDecl>,
     /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
     /// not part of any recipe.
     pub locations: BTreeMap<String, Vec<String>>,
@@ -600,6 +610,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         return invalid("graph.sources", format!("not a path: {bad:?}"));
     }
     let locations = parse_locations(top.get("locations"))?;
+    let retention = top.get("retention").map(parse_retention).transpose()?;
     top.finish()?;
 
     let mut nodes = BTreeMap::new();
@@ -621,10 +632,35 @@ pub fn parse(text: &str) -> Result<Graph> {
     if let Some(id) = locations.keys().find(|id| !nodes.contains_key(*id)) {
         return invalid(format!("locations.{id}"), "no node has this id");
     }
-    let g = Graph { stores, remotes, nodes, exports, sources, locations };
+    let g = Graph { stores, remotes, nodes, exports, sources, retention, locations };
     check_refs(&g)?;
     topo_order(&g, None)?;
     Ok(g)
+}
+
+/// `retention` (D-116): `{days, last, last_per_target, prune_pins}`, each optional.
+fn parse_retention(v: &J) -> Result<RetentionDecl> {
+    let mut f = Fields::new("retention".into(), v)?;
+    let count = |f: &mut Fields, k: &'static str, min: u64| -> Result<Option<usize>> {
+        match f.get(k) {
+            None | Some(J::Null) => Ok(None),
+            Some(J::Number(n)) if n.as_u64().is_some_and(|n| n >= min) => Ok(Some(n.as_u64().unwrap_or_default() as usize)),
+            Some(_) => invalid(f.at(k), format!("expected a whole number of at least {min}, or null")),
+        }
+    };
+    let days = match f.get("days") {
+        None => Some(30),
+        _ => count(&mut f, "days", 0)?,
+    };
+    let last = count(&mut f, "last", 1)?.unwrap_or(0);
+    let last_per_target = count(&mut f, "last_per_target", 1)?.unwrap_or(0);
+    let prune_pins = match f.get("prune_pins") {
+        None => true,
+        Some(J::Bool(b)) => *b,
+        Some(_) => return invalid(f.at("prune_pins"), "expected true or false"),
+    };
+    f.finish()?;
+    Ok(RetentionDecl { keep: xin_store::Retention { days, last, last_per_target }, prune_pins })
 }
 
 /// `locations`: job id → where it was declared, `"<file>:<line>"` each.
@@ -1589,6 +1625,19 @@ mod tests {
         let clash = parse(r#"{"xin":1,"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
             "a":{"kind":"build","drv":{"base": "b", "script":"x","outputs":["out","c"]}},"a/c":{"kind":"build","drv":{"base": "b", "script":"x"}}}}"#).unwrap();
         assert!(clash.target(&[]).unwrap_err().to_string().contains("declare one"));
+    }
+
+    #[test]
+    fn retention_is_read_and_checked() {
+        let g = |r: &str| format!(r#"{{"xin":1,"retention":{r},"nodes":{{}}}}"#);
+        assert_eq!(parse(r#"{"xin":1,"nodes":{}}"#).unwrap().retention, None);
+        let r = parse(&g(r#"{"days":null,"last":10,"prune_pins":false}"#)).unwrap().retention.unwrap();
+        assert_eq!(r.keep, xin_store::Retention { days: None, last: 10, last_per_target: 0 });
+        assert!(!r.prune_pins);
+        let r = parse(&g(r#"{"last_per_target":3}"#)).unwrap().retention.unwrap();
+        assert_eq!(r.keep, xin_store::Retention { days: Some(30), last: 0, last_per_target: 3 });
+        assert!(err(&g(r#"{"last":0}"#)).contains("retention.last: expected a whole number of at least 1"));
+        assert!(err(&g(r#"{"keep":1}"#)).contains("unknown field \"keep\""));
     }
 
     #[test]

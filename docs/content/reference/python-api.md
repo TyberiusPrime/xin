@@ -1021,3 +1021,24 @@ entry for `root`: the output's `lib/python3.X/site-packages` (or the output itse
 has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete
 `import pandas` in `scripts/`. Entries xin wrote for roots no longer declared are removed;
 the user's own stay. `language` is "python", the only one so far.
+
+### `xin.retention` {#retention}
+
+```python
+def retention(
+    *,
+    days: int | None = 30,
+    last: int | None = None,
+    last_per_target: int | None = None,
+    prune_pins: bool = True,
+) -> None
+```
+
+Which builds `xin store gc` keeps the results of, and `xin store prune` keeps at all:
+HEAD and bookmarks always, and every snapshot one of these rules keeps:
+- `days`: today's builds, those of the last earlier day with changes, and the first and the
+  median build of this many earlier days with changes; `None`: none of these;
+- `last`: the latest builds;
+- `last_per_target`: the latest builds of each set of targets (`xin build qc`, `xin build`).
+`prune_pins=False`: `xin store prune` leaves `xin.lock` alone. Once per program; without
+it, `days=30` alone. `xin.retention(days=None, last=10)` keeps the last ten builds.

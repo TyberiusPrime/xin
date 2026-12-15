@@ -23,9 +23,8 @@ type Record = (String, BTreeMap<String, Value>);
 pub struct PruneOptions {
     /// Only report.
     pub dry_run: bool,
-    /// The window of `gc` (D-41): how many earlier days with changes keep their earliest and
-    /// median snapshot. Ignored with `before_ms`.
-    pub active_days: usize,
+    /// What `gc` keeps (D-41, D-116). Ignored with `before_ms`.
+    pub retention: crate::Retention,
     /// Instead of the window: keep the snapshots made at or after this time (Unix ms).
     pub before_ms: Option<i64>,
     /// More snapshots to keep (those a result view in the project is named after).
@@ -202,7 +201,7 @@ impl Store {
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        let Window { histories, snaps, mut keep, .. } = self.window(opts.active_days, now_ms)?;
+        let Window { histories, snaps, mut keep, .. } = self.window(&opts.retention, now_ms)?;
         if let Some(before) = opts.before_ms {
             keep.retain(|_, why| why.contains(&Keep::Head) || why.contains(&Keep::Bookmark));
             for (_, h) in &histories {

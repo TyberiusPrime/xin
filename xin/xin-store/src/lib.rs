@@ -24,7 +24,7 @@ pub mod tree;
 pub const USER_AGENT: &str = concat!("xin/", env!("CARGO_PKG_VERSION"));
 
 pub use canon::{CanonError, Value};
-pub use gc::{GcLock, GcOptions, GcReport, Keep, RootStatus, SweepReport};
+pub use gc::{GcLock, GcOptions, GcReport, Keep, Retention, RootStatus, SweepReport};
 pub use hash::{Digest, HashKind, Id, IdError};
 pub use history::{HistoryEntry, Worktree};
 pub use history_prune::{PruneMarker, PruneOptions, PruneReport};
