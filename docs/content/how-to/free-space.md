@@ -43,6 +43,7 @@ $ xin store prune -n
 snapshots: 412 in the history, 371 would be pruned (2026-09-02 08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept
 records:   1630 execution record(s) (12 of failed runs that later succeeded) and 1540 recipe(s) would be removed
 logs:      2911 would be removed (1.3 GiB)
+pins:      64 in xin.lock, 9 would be removed (used only by pruned snapshots)
 $ xin store prune                 # asks first; -y doesn't
 $ xin store gc                    # then frees what only they needed
 ```
@@ -51,6 +52,11 @@ $ xin store gc                    # then frees what only they needed
 snapshots a `xin-results@…/` view is named after always stay. Records and logs of jobs whose
 results are still in the store stay too, and so do those of jobs in a kept snapshot, except
 failed runs of a job that later succeeded.
+
+The project's `xin.lock` loses the pins that only pruned snapshots used (`-v` lists them):
+the URLs, branches and netbuilds you tried and dropped. A pin a kept snapshot used, or one made
+since the oldest kept snapshot, stays. The change shows in the lock's diff; a removed pin that
+is needed again is pinned anew on the next build, which says so.
 
 Pruning can't be undone: `xin snapshot diff`, `xin job history` and `xin job log` no longer see
 those builds, and `HEAD~n` counts only what's left. Where snapshots were pruned, the history

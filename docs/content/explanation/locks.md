@@ -36,12 +36,16 @@ written automatically. Its known problems are each dealt with:
 To make a pin explicit, copy it into the program (`sha256=`, `rev=`, `oh=`): the lock entry
 is then not needed.
 
-## Why the lock is never cleaned up
+## Why builds never clean up the lock
 
 An entry the current graph doesn't use may still matter: a branch of the program that isn't
 built right now, a netbuild whose key is known only once its inputs are built. A pin dropped by
 mistake would be re-pinned silently to whatever the source serves then, which is exactly what
-a pin is there to prevent. Unused entries cost a few lines.
+a pin is there to prevent.
+
+The history knows more than the graph: every snapshot records which pins its jobs used. So
+`xin store prune`, when it forgets old snapshots, also removes the pins that only they used,
+lists them, and asks first. What you tried and dropped goes; what any kept build used stays.
 
 What leaves the project is different: a [pruned clone](../../how-to/publish/) keeps only the
 pins its jobs used.

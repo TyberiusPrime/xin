@@ -14,6 +14,7 @@ mod keys;
 mod statusbar;
 mod watch;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
@@ -607,7 +608,8 @@ enum StoreCmd {
     /// with --before those made before a date. HEAD, bookmarks and snapshots a result view is
     /// named after (`xin-results@<snapshot>/`) stay. With them go the recipes, execution records
     /// and logs of jobs no remaining snapshot has and whose result is gone from the store, and
-    /// the failed runs of every job that succeeded later. The history says where snapshots were
+    /// the failed runs of every job that succeeded later, and the pins in the project's
+    /// `xin.lock` that only pruned snapshots used. The history says where snapshots were
     /// pruned. `xin store gc` afterwards collects the objects only they needed.
     Prune {
         /// Only show what would be pruned.
@@ -2079,7 +2081,22 @@ fn prune_history(s: &Store, store_path: &std::path::Path, dry_run: bool, yes: bo
     if r.attempts > 0 {
         println!("failed:    {} kept attempt(s) {would}removed", r.attempts);
     }
-    if r.pruned.is_empty() && r.records == 0 && r.logs == 0 && r.attempts == 0 {
+    // D-113: the pins only pruned snapshots used.
+    let pins = match project_of(store_path).map(|root| root.join("xin.lock")).filter(|l| l.exists()) {
+        Some(lock) => {
+            let p = pins_to_prune(s, &lock, &r.kept)?;
+            println!("pins:      {} in xin.lock, {} {would}removed (used only by pruned snapshots)", p.of, p.gone.len());
+            if verbose {
+                for (kind, jobs) in p.gone.values() {
+                    println!("  {kind}  {jobs}");
+                }
+            }
+            Some((lock, p))
+        }
+        None => None,
+    };
+    let no_pins = pins.as_ref().is_none_or(|(_, p)| p.gone.is_empty());
+    if r.pruned.is_empty() && r.records == 0 && r.logs == 0 && r.attempts == 0 && no_pins {
         println!("nothing to prune");
         return Ok(ExitCode::SUCCESS);
     }
@@ -2091,14 +2108,89 @@ fn prune_history(s: &Store, store_path: &std::path::Path, dry_run: bool, yes: bo
         return Ok(ExitCode::FAILURE);
     }
     let r = s.prune_history(&xin_store::PruneOptions { dry_run: false, ..opts })?;
+    let mut forgot = 0;
+    if let Some((lock, p)) = pins
+        && !p.gone.is_empty()
+    {
+        let mut l = LockFile::load(&lock)?;
+        let keep: BTreeSet<Id> = l.entries().map(|(k, _)| *k).filter(|k| !p.gone.contains_key(k)).collect();
+        forgot = l.retain_keys(&keep);
+        l.save()?;
+    }
     println!(
-        "pruned {} snapshot(s), {} record(s), {} log(s) ({}); `xin store gc` collects the objects only they needed",
+        "pruned {} snapshot(s), {} record(s), {} log(s) ({}), {forgot} pin(s); `xin store gc` collects the objects only they needed",
         r.pruned.len(),
         r.records,
         r.logs,
         human(r.log_bytes)
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// The entries of a project's lock that only pruned snapshots used (D-113).
+struct PinsToPrune {
+    /// Entries in the lock.
+    of: usize,
+    /// Those to remove: their kind and the jobs that used them, for `-v`.
+    gone: BTreeMap<Id, (String, String)>,
+}
+
+/// D-113: an entry of `lock` stays if a snapshot in `kept` used it (by its result's lock keys,
+/// by job id for results from before those, by the lock it started with for one without a
+/// result), or if it was pinned since the oldest kept snapshot.
+fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store::Keep>>) -> Res<PinsToPrune> {
+    let l = LockFile::load(lock)?;
+    let (mut keys, mut jobs) = (BTreeSet::new(), BTreeSet::new());
+    let lock_key = |v: &xin_store::Value| match v {
+        xin_store::Value::Str(k) => Id::parse_as(xin_store::HashKind::Lock, k).ok(),
+        _ => None,
+    };
+    for snap in kept.keys() {
+        match s.snapshot_result(snap)? {
+            Some(xin_store::Value::Object(r)) => {
+                let Some(xin_store::Value::Object(js)) = r.get("jobs") else { continue };
+                let per_job = r.get("lock_per_job") == Some(&xin_store::Value::Bool(true));
+                for (id, j) in js {
+                    match (per_job, j) {
+                        (true, xin_store::Value::Object(j)) => {
+                            if let Some(xin_store::Value::Array(a)) = j.get("lock") {
+                                keys.extend(a.iter().filter_map(lock_key));
+                            }
+                        }
+                        _ => {
+                            jobs.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            _ => {
+                // Killed before it was done: every pin it started with.
+                if let xin_store::Value::Object(rec) = s.snapshot_record(snap)?
+                    && let Some(xin_store::Value::Str(oh)) = rec.get("config_before")
+                    && let Ok(oh) = Id::parse_as(xin_store::HashKind::Oh, oh)
+                {
+                    let before = LockFile::parse(lock, &fs::read(s.object_path(&oh))?)?;
+                    keys.extend(before.entries().map(|(k, _)| *k));
+                }
+            }
+        }
+    }
+    let oldest_s = s.all_history()?.iter().filter(|h| kept.contains_key(&h.snap)).map(|h| h.time_ms / 1000).min();
+    let gone = l
+        .entries()
+        .filter(|(k, e)| !keys.contains(*k) && e.used_by.is_disjoint(&jobs) && oldest_s.is_some_and(|t| e.first_pinned < t))
+        .map(|(k, e)| {
+            let kind = match &e.spec {
+                xin_store::Value::Object(m) => match m.get("kind") {
+                    Some(xin_store::Value::Str(k)) => k.clone(),
+                    _ => "?".into(),
+                },
+                _ => "?".into(),
+            };
+            (*k, (kind, e.used_by.iter().cloned().collect::<Vec<_>>().join(", ")))
+        })
+        .collect();
+    Ok(PinsToPrune { of: l.entries().count(), gone })
 }
 
 struct GcArgs {

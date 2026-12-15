@@ -354,7 +354,8 @@ snapshots. It removes the history entries and `s/` files of the snapshots GC doe
 `xin-results@<snap>/` view stay), then the `d/` recipes, `x/` records and kept failed attempts
 of every IH that no kept snapshot has and whose realisation's outputs are gone, the failed
 records of a job (by `job_id`) that has a later successful one, and every `l/` log no remaining
-record names. Each run of removed entries gets a marker,
+record names, and from the project's `xin.lock` the entries no kept snapshot used that were
+pinned before the oldest kept one (D-113). Each run of removed entries gets a marker,
 `refs/…/history/<first ms>-pruned-<rand>.json` (`{"v":1,"first_ms","last_ms","count","at_ms"}`),
 which readers of entries skip: its name has no snapshot hash. Realisations (`r/`, `p/`) stay.
 

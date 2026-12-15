@@ -3484,8 +3484,8 @@ IFD results through them. They cluttered the project and its completions.
   `xin-results-xin-ifd*/` and `xin-results-xin-editor*/` (their links and the directories that
   leaves empty, as `remove_view` does), so existing projects are cleaned up too.
 
-**D-113. `xin store prune` forgets the pins only pruned snapshots used** (refines D-23, D-100,
-D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
+**D-113. `xin store prune` forgets the pins only pruned snapshots used** (implemented:
+`pins_to_prune` in `xin-cli/src/main.rs`; refines D-23, D-100, D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
 can't be told from the graph alone, and a pin dropped by mistake is silently pinned again to
 whatever the source serves then. So it only grew: every URL, branch and netbuild recipe ever
 tried stayed. Prune knows better than the graph: snapshot results name the lock keys each job
