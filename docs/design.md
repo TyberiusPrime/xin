@@ -3528,6 +3528,26 @@ in its recipe was needed only to build it.
 - `xin store gc -v` says which: `HEAD, today (build closure)`, `today (targets)`.
 - Later: a policy to choose (D-116), and where the runtime closure ends for nested projects.
 
+**D-115. Ephemeral jobs: outputs nothing keeps, made again only when needed** (refines D-41,
+D-114). Some intermediates are too big to keep even for HEAD: an unpacked archive, an unsorted
+BAM. Leaving them to GC alone is not enough: a build makes a collected output again whether or
+not anything needs it, so the next `xin build` would run the job again.
+- **Declared:** `xin.build(…, ephemeral=True)`, `meta.ephemeral` in the graph. Not hashed: it
+  changes no recipe. Not for netbuilds, whose output is their pin.
+- **GC:** an ephemeral job's outputs are no root of any snapshot, HEAD and bookmarks included,
+  unless they are among its `target_outputs` (a view links them). Nor are they kept as a recipe
+  input of the jobs that use them. What a kept output refers to (`refs`) stays, as always.
+  Snapshots record them: `ephemeral`, a list of job ids.
+- **Builds:** an ephemeral job whose realisation is known but whose outputs are gone counts as
+  `cached` (its outputs' hashes are known: the jobs that use it get their recipes and are looked
+  up as usual) when only build jobs use it in this evaluation and the view doesn't link it.
+  Should one of them have to run, the ephemeral job runs first and that job after it, as a
+  remote object is downloaded first (D-50). Its line then says `built`. If that run fails, or
+  gives other outputs than before (nondeterministic: D-4), the job that needed it fails and
+  says why.
+- Removing the outputs as soon as every job that uses them has succeeded, without waiting for
+  GC, is for later: it needs care while `xin watch` may start a new version that wants them.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

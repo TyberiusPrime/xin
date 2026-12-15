@@ -202,3 +202,48 @@ fn older_snapshots_keep_only_what_their_targets_need() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap(), "top\n");
 }
+
+/// D-115: GC collects an ephemeral job's outputs even for HEAD; the next build doesn't make
+/// them again until a job that uses them has to run.
+#[test]
+fn ephemeral_outputs_are_made_again_only_when_needed() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"mid": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "r1"}}, "script": "seq 1 3000 > big"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "mid"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    graph("cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // HEAD's own intermediate goes.
+    let o = xin(dir, &["store", "gc", "-n"]);
+    assert!(text(&o).contains(" live, 1 would be deleted"), "{}", text(&o));
+    assert!(xin(dir, &["store", "gc"]).status.success());
+    // Nothing needs it: it isn't made again.
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(!out.lines().any(|l| l.contains("built") && l.contains("mid")), "{out}");
+    let o = xin(dir, &["store", "gc", "-n"]);
+    assert!(text(&o).contains(" live, 0 would be deleted"), "{}", text(&o));
+
+    // `top` changes and has to run: `mid` is made first, and `top` reads it.
+    graph("echo v2; cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.lines().any(|l| l.contains("built") && l.contains("mid")), "{out}");
+    assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap().lines().count(), 3000);
+}
