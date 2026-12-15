@@ -200,6 +200,11 @@ impl<'a> FileWatch<'a> {
     fn poll(&mut self) -> Option<Version> {
         self.began = false;
         let v = self.look();
+        // A file the program read changed while it ran, perhaps where no watch saw it yet
+        // (a source it read for the first time): look again at once (D-117).
+        if self.program.as_ref().is_some_and(|p| p.changed().is_some()) {
+            self.dirty = true;
+        }
         self.status.phase(None);
         v
     }

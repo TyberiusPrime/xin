@@ -39,8 +39,10 @@ in parallel. After a read, the node read and what it depends on can't be changed
 graph would no longer match what was read.
 
 Keep IFD rounds short: the program waits for them. Under `xin watch`, a save while one runs
-stops it (its running jobs are cancelled, as by Ctrl-C) and runs the program again, so a slow
-round is started over on every save.
+(of the program, its modules, or a file it ingests) stops it (its running jobs are cancelled,
+as by Ctrl-C) and runs the program again, so a slow round is started over on every save. A
+file the program reads that changed after it read it is a change too, even when the program
+read it for the first time: the program runs again when the round is done.
 
 ## Declaring is idempotent
 

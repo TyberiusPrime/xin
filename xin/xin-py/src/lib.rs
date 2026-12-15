@@ -91,7 +91,8 @@ pub fn fingerprint(p: &Path) -> Option<xin_store::Digest> {
 pub struct Evaluation {
     /// The graph, as written to `<root>/xin.json`.
     pub text: String,
-    /// The files the graph was made from: the program and what it loaded.
+    /// The files the graph was made from: the program, what it loaded, and the sources it
+    /// read (D-117), each fingerprinted before it was read.
     pub made_from: MadeFrom,
 }
 
@@ -158,7 +159,7 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let _pipe = NoSigpipe::new();
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, host, rounds: 0, served: MadeFrom::new(), reported: false };
+    let mut parent = Parent { root: &root, host, rounds: 0, served: MadeFrom::new(), read: MadeFrom::new(), reported: false };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     parent.host.child(ch.id(), false);
@@ -166,6 +167,9 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let _ = fs::remove_file(root.join(IFD_GRAPH));
     let mut loaded = parent.served.clone();
     loaded.entry(program.clone()).or_insert(program_fp);
+    for (f, fp) in &parent.read {
+        loaded.entry(f.clone()).or_insert(*fp);
+    }
     parent.host.loaded(&loaded);
     let done = served?;
     if !status.success() {
@@ -176,7 +180,10 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
         return Err(PyError::Protocol("ended without a graph".into()));
     };
     let editors = editor::declared(&done)?;
-    let ev = finish(&root, &program, program_fp, parent.served, done)?;
+    let mut ev = finish(&root, &program, program_fp, parent.served, done)?;
+    for (f, fp) in parent.read {
+        ev.made_from.entry(f).or_insert(fp);
+    }
     let graph = Value::decode_lenient(ev.text.as_bytes())?;
     editor::update(&root, &graph, &editors, parent.host)?;
     Ok(ev)
@@ -259,6 +266,9 @@ struct Parent<'a> {
     rounds: usize,
     /// The project files sent to the program (D-75), fingerprinted when first sent (D-109).
     served: MadeFrom,
+    /// The sources of the graph as the program read them (D-117): what it was made from too,
+    /// but data, not code (not the graph's `sources`, D-66).
+    read: MadeFrom,
     /// An error message was shown.
     reported: bool,
 }
@@ -320,8 +330,27 @@ impl Parent<'_> {
         }
     }
 
+    /// The sources of `graph` (the graph so far, as a request sends it) are what the program
+    /// is made from from now on (D-117): fingerprinted the first time, before anything reads
+    /// them, here or in an IFD round.
+    fn sources(&mut self, graph: &Value) {
+        let Some(Value::Object(nodes)) = get(graph, "nodes") else { return };
+        for node in nodes.values() {
+            let leaf = matches!(get(node, "kind"), Some(Value::Str(k)) if k == "ingest" || k == "reference");
+            if let (true, Some(Value::Str(p))) = (leaf, get(node, "drv").and_then(|d| get(d, "path"))) {
+                let p = self.root.join(p);
+                let p = fs::canonicalize(&p).unwrap_or(p);
+                if !self.read.contains_key(&p) {
+                    let fp = fingerprint(&p);
+                    self.read.insert(p, fp);
+                }
+            }
+        }
+    }
+
     fn read(&mut self, msg: &Value) -> Result<Value> {
         let graph = field(msg, "graph")?;
+        self.sources(graph);
         let Value::Array(reqs) = field(msg, "reqs")? else {
             return Err(PyError::Protocol("reqs: expected an array".into()));
         };
@@ -401,6 +430,7 @@ impl Parent<'_> {
     fn use_(&mut self, msg: &Value) -> Result<Value> {
         let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
         let wanted = [(job.to_owned(), out.to_owned())];
+        self.sources(field(msg, "graph")?);
         Ok(match self.build(field(msg, "graph")?, &wanted) {
             Ok(()) => {
                 let p = ifd_path(self.root, &wanted, job, out);

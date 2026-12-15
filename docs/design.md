@@ -3574,7 +3574,8 @@ committed and shared, and snapshots record it with their graph.
 - What older snapshots keep (their targets' runtime closure, D-114) is not configurable yet;
   nested projects will need a say there.
 
-**D-117. What the graph program read of the sources is what it was made from** (refines
+**D-117. What the graph program read of the sources is what it was made from** (implemented:
+`Parent::sources` in `xin-py`, `FileWatch::poll` in `xin-cli/src/watch.rs`; refines
 D-67, D-109, D-110). A program that reads an ingest or reference node (`await
 xin.read_text(xin.ingest("samples.tsv"))`, D-67) reads the file where it is, without a build;
 one that reads a build's output builds it in an IFD round, which ingests what the build uses.
