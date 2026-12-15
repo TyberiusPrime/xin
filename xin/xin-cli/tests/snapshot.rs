@@ -173,3 +173,32 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
     assert!(text(&o).contains("nothing to prune"), "{}", text(&o));
 }
+
+/// D-114: HEAD keeps its build closure; an older snapshot only its targets' runtime closure.
+/// Here every version of `mid` but the last goes, `top` (the target, which doesn't refer to
+/// `mid`) stays.
+#[test]
+fn older_snapshots_keep_only_what_their_targets_need() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for n in [1000, 2000, 3000] {
+        project(dir, &[("mid", "r1", &format!("seq 1 {n} > big")), ("top", "mid", "echo top > f")]);
+        let o = xin(dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let o = xin(dir, &["store", "gc", "-n", "-v"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("HEAD, today (build closure)"), "{out}");
+    assert_eq!(out.matches("today (targets)").count(), 2, "{out}");
+    assert!(out.contains(" live, 2 would be deleted"), "{out}");
+    // HEAD~1's result is still there, and its intermediate is rebuilt on demand.
+    let o = xin(dir, &["store", "gc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap(), "top\n");
+}

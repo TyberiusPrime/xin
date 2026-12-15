@@ -3506,6 +3506,27 @@ used (D-100), and prune decides which snapshots stay.
   others share (a lab's template project), or to prune history now and pins later.
 - D-23's "never pruned" stays true of builds: nothing else removes entries.
 
+**D-114. Older snapshots keep their targets' runtime closure, not their build closure**
+(refines D-41, D-53, D-61). GC kept, for every snapshot in its window, the outputs of every job
+and every job's recipe inputs: the whole build closure. Under `xin watch` every save is a
+snapshot and all of today's are kept, so every version of every intermediate made today stayed,
+and two per active day for a month. xin knows better: a manifest's `refs` and `nix_refs` (found
+by scanning the output for hashes, D-35) are what an output needs at run time; everything else
+in its recipe was needed only to build it.
+- **Snapshots record their targets' outputs:** the record gets `target_outputs`, `{job id:
+  [output names]}`, the leaves of the build's view (D-61: what `xin-results…/` links), written
+  when the graph arrives (D-53).
+- **Full snapshots keep the build closure, as before:** each working directory's HEAD, every
+  bookmark, and the latest snapshot of each target set (`targets`) in each history: alternating
+  `xin build qc` and `xin build report` then rebuilds neither's intermediates. Also every
+  snapshot without `target_outputs` (made before this).
+- **Other kept snapshots keep their targets' runtime closure:** the outputs in
+  `target_outputs` (the Nix path, for a nix node), closed over `refs` and `nix_refs`. Not the
+  other jobs' outputs, not recipe inputs or bases. Going back to such a snapshot rebuilds its
+  intermediates from their recipes (`d/` stays).
+- `xin store gc -v` says which: `HEAD, today (build closure)`, `today (targets)`.
+- Later: a policy to choose (D-116), and where the runtime closure ends for nested projects.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
