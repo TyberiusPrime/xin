@@ -3413,8 +3413,8 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   lost race between two of them loses at most a pin made in the same instant, which the next
   build makes again; holding a lock across a long build would block `xin lock update`.
 
-**D-109. `xin watch` remembers the program's files as they were read** (refines D-53, D-74,
-D-107). After running the graph program, the watcher fingerprinted the files it had read, to
+**D-109. `xin watch` remembers the program's files as they were read** (implemented:
+`xin_py::MadeFrom`, `Program` in `xin-cli/src/watch.rs`; refines D-53, D-74, D-107). After running the graph program, the watcher fingerprinted the files it had read, to
 see them change. An edit saved while the program ran (an IFD round builds for minutes; an
 editor saves twice; a formatter rewrites the file after the save) was taken for what the
 graph was made from: the watcher said `--- the same graph: nothing to do` (or showed the

@@ -77,12 +77,22 @@ pub enum PyError {
 
 pub type Result<T, E = PyError> = std::result::Result<T, E>;
 
+/// Files the program read (absolute), each with its fingerprint (`ingest::fingerprint`) from
+/// before it was read (D-109): a file that differs from it changed since, and the graph may
+/// not reflect it. `None`: it couldn't be read.
+pub type MadeFrom = BTreeMap<PathBuf, Option<xin_store::Digest>>;
+
+/// The fingerprint of `p` now, to take before reading it (D-109).
+pub fn fingerprint(p: &Path) -> Option<xin_store::Digest> {
+    xin_store::ingest::fingerprint(p).ok()
+}
+
 /// What an evaluation produced.
 pub struct Evaluation {
     /// The graph, as written to `<root>/xin.json`.
     pub text: String,
-    /// The files the graph was made from (absolute): the program and what it loaded.
-    pub made_from: Vec<PathBuf>,
+    /// The files the graph was made from: the program and what it loaded.
+    pub made_from: MadeFrom,
 }
 
 /// Whether a message is an error or a warning.
@@ -108,7 +118,7 @@ pub trait Host {
     fn message(&mut self, level: Level, text: &str);
     /// The project files the program read (absolute, the program included), also when it
     /// failed: what to watch for a fix.
-    fn loaded(&mut self, _files: &[PathBuf]) {}
+    fn loaded(&mut self, _files: &MadeFrom) {}
 }
 
 /// Run the program at `program` (its directory is the project root) and write the graph to
@@ -116,6 +126,8 @@ pub trait Host {
 /// the child.
 pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evaluation> {
     let program = fs::canonicalize(program)?;
+    // Before the child can read it (D-109).
+    let program_fp = fingerprint(&program);
     let root = program.parent().expect("a file has a parent").to_owned();
     let exe = fs::canonicalize(xin)?;
     let stubs = stubs_stale(&root);
@@ -139,15 +151,13 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, host, rounds: 0, served: BTreeSet::new(), reported: false };
+    let mut parent = Parent { root: &root, host, rounds: 0, served: MadeFrom::new(), reported: false };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     let status = ch.wait()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
-    let mut loaded: Vec<PathBuf> = parent.served.iter().cloned().collect();
-    if !loaded.contains(&program) {
-        loaded.push(program.clone());
-    }
+    let mut loaded = parent.served.clone();
+    loaded.entry(program.clone()).or_insert(program_fp);
     parent.host.loaded(&loaded);
     let done = served?;
     if !status.success() {
@@ -158,7 +168,7 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
         return Err(PyError::Protocol("ended without a graph".into()));
     };
     let editors = editor::declared(&done)?;
-    let ev = finish(&root, &program, parent.served, done)?;
+    let ev = finish(&root, &program, program_fp, parent.served, done)?;
     let graph = Value::decode_lenient(ev.text.as_bytes())?;
     editor::update(&root, &graph, &editors, parent.host)?;
     Ok(ev)
@@ -166,10 +176,9 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
 /// `served`: the project files the program was given (D-75), what the graph was made from.
-fn finish(root: &Path, program: &Path, served: BTreeSet<PathBuf>, done: Value) -> Result<Evaluation> {
-    let made_from: Vec<PathBuf> = served.into_iter().collect();
-    let mut sources: Vec<Value> = made_from
-        .iter()
+fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, served: MadeFrom, done: Value) -> Result<Evaluation> {
+    let mut sources: Vec<Value> = served
+        .keys()
         .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
         .collect();
     sources.dedup();
@@ -198,10 +207,8 @@ fn finish(root: &Path, program: &Path, served: BTreeSet<PathBuf>, done: Value) -
         _ => None,
     };
     py_tree(root, &modules, stubs)?;
-    let mut made_from = made_from;
-    if !made_from.iter().any(|p| p == program) {
-        made_from.push(program.to_owned());
-    }
+    let mut made_from = served;
+    made_from.entry(program.to_owned()).or_insert(program_fp);
     Ok(Evaluation { text, made_from })
 }
 
@@ -210,8 +217,8 @@ struct Parent<'a> {
     root: &'a Path,
     host: &'a mut dyn Host,
     rounds: usize,
-    /// The project files sent to the program (D-75).
-    served: BTreeSet<PathBuf>,
+    /// The project files sent to the program (D-75), fingerprinted when first sent (D-109).
+    served: MadeFrom,
     /// An error message was shown.
     reported: bool,
 }
@@ -342,7 +349,9 @@ impl Parent<'_> {
         };
         match code_at(&p) {
             Ok((reply, files)) => {
-                self.served.extend(files);
+                for (f, fp) in files {
+                    self.served.entry(f).or_insert(fp);
+                }
                 reply
             }
             Err(why) => err(why),
@@ -390,9 +399,10 @@ impl Parent<'_> {
 }
 
 /// The code at `p`: `{"file": text}`, `{"package": {relative path: text}}` (its `.py` files,
-/// without hidden ones and `__pycache__`), or `{"missing": true}`; and the files it holds.
-fn code_at(p: &Path) -> Result<(Value, Vec<PathBuf>), String> {
-    fn walk(dir: &Path, rel: &Path, out: &mut BTreeMap<String, Value>, files: &mut Vec<PathBuf>) -> Result<(), String> {
+/// without hidden ones and `__pycache__`), or `{"missing": true}`; and the files it holds,
+/// each fingerprinted before it was read (D-109).
+fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
+    fn walk(dir: &Path, rel: &Path, out: &mut BTreeMap<String, Value>, files: &mut MadeFrom) -> Result<(), String> {
         let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -405,24 +415,26 @@ fn code_at(p: &Path) -> Result<(Value, Vec<PathBuf>), String> {
             if meta.is_dir() {
                 walk(&path, &rel.join(&name), out, files)?;
             } else if name.ends_with(".py") {
+                let fp = fingerprint(&path);
                 let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
                 out.insert(rel.join(&name).to_string_lossy().into_owned(), Value::Str(text));
-                files.push(path);
+                files.insert(path, fp);
             }
         }
         Ok(())
     }
     match fs::metadata(p) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Value::object([("missing", Value::Bool(true))]), Vec::new())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Value::object([("missing", Value::Bool(true))]), MadeFrom::new())),
         Err(e) => Err(e.to_string()),
         Ok(m) if m.is_dir() => {
-            let (mut out, mut files) = (BTreeMap::new(), Vec::new());
+            let (mut out, mut files) = (BTreeMap::new(), MadeFrom::new());
             walk(p, Path::new(""), &mut out, &mut files)?;
             Ok((Value::object([("package", Value::Object(out))]), files))
         }
         Ok(_) => {
+            let fp = fingerprint(p);
             let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
-            Ok((Value::object([("file", Value::Str(text))]), vec![p.to_owned()]))
+            Ok((Value::object([("file", Value::Str(text))]), MadeFrom::from([(p.to_owned(), fp)])))
         }
     }
 }

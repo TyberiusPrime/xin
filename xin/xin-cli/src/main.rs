@@ -1183,7 +1183,7 @@ fn unremarkable(st: &xin_graph::Status) -> bool {
 struct ProgramHost {
     store: Option<PathBuf>,
     /// The files the program read, as it said when it ended.
-    loaded: Vec<PathBuf>,
+    loaded: xin_py::MadeFrom,
 }
 
 impl ProgramHost {
@@ -1228,8 +1228,8 @@ impl xin_py::Host for ProgramHost {
         eprintln!("{}", style::message(level, text));
     }
 
-    fn loaded(&mut self, files: &[PathBuf]) {
-        self.loaded = files.to_vec();
+    fn loaded(&mut self, files: &xin_py::MadeFrom) {
+        self.loaded = files.clone();
     }
 }
 
@@ -1238,13 +1238,15 @@ pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py
     run_program_loaded(program, store).0
 }
 
-/// [`run_program`], and the files it read (also when it failed; at least the program).
-pub(crate) fn run_program_loaded(program: &Path, store: Option<&Path>) -> (Result<xin_py::Evaluation, xin_py::PyError>, Vec<PathBuf>) {
-    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: Vec::new() };
+/// [`run_program`], and the files it read (also when it failed; at least the program), with
+/// their fingerprints from before they were read (D-109).
+pub(crate) fn run_program_loaded(program: &Path, store: Option<&Path>) -> (Result<xin_py::Evaluation, xin_py::PyError>, xin_py::MadeFrom) {
+    let fp = xin_py::fingerprint(program);
+    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: xin_py::MadeFrom::new() };
     let r = std::env::current_exe().map_err(xin_py::PyError::from).and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
     let mut loaded = host.loaded;
     if loaded.is_empty() {
-        loaded.push(fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()));
+        loaded.insert(fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()), fp);
     }
     (r, loaded)
 }
@@ -1255,7 +1257,7 @@ pub(crate) struct Loaded {
     pub file: PathBuf,
     pub text: String,
     /// The files the program was made from (none for a graph file).
-    pub made_from: Vec<PathBuf>,
+    pub made_from: xin_py::MadeFrom,
     pub graph: xin_graph::Graph,
     pub target: xin_graph::Target,
 }
@@ -1263,7 +1265,8 @@ pub(crate) struct Loaded {
 /// Why a graph couldn't be read, and the files to watch for a fix.
 pub(crate) struct NotLoaded {
     pub error: Box<dyn std::error::Error + Send + Sync>,
-    pub watch: Vec<PathBuf>,
+    /// With their fingerprints from before they were read (D-109).
+    pub watch: xin_py::MadeFrom,
 }
 
 impl NotLoaded {
@@ -1277,7 +1280,7 @@ impl NotLoaded {
 
 /// Run the program (if `program`), read the graph file `file` and find `targets` in it.
 pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, targets: &[String]) -> Result<Loaded, NotLoaded> {
-    let fail = |error: Box<dyn std::error::Error + Send + Sync>, watch: &[PathBuf]| NotLoaded { error, watch: watch.to_vec() };
+    let fail = |error: Box<dyn std::error::Error + Send + Sync>, watch: &xin_py::MadeFrom| NotLoaded { error, watch: watch.clone() };
     let (file, text, made_from) = match program {
         Some(p) => {
             let (r, loaded) = run_program_loaded(p, store);
@@ -1286,11 +1289,12 @@ pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, ta
             (file, ev.text, ev.made_from)
         }
         None => {
-            let text = fs::read_to_string(file).map_err(|e| fail(e.into(), &[file.to_owned()]))?;
-            (file.to_owned(), text, Vec::new())
+            let read = xin_py::MadeFrom::from([(file.to_owned(), xin_py::fingerprint(file))]);
+            let text = fs::read_to_string(file).map_err(|e| fail(e.into(), &read))?;
+            (file.to_owned(), text, xin_py::MadeFrom::new())
         }
     };
-    let watch = if made_from.is_empty() { vec![file.clone()] } else { made_from.clone() };
+    let watch = if made_from.is_empty() { xin_py::MadeFrom::from([(file.clone(), xin_py::fingerprint(&file))]) } else { made_from.clone() };
     let graph = xin_graph::parse(&text).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;
     // What this build targets (D-61): checked before anything runs.
     let target = graph.target(targets).map_err(|e| fail(format!("{}: {e}", file.display()).into(), &watch))?;

@@ -36,24 +36,23 @@ pub struct Program {
     path: PathBuf,
     /// `--store`, for its IFD rounds.
     store: Option<PathBuf>,
-    /// The files the last run was made from, with their fingerprints.
-    made_from: BTreeMap<PathBuf, Option<Digest>>,
+    /// The files the last run was made from, with their fingerprints from before it read
+    /// them (D-109): an edit saved while it ran is a change.
+    made_from: xin_py::MadeFrom,
 }
 
 impl Program {
-    pub fn new(path: PathBuf, store: Option<PathBuf>, made_from: &[PathBuf]) -> Self {
-        let mut p = Program { path, store, made_from: BTreeMap::new() };
-        p.remember(made_from);
-        p
+    pub fn new(path: PathBuf, store: Option<PathBuf>, made_from: &xin_py::MadeFrom) -> Self {
+        Program { path, store, made_from: made_from.clone() }
     }
 
-    fn remember(&mut self, files: &[PathBuf]) {
-        self.made_from = files.iter().map(|f| (f.clone(), xin_store::ingest::fingerprint(f).ok())).collect();
+    fn remember(&mut self, files: xin_py::MadeFrom) {
+        self.made_from = files;
     }
 
     /// The first file the last run was made from that changed since.
     fn changed(&self) -> Option<&Path> {
-        self.made_from.iter().find(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != **fp).map(|(f, _)| f.as_path())
+        self.made_from.iter().find(|(f, fp)| xin_py::fingerprint(f) != **fp).map(|(f, _)| f.as_path())
     }
 }
 
@@ -344,7 +343,7 @@ impl FileWatch<'_> {
         match r {
             Ok(ev) => {
                 if let Some(p) = &mut self.program {
-                    p.remember(&ev.made_from);
+                    p.remember(ev.made_from);
                 }
             }
             Err(e) => {
@@ -355,7 +354,7 @@ impl FileWatch<'_> {
                 println!("{}", crate::style::quiet(&format!("{program} failed: {}", self.meanwhile())));
                 self.status.broken(Some(format!("{program} failed")));
                 if let Some(p) = &mut self.program {
-                    p.remember(&loaded);
+                    p.remember(loaded);
                 }
                 return Rerun::Failed;
             }
@@ -394,7 +393,7 @@ impl Watch for FileWatch<'_> {
 /// for one of `files` to change, then `attempt` again; its failures say what to watch next.
 /// `None`: interrupted (Ctrl-C).
 pub fn until_loaded(
-    mut files: Vec<PathBuf>,
+    mut files: xin_py::MadeFrom,
     status: &Status,
     attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::NotLoaded>,
 ) -> io::Result<Option<crate::Loaded>> {
@@ -404,24 +403,29 @@ pub fn until_loaded(
     };
     loop {
         let inotify = Inotify::new()?;
-        for d in files.iter().map(|f| existing_dir(f)).collect::<BTreeSet<_>>() {
+        for d in files.keys().map(|f| existing_dir(f)).collect::<BTreeSet<_>>() {
             inotify.add(&d)?;
         }
-        let before: Vec<Option<Digest>> = files.iter().map(|f| xin_store::ingest::fingerprint(f).ok()).collect();
-        let broken = files.last().map(|f| name(f)).unwrap_or_default();
+        let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
         status.broken(Some(format!("{broken} doesn't load: fix it")));
         println!("{}", crate::style::quiet("nothing runs: watching for changes"));
+        // The fingerprints are from before the attempt read the files (D-109): what changed
+        // since, also before the watches were set up, is found by the first look.
+        let mut look = true;
         let changed = loop {
             if crate::interrupt::interrupted() {
                 return Ok(None);
             }
-            if !inotify.wait(TICK)? {
+            if !look && !inotify.wait(TICK)? {
                 continue;
             }
-            let start = Instant::now();
-            while start.elapsed() < SETTLE_MAX && inotify.wait(SETTLE)? {}
-            if let Some(f) = files.iter().zip(&before).find(|(f, fp)| xin_store::ingest::fingerprint(f).ok() != **fp) {
-                break f.0.clone();
+            if !look {
+                let start = Instant::now();
+                while start.elapsed() < SETTLE_MAX && inotify.wait(SETTLE)? {}
+            }
+            look = false;
+            if let Some((f, _)) = files.iter().find(|(f, fp)| xin_py::fingerprint(f) != **fp) {
+                break f.clone();
             }
         };
         println!();
