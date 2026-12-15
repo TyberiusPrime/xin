@@ -3574,6 +3574,27 @@ committed and shared, and snapshots record it with their graph.
 - What older snapshots keep (their targets' runtime closure, D-114) is not configurable yet;
   nested projects will need a say there.
 
+**D-117. What the graph program read of the sources is what it was made from** (refines
+D-67, D-109, D-110). A program that reads an ingest or reference node (`await
+xin.read_text(xin.ingest("samples.tsv"))`, D-67) reads the file where it is, without a build;
+one that reads a build's output builds it in an IFD round, which ingests what the build uses.
+Either way the graph depends on the source's content at that moment. The watcher saw the
+sources only through the graph: fingerprinted after the program ran (at `xin watch`'s start,
+after its first run), and watched while a run went on (D-110) only if the previous version
+had them. An edit saved after the program read the source, while a slow IFD round still ran,
+was taken as what the graph was made from: the build ingested the new content, but the graph
+was the old one's, and the program never ran again for it.
+- **The sources of the graph so far are fingerprinted before the program reads anything:** at
+  each `xin.read…`, `xin.ls` and `xin.use` request, every ingest and reference path of the
+  graph it sends (the node it reads included) goes into `made_from`, with its fingerprint as
+  first seen (D-109). The watcher compares them as it does the program's code: a source that
+  changed since is a change, the program runs again, and a run still going is stopped
+  (D-110).
+- All the graph's sources, not only those a read needed: a source change runs the program
+  again anyway (D-74), so that costs no extra run.
+- After a run, a file the run was made from that changed already (in a directory not yet
+  watched while it ran) is looked at at once, without waiting for another event.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

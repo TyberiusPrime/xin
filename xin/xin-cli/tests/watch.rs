@@ -59,6 +59,17 @@ impl Watching {
         }
     }
 
+    /// Wait until the file at `path` holds `text`; panics with all output after `secs`.
+    fn until_result(&mut self, path: &std::path::Path, text: &str, secs: u64) {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while fs::read_to_string(path).ok().as_deref() != Some(text) {
+            if std::time::Instant::now() > end {
+                panic!("{} is {:?}, not {text:?}, after {secs}s:\n{}", path.display(), fs::read_to_string(path).ok(), self.seen.join("\n"));
+            }
+            self.quiet(200);
+        }
+    }
+
     /// The lines that arrive within `ms` (nothing expected).
     fn quiet(&mut self, ms: u64) -> Vec<String> {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
@@ -213,4 +224,47 @@ fn an_edit_stops_a_program_that_runs_on() {
     fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\nxin.literal(\"b\", \"B\")\n").unwrap();
     w.until("stopping xinfile.py", 10);
     w.until("written   b", 30);
+}
+
+/// D-117: an ingested file the program reads (`xin.read_text`) is part of what it was made
+/// from, as it was before the program read it: an edit saved while the program runs (here:
+/// during its slow IFD round, after it read the file) is a change, and the program runs
+/// again. Both on the first run of `xin watch` and on a later run that reads a new source.
+#[test]
+fn an_edit_of_a_read_source_while_the_program_runs_is_not_lost() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    let program = |name: &str| {
+        format!(
+            r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+slow = sh.build("slow", script=t"sleep 3; echo x > out.txt")
+
+async def main():
+    text = await xin.read_text(xin.ingest("{name}"))
+    await xin.read_text(slow, "out.txt")
+    xin.literal("seen", text, filename="seen", export=True)
+"#
+        )
+    };
+    fs::write(dir.join("a.txt"), "a0").unwrap();
+    fs::write(dir.join("b.txt"), "b0").unwrap();
+    fs::write(dir.join("xinfile.py"), program("a.txt")).unwrap();
+
+    // The first run.
+    let mut w = Watching::start(dir);
+    w.until("IFD round 1", 30);
+    fs::write(dir.join("a.txt"), "a1").unwrap();
+    w.until_result(&dir.join("xin-results/seen/seen"), "a1", 60);
+
+    // A run that reads a source the last version didn't have.
+    fs::write(dir.join("xinfile.py"), program("b.txt")).unwrap();
+    w.until("running xinfile.py", 10);
+    w.until("IFD round 1", 10);
+    fs::write(dir.join("b.txt"), "b1").unwrap();
+    w.until_result(&dir.join("xin-results/seen/seen"), "b1", 60);
 }
