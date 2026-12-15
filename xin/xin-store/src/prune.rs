@@ -225,7 +225,8 @@ impl<'a> Plan<'a> {
                         && let Ok(log) = Id::parse_as(HashKind::Log, l)
                         && s.log_path(&log).exists()
                     {
-                        records.insert((si, sharded("l", &log, "")));
+                        records.insert((si, 
+                            sharded("l", &log, ".zst")));
                     }
                 }
                 records.insert((si, rel));
@@ -390,7 +391,8 @@ impl<'a> Plan<'a> {
 
     fn write(self, to: &Store) -> Result<Pruned> {
         let mut pruned = self.pruned;
-        let copy_rel = |si: usize, rel: &str| -> Result<()> { to.put_immutable(&to.root().join(rel), &fs::read(self.srcs[si].root().join(rel)).pass()?) };
+        let copy_rel = |si: usize, rel: &str| -> Result<()> { to.put_immutable(&to.root().join(rel), 
+            &fs::read(self.srcs[si].root().join(rel)).pass()?) };
         // Nix imports first: committing an object checks that its Nix references are known.
         for rec in self.nix.values() {
             to.put_nix_import(rec)?;

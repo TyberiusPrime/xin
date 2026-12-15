@@ -481,8 +481,9 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                 writeln!(err, "run {idx}/{n} has no {which} recorded").pass()?;
             }
             if let Some(p) = log.filter(|_| size > 0) {
-                std::io::copy(&mut fs::File::open(p).pass()?, &mut out).pass()?;
-                out.flush().pass()?;
+                std::io::copy(
+                    &mut zstd::Decoder::new( fs::File::open(p).pass()?).pass()?, &mut out).pass()?;
+                 out.flush().pass()?;
             }
         }
         out.flush().pass()?;
@@ -494,22 +495,39 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
 /// `more` says the log has lines before them. Reads at most the last 64 KiB. `None` without a
 /// record or an stderr log, or when it is empty.
 pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<String>, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    const WINDOW: u64 = 64 * 1024;
+    use std::io::{Read};
+    const WINDOW: usize = 64 * 1024;
     const WIDTH: usize = 200;
     let Value::Object(rec) = Value::decode_lenient(&fs::read(store.root().join(record)).ok()?).ok()? else { return None };
     let Some(Value::Object(logs)) = rec.get("logs") else { return None };
     let Some(Value::Str(id)) = logs.get("stderr") else { return None };
-    let mut f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
-    let size = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(size.saturating_sub(WINDOW))).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    let f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
+    let dec = &mut zstd::Decoder::new(f).ok()?;
+    let mut buf = [0u8; WINDOW];
+    let mut pos = 0;
+    let mut total = 0;
+    loop {
+        let read_bytes = dec.read(&mut buf[pos..]).ok()?;
+        if read_bytes == 0 {
+            break;
+        }
+        pos = (pos + read_bytes) % WINDOW;
+        total += read_bytes;
+    }
+    let tail =
+        if total  <= WINDOW {
+            &buf[..total]
+        } else {
+            //buf.rotate_right(WINDOW -pos);
+            buf.rotate_left(pos);
+            &buf
+        };
+
+    let text = String::from_utf8_lossy(&tail);
     // A progress bar's line is what its last carriage return left.
     let mut lines: Vec<&str> = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l)).collect();
     // A partial first line of the window, and blank lines at the end, aren't worth showing.
-    if size > WINDOW && !lines.is_empty() {
+    if total > WINDOW && !lines.is_empty() {
         lines.remove(0);
     }
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
@@ -518,7 +536,7 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
     if lines.is_empty() {
         return None;
     }
-    let more = size > WINDOW || lines.len() > n;
+    let more = total > WINDOW || lines.len() > n;
     let tail = lines[lines.len().saturating_sub(n)..]
         .iter()
         .map(|l| match l.char_indices().nth(WIDTH) {

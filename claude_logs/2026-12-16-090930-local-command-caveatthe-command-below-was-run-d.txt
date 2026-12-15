@@ -1,0 +1,599 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin/xin
+
+
+❯ /clear                                                                        
+
+❯ I've implemented zstd compressed log files myself. Have a look at the current 
+  jj diff  and verify it. the tests do pass.                                    
+
+  Listed 1 directory, ran 4 shell commands · 1 failed (ctrl+o to expand)
+
+● Still reviewing the diff: next up is the store.rs and test changes.
+
+  Ran 7 shell commands · 2 failed (ctrl+o to expand)
+
+● I reviewed the zstd logs change in xin. You said the tests pass, so I didn't
+  run them. Reading the diff turned up a few real problems, and the tests don't
+  catch them. I haven't changed anything.
+
+  Bugs
+
+  1. History prune can't see any logs now (xin-store/src/history_prune.rs:159).
+     all_logs reads each file name under l/ with Digest::from_hex. File names
+     are now <hex>.zst, so that read fails and every log is skipped. As a
+     result, history prune never removes a log again. No test covers this. Fix:
+     strip the .zst before parsing, and add a test that prunes a log.
+  2. Writing a log is no longer atomic (store.rs put_log_file). The old code
+     made a hard link, which either fully happened or didn't. The new code
+     writes the compressed data straight to its final path. Two failure cases:
+     - A crash partway through leaves a truncated .zst file. On the next attempt
+       dst.exists() is true, so the broken file is kept forever.
+     - Two processes storing the same log at once both call File::create on the
+       same path, which empties the file. Each then writes into it, and the
+       result can be corrupt.
+
+     Fix: compress into the lease's tmp/ dir, then hard-link into place, as
+     put_immutable already does.
+  3. Wrong file permissions on logs. The old code set the store's read mode
+     (set_mode(path, self.header.read.file_mode())). The new code drops that, so
+     a log just gets the umask default. This matters for shared stores. The tmp
+     + write_file approach from (2) fixes this too.
+  4. stderr_tail lost its "is the log bigger than the window?" check
+     (xin-cli/src/log.rs). size is now tail.len(), which can never exceed
+     WINDOW, so size > WINDOW is never true. Two effects:
+     - The partial first line of the window is no longer dropped.
+     - more depends only on the line count.
+
+     Fix: keep a running count of all decompressed bytes and compare that to
+     WINDOW. Separately, the n >= WINDOW branch can never run because the buffer
+     is 8 KiB. And calling drain on every read copies up to 64 KiB each time. A
+     VecDeque, or a buffer that you trim only when it reaches 2×WINDOW, avoids
+     that.
+  5. xin log no longer marks empty logs (log.rs:467). size comes from the size
+     of the file on disk. A compressed empty log still takes a few bytes, so "
+     (empty)" never shows. It's harmless otherwise, since the decoder just
+     prints nothing.
+
+  Behaviour changes to decide on
+
+  - Existing stores. Logs written before this change sit at l/<sh>/<hex> with no
+    .zst suffix. log_path can't find them any more, and history prune ignores
+    them. STORE_FORMAT hasn't been bumped and there's no upgrade step. The
+    options are: convert old logs in upgrade(), fall back to reading the
+    uncompressed file, or decide it doesn't matter yet.
+  - Failed-run log symlinks. failed/…/stderr.log now points at compressed data,
+    so cat shows garbage. Consider naming the links stderr.log.zst. The test in
+    xin-sandbox/tests/build.rs used to read through these symlinks; it now reads
+    the log store directly, so nothing tests the links any more.
+  - docs/design.md:1030 still says logs "are uncompressed for now; zstd comes
+    later". Line 325 already says .zst.
+
+  Cleanup
+
+  - dbg!(&records); was left in prune.rs:235.
+  - zstd is listed under [dependencies] in xin-sandbox/Cargo.toml, but only its
+    tests use it, so it belongs in [dev-dependencies].
+  - The four test files each have their own copy of the open-and-decompress
+    code. A small Store::read_log(&Id) -> Result<Vec<u8>> would serve those
+    tests and both readers in log.rs.
+  - In put_log_file, when the log already exists, the source file isn't removed
+    any more. The old code removed it in both cases.
+  - Most of the 771 changed lines in xin-store/tests/store.rs are rustfmt
+    reformatting the whole file, which hides the real change. log.rs meanwhile
+    wasn't formatted. Keeping the original formatting would make the diff much
+    easier to review.
+  - A blank line before put_log_file's doc comment was deleted.
+
+  If you like, I can fix 1–4, the dbg!, and the dependency placement, and add
+  tests for history-prune logs and log permissions.
+
+✻ Sautéed for 55s · done Tuesday 5:08 PM
+
+❯ I did pretty much all of it except for the test. Please add that. No commit,  
+  I'll fold it in.                                                              
+  ⎿  1 skill available
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Found the right places: I'll extend the existing CLI prune test with log
+  checks and add a store-level permissions test. Looking at the test helpers
+  now.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; cat >> xin-store/tests/store.rs <<'EOF'…)
+  ⎿     Compiling zstd-sys v2.2.0+zstd.1.6.0
+        Compiling blake3 v1.8.9
+        Compiling zstd v0.14.5
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin-store/tests/store.rs +31
+      1585          "directories and ih files are gone"
+      1586      );
+      1587  }
+      1588 +                                                             
+      1589 +#[test]                                                      
+      1590 +fn logs_are_stored_compressed_with_the_read_mode() {         
+      1591 +    for read in [ReadPolicy::Group, ReadPolicy::World] {     
+      1592 +        let tmp = tempfile::tempdir().unwrap();              
+      1593 +        let s = Store::init(&tmp.path().join("store"), InitOp
+           +tions { read, ..Default::default() }).unwrap();              
+      1594 +        let src = tmp.path().join("stderr");                 
+      1595 +        let text = "a line\n".repeat(1000);                  
+      1596 +        fs::write(&src, &text).unwrap();                     
+      1597 +        let log = s.put_log_file(&src).unwrap();             
+      1598 +        let p = s.log_path(&log);                            
+      1599 +                                                             
+      1600 +        assert!(p.to_string_lossy().ends_with(".zst"), "{}", 
+           +p.display());                                                
+      1601 +        let stored = fs::read(&p).unwrap();                  
+      1602 +        assert_eq!(&stored[..4], &[0x28, 0xb5, 0x2f, 0xfd], "
+           +a zstd frame");                                              
+      1603 +        assert!(stored.len() < text.len(), "compressed: {} by
+           +tes", stored.len());                                         
+      1604 +        assert_eq!(mode(&p), read.file_mode(), "{read:?}");  
+      1605 +        assert_eq!(s.read_log(&log).unwrap(), text);         
+      1606 +        assert!(!src.exists(), "the source is moved, not copi
+           +ed");                                                        
+      1607 +        assert!(tmp_is_empty(&s), "no leftovers in the lease"
+           +);                                                           
+      1608 +                                                             
+      1609 +        // The same content again: the same id, the stored fi
+           +le untouched, the source gone.                               
+      1610 +        fs::write(&src, &text).unwrap();                     
+      1611 +        assert_eq!(s.put_log_file(&src).unwrap(), log);      
+      1612 +        assert!(!src.exists());                              
+      1613 +        assert_eq!(fs::read(&p).unwrap(), stored);           
+      1614 +        // Other content: another log.                       
+      1615 +        fs::write(&src, "other\n").unwrap();                 
+      1616 +        assert_ne!(s.put_log_file(&src).unwrap(), log);      
+      1617 +    }                                                        
+      1618 +}                                                            
+
+● The new test fails on a real bug: put_log_file never removes its temp file
+  from the lease. To check the rest of the test, I'll patch that temporarily and
+  then revert it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● With that fix the rest of the test passes; your store.rs is back as it was.
+  Next, the history-prune log test.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; python3 - <<'EOF'
+      p='xin-cli/tests/snapshot.rs'…)
+  ⎿  16
+     thread 'prune_forgets_snapshots_and_failed_runs_that_later_succeeded'
+     (7113) panicked at xin-cli/tests/snapshot.rs:176:5:
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/tests/snapshot.rs +15
+      128      count(&dir.join(".xin/store/x"))
+      129  }
+      130 
+      131 +/// The logs in a project's store, each a `.zst` file in a sha
+          +rd of `l/`.                                                   
+      132 +fn logs(dir: &Path) -> usize {                                
+      133 +    let Ok(shards) = fs::read_dir(dir.join(".xin/store/l")) el
+          +se { return 0 };                                              
+      134 +    let files: Vec<_> = shards.flatten().flat_map(|sh| fs::rea
+          +d_dir(sh.path()).unwrap().flatten()).map(|e| e.file_name()).co
+          +llect();                                                      
+      135 +    assert!(files.iter().all(|f| f.to_string_lossy().ends_with
+          +(".zst")), "{files:?}");                                      
+      136 +    files.len()                                               
+      137 +}                                                             
+      138 +                                                              
+      139  #[test]
+      140  fn prune_forgets_snapshots_and_failed_runs_that_later_succeede
+           d() {
+      141      if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+     ...
+      153      assert!(xin(dir, &["build"]).status.success());
+      154      assert!(xin(dir, &["build"]).status.success());
+      155      assert_eq!(records(dir), 3);
+      156 +    // "one", "two" (the failed run's stderr), "three", and th
+          +e empty one they share.                                       
+      157 +    assert_eq!(logs(dir), 4);                                 
+      158 
+      159      // The default keeps all of today, but the failed run has 
+           a later success.
+      160      let o = xin(dir, &["store", "prune", "-n"]);
+      161      let out = text(&o);
+      162      assert!(o.status.success() && out.contains("4 in the histo
+           ry, 0 would be pruned, 4 kept"), "{out}");
+      163      assert!(out.contains("1 execution record(s) (1 of failed r
+           uns that later succeeded) and 0 recipe(s) would be removed"),
+           "{out}");
+      164 +    assert!(out.contains("logs:      1 would be removed"), "{o
+          +ut}");                                                        
+      165      assert_eq!(records(dir), 3, "a dry run changes nothing");
+      166 +    assert_eq!(logs(dir), 4, "a dry run changes nothing");    
+      167 
+      168      // Everything before a date in the future: HEAD and the bo
+           okmark stay.
+      169      let o = xin(dir, &["store", "prune", "--before", "2099-01-
+           01", "--yes"]);
+     ...
+      172      assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"),
+            "{out}");
+      173      // Version 1's result is still in the store, so its record
+            stays; the failed one goes.
+      174      assert_eq!(records(dir), 2);
+      175 +    // The failed run's log goes with its record.             
+      176 +    assert!(out.contains("logs:      1 removed"), "{out}");   
+      177 +    assert_eq!(logs(dir), 3);                                 
+      178      let o = xin(dir, &["snapshot", "list"]);
+      179      let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout)
+           , String::from_utf8_lossy(&o.stderr));
+      180      assert_eq!(stdout.lines().count(), 3, "a header and two sn
+           apshots: {stdout}");
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin; sed -i 's|    assert!(out.contains("logs:      1
+      removed"), "{out}");|    assert!(out.contains("1 record(s), 1 log(s) (13
+      B)"), "{out}");|'…)
+  ⎿  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered
+      out; finished in 0.54s
+  ⎿  Updated xin-cli/tests/snapshot.rs +1 -1
+      173      // Version 1's result is still in the store, so its record
+            stays; the failed one goes.
+      174      assert_eq!(records(dir), 2);
+      175      // The failed run's log goes with its record.
+      176 -    assert!(out.contains("logs:      1 removed"), "{out}");   
+      176 +    assert!(out.contains("1 record(s), 1 log(s) (13 B)"), "{ou
+          +t}");                                                         
+      177      assert_eq!(logs(dir), 3);
+      178      let o = xin(dir, &["snapshot", "list"]);
+      179      let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout)
+           , String::from_utf8_lossy(&o.stderr));
+
+● The CLI test passes. Next I'll check that it fails when the .zst handling in
+  all_logs is taken out.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Without the fix the CLI test fails, as it should; your history_prune.rs is
+  restored. Last, a full run of both test suites.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I added both tests and committed nothing. The new store test fails: it found a
+  bug in your new put_log_file.
+
+  What I added:
+
+  - xin-store/tests/store.rs: logs_are_stored_compressed_with_the_read_mode. It
+    runs once for the Group read policy and once for World, and checks that:
+    - the log is stored as a compressed .zst file, smaller than the original;
+    - the file has the store's read mode;
+    - read_log gets the original text back;
+    - the source file is removed;
+    - nothing is left in the lease's tmp/;
+    - storing the same content again gives the same id and leaves the stored
+      file untouched.
+  - xin-cli/tests/snapshot.rs: added to 
+    prune_forgets_snapshots_and_failed_runs_that_later_succeeded.
+    - A new logs(dir) helper counts the files in l/ and checks that each one
+      ends in .zst.
+    - The test checks there are 4 logs before pruning, and that the dry run
+      reports logs: 1 would be removed without deleting anything.
+    - The real prune must report 1 log(s) (13 B), leaving 3 logs: the failed
+      run's stderr goes with its record.
+    - I checked that the test would have caught the earlier bug: with the .zst
+      stripping removed from all_logs, it fails.
+
+  Results: the snapshot tests and the rest of xin-store pass. The new store test
+  fails because put_log_file hard-links tmp into place but never removes it, so
+  every new log leaves a file in the lease's tmp/. Adding let _ = 
+  fs::remove_file(&tmp); after the hard_link makes it pass; I tried that and
+  then put your file back. I left the code fix to you, since you're folding the
+  change in yourself.
+
+  Another problem in the same function: set_mode runs on dst after the link,
+  which causes three problems:
+  - the log is briefly visible with the default mode;
+  - if the link fails with any error other than "already exists", set_mode fails
+    first and hides the real error;
+  - if another process linked the log first, it changes that process's file.
+
+  Setting the mode on tmp before the link avoids all three, as put_immutable
+  does with write_file(&tmp, …, file_mode).
+
+✻ Crunched for 1m 31s · done 8:25 AM
+
+※ recap: You're adding zstd-compressed logs to xin, and I've added tests for log storage and history-prune log removal, uncommitted. Next, add `fs::remove_file(&tmp)` after the hard link in `put_log_file` so the new store test passes. (turn off recaps in /config)
+
+❯ ok ,this better?                                                              
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Yes, the function is correct now. All xin-store tests pass, including the new
+  one.
+
+  - Leftover temp file: tmp is removed after the link, so the lease's tmp/ stays
+    clean.
+  - Mode: it's set on tmp before the link, so the log is never visible in l/
+    with the wrong mode. It's safe to make the file read-only before writing to
+    it, because the encoder writes through the handle that's already open.
+  - Errors: "already exists" counts as success, and any other link error is
+    returned as itself.
+
+  A few small cleanups, if you want them before folding:
+
+  - The doc comment's last line, /// must be atomic., is a leftover fragment.
+    Either delete it or make it a full sentence, such as "Written in the lease
+    and linked into place, so a log in l/ is always complete."
+  - There's a typo in the set_mode comment: "which well be copied" should be
+    "will be". The mode isn't really copied, though: the link is the same file,
+    mode included.
+  - About the //todo: collision probability?: put_immutable uses the same
+    random_hex(8) in the same per-process lease directory. A collision could
+    only happen between two calls in the same process, and they run one after
+    another, so the todo can go.
+  - Delete the blank line before the else block's closing }.
+  - The if dst.exists() { … } else { … } could return early instead, as
+    put_immutable does. That would remove one level of indentation.
+
+  None of these change behaviour.
+
+✻ Crunched for 11s · done 8:31 AM
+
+❯ so why do we even give it a random_hex name then...                           
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● I was wrong last time: the random name is needed, so keep the random_hex and
+  delete the todo.
+
+  I said calls in one process run one after another. They don't.
+  xin-graph/src/eval.rs:843 runs each job in its own thread with scope.spawn.
+  Remote downloads also get threads. All of those threads share one Store, and
+  so one lease tmp/ directory. So put_log_file can run at the same time in
+  several threads of one process.
+
+  What the random name prevents:
+
+  - A fixed name like log-tmp: two threads would write the same temp file at
+    once. File::create would empty the file under the other thread, and one of
+    them could link a corrupt log into l/.
+  - A name built from the log id: this breaks exactly in the common case of
+    identical logs. Two jobs that finish together with the same output, for
+    example an empty stderr, have the same id. One thread could then remove the
+    temp file while the other is still writing it, or link the other's
+    half-written file.
+
+  With a random name, each write has its own file. The final hard_link makes the
+  one result land in l/ all at once, and every thread after the first gets
+  "already exists".
+
+  Chance of a collision: random_hex(8) gives 16 hex characters, which is 64
+  random bits. A clash needs two names that exist at the same moment in one
+  lease, and only a few are ever in flight. That works out to around one in
+  10¹⁹, the same odds as the other *-{random_hex(8)} temp names in store.rs.
+
+  You could replace the todo with a comment like this:
+
+  // Random: jobs run in parallel threads that share this lease, and two of them
+  may store
+  // the same log at once.
+✻ Worked for 15s · done 8:33 AM
+
+❯ wouldn't it be strictly safer to have an atomic counter on lease, and use     
+  that to name the file?                                                        
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Yes, a counter is strictly safer, and nothing in the code rules it out.
+
+  Why it's safe:
+
+  - Each Store has its own lease directory. take_lease (store.rs:1439) names it
+    with random_hex(16) and creates it with create_dir, which fails if the
+    directory already exists. So no other process or other Store can be using
+    the same directory.
+  - Store and Lease can't be copied. Neither has Clone, so there's no way to get
+    two counters for one directory. Threads share the one &Store, so they share
+    its counter.
+  - fetch_add never hands out the same number twice. That holds across threads
+    too. Names in one lease are then unique by construction, not just extremely
+    likely to be.
+
+  It makes no difference in practice, since 64 random bits never actually
+  collide. The real gains are that the todo becomes a guarantee, and that names
+  like log-17 are easier to read when debugging leftovers in tmp/.
+
+  If you switch, do it for all temp names, not just logs. There are seven
+  lease.tmp.join(…random_hex(8)…) call sites in store.rs. One of them, the stage
+  directory at store.rs:480, has no prefix. A helper on Lease keeps all of them
+  unique:
+
+  #[derive(Debug)]
+  struct Lease {
+      file: PathBuf,
+      tmp: PathBuf,
+      /// Names in `tmp`: unique within the lease, which is ours alone.
+      next: std::sync::atomic::AtomicU64,
+  }
+
+  impl Lease {
+      /// A fresh path in our temp directory. Threads share the lease; the 
+  counter keeps them apart.
+      fn tmp_path(&self, kind: &str) -> PathBuf {
+          let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+          self.tmp.join(format!("{kind}-{n}"))
+      }
+  }
+
+  Relaxed ordering is enough, because each number only has to be handed out
+  once. Then:
+
+  - in take_lease, add next: AtomicU64::new(0) to the Lease { … };
+  - each call site becomes let tmp = lease.tmp_path("log");, and likewise "rec",
+    "nix", "claim", "cache", and "stage" for line 480.
+
+  One thing to check first: some code may rely on a temp name being unguessable,
+  or may parse the names (cleanup, gc, fsck). Run grep -rn 'tmp' 
+  xin-store/src/gc.rs or wherever the lease cleanup lives. The cleanup I've seen
+  removes whole lease directories, so it shouldn't care.
+
+  Do you want me to make the change? It touches only store.rs, and the existing
+  tests cover every one of those call sites.
+
+✻ Cogitated for 18s · done 8:35 AM
+
+❯ why am I doing the hardlink & unlink dance instead of renaming the temp file? 
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Because rename(2) replaces a file that's already there, and link(2) doesn't.
+  The store relies on that: docs/design.md:651-663 says single files are placed
+  with link "because rename would silently replace an existing file (and change
+  its owner)".
+
+  For logs, rename would go wrong in three ways:
+
+  1. Files in the store would stop being write-once. Two processes writing the
+     same log at the same time both succeed, and the second silently replaces
+     the first's file. With link, the first writer wins, and everyone after gets
+     EEXIST, which you already treat as success.
+  2. The owner would change. In a shared store, your process could replace a log
+     that another user wrote. The file would then be yours, with your group and
+     mode. link leaves the existing file alone.
+  3. Compression makes this worse than with uncompressed records. The id is the
+     hash of the uncompressed text, but the bytes on disk depend on the zstd
+     version and level. Two writers of the same log can produce different .zst
+     files, so rename could change the bytes of a log that already exists.
+     Anything that compares or copies store files would see a change that
+     shouldn't happen.
+
+  Linux does have a rename that refuses to replace (renameat2 with
+  RENAME_NOREPLACE). The design rules it out on purpose because it doesn't work
+  on NFS (design.md:663). link plus unlink is the portable way to do "create
+  only if absent, all at once". The extra cost is one unlink. If the process
+  crashes between the two calls, the temp file stays in the lease's tmp/, which
+  gets cleaned up with the lease anyway.
+
+  There's an NFS catch the claims code handles but logs don't need to. On NFS,
+  link can report EEXIST even though it actually succeeded, when a retried
+  request arrives after the first one went through. Claims check the link count
+  to tell the two cases apart (design.md:664). For logs it doesn't matter,
+  because EEXIST is success either way.
+
+  The design doc contradicts the code here. design.md:670-671 says "execution
+  records, snapshots and logs … are written to the stage and renamed into
+  place". The code uses link both in put_immutable, which writes records, and in
+  put_log_file. I'd change that sentence to say they are linked into place,
+  first writer wins, for the reasons in step 5. Snapshots would need checking
+  separately.
+
+✻ Sautéed for 17s · done 8:38 AM
+
+※ recap: You're adding zstd compression for xin's logs, and the tests are in and passing. Next, decide whether to replace the random temp names with a counter on the lease, and fix the design.md line that says logs are "renamed into place". (turn off recaps in /config)
+
+❯ ok, I think for now the remaining random_hex really need them for now         
+
+● Okay, keep the random_hex names. They're safe in practice, and the counter can
+  come later as a separate change that covers all seven call sites in store.rs.
+
+  Before you fold this in, two small things are still open:
+
+  - The todo comment in put_log_file: //todo: collision probability? is still
+    there. You could replace it with a comment saying the name is random because
+    parallel jobs share the lease.
+  - design.md:670-671: it still says logs and records are "renamed into place",
+    but the code hard-links them.
+
+✻ Worked for 2s · done 8:46 AM
+
+❯ I did the counter, you were meant to read up on the remainders                
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The counter is in. I'm going through each remaining random_hex use to see
+  which ones actually need a random name.
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Most of the remaining random_hex calls do need to stay random. Two are the
+  same pattern you just replaced and should use the counter, and a few temp
+  files could move into the lease.
+
+  Should use the counter
+
+  These write into the lease's own tmp/, which you just made counter-named:
+
+  - shared.rs:181 set_project_root: lease_dir().join(format!("root-{}", 
+    random_hex(8))). This is exactly the pattern you replaced and was missed.
+    Change it to lease.tmp_path("root"). It reaches the lease through
+    lease_dir(), so it needs access to the Lease itself or a Store::tmp_path
+    wrapper.
+  - store.rs:1169 write_manifest: it names files manifest-{random_hex(8)} inside
+    a tmp directory the caller passes in:
+    - store.rs:586 passes a stage directory. That directory is unique, and only
+      one thread uses it, so random isn't needed there either.
+    - reference.rs:240 passes the lease tmp/ itself, which parallel threads
+      share.
+
+    Fix: let it take the lease, or a name-making closure, and use
+    tmp_path("manifest").
+
+  Must stay random
+
+  - These are final names in the store, not temp files, and other processes 
+    create them too, so a per-process counter can't make them unique:
+    - store.rs:1350, exec records x/…/<secs>-<rand4>.json;
+    - exec.rs:820, failed attempts <secs>-<rand4>;
+    - store.rs:1030, .trash-<oh>-<rand4>.
+
+    The exec records carry one real risk. put_immutable treats EEXIST as
+    success, so if two records for the same IH get the same name in the same
+    second, the second one is silently lost. With 32 random bits that's very
+    unlikely. random_hex(8) would cost nothing and make it 64 bits.
+  - Ids that must be unique everywhere:
+    - the lease name (store.rs:1450), which must differ between processes;
+    - the worktree id (history.rs:141), which identifies a clone.
+  - store.rs:330 and store.rs:1700, header temp files in init and upgrade: both
+    run before any lease exists. upgrade refuses to run while others use the
+    store, and init runs before anyone can.
+  - The sandbox nonce, at exec.rs:673, exec.rs:1120 and host.rs:143: it becomes
+    the sandbox root /xin-<nonce>, and exec.rs:777 searches the outputs for that
+    string to find jobs that leaked their sandbox path. A counter would give
+    the same path on every run, so a leaked path would look reproducible and
+    could match by accident. It has to be random.
+  - The cgroup name at exec.rs:686: a counter would work. But a collision just
+    fails create_dir, nobody sees the name, and it's not in the store, so I'd
+    leave it.
+
+  Could move into the lease, but don't have to
+
+  These write temp files next to their destination instead of in tmp/:
+
+  - history.rs:161, history.rs:312 and history.rs:340: the .tmp-* files in
+    refs/;
+  - history_prune.rs:393;
+  - reference.rs:219: .ref-*;
+  - shared.rs:401 and shared.rs:475: .glue-*.
+
+  Other processes write into those directories, so with names chosen this way
+  they do need to be random. But tmp/ is on the same filesystem (design.md:629),
+  so each could be written as lease.tmp_path(…) and renamed across directories.
+  The gain would be that a crash leaves junk in the lease, which gets cleaned
+  up, instead of stray dotfiles in refs/ or o/. The cost is that they would then
+  need a lease, and they have no such requirement today. Not urgent.
+
+  A side note: xin-sandbox/src/exec.rs:1417 has its own random_hex, which opens
+  /dev/urandom on every call. It could reuse the one in xin-store. Watch out:
+  the two take n with different meanings. In the sandbox version n is bytes and
+  the output is 2n hex characters. In the store version the output is also 2n
+  hex characters, but capped at 64.
+
+✻ Brewed for 44s · done 8:48 AM
+
+※ recap: You're adding zstd-compressed logs to xin, with tests added and your temp-name counter in place. Next, switch `set_project_root` and `write_manifest` from `random_hex` to the lease counter, since the other random names need to stay random. (turn off recaps in /config)
+
+❯ /export                                                                       
+  ⎿  Conversation sent to your terminal's clipboard · if paste fails, /export to
+     a file

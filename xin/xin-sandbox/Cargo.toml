@@ -19,3 +19,4 @@ xin-store = { version = "0.1.0", path = "../xin-store" }
 fs-err = "3.3.2"
 insta = { version = "1", features = ["filters"] }
 tempfile = "3.27.0"
+zstd = "0.14.5"

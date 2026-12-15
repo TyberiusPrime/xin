@@ -128,6 +128,14 @@ fn records(dir: &Path) -> usize {
     count(&dir.join(".xin/store/x"))
 }
 
+/// The logs in a project's store, each a `.zst` file in a shard of `l/`.
+fn logs(dir: &Path) -> usize {
+    let Ok(shards) = fs::read_dir(dir.join(".xin/store/l")) else { return 0 };
+    let files: Vec<_> = shards.flatten().flat_map(|sh| fs::read_dir(sh.path()).unwrap().flatten()).map(|e| e.file_name()).collect();
+    assert!(files.iter().all(|f| f.to_string_lossy().ends_with(".zst")), "{files:?}");
+    files.len()
+}
+
 #[test]
 fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
@@ -145,13 +153,17 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     assert!(xin(dir, &["build"]).status.success());
     assert!(xin(dir, &["build"]).status.success());
     assert_eq!(records(dir), 3);
+    // "one", "two" (the failed run's stderr), "three", and the empty one they share.
+    assert_eq!(logs(dir), 4);
 
     // The default keeps all of today, but the failed run has a later success.
     let o = xin(dir, &["store", "prune", "-n"]);
     let out = text(&o);
     assert!(o.status.success() && out.contains("4 in the history, 0 would be pruned, 4 kept"), "{out}");
     assert!(out.contains("1 execution record(s) (1 of failed runs that later succeeded) and 0 recipe(s) would be removed"), "{out}");
+    assert!(out.contains("logs:      1 would be removed"), "{out}");
     assert_eq!(records(dir), 3, "a dry run changes nothing");
+    assert_eq!(logs(dir), 4, "a dry run changes nothing");
 
     // Everything before a date in the future: HEAD and the bookmark stay.
     let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
@@ -160,6 +172,9 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"), "{out}");
     // Version 1's result is still in the store, so its record stays; the failed one goes.
     assert_eq!(records(dir), 2);
+    // The failed run's log goes with its record.
+    assert!(out.contains("1 record(s), 1 log(s) (13 B)"), "{out}");
+    assert_eq!(logs(dir), 3);
     let o = xin(dir, &["snapshot", "list"]);
     let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert_eq!(stdout.lines().count(), 3, "a header and two snapshots: {stdout}");

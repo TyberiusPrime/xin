@@ -1511,7 +1511,9 @@ fn jobs_with_a_prelude_share_a_host() {
     let log = |rec: &std::collections::BTreeMap<String, Value>| {
         let Some(Value::Object(l)) = rec.get("logs") else { panic!() };
         let Some(Value::Str(id)) = l.get("stderr") else { panic!() };
-        fs::read_to_string(p.store.log_path(&xin_store::Id::parse_as(xin_store::HashKind::Log, id).unwrap())).unwrap()
+        let id = xin_store::Id::new(xin_store::HashKind::Log, 
+            xin_store::Digest::from_hex(id.trim_prefix("log_")).unwrap());
+        p.store.read_log(&id).unwrap()
     };
     assert_eq!(log(h), "prelude ran\n");
     let (_, Value::Object(j)) = p.store.exec_records(&job.recipe().encode_with_id(xin_store::HashKind::Ih).1).unwrap().pop().unwrap() else { panic!() };

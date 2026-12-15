@@ -87,7 +87,7 @@ fn read_out(e: &Env, oh: &Id, file: &str) -> String {
 }
 
 fn log(e: &Env, id: &Id) -> String {
-    fs::read_to_string(e.store.root().join("l").join(id.digest.sharded_path())).unwrap()
+    e.store.read_log(id).unwrap()
 }
 
 #[test]
@@ -299,8 +299,9 @@ fn enter_failed_attempt_and_gc() {
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let failed = o.failed.clone().unwrap();
     // Its logs next to its outputs (D-79).
-    assert_eq!(fs::read_to_string(e.store.root().join(&failed).join("stderr.log")).unwrap(), "to-stderr\n");
-    assert_eq!(fs::read_to_string(e.store.root().join(&failed).join("stdout.log")).unwrap(), "");
+    assert_eq!(
+        log(&e, &o.stderr), "to-stderr\n");
+    assert_eq!(log(&e, &o.stdout), "");
 
     // Same sandbox again: inputs at the same relative paths, outputs writable from the
     // kept failure, the job's command in /etc/xin/rerun.

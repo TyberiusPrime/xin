@@ -172,7 +172,7 @@ impl Store {
             }
             for e in fs::read_dir(sh.path()).pass()? {
                 let e = e.pass()?;
-                if let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) {
+                if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst")) {
                     out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
                 }
             }

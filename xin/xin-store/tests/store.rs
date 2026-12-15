@@ -71,7 +71,10 @@ fn init_and_open() {
         Store::open(&tmp.path().join("store"), Some("other")).as_context(),
         Err(StoreError::WrongStore { .. })
     ));
-    assert!(matches!(Store::open(tmp.path(), None).as_context(), Err(StoreError::NotAStore(_))));
+    assert!(matches!(
+        Store::open(tmp.path(), None).as_context(),
+        Err(StoreError::NotAStore(_))
+    ));
     assert!(matches!(
         Store::init(&tmp.path().join("store"), InitOptions::default()).as_context(),
         Err(StoreError::NotEmpty(_))
@@ -83,11 +86,19 @@ fn unknown_header_version_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     let h = s.root().join("xin-store.json");
-    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 2", "\"xin_store\": 3");
+    let text = fs::read_to_string(&h)
+        .unwrap()
+        .replace("\"xin_store\": 2", "\"xin_store\": 3");
     fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
-    assert!(matches!(Store::open(s.root(), None).as_context(), Err(StoreError::BadHeader { .. })));
-    assert!(matches!(store::upgrade(s.root()).as_context(), Err(StoreError::BadHeader { .. })));
+    assert!(matches!(
+        Store::open(s.root(), None).as_context(),
+        Err(StoreError::BadHeader { .. })
+    ));
+    assert!(matches!(
+        store::upgrade(s.root()).as_context(),
+        Err(StoreError::BadHeader { .. })
+    ));
 }
 
 /// `s` as a format 1 store had it: each manifest with its tree inside, no tree files.
@@ -98,8 +109,15 @@ fn as_format_1(s: &Store) {
             if p.extension().unwrap() != "json" {
                 continue;
             }
-            let Value::Object(mut m) = Value::decode_lenient(&fs::read(&p).unwrap()).unwrap() else { panic!() };
-            let Value::Object(t) = Value::decode_lenient(&fs::read(p.with_extension("tree")).unwrap()).unwrap() else { panic!() };
+            let Value::Object(mut m) = Value::decode_lenient(&fs::read(&p).unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            let Value::Object(t) =
+                Value::decode_lenient(&fs::read(p.with_extension("tree")).unwrap()).unwrap()
+            else {
+                panic!()
+            };
             m.insert("tree".into(), t["tree"].clone());
             fs::remove_file(p.with_extension("tree")).unwrap();
             fs::remove_file(&p).unwrap();
@@ -107,7 +125,9 @@ fn as_format_1(s: &Store) {
         }
     }
     let h = s.root().join("xin-store.json");
-    let text = fs::read_to_string(&h).unwrap().replace("\"xin_store\": 2", "\"xin_store\": 1");
+    let text = fs::read_to_string(&h)
+        .unwrap()
+        .replace("\"xin_store\": 2", "\"xin_store\": 1");
     fs::set_permissions(&h, Permissions::from_mode(0o640)).unwrap();
     fs::write(&h, text).unwrap();
 }
@@ -130,12 +150,19 @@ fn an_old_store_is_refused_until_upgraded() {
     // In use: refused.
     let lease = root.join("roots/tmp/someone");
     fs::write(&lease, "{}").unwrap();
-    assert!(matches!(store::upgrade(&root).as_context(), Err(StoreError::UpgradeInUse(1))));
+    assert!(matches!(
+        store::upgrade(&root).as_context(),
+        Err(StoreError::UpgradeInUse(1))
+    ));
     fs::remove_file(&lease).unwrap();
 
     // Interrupted after one manifest: the run after it does the rest.
-    let bm = root.join("m").join(format!("{}.json", b.oh.digest.sharded_path()));
-    let Value::Object(mut full) = Value::decode_lenient(&fs::read(&bm).unwrap()).unwrap() else { panic!() };
+    let bm = root
+        .join("m")
+        .join(format!("{}.json", b.oh.digest.sharded_path()));
+    let Value::Object(mut full) = Value::decode_lenient(&fs::read(&bm).unwrap()).unwrap() else {
+        panic!()
+    };
     let (manifest, tree) = store::split_manifest(&Value::Object(full.clone())).unwrap();
     fs::write(bm.with_extension("tree"), tree.encode()).unwrap();
     fs::remove_file(&bm).unwrap();
@@ -145,11 +172,20 @@ fn an_old_store_is_refused_until_upgraded() {
     let u = store::upgrade(&root).unwrap();
     assert_eq!((u.from, u.manifests), (1, 1));
     let s = Store::open(&root, None).unwrap();
-    assert_eq!((s.manifest(&a.oh).unwrap(), s.tree_value(&a.oh).unwrap()), want);
+    assert_eq!(
+        (s.manifest(&a.oh).unwrap(), s.tree_value(&a.oh).unwrap()),
+        want
+    );
     assert_eq!(s.manifest(&b.oh).unwrap(), full);
     assert_eq!(s.tree(&b.oh).unwrap().oh(), b.oh);
     assert_eq!(s.tree(&a.oh).unwrap().oh(), a.oh);
-    assert_eq!(store::upgrade(&root).unwrap(), store::Upgraded { from: 2, manifests: 0 });
+    assert_eq!(
+        store::upgrade(&root).unwrap(),
+        store::Upgraded {
+            from: 2,
+            manifests: 0
+        }
+    );
 }
 
 #[test]
@@ -200,7 +236,11 @@ fn commit_file_and_empty_dir_objects() {
 
     let st = s.stage().unwrap();
     fs::write(st.payload(), "single file").unwrap();
-    assert!(s.commit(&{ st }, &ScanSpec::default()).unwrap().already_present);
+    assert!(
+        s.commit(&{ st }, &ScanSpec::default())
+            .unwrap()
+            .already_present
+    );
 
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
@@ -213,8 +253,12 @@ fn commit_file_and_empty_dir_objects() {
 fn identical_commit_is_discarded() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let a = s.commit(&stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
-    let b = s.commit(&stage_dir(&s, "same"), &ScanSpec::default()).unwrap();
+    let a = s
+        .commit(&stage_dir(&s, "same"), &ScanSpec::default())
+        .unwrap();
+    let b = s
+        .commit(&stage_dir(&s, "same"), &ScanSpec::default())
+        .unwrap();
     assert_eq!(a.oh, b.oh);
     assert!(b.already_present);
     assert!(tmp_is_empty(&s));
@@ -229,7 +273,9 @@ fn concurrent_identical_commits() {
             let root = root.clone();
             std::thread::spawn(move || {
                 let s = Store::open(&root, None).unwrap();
-                let c = s.commit(&stage_dir(&s, "race"), &ScanSpec::default()).unwrap();
+                let c = s
+                    .commit(&stage_dir(&s, "race"), &ScanSpec::default())
+                    .unwrap();
                 (c.oh, c.already_present)
             })
         })
@@ -245,13 +291,17 @@ fn concurrent_identical_commits() {
 fn crash_between_place_and_manifest_is_repaired() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(&stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    let c = s
+        .commit(&stage_dir(&s, "crash"), &ScanSpec::default())
+        .unwrap();
     let mpath = s.manifest_path(&c.oh);
     let original = fs::read(&mpath).unwrap();
     fs::remove_file(&mpath).unwrap(); // simulate: object placed, manifest never written
     assert!(!s.has_object(&c.oh));
 
-    let again = s.commit(&stage_dir(&s, "crash"), &ScanSpec::default()).unwrap();
+    let again = s
+        .commit(&stage_dir(&s, "crash"), &ScanSpec::default())
+        .unwrap();
     assert!(again.already_present);
     assert_eq!(fs::read(&mpath).unwrap(), original);
 }
@@ -262,14 +312,21 @@ fn crash_between_place_and_manifest_is_repaired() {
 fn object_deleted_by_hand_is_absent_and_recommitted() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(&stage_dir(&s, "gone"), &ScanSpec::default()).unwrap();
+    let c = s
+        .commit(&stage_dir(&s, "gone"), &ScanSpec::default())
+        .unwrap();
     let o = s.object_path(&c.oh);
-    std::process::Command::new("chmod").args(["-R", "u+w"]).arg(&o).status().unwrap();
+    std::process::Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(&o)
+        .status()
+        .unwrap();
     fs::remove_dir_all(&o).unwrap();
     assert!(s.manifest_path(&c.oh).exists());
     assert!(!s.has_object(&c.oh) && !s.available(&c.oh));
 
-    s.commit(&stage_dir(&s, "gone"), &ScanSpec::default()).unwrap();
+    s.commit(&stage_dir(&s, "gone"), &ScanSpec::default())
+        .unwrap();
     assert!(s.has_object(&c.oh));
     assert_eq!(fs::read_to_string(o.join("data.tsv")).unwrap(), "gone");
 }
@@ -280,11 +337,31 @@ fn object_deleted_by_hand_is_absent_and_recommitted() {
 fn forget_refuses_referenced_objects() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let dep = s
+        .commit(&stage_dir(&s, "dep"), &ScanSpec::default())
+        .unwrap()
+        .oh;
     let st = s.stage().unwrap();
-    fs::write(st.payload(), format!("see ../../{}", dep.digest.sharded_path())).unwrap();
-    let user = s.commit(&{ st }, &ScanSpec { candidates: [dep.digest].into(), ..Default::default() }).unwrap().oh;
-    let set = |ids: &[Id]| ids.iter().copied().collect::<std::collections::BTreeSet<Id>>();
+    fs::write(
+        st.payload(),
+        format!("see ../../{}", dep.digest.sharded_path()),
+    )
+    .unwrap();
+    let user = s
+        .commit(
+            &{ st },
+            &ScanSpec {
+                candidates: [dep.digest].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .oh;
+    let set = |ids: &[Id]| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<Id>>()
+    };
 
     assert_eq!(s.forget(&set(&[dep]), false).unwrap()[&dep], vec![user]);
     assert!(s.has_object(&dep));
@@ -301,7 +378,10 @@ fn forget_refuses_referenced_objects() {
 fn references_and_closure_invariant() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let dep = s
+        .commit(&stage_dir(&s, "dep"), &ScanSpec::default())
+        .unwrap()
+        .oh;
     let missing = Node::file(false, b"never committed").oh();
     let spec = ScanSpec {
         candidates: [dep.digest, missing.digest].into(),
@@ -319,13 +399,19 @@ fn references_and_closure_invariant() {
     fs::write(p.join("big"), &big).unwrap();
     let c = s.commit(&{ st }, &spec).unwrap();
     assert_eq!(c.refs, [dep.digest].into());
-    let Value::Object(m) = Value::decode_lenient(&fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap() else { panic!() };
+    let Value::Object(m) =
+        Value::decode_lenient(&fs::read(s.manifest_path(&c.oh)).unwrap()).unwrap()
+    else {
+        panic!()
+    };
     assert_eq!(m["refs"], Value::Array(vec![Value::str(dep.to_string())]));
 
     // Referencing something not in the store violates D-10.
     let st = s.stage().unwrap();
     fs::write(st.payload(), format!("see {}", missing.digest.to_hex())).unwrap();
-    assert!(matches!(s.commit(&{ st }, &spec).as_context(), Err(StoreError::MissingRef(id)) if *id == missing));
+    assert!(
+        matches!(s.commit(&{ st }, &spec).as_context(), Err(StoreError::MissingRef(id)) if *id == missing)
+    );
     assert!(tmp_is_empty(&s));
 }
 
@@ -339,7 +425,11 @@ fn captured_absolute_path_fails() {
     };
     let st = s.stage().unwrap();
     fs::create_dir(st.payload()).unwrap();
-    fs::write(st.payload().join("log.txt"), "reading /xin-1a2b3c/o/ab/cd/x").unwrap();
+    fs::write(
+        st.payload().join("log.txt"),
+        "reading /xin-1a2b3c/o/ab/cd/x",
+    )
+    .unwrap();
     match s.commit(&{ st }, &spec).as_context() {
         Err(StoreError::Capture { captures, total }) => {
             assert_eq!(*total, 1);
@@ -366,9 +456,17 @@ fn special_files_are_rejected() {
 fn claims() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let a = s.commit(&stage_dir(&s, "a"), &ScanSpec::default()).unwrap().oh;
-    let b = s.commit(&stage_dir(&s, "b"), &ScanSpec::default()).unwrap().oh;
-    let ih = Value::object([("v", Value::Int(1))]).encode_with_id(HashKind::Ih).1;
+    let a = s
+        .commit(&stage_dir(&s, "a"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    let b = s
+        .commit(&stage_dir(&s, "b"), &ScanSpec::default())
+        .unwrap()
+        .oh;
+    let ih = Value::object([("v", Value::Int(1))])
+        .encode_with_id(HashKind::Ih)
+        .1;
     let outs = |oh: Id| BTreeMap::from([("out".to_owned(), oh)]);
 
     assert_eq!(s.lookup(&ih).unwrap(), None);
@@ -390,12 +488,17 @@ fn claims() {
     let r = s.lookup(&ih).unwrap().unwrap();
     assert_eq!(r.outputs, outs(a));
     assert!(r.conflicted);
-    let alt_dir = s.root().join("r").join(format!("{}.alt", ih.digest.sharded_path()));
+    let alt_dir = s
+        .root()
+        .join("r")
+        .join(format!("{}.alt", ih.digest.sharded_path()));
     assert_eq!(fs::read_dir(alt_dir).unwrap().count(), 1);
 
     // Outputs must be committed first (ordering invariant, D-28).
     let ghost = Node::file(false, b"ghost").oh();
-    let ih2 = Value::object([("v", Value::Int(2))]).encode_with_id(HashKind::Ih).1;
+    let ih2 = Value::object([("v", Value::Int(2))])
+        .encode_with_id(HashKind::Ih)
+        .1;
     assert!(matches!(
         s.claim(&ih2, &outs(ghost), None).as_context(),
         Err(StoreError::OutputNotCommitted(_))
@@ -406,13 +509,19 @@ fn claims() {
 fn trash_and_owner_sweep() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(&stage_dir(&s, "doomed"), &ScanSpec::default()).unwrap();
+    let c = s
+        .commit(&stage_dir(&s, "doomed"), &ScanSpec::default())
+        .unwrap();
     assert!(s.trash(&c.oh).unwrap());
     assert!(!s.has_object(&c.oh));
     assert!(!s.object_path(&c.oh).exists());
     assert!(!s.manifest_path(&c.oh).exists() && !s.tree_path(&c.oh).exists());
     let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
-    assert_eq!(fs::read_dir(&shard).unwrap().count(), 1, "trash entry present");
+    assert_eq!(
+        fs::read_dir(&shard).unwrap().count(),
+        1,
+        "trash entry present"
+    );
     drop(s);
 
     // Opening sweeps trash we own.
@@ -420,7 +529,9 @@ fn trash_and_owner_sweep() {
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
 
     // `xin store gc --sweep` removes all trash (whoever owns it, given the rights) and says how much.
-    let c = s.commit(&stage_dir(&s, "doomed too"), &ScanSpec::default()).unwrap();
+    let c = s
+        .commit(&stage_dir(&s, "doomed too"), &ScanSpec::default())
+        .unwrap();
     assert!(s.trash(&c.oh).unwrap());
     let r = s.sweep_all_trash();
     assert_eq!((r.removed, r.left.len()), (1, 0));
@@ -445,21 +556,30 @@ fn dead_leases_of_this_host_are_recovered() {
     ]);
     fs::write(root.join("roots/tmp/deadlease"), dead.encode()).unwrap();
     fs::create_dir_all(root.join("tmp/deadlease/stage/obj")).unwrap();
-    fs::set_permissions(root.join("tmp/deadlease/stage/obj"), Permissions::from_mode(0o500)).unwrap();
+    fs::set_permissions(
+        root.join("tmp/deadlease/stage/obj"),
+        Permissions::from_mode(0o500),
+    )
+    .unwrap();
     let other_host = Value::object([("host", Value::str("elsewhere")), ("pid", Value::Int(1))]);
     fs::write(root.join("roots/tmp/otherlease"), other_host.encode()).unwrap();
 
     let _s = Store::open(&root, None).unwrap();
     assert!(!root.join("roots/tmp/deadlease").exists());
     assert!(!root.join("tmp/deadlease").exists());
-    assert!(root.join("roots/tmp/otherlease").exists(), "other hosts are only reported");
+    assert!(
+        root.join("roots/tmp/otherlease").exists(),
+        "other hosts are only reported"
+    );
 }
 
 #[test]
 fn destroy_store() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let c = s.commit(&{ stage_dir(&s, "x") }, &ScanSpec::default()).unwrap();
+    let c = s
+        .commit(&{ stage_dir(&s, "x") }, &ScanSpec::default())
+        .unwrap();
     assert!(s.has_object(&c.oh));
     assert_eq!(s.object_count(), 1);
     let root = s.root().to_owned();
@@ -481,9 +601,16 @@ fn nix_refs_need_imports_and_are_recorded() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     let p = |b: &str| NixPath::new(&format!("/nix/store/{b}")).unwrap();
-    let (tool, lib) = (p("rcykw2a14017igsv3jnkvd66dyb8krn6-tool"), p("shlmbv0gl2pdannqp2ngdpjh3i69isma-lib"));
+    let (tool, lib) = (
+        p("rcykw2a14017igsv3jnkvd66dyb8krn6-tool"),
+        p("shlmbv0gl2pdannqp2ngdpjh3i69isma-lib"),
+    );
     let spec = ScanSpec {
-        nix: [(tool.hash_part(), tool.clone()), (lib.hash_part(), lib.clone())].into(),
+        nix: [
+            (tool.hash_part(), tool.clone()),
+            (lib.hash_part(), lib.clone()),
+        ]
+        .into(),
         ..Default::default()
     };
     let script = format!("#!/bin/sh\nexec {tool}/bin/tool\n");
@@ -502,16 +629,33 @@ fn nix_refs_need_imports_and_are_recorded() {
 
     // Import both as copies (rooted would need the host's /nix/store).
     let record = |path: &NixPath, refs: Vec<NixPath>| {
-        let copy = s.commit(&{ stage_dir(&s, path.basename()) }, &ScanSpec::default()).unwrap().oh;
-        NixImport { path: path.clone(), nar_hash: "sha256-x".into(), nar_size: 1, refs, sigs: vec![], mode: ImportMode::Copied(copy) }
+        let copy = s
+            .commit(&{ stage_dir(&s, path.basename()) }, &ScanSpec::default())
+            .unwrap()
+            .oh;
+        NixImport {
+            path: path.clone(),
+            nar_hash: "sha256-x".into(),
+            nar_size: 1,
+            refs,
+            sigs: vec![],
+            mode: ImportMode::Copied(copy),
+        }
     };
     s.put_nix_import(&record(&lib, vec![])).unwrap();
     s.put_nix_import(&record(&tool, vec![lib.clone()])).unwrap();
     assert!(s.nix_available(&tool));
-    assert_eq!(s.nix_closure([tool.clone()]).unwrap(), [tool.clone(), lib.clone()].into());
+    assert_eq!(
+        s.nix_closure([tool.clone()]).unwrap(),
+        [tool.clone(), lib.clone()].into()
+    );
 
     let c = s.commit(&job_output(), &spec).unwrap();
-    assert_eq!(c.nix_refs, [tool.clone()].into(), "only what the content mentions");
+    assert_eq!(
+        c.nix_refs,
+        [tool.clone()].into(),
+        "only what the content mentions"
+    );
     assert_eq!(s.nix_refs(&c.oh).unwrap(), vec![tool]);
 }
 
@@ -529,12 +673,29 @@ fn ingest_copies_and_caches() {
 
     let (oh, how) = s.ingest(&data).unwrap();
     assert_eq!(how, Ingested::Copied);
-    assert_eq!(oh, xin_store::hash_path(&data).unwrap().oh(), "same hash as the original tree");
+    assert_eq!(
+        oh,
+        xin_store::hash_path(&data).unwrap().oh(),
+        "same hash as the original tree"
+    );
     let obj = s.object_path(&oh);
-    assert_eq!(fs::read_link(obj.join("sub/link")).unwrap(), Path::new("../a.tsv"));
-    assert!(fs::metadata(obj.join("sub/run.sh")).unwrap().permissions().mode() & 0o100 != 0);
+    assert_eq!(
+        fs::read_link(obj.join("sub/link")).unwrap(),
+        Path::new("../a.tsv")
+    );
+    assert!(
+        fs::metadata(obj.join("sub/run.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o100
+            != 0
+    );
     // Not a hardlink of the user's file.
-    assert_ne!(fs::metadata(obj.join("a.tsv")).unwrap().ino(), fs::metadata(data.join("a.tsv")).unwrap().ino());
+    assert_ne!(
+        fs::metadata(obj.join("a.tsv")).unwrap().ino(),
+        fs::metadata(data.join("a.tsv")).unwrap().ino()
+    );
 
     assert_eq!(s.ingest(&data).unwrap(), (oh, Ingested::Cached));
     fs::write(data.join("a.tsv"), "1\t3\n").unwrap();
@@ -561,8 +722,12 @@ fn ingest_tracks_files_one_by_one() {
     let (oh1, _) = s.ingest(&data).unwrap();
 
     // A touch: re-read, same content, still the same object.
-    let f = fs::File::options().write(true).open(data.join("sub/a.txt")).unwrap();
-    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    let f = fs::File::options()
+        .write(true)
+        .open(data.join("sub/a.txt"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     drop(f);
     assert_eq!(s.ingest(&data).unwrap(), (oh1, Ingested::Cached));
 
@@ -571,8 +736,15 @@ fn ingest_tracks_files_one_by_one() {
     let (oh2, how) = s.ingest(&data).unwrap();
     assert_eq!((oh2, how), (scan.node.oh(), Ingested::Copied));
     let (o1, o2) = (s.object_path(&oh1), s.object_path(&oh2));
-    assert_eq!(fs::metadata(o1.join("big.bin")).unwrap().ino(), fs::metadata(o2.join("big.bin")).unwrap().ino(), "unchanged: linked");
-    assert_ne!(fs::metadata(o2.join("big.bin")).unwrap().ino(), fs::metadata(data.join("big.bin")).unwrap().ino());
+    assert_eq!(
+        fs::metadata(o1.join("big.bin")).unwrap().ino(),
+        fs::metadata(o2.join("big.bin")).unwrap().ino(),
+        "unchanged: linked"
+    );
+    assert_ne!(
+        fs::metadata(o2.join("big.bin")).unwrap().ino(),
+        fs::metadata(data.join("big.bin")).unwrap().ino()
+    );
     assert_eq!(fs::read_to_string(o2.join("sub/a.txt")).unwrap(), "b");
     assert_eq!(fs::read_to_string(o1.join("sub/a.txt")).unwrap(), "a");
     assert_eq!(xin_store::hash_path(&o2).unwrap().oh(), oh2);
@@ -607,31 +779,65 @@ fn references_pin_and_check() {
     fs::write(data.join("run1/a.fq"), "ACGT").unwrap();
     fs::write(data.join("b.fq"), "TTTT").unwrap();
 
-    let Ok((oh, how)) = s.reference(&data, None).unwrap() else { panic!() };
-    assert_eq!((oh, how), (xin_store::hash_path(&data).unwrap().oh(), Referenced::Pinned));
+    let Ok((oh, how)) = s.reference(&data, None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (oh, how),
+        (
+            xin_store::hash_path(&data).unwrap().oh(),
+            Referenced::Pinned
+        )
+    );
     assert!(s.has_object(&oh) && s.available(&oh) && s.is_reference(&oh));
-    assert_eq!(fs::read_link(s.object_path(&oh)).unwrap(), fs::canonicalize(&data).unwrap());
-    assert_eq!(s.mount_source(&oh).unwrap(), fs::canonicalize(&data).unwrap());
-    assert_eq!(s.references().unwrap().into_keys().collect::<Vec<_>>(), vec![oh]);
-    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Unchanged)));
+    assert_eq!(
+        fs::read_link(s.object_path(&oh)).unwrap(),
+        fs::canonicalize(&data).unwrap()
+    );
+    assert_eq!(
+        s.mount_source(&oh).unwrap(),
+        fs::canonicalize(&data).unwrap()
+    );
+    assert_eq!(
+        s.references().unwrap().into_keys().collect::<Vec<_>>(),
+        vec![oh]
+    );
+    assert_eq!(
+        s.reference(&data, Some(&oh)).unwrap(),
+        Ok((oh, Referenced::Unchanged))
+    );
 
     // A touch: read again, same content.
-    let f = fs::File::options().write(true).open(data.join("b.fq")).unwrap();
-    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    let f = fs::File::options()
+        .write(true)
+        .open(data.join("b.fq"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     drop(f);
     assert_eq!(s.reference_changed(&oh).unwrap(), None);
-    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Rehashed)));
-    assert_eq!(s.reference(&data, Some(&oh)).unwrap(), Ok((oh, Referenced::Unchanged)));
+    assert_eq!(
+        s.reference(&data, Some(&oh)).unwrap(),
+        Ok((oh, Referenced::Rehashed))
+    );
+    assert_eq!(
+        s.reference(&data, Some(&oh)).unwrap(),
+        Ok((oh, Referenced::Unchanged))
+    );
 
     // A change: an error naming the files, for as long as the pin stands.
     fs::write(data.join("run1/a.fq"), "ACGA").unwrap();
     fs::write(data.join("c.fq"), "C").unwrap();
     for _ in 0..2 {
-        let Err(c) = s.reference(&data, Some(&oh)).unwrap() else { panic!() };
-        assert_eq!((c.pinned, c.changed.clone(), c.added.clone()), (oh, vec![b"run1/a.fq".to_vec()], vec![b"c.fq".to_vec()]));
+        let Err(c) = s.reference(&data, Some(&oh)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (c.pinned, c.changed.clone(), c.added.clone()),
+            (oh, vec![b"run1/a.fq".to_vec()], vec![b"c.fq".to_vec()])
+        );
         assert_eq!(c.describe(), "2 files (changed: run1/a.fq; added: c.fq)");
         let d = c.details();
-        assert_eq!(d[0], format!("  data     {}", fs::canonicalize(&data).unwrap().display()));
         assert_eq!(d.len(), 4, "{d:?}");
         insta::allow_duplicates! {
             snap!(d[1..].join("\n"), @"
@@ -640,13 +846,35 @@ fn references_pin_and_check() {
             added    c.fq  1 B, modified [time] UTC
             ");
         }
+        assert_eq!(
+            d[0],
+            format!("  data     {}", fs::canonicalize(&data).unwrap().display())
+        );
+        assert!(
+            d[1].starts_with("  pinned   oh_") && d[1].contains(", now oh_"),
+            "{d:?}"
+        );
+        assert!(
+            d[2].starts_with("  changed  run1/a.fq  4 B, same size, modified 20")
+                && d[2].ends_with(" UTC"),
+            "{d:?}"
+        );
+        assert!(
+            d[3].starts_with("  added    c.fq  1 B, modified 20"),
+            "{d:?}"
+        );
     }
     let changed = s.reference_changed(&oh).unwrap().unwrap();
     assert_eq!(changed.changed, vec![b"run1/a.fq".to_vec()]);
     // Unpinned (the caller drops the lock entry): the new content is pinned.
-    let Ok((oh2, Referenced::Pinned)) = s.reference(&data, None).unwrap() else { panic!() };
+    let Ok((oh2, Referenced::Pinned)) = s.reference(&data, None).unwrap() else {
+        panic!()
+    };
     assert_ne!(oh2, oh);
-    assert!(s.is_reference(&oh2) && !s.is_reference(&oh) && !s.has_object(&oh), "the old content is gone: so is its stub");
+    assert!(
+        s.is_reference(&oh2) && !s.is_reference(&oh) && !s.has_object(&oh),
+        "the old content is gone: so is its stub"
+    );
 
     // GC removes stubs and records, never the data.
     let r = s.gc(&GcOptions::default()).unwrap();
@@ -661,24 +889,40 @@ fn producers_index() {
     use xin_store::Producer;
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let out = s.commit(&{ stage_dir(&s, "same output") }, &ScanSpec::default()).unwrap().oh;
+    let out = s
+        .commit(&{ stage_dir(&s, "same output") }, &ScanSpec::default())
+        .unwrap()
+        .oh;
     let ih = |n: &[u8]| Id::new(HashKind::Ih, xin_store::Digest::of(n));
     // Two different jobs with identical output (early cutoff), and a conflicting claim.
-    s.claim(&ih(b"job1"), &[("out".into(), out)].into(), None).unwrap();
-    s.claim(&ih(b"job2"), &[("out".into(), out)].into(), None).unwrap();
-    let other = s.commit(&{ stage_dir(&s, "other") }, &ScanSpec::default()).unwrap().oh;
-    s.claim(&ih(b"job1"), &[("out".into(), other)].into(), None).unwrap();
+    s.claim(&ih(b"job1"), &[("out".into(), out)].into(), None)
+        .unwrap();
+    s.claim(&ih(b"job2"), &[("out".into(), out)].into(), None)
+        .unwrap();
+    let other = s
+        .commit(&{ stage_dir(&s, "other") }, &ScanSpec::default())
+        .unwrap()
+        .oh;
+    s.claim(&ih(b"job1"), &[("out".into(), other)].into(), None)
+        .unwrap();
 
     let mut want = vec![Producer::Job(ih(b"job1")), Producer::Job(ih(b"job2"))];
     want.sort();
     assert_eq!(s.producers(&out).unwrap(), want);
-    assert_eq!(s.producers(&other).unwrap(), vec![Producer::Job(ih(b"job1"))], "alternate claims count");
+    assert_eq!(
+        s.producers(&other).unwrap(),
+        vec![Producer::Job(ih(b"job1"))],
+        "alternate claims count"
+    );
 
     let data = tmp.path().join("data.tsv");
     fs::write(&data, "x").unwrap();
     let (ing, _) = s.ingest(&data).unwrap();
     let p = s.producers(&ing).unwrap();
-    assert!(matches!(&p[..], [Producer::Ingest { path, .. }] if path.as_slice() == data.as_os_str().as_encoded_bytes()), "{p:?}");
+    assert!(
+        matches!(&p[..], [Producer::Ingest { path, .. }] if path.as_slice() == data.as_os_str().as_encoded_bytes()),
+        "{p:?}"
+    );
     assert!(s.exec_records(&ih(b"job1")).unwrap().is_empty());
 }
 
@@ -694,8 +938,12 @@ fn snapshots_history_bookmarks() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
     assert_eq!(s.head().unwrap(), None);
-    let a = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(1))])).unwrap();
-    let b = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(2))])).unwrap();
+    let a = s
+        .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(1))]))
+        .unwrap();
+    let b = s
+        .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]))
+        .unwrap();
     assert_eq!(a.kind, HashKind::Snap);
     advance(&s, &a);
     advance(&s, &b);
@@ -703,18 +951,41 @@ fn snapshots_history_bookmarks() {
     assert_eq!(s.head().unwrap(), Some(a));
     let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.snap).collect();
     assert_eq!(h, vec![a, b, a]);
-    assert_eq!(s.snapshot_record(&b).unwrap(), Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]));
+    assert_eq!(
+        s.snapshot_record(&b).unwrap(),
+        Value::object([("v", Value::Int(1)), ("n", Value::Int(2))])
+    );
     // Merged with its result (D-53): none yet.
-    let Value::Object(m) = s.snapshot(&b).unwrap() else { panic!() };
-    assert_eq!((&m["finished"], &m["jobs"]), (&Value::Bool(false), &Value::object::<&str>([])));
-    let result = Value::object([("jobs", Value::object([("j", Value::str("x"))])), ("config_after", Value::Null)]);
+    let Value::Object(m) = s.snapshot(&b).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (&m["finished"], &m["jobs"]),
+        (&Value::Bool(false), &Value::object::<&str>([]))
+    );
+    let result = Value::object([
+        ("jobs", Value::object([("j", Value::str("x"))])),
+        ("config_after", Value::Null),
+    ]);
     s.put_snapshot_result(&b, &result).unwrap();
-    let Value::Object(m) = s.snapshot(&b).unwrap() else { panic!() };
-    assert_eq!((&m["finished"], &m["jobs"], &m["n"]), (&Value::Bool(true), &Value::object([("j", Value::str("x"))]), &Value::Int(2)));
+    let Value::Object(m) = s.snapshot(&b).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (&m["finished"], &m["jobs"], &m["n"]),
+        (
+            &Value::Bool(true),
+            &Value::object([("j", Value::str("x"))]),
+            &Value::Int(2)
+        )
+    );
 
     s.set_bookmark("submitted-v1", &b).unwrap();
     assert_eq!(s.bookmark("submitted-v1").unwrap(), Some(b));
-    assert_eq!(s.bookmarks().unwrap(), vec![("submitted-v1".to_string(), b)]);
+    assert_eq!(
+        s.bookmarks().unwrap(),
+        vec![("submitted-v1".to_string(), b)]
+    );
     assert!(s.set_bookmark("../x", &b).is_err());
     assert!(s.delete_bookmark("submitted-v1").unwrap());
     assert_eq!(s.bookmark("submitted-v1").unwrap(), None);
@@ -733,25 +1004,44 @@ fn gc_keeps_what_snapshots_need() {
         fs::create_dir(&p).unwrap();
         fs::write(p.join("data.tsv"), marker).unwrap();
         for (i, r) in refs.iter().enumerate() {
-            symlink(format!("../../{}/data.tsv", r.digest.sharded_path()), p.join(format!("ref{i}"))).unwrap();
+            symlink(
+                format!("../../{}/data.tsv", r.digest.sharded_path()),
+                p.join(format!("ref{i}")),
+            )
+            .unwrap();
         }
         let spec = ScanSpec {
             candidates: refs.iter().map(|r| r.digest).collect(),
             ..Default::default()
         };
         let oh = s.commit(&st, &spec).unwrap().oh;
-        let ih = s.put_recipe(&Value::object([("v", Value::Int(1)), ("m", Value::str(marker))])).unwrap();
-        s.claim(&ih, &[("out".to_owned(), oh)].into(), None).unwrap();
+        let ih = s
+            .put_recipe(&Value::object([
+                ("v", Value::Int(1)),
+                ("m", Value::str(marker)),
+            ]))
+            .unwrap();
+        s.claim(&ih, &[("out".to_owned(), oh)].into(), None)
+            .unwrap();
         (ih, oh)
     };
-    let dep = s.commit(&stage_dir(&s, "dep"), &ScanSpec::default()).unwrap().oh;
+    let dep = s
+        .commit(&stage_dir(&s, "dep"), &ScanSpec::default())
+        .unwrap()
+        .oh;
     let (ih_live, live) = claim("live", &[dep]);
     let (ih_old, old) = claim("old", &[]);
     let data = tmp.path().join("raw.txt");
     fs::write(&data, "raw data\n").unwrap();
     let (ingested, _) = s.ingest(&data).unwrap();
     let graph = s.put_bytes_object(b"{\"xin\":1}").unwrap();
-    let job = |ih: Id, oh: Id| Value::object([("state", Value::str("built")), ("ih", Value::id(ih)), ("outputs", Value::object([("out", Value::id(oh))]))]);
+    let job = |ih: Id, oh: Id| {
+        Value::object([
+            ("state", Value::str("built")),
+            ("ih", Value::id(ih)),
+            ("outputs", Value::object([("out", Value::id(oh))])),
+        ])
+    };
     let snap = s
         .put_snapshot(&Value::object([
             ("v", Value::Int(1)),
@@ -759,42 +1049,88 @@ fn gc_keeps_what_snapshots_need() {
             ("config_before", Value::Null),
         ]))
         .unwrap();
-    s.put_snapshot_result(&snap, &Value::object([("config_after", Value::Null), ("jobs", Value::object([("a", job(ih_live, live))]))]))
-        .unwrap();
+    s.put_snapshot_result(
+        &snap,
+        &Value::object([
+            ("config_after", Value::Null),
+            ("jobs", Value::object([("a", job(ih_live, live))])),
+        ]),
+    )
+    .unwrap();
     s.advance_head(&snap).unwrap();
     // A kept failure and an unused Nix root.
-    s.keep_failed(s.stage().unwrap(), &ih_old, "1-x", "out").unwrap();
-    let nix_root = s.root().join("roots/nix/0123456789abcdfghijklmnpqrsvwxyz-unused");
+    s.keep_failed(s.stage().unwrap(), &ih_old, "1-x", "out")
+        .unwrap();
+    let nix_root = s
+        .root()
+        .join("roots/nix/0123456789abcdfghijklmnpqrsvwxyz-unused");
     fs::create_dir_all(nix_root.parent().unwrap()).unwrap();
-    symlink("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-unused", &nix_root).unwrap();
+    symlink(
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-unused",
+        &nix_root,
+    )
+    .unwrap();
 
     // Another process with the store open: no GC.
     let other = Store::open(s.root(), None).unwrap();
-    assert!(matches!(s.gc(&GcOptions::default()).as_context(), Err(StoreError::InUse(1))));
+    assert!(matches!(
+        s.gc(&GcOptions::default()).as_context(),
+        Err(StoreError::InUse(1))
+    ));
     drop(other);
 
-    let dry = s.gc(&GcOptions { dry_run: true, ..Default::default() }).unwrap();
-    assert_eq!(dry.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![old]);
-    assert_eq!(dry.dead_ingests.iter().map(|d| d.oh).collect::<Vec<_>>(), vec![ingested]);
-    assert_eq!(dry.dead_ingests[0].sources[0].0, data.as_os_str().as_encoded_bytes());
+    let dry = s
+        .gc(&GcOptions {
+            dry_run: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        dry.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![old]
+    );
+    assert_eq!(
+        dry.dead_ingests.iter().map(|d| d.oh).collect::<Vec<_>>(),
+        vec![ingested]
+    );
+    assert_eq!(
+        dry.dead_ingests[0].sources[0].0,
+        data.as_os_str().as_encoded_bytes()
+    );
     assert_eq!(dry.kept.len(), 1);
     assert!(s.has_object(&old), "a dry run deletes nothing");
 
     let r = s.gc(&GcOptions::default()).unwrap();
     assert_eq!(r.deleted.len(), 1);
     assert_eq!(r.live_objects, 3, "live, its dependency, the graph");
-    assert_eq!(r.nix_released, vec!["0123456789abcdfghijklmnpqrsvwxyz-unused".to_owned()]);
+    assert_eq!(
+        r.nix_released,
+        vec!["0123456789abcdfghijklmnpqrsvwxyz-unused".to_owned()]
+    );
     assert_eq!(r.failed_removed, 1);
     assert!(!s.has_object(&old) && !s.object_path(&old).exists());
-    assert!(s.has_object(&live) && s.has_object(&dep) && s.has_object(&graph) && s.has_object(&ingested));
+    assert!(
+        s.has_object(&live)
+            && s.has_object(&dep)
+            && s.has_object(&graph)
+            && s.has_object(&ingested)
+    );
     assert!(fs::symlink_metadata(&nix_root).is_err());
     assert!(s.list_failed().unwrap().is_empty());
     assert!(!s.root().join(xin_store::gc::GC_LOCK).exists());
     // The realisation survives: a later build of `old` is a rebuild, not a new job.
     assert!(s.lookup(&ih_old).unwrap().is_some());
 
-    let r = s.gc(&GcOptions { remove_ingested: true, ..Default::default() }).unwrap();
-    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![ingested]);
+    let r = s
+        .gc(&GcOptions {
+            remove_ingested: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![ingested]
+    );
     assert!(!s.has_object(&ingested));
     // Its ingest cache entry no longer short-cuts: ingesting copies again.
     assert_eq!(s.ingest(&data).unwrap(), (ingested, Ingested::Copied));
@@ -816,7 +1152,14 @@ fn gc_keeps_what_snapshots_need() {
 }
 
 fn shared_store(dir: &Path) -> Store {
-    Store::init(&dir.join("shared"), InitOptions { shared: true, ..Default::default() }).unwrap()
+    Store::init(
+        &dir.join("shared"),
+        InitOptions {
+            shared: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 /// Commit a directory object whose `data.tsv` holds `marker` and which references `refs`.
@@ -826,7 +1169,11 @@ fn commit_with_refs(s: &Store, marker: &str, refs: &[Id]) -> Id {
     fs::create_dir(&p).unwrap();
     fs::write(p.join("data.tsv"), marker).unwrap();
     for (i, r) in refs.iter().enumerate() {
-        symlink(format!("../../{}/data.tsv", r.digest.sharded_path()), p.join(format!("ref{i}"))).unwrap();
+        symlink(
+            format!("../../{}/data.tsv", r.digest.sharded_path()),
+            p.join(format!("ref{i}")),
+        )
+        .unwrap();
     }
     let spec = ScanSpec {
         candidates: refs.iter().map(|r| r.digest).collect(),
@@ -847,16 +1194,48 @@ fn opening_declared_stores() {
     };
     let id = shared.header().store_id.clone();
     let open = open_attached(&project, &[decl("genomes", shared.root(), Some(&id))]).unwrap();
-    assert_eq!((open[0].0.as_str(), &open[0].1.header().store_id), ("genomes", &id));
-    assert_eq!(open_attached(&project, &[decl("genomes", shared.root(), None)]).unwrap().len(), 1, "the id is optional");
+    assert_eq!(
+        (open[0].0.as_str(), &open[0].1.header().store_id),
+        ("genomes", &id)
+    );
+    assert_eq!(
+        open_attached(&project, &[decl("genomes", shared.root(), None)])
+            .unwrap()
+            .len(),
+        1,
+        "the id is optional"
+    );
 
     // A different store at the declared path is an error, never a silent switch.
-    let wrong = decl("genomes", shared.root(), Some("00000000-0000-4000-8000-000000000000"));
-    assert!(matches!(open_attached(&project, &[wrong]).as_context(), Err(StoreError::WrongStore { .. })));
+    let wrong = decl(
+        "genomes",
+        shared.root(),
+        Some("00000000-0000-4000-8000-000000000000"),
+    );
+    assert!(matches!(
+        open_attached(&project, &[wrong]).as_context(),
+        Err(StoreError::WrongStore { .. })
+    ));
     // The same store twice, or the project store itself.
-    let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
+     let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
     snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid])"#);
     snap!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string(), @r#"store "me" is the project store itself"#);
+    let twice = [
+        decl("a", shared.root(), None),
+        decl("b", shared.root(), None),
+    ];
+    assert!(
+        open_attached(&project, &twice)
+            .unwrap_err()
+            .to_string()
+            .contains("same store")
+    );
+    assert!(
+        open_attached(&project, &[decl("me", project.root(), None)])
+            .unwrap_err()
+            .to_string()
+            .contains("project store itself")
+    );
     // Missing: says what to do.
     let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
     snap!(gone.to_string(), @r#"store "x": [tmp]/nope is not a xin store (moved or not mounted?); after a move, fix its path in the graph and run `xin store attach`"#);
@@ -880,7 +1259,12 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     assert!(project.glue_closure(&shared, &[used]).unwrap());
     assert!(project.is_glue(&used) && project.is_glue(&dep) && project.available(&dep));
     assert_eq!(project.stubs_into(&shared).unwrap(), [used, dep].into());
-    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default()).unwrap(), 2);
+    assert_eq!(
+        project
+            .refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default())
+            .unwrap(),
+        2
+    );
     let roots = shared.project_roots().unwrap();
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].project, project.header().store_id);
@@ -901,16 +1285,34 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     let user = Store::open(shared.root(), None).unwrap();
     user.protect([in_flight]).unwrap();
     let r = shared.gc(&GcOptions::default()).unwrap();
-    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![unused]);
+    assert_eq!(
+        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![unused]
+    );
     assert_eq!(r.temp_roots, 1);
     assert_eq!(r.project_roots.len(), 2);
-    assert_eq!(r.project_roots.iter().filter(|x| x.stale).map(|x| x.root.project.as_str()).collect::<Vec<_>>(), vec![old.project.as_str()]);
-    assert!(shared.has_object(&in_flight) && shared.has_object(&used) && shared.has_object(&dep) && shared.has_object(&stale_only));
+    assert_eq!(
+        r.project_roots
+            .iter()
+            .filter(|x| x.stale)
+            .map(|x| x.root.project.as_str())
+            .collect::<Vec<_>>(),
+        vec![old.project.as_str()]
+    );
+    assert!(
+        shared.has_object(&in_flight)
+            && shared.has_object(&used)
+            && shared.has_object(&dep)
+            && shared.has_object(&stale_only)
+    );
 
     // The lease ends: its temp roots go with it.
     drop(user);
     let r = shared.gc(&GcOptions::default()).unwrap();
-    assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![in_flight]);
+    assert_eq!(
+        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![in_flight]
+    );
 
     // Unrooting the old project frees what only it kept.
     assert!(shared.remove_project_root(&old.project).unwrap());
@@ -923,7 +1325,12 @@ fn shared_store_gc_honours_project_and_temp_roots() {
     let r = project.gc(&GcOptions::default()).unwrap();
     assert_eq!(r.deleted.len(), 2);
     assert!(r.dead_ingests.is_empty());
-    assert_eq!(project.refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default()).unwrap(), 0);
+    assert_eq!(
+        project
+            .refresh_root_in(&shared, Path::new("/somewhere/proj"), &Default::default())
+            .unwrap(),
+        0
+    );
     assert!(shared.project_roots().unwrap().is_empty());
     shared.gc(&GcOptions::default()).unwrap();
     assert!(!shared.has_object(&used) && !shared.has_object(&dep));
@@ -1021,15 +1428,26 @@ fn a_moved_store_gets_its_glue_back() {
     // The store moves: the stubs dangle, and opening it at the old path is an error.
     fs::rename(tmp.path().join("shared"), tmp.path().join("moved")).unwrap();
     assert!(!project.available(&used) && project.is_glue(&used));
-    let at = |p: &Path| Attachment { name: "lab".into(), store_id: Some(id.clone()), path: p.to_owned() };
+    let at = |p: &Path| Attachment {
+        name: "lab".into(),
+        store_id: Some(id.clone()),
+        path: p.to_owned(),
+    };
     assert!(open_attached(&project, &[at(&tmp.path().join("shared"))]).is_err());
 
     // With the new path (in the graph), the stubs are repointed (`xin store attach`).
-    let moved = open_attached(&project, &[at(&tmp.path().join("moved"))]).unwrap().remove(0).1;
+    let moved = open_attached(&project, &[at(&tmp.path().join("moved"))])
+        .unwrap()
+        .remove(0)
+        .1;
     assert_eq!(project.repoint_glue(&moved).unwrap(), 2);
     assert!(project.available(&used) && project.available(&dep));
     assert_eq!(project.stubs_into(&moved).unwrap(), [used, dep].into());
-    assert_eq!(project.repoint_glue(&moved).unwrap(), 0, "nothing left to do");
+    assert_eq!(
+        project.repoint_glue(&moved).unwrap(),
+        0,
+        "nothing left to do"
+    );
 
     // A stub whose object is in neither store stays broken.
     let elsewhere = Store::init(&tmp.path().join("elsewhere"), InitOptions::default()).unwrap();
@@ -1047,12 +1465,24 @@ fn clones_have_their_own_history() {
     let (proj, clone) = (tmp.path().join("p"), tmp.path().join("c"));
     let s = Store::init(&proj.join(".xin/store"), InitOptions::default()).unwrap();
     let snap = |n: i64, oh: Option<Id>| {
-        let id = s.put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(n))])).unwrap();
+        let id = s
+            .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(n))]))
+            .unwrap();
         let jobs = match oh {
-            Some(oh) => Value::object([("a", Value::object([("state", Value::str("built")), ("outputs", Value::object([("out", Value::id(oh))]))]))]),
+            Some(oh) => Value::object([(
+                "a",
+                Value::object([
+                    ("state", Value::str("built")),
+                    ("outputs", Value::object([("out", Value::id(oh))])),
+                ]),
+            )]),
             None => Value::object::<&str>([]),
         };
-        s.put_snapshot_result(&id, &Value::object([("config_after", Value::Null), ("jobs", jobs)])).unwrap();
+        s.put_snapshot_result(
+            &id,
+            &Value::object([("config_after", Value::Null), ("jobs", jobs)]),
+        )
+        .unwrap();
         id
     };
     let a = snap(1, None);
@@ -1065,16 +1495,36 @@ fn clones_have_their_own_history() {
     let c = Store::open(&clone.join(".xin/store"), None).unwrap();
     assert_eq!(c.worktree(), Some(id.as_str()));
     assert_eq!(c.head().unwrap(), None, "a clone starts without a HEAD");
-    let only_clone = c.commit(&stage_dir(&c, "clone"), &ScanSpec::default()).unwrap().oh;
+    let only_clone = c
+        .commit(&stage_dir(&c, "clone"), &ScanSpec::default())
+        .unwrap()
+        .oh;
     let b = snap(2, Some(only_clone));
     advance(&c, &a);
     advance(&c, &b);
     assert_eq!(c.head().unwrap(), Some(b));
-    assert_eq!(s.head().unwrap(), Some(a), "the project's HEAD is untouched");
+    assert_eq!(
+        s.head().unwrap(),
+        Some(a),
+        "the project's HEAD is untouched"
+    );
     assert_eq!(s.history().unwrap().len(), 1);
-    assert_eq!(c.history().unwrap().iter().map(|e| e.snap).collect::<Vec<_>>(), vec![a, b]);
+    assert_eq!(
+        c.history()
+            .unwrap()
+            .iter()
+            .map(|e| e.snap)
+            .collect::<Vec<_>>(),
+        vec![a, b]
+    );
     assert_eq!(s.history_of(Some(&id)).unwrap().len(), 2);
-    assert_eq!(s.worktrees().unwrap(), vec![Worktree { id: id.clone(), root: Some(clone.clone()) }]);
+    assert_eq!(
+        s.worktrees().unwrap(),
+        vec![Worktree {
+            id: id.clone(),
+            root: Some(clone.clone())
+        }]
+    );
     // Bookmarks are shared.
     c.set_bookmark("from-clone", &b).unwrap();
     assert_eq!(s.bookmark("from-clone").unwrap(), Some(b));
@@ -1085,7 +1535,11 @@ fn clones_have_their_own_history() {
     let r = s.gc(&GcOptions::default()).unwrap();
     assert!(r.deleted.is_empty(), "{:?}", r.deleted);
     assert!(s.has_object(&only_clone));
-    assert!(r.kept.iter().any(|(_, k, why)| *k == b && why.contains(&Keep::Head)));
+    assert!(
+        r.kept
+            .iter()
+            .any(|(_, k, why)| *k == b && why.contains(&Keep::Head))
+    );
 
     // A bad id is refused, not ignored.
     fs::write(clone.join(".xin/worktree"), "../x\n").unwrap();
@@ -1098,7 +1552,13 @@ fn clones_have_their_own_history() {
 fn failed_dirs_are_short() {
     let tmp = tempfile::tempdir().unwrap();
     let s = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
-    let ih = |hex: &str| Id::parse_as(HashKind::Ih, &format!("ih_{hex}{}", "0".repeat(64 - hex.len()))).unwrap();
+    let ih = |hex: &str| {
+        Id::parse_as(
+            HashKind::Ih,
+            &format!("ih_{hex}{}", "0".repeat(64 - hex.len())),
+        )
+        .unwrap()
+    };
     // A recipe sharing 9 digits with the first IH.
     let (a, b, c) = (ih("a7a8fc301"), ih("a7a8fc3012"), ih("b0"));
     let shard = s.root().join("d/a7");
@@ -1107,11 +1567,22 @@ fn failed_dirs_are_short() {
 
     let first = s.keep_failed(s.stage().unwrap(), &a, "1-x", "out").unwrap();
     assert_eq!(first, "failed/a7a8fc3010/1-x");
-    assert_eq!(s.keep_failed(s.stage().unwrap(), &a, "2-y", "out").unwrap(), "failed/a7a8fc3010/2-y");
-    assert_eq!(s.keep_failed(s.stage().unwrap(), &c, "1-z", "out").unwrap(), "failed/b0000000/1-z");
+    assert_eq!(
+        s.keep_failed(s.stage().unwrap(), &a, "2-y", "out").unwrap(),
+        "failed/a7a8fc3010/2-y"
+    );
+    assert_eq!(
+        s.keep_failed(s.stage().unwrap(), &c, "1-z", "out").unwrap(),
+        "failed/b0000000/1-z"
+    );
     assert_eq!(s.failed_ih("a7a8fc3010").unwrap(), Some(a));
     assert_eq!(s.failed_ih("a7a8fc30").unwrap(), None);
-    let listed: Vec<_> = s.list_failed().unwrap().into_iter().map(|(i, _, rel)| (i, rel)).collect();
+    let listed: Vec<_> = s
+        .list_failed()
+        .unwrap()
+        .into_iter()
+        .map(|(i, _, rel)| (i, rel))
+        .collect();
     assert_eq!(listed.len(), 3);
     assert!(listed.contains(&(a, "failed/a7a8fc3010/2-y".into())));
 
@@ -1120,11 +1591,58 @@ fn failed_dirs_are_short() {
     fs::write(&log_file, "oops\n").unwrap();
     let log = s.put_log_file(&log_file).unwrap();
     s.link_failed_logs(&first, &log, &log).unwrap();
-    assert_eq!(fs::read_to_string(s.root().join(&first).join("stderr.log")).unwrap(), "oops\n");
+
+
+    let stderr_content = s.read_log(&log).unwrap();
+
+    assert_eq!(stderr_content, "oops\n");
     assert_eq!(s.list_failed().unwrap().len(), 3, "logs are not attempts");
 
     assert_eq!(s.gc_failed(1).unwrap(), 1);
     assert_eq!(s.gc_failed(0).unwrap(), 2);
-    assert!(s.root().join("l").join(log.digest.sharded_path()).exists(), "the log stays");
-    assert!(fs::read_dir(s.root().join("failed")).unwrap().next().is_none(), "directories and ih files are gone");
+    assert!(
+        s.root()
+            .join("l")
+            .join(format!("{}.zst", log.digest.sharded_path()))
+            .exists(),
+        "the log stays"
+    );
+    assert!(
+        fs::read_dir(s.root().join("failed"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "directories and ih files are gone"
+    );
+}
+
+#[test]
+fn logs_are_stored_compressed_with_the_read_mode() {
+    for read in [ReadPolicy::Group, ReadPolicy::World] {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::init(&tmp.path().join("store"), InitOptions { read, ..Default::default() }).unwrap();
+        let src = tmp.path().join("stderr");
+        let text = "a line\n".repeat(1000);
+        fs::write(&src, &text).unwrap();
+        let log = s.put_log_file(&src).unwrap();
+        let p = s.log_path(&log);
+
+        assert!(p.to_string_lossy().ends_with(".zst"), "{}", p.display());
+        let stored = fs::read(&p).unwrap();
+        assert_eq!(&stored[..4], &[0x28, 0xb5, 0x2f, 0xfd], "a zstd frame");
+        assert!(stored.len() < text.len(), "compressed: {} bytes", stored.len());
+        assert_eq!(mode(&p), read.file_mode(), "{read:?}");
+        assert_eq!(s.read_log(&log).unwrap(), text);
+        assert!(!src.exists(), "the source is moved, not copied");
+        assert!(tmp_is_empty(&s), "no leftovers in the lease");
+
+        // The same content again: the same id, the stored file untouched, the source gone.
+        fs::write(&src, &text).unwrap();
+        assert_eq!(s.put_log_file(&src).unwrap(), log);
+        assert!(!src.exists());
+        assert_eq!(fs::read(&p).unwrap(), stored);
+        // Other content: another log.
+        fs::write(&src, "other\n").unwrap();
+        assert_ne!(s.put_log_file(&src).unwrap(), log);
+    }
 }

@@ -143,8 +143,7 @@ impl Store {
     /// Write (replace) a project's root. Needs a lease.
     pub fn set_project_root(&self, root: &ProjectRoot) -> Result<()> {
         check_project_id(&root.project)?;
-        let dir = self.lease_dir().ok_or(StoreError::ReadOnly)?;
-        let tmp = dir.join(format!("root-{}", random_hex(8)));
+        let tmp = self.lease().expect("No lease").tmp_path("root");
         write_file(&tmp, &to_value(&V1 { v: 1, rec: root }).pass()?.pretty(), self.header().read.file_mode())?;
         fs::rename(&tmp, self.project_root_path(&root.project)).pass()?;
         Ok(())
@@ -178,7 +177,7 @@ impl Store {
         if !self.header().shared {
             return Ok(());
         }
-        let Some(dir) = self.lease_dir() else { return Ok(()) };
+        let Some(dir) = self.lease().map(|x| x.tmp()).ok() else { return Ok(()) };
         let mut done = self.protected.lock().expect("not poisoned");
         let mut lines = Vec::new();
         for r in roots {
@@ -215,7 +214,7 @@ impl Store {
         };
         for e in it {
             let dir = self.root().join("tmp").join(e.pass()?.file_name());
-            if Some(dir.as_path()) == self.lease_dir() {
+            if Some(dir.as_path()) == self.lease().map(|x| x.tmp()).ok() {
                 continue;
             }
             let file = dir.join(TEMP_ROOTS);

@@ -245,8 +245,7 @@ impl Store {
         if self.manifest_path(&oh).exists() {
             return Ok(());
         }
-        let tmp = self.lease_dir().ok_or(StoreError::ReadOnly)?;
-        self.write_manifest(&oh, &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()), tmp)
+        self.write_manifest(&oh, &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()))
     }
 
     /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points

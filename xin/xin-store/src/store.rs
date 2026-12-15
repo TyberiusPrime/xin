@@ -282,9 +282,21 @@ pub struct Store {
 const FAILED_IH: &str = "ih";
 
 #[derive(Debug)]
-struct Lease {
+pub(crate) struct Lease {
     file: PathBuf,
     tmp: PathBuf,
+    next: std::sync::atomic::AtomicU64
+}
+
+impl Lease {
+    pub (crate) fn tmp_path(&self, prefix: &str) -> PathBuf {
+        let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.tmp.join(format!("{prefix}-{n}"))
+    }
+
+    pub (crate) fn tmp(&self) -> &Path {
+        &self.tmp
+    }
 }
 
 impl Store {
@@ -397,9 +409,12 @@ impl Store {
         self.lease.is_some()
     }
 
-    /// Our lease's directory in `tmp/` (it also holds our temp roots, D-42).
-    pub(crate) fn lease_dir(&self) -> Option<&Path> {
-        self.lease.as_ref().map(|l| l.tmp.as_path())
+    // /// Our lease's directory in `tmp/` (it also holds our temp roots, D-42).
+    // pub(crate) fn lease_dir(&self) -> Option<&Path> {
+    //     self.lease.as_ref().map(|l| l.tmp.as_path())
+    // }
+    pub (crate) fn lease(&self) -> Result<&Lease> {
+        Ok(self.lease.as_ref().ok_or(StoreError::ReadOnly)?)
     }
 
     pub fn object_path(&self, oh: &Id) -> PathBuf {
@@ -473,7 +488,7 @@ impl Store {
     /// A fresh staging area inside this store's `tmp/`.
     pub fn stage(&self) -> Result<Stage> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
-        let dir = lease.tmp.join(random_hex(8));
+        let dir = lease.tmp_path("stage");
         fs::create_dir(&dir).pass()?;
         Ok(Stage { dir })
     }
@@ -571,7 +586,7 @@ impl Store {
         // 6. Commit: the manifest is deterministic, so writing it again is harmless
         // (it repairs a crash between steps 5 and 6).
         if !self.manifest_path(&oh).exists() {
-            self.write_manifest(&oh, &manifest_value(&node, &refs, &nix_refs), &stage.dir)?;
+            self.write_manifest(&oh, &manifest_value(&node, &refs, &nix_refs))?;
         }
         Ok(Committed {
             oh,
@@ -678,8 +693,8 @@ impl Store {
     /// are `[A-Za-z0-9_]+`, so these never clash with one.
     pub fn link_failed_logs(&self, rel: &str, stdout: &Id, stderr: &Id) -> Result<()> {
         let up = "../".repeat(Path::new(rel).components().count());
-        for (name, log) in [("stdout.log", stdout), ("stderr.log", stderr)] {
-            let target = format!("{up}l/{}", log.digest.sharded_path());
+        for (name, log) in [("stdout.log.zst", stdout), ("stderr.log.zst", stderr)] {
+            let target = format!("{up}l/{}.zst", log.digest.sharded_path());
             fs_err::os::unix::fs::symlink(&target, self.root.join(rel).join(name)).pass()?;
         }
         Ok(())
@@ -815,7 +830,7 @@ impl Store {
         }).pass()?
         .pretty();
 
-        let tmp = lease.tmp.join(format!("claim-{}", random_hex(8)));
+        let tmp = lease.tmp_path("claim");
         write_file(&tmp, &record, self.header.read.file_mode())?;
         let dst = self.claim_path(ih);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
@@ -919,7 +934,7 @@ impl Store {
 
     /// Where a log (`log_…`) is stored.
     pub fn log_path(&self, log: &Id) -> PathBuf {
-        self.root.join("l").join(log.digest.sharded_path())
+        self.root.join("l").join(format!("{}.zst", log.digest.sharded_path()))
     }
 
     fn record_conflict(&self, ih: &Id, tmp: &Path, outputs_v: &Value) -> Result<()> {
@@ -1131,13 +1146,13 @@ impl Store {
     /// the manifest, the commit marker (D-28, D-94). Both are deterministic, so a writer that
     /// finds either already there writes the same bytes. `tmp`: a directory of ours on the
     /// store's filesystem.
-    pub(crate) fn write_manifest(&self, oh: &Id, full: &Value, tmp: &Path) -> Result<()> {
+    pub(crate) fn write_manifest(&self, oh: &Id, full: &Value) -> Result<()> {
         let (manifest, tree) = split_manifest(full)?;
         let mpath = self.manifest_path(oh);
         let mdir = mpath.parent().expect("sharded path");
         self.ensure_dirs(mdir)?;
         for (dst, bytes) in [(self.tree_path(oh), tree.encode()), (mpath.clone(), manifest.pretty())] {
-            let t = tmp.join(format!("manifest-{}", random_hex(8)));
+            let t = self.lease.as_ref().ok_or(StoreError::ReadOnly)?.tmp_path("manifest");
             write_file(&t, &bytes, self.header.read.file_mode())?;
             fs::rename(&t, &dst).pass()?;
             fsync_dir(mdir)?;
@@ -1183,7 +1198,7 @@ impl Store {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let dst = self.nix_record_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
-        let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
+        let tmp = lease.tmp_path("nix");
         write_file(&tmp, &to_value(rec).pass()?.pretty(), self.header.read.file_mode())?;
         fs::rename(&tmp, &dst).pass()?;
         Ok(())
@@ -1238,7 +1253,7 @@ impl Store {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let dst = self.nix_archive_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
-        let tmp = lease.tmp.join(format!("nix-{}", random_hex(8)));
+        let tmp = lease.tmp_path("nix");
         write_file(&tmp, &to_value(rec).pass()?.pretty(), self.header.read.file_mode())?;
         fs::rename(&tmp, &dst).pass()?;
         Ok(())
@@ -1301,28 +1316,61 @@ impl Store {
 
     /// Store an execution record (§4.6). Returns its path relative to the store root.
     pub fn put_exec_record(&self, ih: &Id, record: &Value) -> Result<String> {
-        let rel = format!("x/{}/{}-{}.json", ih.digest.sharded_path(), unix_now(), random_hex(4));
+        let rel = format!("x/{}/{}-{}.json", ih.digest.sharded_path(), unix_now(), random_hex(8));
         self.put_immutable(&self.root.join(&rel), &record.pretty())?;
         Ok(rel)
     }
 
+    ///read the log by it's l/ hash.
+    pub fn read_log(&self, id: &Id) -> Option<String>
+    {
+        use std::fs::File;
+        let filename = self.root.join("l")
+            .join(format!("{}.zst", id.digest.sharded_path()));
+        let dec = &mut zstd::Decoder::new(File::open(filename).ok()?).ok()?; 
+        let mut buf = Vec::new();
+        dec.read_to_end(&mut buf).ok()?;
+        Some(std::string::String::from_utf8_lossy(&buf).to_string())
+    }
+
     /// Move a log file (written inside one of our stages) into `l/` (content-addressed).
-    /// Logs are stored uncompressed for now; the `log_` id is the hash of the stored bytes.
+    /// Logs are stored zstd compressed; the `log_` id is the hash of the uncompressed bytes.
+    /// Placement is atomic.
     pub fn put_log_file(&self, path: &Path) -> Result<Id> {
+        use std::io::Seek;
         let mut h = blake3::Hasher::new();
         let mut f = fs::File::open(path).pass()?;
         io::copy(&mut f, &mut h).pass()?;
         let id = Id::new(HashKind::Log, Digest(*h.finalize().as_bytes()));
-        let dst = self.root.join("l").join(id.digest.sharded_path());
+        let dst = self
+            .root
+            .join("l")
+            .join(format!("{}.zst", id.digest.sharded_path()));
         self.ensure_dir(dst.parent().expect("sharded path"))?;
-        set_mode(path, self.header.read.file_mode())?;
-        match fs::hard_link(path, &dst) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(passed(e)),
+        if dst.exists() {
+            let _ = fs::remove_file(path);
+            Ok(id) //This happens because of the content-addressed dedup!
+        } else {
+            let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+            // tmp dir is per-process, so no collision since these calls run sequentially
+            let tmp = lease.tmp_path("log");
+            let f_tmp = fs::File::create(&tmp).pass()?;
+            set_mode(&tmp, self.header.read.file_mode())?; //which will apply to dst when hard linking
+            let mut enc = zstd::Encoder::new(f_tmp, 3).pass()?;
+            f.seek(std::io::SeekFrom::Start(0)).pass()?;
+            io::copy(&mut f, &mut enc).pass()?;
+            enc.finish().pass()?;
+            // hard link & unilnk, because hard link
+            // will not overwrite an existing file, unlike rename
+            let r = fs::hard_link(&tmp, &dst);
+            let _ = fs::remove_file(path);
+            let _ = fs::remove_file(tmp);
+            match r {
+                Ok(()) => Ok(id),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(id),
+                Err(e) => Err(passed(e)),
+            }
         }
-        let _ = fs::remove_file(path);
-        Ok(id)
     }
 
     /// Write-once record: stage in our lease, then link into place (existing = fine).
@@ -1336,7 +1384,7 @@ impl Store {
             dir.push(c);
             self.ensure_dir(&self.root.join(&dir))?;
         }
-        let tmp = lease.tmp.join(format!("rec-{}", random_hex(8)));
+        let tmp = lease.tmp_path("rec");
         write_file(&tmp, bytes, self.header.read.file_mode())?;
         let r = fs::hard_link(&tmp, dst);
         let _ = fs::remove_file(&tmp);
@@ -1346,6 +1394,7 @@ impl Store {
             Err(e) => Err(passed(e)),
         }
     }
+    //todo: refactor common code in put_immutable, put_log_file (which should be put_compressed?)
 
     /// Directories outside objects: created with the store's meta-directory mode.
     /// [`Store::ensure_dir`] for `dir` and its parents inside the store.
@@ -1376,7 +1425,7 @@ impl Store {
             let _ = fs::remove_file(&file);
             return Err(passed(e));
         }
-        Ok(Lease { file, tmp })
+        Ok(Lease { file, tmp, next: 0.into() })
     }
 
     /// Replace a file below `cache/` (rebuildable data, never authoritative).
@@ -1388,7 +1437,7 @@ impl Store {
             dir.push(c);
             self.ensure_dir(&self.root.join(&dir))?;
         }
-        let tmp = lease.tmp.join(format!("cache-{}", random_hex(8)));
+        let tmp = lease.tmp_path("cache");
         write_file(&tmp, bytes, 0o640)?;
         fs::rename(&tmp, path).pass()?;
         Ok(())
@@ -1590,6 +1639,7 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
         Err(e) => return Err(passed(e)),
     };
+    let mut tmp_count = 0;
     for shard in shards {
         let mut changed = false;
         for e in fs::read_dir(shard.path()).pass()? {
@@ -1606,7 +1656,8 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
             }
             let (manifest, tree) = split_manifest(&full)?;
             for (dst, bytes) in [(path.with_extension("tree"), tree.encode()), (path.clone(), manifest.pretty())] {
-                let t = tmp.join(format!(".upgrade-{}", random_hex(8)));
+                let t = tmp.join(format!(".upgrade-{}", tmp_count));
+                tmp_count += 1;
                 write_file(&t, &bytes, header.read.file_mode())?;
                 fs::rename(&t, &dst).pass()?;
             }

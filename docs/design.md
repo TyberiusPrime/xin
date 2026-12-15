@@ -668,7 +668,7 @@ a reader gets.
    `link` our claim to `<ih>.alt/<hash>.json` and create `<ih>.conflict` with `O_EXCL` (D-4, D-22).
 
 *Everything else:* execution records, snapshots and logs have unique or content-derived names,
-so they are written to the stage and renamed into place.
+so they are written to the stage and placed atomically, in a first writer wins fashion.
 
 ---
 
@@ -1027,7 +1027,7 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   writable place is `/dev/shm`. `$HOME` (`/homeless`) is not writable.
 - **Thread variables** (`XIN_CORES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`) are set when
   `cores` is limited. They are not part of IH.
-- **Logs** (stdout, stderr) go to `l/` as `log_` ids. They are uncompressed for now; zstd comes later.
+- **Logs** (stdout, stderr) go to `l/` as `log_` ids. They are zstd compressed.
 - **Order on success:** outputs committed → execution record → claim. On failure there's an execution record
   only, and no realisation.
 
