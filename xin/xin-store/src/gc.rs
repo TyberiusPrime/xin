@@ -97,6 +97,9 @@ pub struct GcReport {
     pub snapshots: usize,
     /// Kept snapshots, oldest first: (time_ms, snapshot, reasons).
     pub kept: Vec<(i64, Id, Vec<Keep>)>,
+    /// Those of them that keep their build closure; the others keep only their targets'
+    /// runtime closure (D-114).
+    pub full: BTreeSet<Id>,
     pub live_objects: usize,
     /// Deleted (or, dry run, deletable) objects and their sizes.
     pub deleted: Vec<(Id, u64)>,
@@ -221,6 +224,9 @@ pub(crate) struct Window {
     /// Every snapshot in a history, with its result merged in.
     pub snaps: BTreeMap<Id, BTreeMap<String, Value>>,
     pub keep: BTreeMap<Id, BTreeSet<Keep>>,
+    /// The snapshots that keep their build closure (D-114): HEADs, bookmarks, the latest of
+    /// each target set in each history, and those that don't name their targets' outputs.
+    pub full: BTreeSet<Id>,
 }
 
 impl Store {
@@ -232,6 +238,7 @@ impl Store {
         let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
         let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
         let mut histories = Vec::new();
+        let mut full = BTreeSet::new();
         for wt in wts {
             let history = self.history_of(wt.as_deref())?;
             for e in &history {
@@ -271,13 +278,26 @@ impl Store {
             }
             if let Some(h) = self.head_of(wt.as_deref())? {
                 keep.entry(h).or_default().insert(Keep::Head);
+                full.insert(h);
             }
+            // The latest snapshot of each target set (D-114): switching between them rebuilds
+            // no intermediates.
+            let mut latest: BTreeMap<Vec<u8>, Id> = BTreeMap::new();
+            for e in &history {
+                let m = &snaps[&e.snap];
+                latest.insert(m.get("targets").map(Value::encode).unwrap_or_default(), e.snap);
+                if !m.contains_key("target_outputs") {
+                    full.insert(e.snap);
+                }
+            }
+            full.extend(latest.into_values());
             histories.push((wt, history));
         }
         for (_, b) in self.bookmarks()? {
             keep.entry(b).or_default().insert(Keep::Bookmark);
+            full.insert(b);
         }
-        Ok(Window { histories, snaps, keep })
+        Ok(Window { histories, snaps, keep, full })
     }
 }
 
@@ -311,7 +331,7 @@ impl Store {
 
         let mut report = GcReport::default();
         let now = jiff::Timestamp::now();
-        let Window { histories, snaps, keep } = self.window(opts.active_days, now.as_millisecond())?;
+        let Window { histories, snaps, keep, full } = self.window(opts.active_days, now.as_millisecond())?;
         report.snapshots = snaps.len();
         let all: Vec<(i64, Id)> = histories.iter().flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap))).collect();
 
@@ -345,6 +365,26 @@ impl Store {
             if !keep.contains_key(snap) {
                 continue;
             }
+            if !full.contains(snap) {
+                // Only the targets' outputs: their runtime closure follows from `refs`.
+                let jobs = m.get("jobs").and_then(obj);
+                for (id, outs) in m.get("target_outputs").and_then(obj).into_iter().flatten() {
+                    let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) else { continue };
+                    let names: BTreeSet<&str> = match outs {
+                        Value::Array(a) => a.iter().filter_map(|o| if let Value::Str(s) = o { Some(s.as_str()) } else { None }).collect(),
+                        _ => BTreeSet::new(),
+                    };
+                    for (name, oh) in j.get("outputs").and_then(obj).into_iter().flatten() {
+                        if names.contains(name.as_str()) {
+                            collect_refs(oh, &mut objects, &mut nix);
+                        }
+                    }
+                    if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
+                        nix.insert(p);
+                    }
+                }
+                continue;
+            }
             for j in m.get("jobs").and_then(obj).into_iter().flat_map(|j| j.values()).filter_map(obj) {
                 if let Some(o) = j.get("outputs") {
                     collect_refs(o, &mut objects, &mut nix);
@@ -361,6 +401,7 @@ impl Store {
                 }
             }
         }
+        report.full = full.iter().filter(|s| keep.contains_key(*s)).copied().collect();
         let mut all = all;
         all.sort();
         for (t, snap) in all {

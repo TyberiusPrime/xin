@@ -276,6 +276,7 @@ impl<'a> FileWatch<'a> {
                 targets: &self.targets,
                 root: &self.root,
                 sources: &graph.sources,
+                leaves: Some(&target.leaves),
             },
         ) {
             Ok((snap, _)) => snap,

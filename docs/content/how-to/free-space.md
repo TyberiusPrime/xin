@@ -27,7 +27,14 @@ rebuild anything. Results are kept for some snapshots only:
   (`--days 60` keeps more);
 - whatever a directory `xin-results*` in the project links to.
 
-`xin store gc -v` lists the snapshots it keeps. Results you want to keep: bookmark their snapshot.
+HEAD and bookmarks keep everything they were built from. Other kept snapshots keep only their
+results, the outputs their `xin-results*/` view linked, and what those refer to: their
+intermediates are rebuilt if you go back to them. The latest build of each set of targets
+counts as HEAD here, so switching between `xin build qc` and `xin build report` rebuilds
+nothing.
+
+`xin store gc -v` lists the snapshots it keeps, each with `(build closure)` or `(targets)`.
+Results you want to keep with everything that made them: bookmark their snapshot.
 
 Ingested data that nothing uses any more stays, because its source may have changed since and
 it may be the only copy. `--remove-ingested` deletes it too.

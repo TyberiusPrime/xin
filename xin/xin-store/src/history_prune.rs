@@ -202,7 +202,7 @@ impl Store {
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        let Window { histories, snaps, mut keep } = self.window(opts.active_days, now_ms)?;
+        let Window { histories, snaps, mut keep, .. } = self.window(opts.active_days, now_ms)?;
         if let Some(before) = opts.before_ms {
             keep.retain(|_, why| why.contains(&Keep::Head) || why.contains(&Keep::Bookmark));
             for (_, h) in &histories {

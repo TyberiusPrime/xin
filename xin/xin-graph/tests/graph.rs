@@ -118,6 +118,7 @@ impl Project {
                 targets: &targets,
                 root: &self.root,
                 sources: &[],
+                leaves: None,
             },
             lock_after.as_deref(),
             &e,
@@ -696,6 +697,7 @@ fn every_build_is_a_snapshot() {
             targets: &[],
             root: &p.root,
             sources: &["main.py".into(), "gone.py".into()],
+            leaves: None,
         },
     )
     .unwrap();

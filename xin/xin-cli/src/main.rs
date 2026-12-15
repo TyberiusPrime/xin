@@ -1480,6 +1480,7 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             targets,
             root: &root,
             sources: &graph.sources,
+            leaves: Some(&target.leaves),
         },
     )?;
     let mut watcher = match watching {
@@ -2255,7 +2256,8 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
     println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
     if verbose {
         for (t, snap, why) in &r.kept {
-            println!("  {} UTC  {}  {}", log::utc(*t), &snap.to_string()[..17], keep_words(why));
+            let what = if r.full.contains(snap) { "build closure" } else { "targets" };
+            println!("  {} UTC  {}  {} ({what})", log::utc(*t), &snap.to_string()[..17], keep_words(why));
         }
     }
     println!(
@@ -2475,6 +2477,7 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                         targets: &targets,
                         root: &root,
                         sources: &graph.sources,
+                        leaves: None,
                     },
                     lock.as_deref(),
                     &eval,

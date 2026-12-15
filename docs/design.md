@@ -3507,7 +3507,8 @@ used (D-100), and prune decides which snapshots stay.
 - D-23's "never pruned" stays true of builds: nothing else removes entries.
 
 **D-114. Older snapshots keep their targets' runtime closure, not their build closure**
-(refines D-41, D-53, D-61). GC kept, for every snapshot in its window, the outputs of every job
+(implemented: `full` in `xin-store/src/gc.rs`, `target_outputs` in
+`xin-graph/src/snapshot.rs`; refines D-41, D-53, D-61). GC kept, for every snapshot in its window, the outputs of every job
 and every job's recipe inputs: the whole build closure. Under `xin watch` every save is a
 snapshot and all of today's are kept, so every version of every intermediate made today stayed,
 and two per active day for a month. xin knows better: a manifest's `refs` and `nix_refs` (found

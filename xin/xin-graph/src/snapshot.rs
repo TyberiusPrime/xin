@@ -14,6 +14,7 @@ use fs_err as fs;
 use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Store, StoreError, Value};
 
 use crate::eval::{Evaluation, Status};
+use crate::format::Leaf;
 use crate::results::ViewOutcome;
 
 /// What a snapshot is made of.
@@ -27,6 +28,9 @@ pub struct SnapshotInput<'a> {
     pub root: &'a Path,
     /// The files the graph was made from (the graph's `sources`, D-66): kept in the snapshot.
     pub sources: &'a [String],
+    /// The outputs the targets' view links (D-114): what an older snapshot keeps in GC.
+    /// `None`: no view (a move), GC keeps everything.
+    pub leaves: Option<&'a [Leaf]>,
 }
 
 fn now_ms() -> i64 {
@@ -51,6 +55,14 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
         ("config_before", bytes_object(store, input.lock_before)?),
         ("targets", Value::Array(input.targets.iter().map(Value::str).collect())),
     ];
+    if let Some(leaves) = input.leaves {
+        let mut by_job: BTreeMap<&str, std::collections::BTreeSet<&str>> = BTreeMap::new();
+        for l in leaves {
+            by_job.entry(&l.job).or_default().insert(&l.output);
+        }
+        let v = by_job.into_iter().map(|(j, o)| (j.to_owned(), Value::Array(o.into_iter().map(Value::str).collect())));
+        fields.push(("target_outputs", Value::object(v)));
+    }
     if !input.sources.is_empty() {
         fields.push(("sources", sources(store, input)?));
     }

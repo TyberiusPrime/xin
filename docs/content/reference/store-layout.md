@@ -211,11 +211,13 @@ A **snapshot** is written when a graph arrives (every `xin build`, every version
 takes, D-53): `s/<sh>/<hex>.json` (`snap_` id, canonical JSON) holds what was given:
 ```json
 {"v":2,"parent":"snap_…","time_ms":…,"project_vcs":{"git":"<commit>","dirty":false},
- "graph":"oh_…","config_before":"oh_…","targets":[],"sources":{"main.py":"oh_…"}}
+ "graph":"oh_…","config_before":"oh_…","targets":[],"sources":{"main.py":"oh_…"},
+ "target_outputs":{"report":["out"]}}
 ```
 `graph` is the graph file and `config_before` the lock file, stored as single-file objects in
 `o/`. `sources` (D-66; only if the graph names any) are the files the graph was made from,
-stored the same way (`null`: the file was gone). In a jj repository, `project_vcs` is
+stored the same way (`null`: the file was gone). `target_outputs` (D-114) are the job outputs
+the build's result view links, by job id: what GC keeps of an older snapshot. In a jj repository, `project_vcs` is
 `{"jj":{"change":"…","commit":"…","op":"…"}}`: the working-copy commit and the operation
 after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
@@ -339,7 +341,10 @@ deleted by hand counts as absent and is put back by the next build that makes it
 `xin store gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
 snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,
 today, the last earlier day with changes, and the earliest and median build of each of the
-30 days with changes before that. It removes unused `roots/nix` links and all of `failed/`, and
+30 days with changes before that. HEADs, bookmarks, the latest snapshot of each `targets` in each
+history and snapshots without `target_outputs` keep their build closure: every job's outputs,
+Nix path and recipe inputs and base. The other kept snapshots keep only their
+`target_outputs` (and Nix paths of those jobs), closed over `refs` and `nix_refs` (D-114). It removes unused `roots/nix` links and all of `failed/`, and
 lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
 then the owner sweeps it (also on every open); `xin store gc --sweep` (as root, e.g. from cron) sweeps
