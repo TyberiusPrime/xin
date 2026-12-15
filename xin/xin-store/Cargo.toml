@@ -20,4 +20,5 @@ jiff = "1.1.1"
 
 [dev-dependencies]
 fs-err = "3.3.2"
+insta = { version = "1", features = ["filters"] }
 tempfile = "3.27.0"

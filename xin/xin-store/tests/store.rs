@@ -10,6 +10,20 @@ use std::path::Path;
 
 use xin_store::*;
 
+/// An inline snapshot with what varies between runs (temp dirs, hashes, times, UUIDs) redacted.
+macro_rules! snap {
+    ($value:expr, @$expected:literal) => {
+        insta::with_settings!({filters => vec![
+            (r"[/\w.-]*/\.tmp\w+", "[tmp]"),
+            (r"\b(oh|ih|snap|log)_[0-9a-f]{12,64}", "${1}_[hash]"),
+            (r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "[time]"),
+            (r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "[uuid]"),
+        ]}, {
+            insta::assert_snapshot!($value, @$expected);
+        })
+    };
+}
+
 fn new_store(dir: &Path) -> Store {
     Store::init(&dir.join("store"), InitOptions::default()).unwrap()
 }
@@ -110,7 +124,7 @@ fn an_old_store_is_refused_until_upgraded() {
     as_format_1(&Store::open(&root, None).unwrap());
 
     match Store::open(&root, None) {
-        Err(e @ StoreError::OldFormat(_)) => assert!(e.to_string().contains("xin store upgrade"), "{e}"),
+        Err(e @ StoreError::OldFormat(_)) => snap!(e.to_string(), @"[tmp]/store: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`"),
         other => panic!("{:?}", other.map(|_| ())),
     }
     // In use: refused.
@@ -618,9 +632,14 @@ fn references_pin_and_check() {
         assert_eq!(c.describe(), "2 files (changed: run1/a.fq; added: c.fq)");
         let d = c.details();
         assert_eq!(d[0], format!("  data     {}", fs::canonicalize(&data).unwrap().display()));
-        assert!(d[1].starts_with("  pinned   oh_") && d[1].contains(", now oh_"), "{d:?}");
-        assert!(d[2].starts_with("  changed  run1/a.fq  4 B, same size, modified 20") && d[2].ends_with(" UTC"), "{d:?}");
-        assert!(d[3].starts_with("  added    c.fq  1 B, modified 20"), "{d:?}");
+        assert_eq!(d.len(), 4, "{d:?}");
+        insta::allow_duplicates! {
+            snap!(d[1..].join("\n"), @"
+            pinned   oh_[hash], now oh_[hash]
+            changed  run1/a.fq  4 B, same size, modified [time] → [time] UTC
+            added    c.fq  1 B, modified [time] UTC
+            ");
+        }
     }
     let changed = s.reference_changed(&oh).unwrap().unwrap();
     assert_eq!(changed.changed, vec![b"run1/a.fq".to_vec()]);
@@ -829,11 +848,11 @@ fn opening_declared_stores() {
     assert!(matches!(open_attached(&project, &[wrong]), Err(StoreError::WrongStore { .. })));
     // The same store twice, or the project store itself.
     let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
-    assert!(open_attached(&project, &twice).unwrap_err().to_string().contains("same store"));
-    assert!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string().contains("project store itself"));
+    snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid])"#);
+    snap!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string(), @r#"store "me" is the project store itself"#);
     // Missing: says what to do.
     let gone = open_attached(&project, &[decl("x", &tmp.path().join("nope"), None)]).unwrap_err();
-    assert!(gone.to_string().contains("xin store attach"), "{gone}");
+    snap!(gone.to_string(), @r#"store "x": [tmp]/nope is not a xin store (moved or not mounted?); after a move, fix its path in the graph and run `xin store attach`"#);
 }
 
 #[test]
