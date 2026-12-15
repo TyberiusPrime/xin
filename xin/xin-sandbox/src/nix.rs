@@ -138,10 +138,11 @@ impl NixSpec {
 }
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
+#[serde_with::serde_as]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ExprInput {
-    Object(Id),
+    Object(#[serde_as(as = "xin_store::Oh")] Id),
     Nix(NixPath),
 }
 
