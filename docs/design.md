@@ -3456,6 +3456,17 @@ running the program came before that and couldn't be stopped: an edit saved whil
 - Not: keeping an IFD round's jobs that the next run wants too. They are a separate process
   (D-59's child `xin build`); a slow IFD round is the program's to avoid.
 
+**D-111. A git fetch without a commit says what it was pinned to** (refines D-23, D-39). A git
+fetch without `rev`, or with a branch or tag, is pinned on first use like any fetch without a
+hash: the build line said `(downloaded, pinned in xin.lock; fa5eb1d67ae3)`, which doesn't say
+that a moving name was frozen, nor how to move on.
+- **When it is pinned** (only then: later builds take the pin silently), a second line under
+  it: `          git without a commit: pinned to fa5eb1d67ae3, the default branch's head now;
+  "xin lock update xinkit" takes the newest` (with a branch or tag: `what main names now`).
+  Also from an IFD round's `xin build`, whose pins are shown as before.
+- Not an error: naming a branch and pinning it is the intended way to follow a library
+  (`how-to/xinkit.md`); the program states the commit only when it wants it in the code.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
