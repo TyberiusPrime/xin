@@ -340,9 +340,9 @@ impl Parent<'_> {
             if let (true, Some(Value::Str(p))) = (leaf, get(node, "drv").and_then(|d| get(d, "path"))) {
                 let p = self.root.join(p);
                 let p = fs::canonicalize(&p).unwrap_or(p);
-                if !self.read.contains_key(&p) {
-                    let fp = fingerprint(&p);
-                    self.read.insert(p, fp);
+                if let std::collections::btree_map::Entry::Vacant(e) = self.read.entry(p) {
+                    let fp = fingerprint(e.key());
+                    e.insert(fp);
                 }
             }
         }
