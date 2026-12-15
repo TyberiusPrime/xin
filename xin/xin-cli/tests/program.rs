@@ -2,8 +2,8 @@
 //! programs in `tests/programs/`, each a mistake and the message it must give.
 //!
 //! `xin eval` runs the program in bwrap: set `XIN_SKIP_SANDBOX_TESTS=1` where that's not
-//! available. None of these programs needs a build, except `follow-after-read` (left out) and
-//! the example (`example_builds`, ignored: Nix, network and a delegated cgroup scope).
+//! available. None of these programs needs a build, except the example
+//! (`example_builds`, ignored: Nix, network and a delegated cgroup scope).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -47,7 +47,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("bad-label", Some(&[r#"label "bad/label": use [A-Za-z0-9._-]"#, "xinfile.py:4"])),
     ("builder-language", Some(&["which language is 'run'? pass lang="])),
     ("caller-without-base", Some(&["qc/count: no base: it takes the caller's"])),
-    ("changed-after-read", Some(&["raw/samples can't be changed: it was read before", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
+    ("changed-after-read", Some(&["raw/samples can't be changed: the program read it before", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
     ("conflict", Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"])),
     ("dangling", Some(&["report: refers to 'align/s1', which is never declared"])),
     ("export-collision", Some(&["'align/s1' lies inside 'align'"])),
@@ -56,7 +56,8 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ("follow-conflict", Some(&["xin.follow('nixpkgs'): two urls"])),
     ("follow-nothing", Some(&["xin.follow('nixpgks'): no flake has this name (declared: nixpkgs)"])),
     ("f-string", Some(&["can't be formatted: an f-string? Use a t-string"])),
-    ("glob-after-read", Some(&["raw/samples was changed after it was read (rule 3)"])),
+    ("follow-after-read", Some(&["xin.follow('nixpkgs') would change tools/base, which the program read before", "read:\n    xinfile.py:9", "followed:\n    xinfile.py:11"])),
+    ("glob-after-read", Some(&["raw/samples was changed after the program read it", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
     ("glob-double-star", Some(&["`**` only as a whole segment"])),
     ("glob-matches-nothing", Some(&["'algin/*' matches no node"])),
     ("implicit-concat", Some(&["xinfile.py:3: two string literals next to each other"])),
@@ -118,7 +119,6 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
 fn every_program_case_is_listed() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    names.retain(|n| n != "follow-after-read");
     names.sort();
     let mut listed: Vec<String> = CASES.iter().map(|c| c.0.to_owned()).collect();
     listed.sort();

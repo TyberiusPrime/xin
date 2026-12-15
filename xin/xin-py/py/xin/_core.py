@@ -1205,8 +1205,8 @@ class State:
             f = self.nodes[id].fields.get("flake")
             if isinstance(f, Flake) and f.name == name and self.flake_url(f) != url:
                 raise XinError(
-                    f"xin.follow({name!r}) would change {id}, which was read before (rule 3: reading freezes); "
-                    f"follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
+                    f"xin.follow({name!r}) would change {id}, which the program read before: what it read came "
+                    f"from the old url, so follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
                 )
         self.follows[name] = (url, stack)
         self.cache.clear()
@@ -1249,7 +1249,7 @@ class State:
         recipe = [k for k in conv if k in DRV + ("oh",) or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
-                f"{pattern} can't be changed: it was read before (rule 3: reading freezes)\n"
+                f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
                 f"{where(self.frozen[pattern][1], 'read')}\n{where(stack, 'changed')}"
             )
         self.sets.append(op)
@@ -1374,7 +1374,7 @@ class State:
         for id, (snap, stack) in self.frozen.items():
             if g["nodes"][id]["drv"] != snap["drv"]:  # meta (resources, placement) may still change
                 ops = [where(op.stack, "changed") for op in self.sets if op.rx.fullmatch(id)]
-                raise XinError(f"{id} was changed after it was read (rule 3)\n{where(stack, 'read')}\n" + "\n".join(ops))
+                raise XinError(f"{id} was changed after the program read it: what it read came from the recipe as it was\n{where(stack, 'read')}\n" + "\n".join(ops))
         self.check_bases(sorted(self.nodes))
         self.check_stores(g["nodes"])
         # Where each node was declared, for messages about it (not part of any recipe).

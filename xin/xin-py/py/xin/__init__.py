@@ -158,7 +158,7 @@ def follow(name: str, url: str) -> None:
     """Every flake named `name`, the libraries' too, uses `url`, like Nix flakes'
     `inputs.nixpkgs.follows`: one nixpkgs revision for all, so their packages are shared. A
     library may break on a revision it wasn't tested with: that's the project's choice.
-    Applies to nodes declared before it too, but not to ones already read (rule 3)."""
+    Applies to nodes declared before it too, but a node the program already read can't change: follow before the first read."""
     STATE.follow(name, url, user_stack())
 
 
