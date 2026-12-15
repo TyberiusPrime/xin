@@ -1510,13 +1510,27 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             ),
             Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
             Status::Fetched { oh, how, pin, from, .. } => {
+                let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
                 let how = match (how, from) {
                     (_, Some(s)) => format!("from store {s}"),
                     (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
                     (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
                     (xin_sandbox::fetch::How::Pinned, None) => "downloaded, pinned in xin.lock".to_owned(),
                 };
-                format!("fetched   {id}  {}  ({how}; {})", short(oh), &pin[..pin.len().min(12)])
+                // D-111: a git fetch without a commit was just frozen at one: say which, and how
+                // to move on.
+                let frozen = match current.borrow().nodes.get(id) {
+                    Some(xin_graph::Node::Fetch(xin_sandbox::fetch::FetchSpec::Git { rev, .. })) if pinned_now => {
+                        let what = rev.as_ref().map_or_else(|| "the default branch's head now".to_owned(), |r| format!("what {r} names now"));
+                        format!(
+                            "\n          git without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
+                            &pin[..pin.len().min(12)],
+                            xin_graph::shell_word(id)
+                        )
+                    }
+                    _ => String::new(),
+                };
+                format!("fetched   {id}  {}  ({how}; {}){frozen}", short(oh), &pin[..pin.len().min(12)])
             }
             Status::Placed { into, .. } => format!("placed    {id}  (into store {})", store_label(into)),
             Status::Cached { from: None, outputs, .. } => format!("cached    {id}  {}", outs(outputs)),

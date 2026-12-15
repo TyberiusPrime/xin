@@ -26,7 +26,15 @@ xin.use(xin.fetch("xinkit", git="https://github.com/TyberiusPrime/xinkit", rev="
 from xinkit import NixR, UV2Nix, fetch_cran
 ```
 
-Use a commit in `rev` to pin it in the program instead.
+The first build says which commit `main` was frozen at:
+
+```console
+fetched   xinkit  fe2209ade5a6  (downloaded, pinned in xin.lock; fa5eb1d67ae3)
+          git without a commit: pinned to fa5eb1d67ae3, what main names now; "xin lock update 'xinkit'" takes the newest
+```
+
+Later builds use that commit until you run `xin lock update xinkit`. Use a commit in `rev` to
+pin it in the program instead.
 
 ## A Python environment
 

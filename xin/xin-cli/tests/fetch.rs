@@ -48,7 +48,7 @@ fn a_git_fetch_without_a_commit_says_what_it_pinned() {
         let want = "\n          git without a commit: pinned to ";
         let at = out.find(want).unwrap_or_else(|| panic!("{out}"));
         let line = out[at + 1..].lines().next().unwrap();
-        assert!(line.contains(&format!(", {what}; \"xin lock update src/lib\" takes the newest")), "{line}");
+        assert!(line.contains(&format!(", {what}; \"xin lock update 'src/lib'\" takes the newest")), "{line}");
         let again = text(&xin(&dir, &["build"]));
         assert!(!again.contains("git without a commit"), "{again}");
     }
