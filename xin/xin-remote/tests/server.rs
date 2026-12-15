@@ -1,5 +1,8 @@
 //! A xin server on a local port and its client: signed lookups, trust, down marks.
 
+#[macro_use]
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -78,11 +81,11 @@ fn lookups_are_signed_trusted_and_survive_a_dead_server() {
     let l = remote.lookup_many(&[ih("job")]);
     assert!(l.hits.is_empty());
     let first = l.down.expect("down");
-    assert!(!first.contains("marked down"), "{first}");
+    snap!(first, @"http://127.0.0.1:[port]/v1/lookup: timeout: global");
     let t = std::time::Instant::now();
     assert!(remote.mark_path().exists());
     let other_process = Remote::new("lab", &url, vec![public], &marks);
     let again = other_process.lookup_many(&[ih("job")]).down.expect("still down");
-    assert!(again.contains("marked down for 300s") || again.contains("marked down for 299s"), "{again}");
+    snap!(again, @"http://127.0.0.1:[port]/v1/lookup: timeout: global (marked down for [n]s more)");
     assert!(t.elapsed() < std::time::Duration::from_millis(100), "no network while marked");
 }

@@ -2,6 +2,9 @@
 //! would join them: the closure, the Nix paths it references as copied imports, recipe,
 //! record and claim; only what is missing; then served and signed like any claim.
 
+#[macro_use]
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -114,7 +117,7 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     std::thread::scope(|s| {
         let receiver = s.spawn(|| receive(&server, r1, w2));
         let e = send(&project, &bad, "lab", r2, w1).unwrap_err();
-        assert!(e.to_string().contains("lost: its output"), "{e}");
+        snap!(e.to_string(), @"lost: its output oh_[hash] is not here");
         assert!(receiver.join().unwrap().is_err(), "the receiver sees the sender go");
     });
 
@@ -136,7 +139,7 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         std::thread::scope(|s| {
             let receiver = s.spawn(|| receive(&fresh, r1, w2));
             let e = send(&liar, &jobs, "lab", r2, w1).unwrap_err().to_string();
-            assert!(e.contains(&format!("{p}: its NAR hash is sha256-")) && e.contains("but Nix recorded sha256-AAAA"), "{e}");
+            snap!(e.replace(&p.to_string(), "[nixpath]"), @"the receiving store: [nixpath]: its NAR hash is sha256-[hash], but Nix recorded sha256-[hash]");
             assert!(receiver.join().unwrap().is_err());
         });
         assert!(fresh.nix_import(p).unwrap().is_none());

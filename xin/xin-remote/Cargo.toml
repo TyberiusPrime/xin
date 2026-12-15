@@ -20,5 +20,6 @@ zstd = "0.14.5"
 jiff = "1.1.1"
 
 [dev-dependencies]
+insta = { version = "1", features = ["filters"] }
 tempfile = "3.27.0"
 ureq = "3.6.0"

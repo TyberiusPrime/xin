@@ -1,6 +1,9 @@
 //! Downloading objects from a xin server (D-49): references first, verified, resumed
 //! after a cut connection.
 
+#[macro_use]
+mod common;
+
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -207,7 +210,8 @@ fn objects_download_with_their_references_and_resume() {
     fs::write(&big, data).unwrap();
     let other = Store::init(&tmp.path().join("other"), InitOptions::default()).unwrap();
     let e = direct_remote.fetch_closure(&other, [a]).unwrap_err();
-    assert!(matches!(e, FetchError::Archive(_)) && e.to_string().contains("sub/big: content does not match"), "{e}");
+    assert!(matches!(e, FetchError::Archive(_)), "{e}");
+    snap!(e.to_string(), @"sub/big: content does not match the manifest (hash)");
     assert!(!other.has_object(&a));
 
     // Unknown objects: the server says 404, which marks it down like any failure.
