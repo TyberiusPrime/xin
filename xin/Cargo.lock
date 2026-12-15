@@ -1759,6 +1759,8 @@ dependencies = [
  "fs-err",
  "jiff 1.1.1",
  "libc",
+ "serde",
+ "serde_with",
  "sha2",
  "tempfile",
  "thiserror",

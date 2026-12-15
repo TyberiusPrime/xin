@@ -20,8 +20,9 @@ use jiff::Timestamp;
 
 use base64::Engine;
 use fs_err as fs;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use xin_store::{AttachedHit, HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value};
+use xin_store::{AttachedHit, HashKind, Id, LockError, LockFile, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
@@ -47,7 +48,8 @@ pub enum FetchError {
 
 type Result<T, E = FetchError> = std::result::Result<T, E>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Unpack {
     /// The downloaded file itself is the object.
     None,
@@ -99,19 +101,19 @@ pub struct Fetched {
 impl FetchSpec {
     /// The lock key: the unpinned spec, URL included (D-23).
     pub fn lock_key(&self) -> Value {
-        match self {
-            FetchSpec::Url { url, unpack, .. } => Value::object([
-                ("kind", Value::str("fetch")),
-                ("url", Value::str(url)),
-                ("unpack", unpack_value(unpack)),
-            ]),
-            FetchSpec::Git { url, rev, submodules } => Value::object([
-                ("kind", Value::str("fetch-git")),
-                ("url", Value::str(url)),
-                ("rev", rev.as_deref().map_or(Value::Null, Value::str)),
-                ("submodules", Value::Bool(*submodules)),
-            ]),
+        #[derive(Serialize)]
+        #[serde(tag = "kind")]
+        enum Key<'a> {
+            #[serde(rename = "fetch")]
+            Url { url: &'a str, unpack: &'a Unpack },
+            #[serde(rename = "fetch-git")]
+            Git { url: &'a str, rev: &'a Option<String>, submodules: bool },
         }
+        let key = match self {
+            FetchSpec::Url { url, unpack, .. } => Key::Url { url, unpack },
+            FetchSpec::Git { url, rev, submodules } => Key::Git { url, rev, submodules: *submodules },
+        };
+        to_value(&key).expect("a key is plain data")
     }
 
     /// The pin given in the graph itself, normalized: sha256 hex or a full commit.
@@ -125,35 +127,30 @@ impl FetchSpec {
 
     /// The identity record (its hash is the IH) for content pinned as `pin`.
     fn identity(&self, pin: &str) -> Value {
-        match self {
-            FetchSpec::Url { unpack, .. } => Value::object([
-                ("v", Value::Int(1)),
-                ("kind", Value::str("fetch")),
-                ("type", Value::str("url")),
-                ("sha256", Value::str(pin)),
-                ("unpack", unpack_value(unpack)),
-            ]),
-            FetchSpec::Git { submodules, .. } => Value::object([
-                ("v", Value::Int(1)),
-                ("kind", Value::str("fetch")),
-                ("type", Value::str("git")),
-                ("commit", Value::str(pin)),
-                ("submodules", Value::Bool(*submodules)),
-            ]),
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum What<'a> {
+            Url { sha256: &'a str, unpack: &'a Unpack },
+            Git { commit: &'a str, submodules: bool },
         }
+        #[derive(Serialize)]
+        struct Identity<'a> {
+            v: u32,
+            kind: &'a str,
+            #[serde(flatten)]
+            what: What<'a>,
+        }
+        let what = match self {
+            FetchSpec::Url { unpack, .. } => What::Url { sha256: pin, unpack },
+            FetchSpec::Git { submodules, .. } => What::Git { commit: pin, submodules: *submodules },
+        };
+        to_value(&Identity { v: 1, kind: "fetch", what }).expect("an identity is plain data")
     }
 
     fn source(&self) -> &str {
         match self {
             FetchSpec::Url { url, .. } | FetchSpec::Git { url, .. } => url,
         }
-    }
-}
-
-fn unpack_value(u: &Unpack) -> Value {
-    match u {
-        Unpack::None => Value::str("none"),
-        Unpack::Tar { strip } => Value::object([("tar", Value::object([("strip", Value::Int(i64::from(*strip)))]))]),
     }
 }
 
@@ -322,25 +319,31 @@ pub fn refetch(store: &Store, spec: &FetchSpec, pin: &str, job_id: Option<&str>,
     Ok(Refetched { ih, oh, claim, wall: t0.elapsed() })
 }
 
+/// The pin in `xin.lock`: `sha256` for a URL, `commit` for git.
+#[derive(Serialize, Deserialize)]
+struct Pin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
+}
+
 fn pin_value(spec: &FetchSpec, pin: &str) -> Value {
-    match spec {
-        FetchSpec::Url { .. } => Value::object([("sha256", Value::str(pin))]),
-        FetchSpec::Git { .. } => Value::object([("commit", Value::str(pin))]),
-    }
+    let pin = pin.to_owned();
+    let p = match spec {
+        FetchSpec::Url { .. } => Pin { sha256: Some(pin), commit: None },
+        FetchSpec::Git { .. } => Pin { sha256: None, commit: Some(pin) },
+    };
+    to_value(&p).expect("a pin is plain data")
 }
 
 fn parse_pin(spec: &FetchSpec, v: &Value) -> Result<String> {
-    let k = match spec {
-        FetchSpec::Url { .. } => "sha256",
-        FetchSpec::Git { .. } => "commit",
+    let (k, pick): (_, fn(Pin) -> Option<String>) = match spec {
+        FetchSpec::Url { .. } => ("sha256", |p| p.sha256),
+        FetchSpec::Git { .. } => ("commit", |p| p.commit),
     };
-    match v {
-        Value::Object(m) => match m.get(k) {
-            Some(Value::Str(s)) => Ok(s.clone()),
-            _ => Err(FetchError::Invalid(format!("xin.lock: pin without {k}"))),
-        },
-        _ => Err(FetchError::Invalid("xin.lock: pin is not an object".into())),
-    }
+    let pin: Pin = from_value(v).map_err(|e| FetchError::Invalid(format!("xin.lock: {e}")))?;
+    pick(pin).ok_or_else(|| FetchError::Invalid(format!("xin.lock: pin without {k}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,34 +358,68 @@ fn record(
     stderr: Id,
     result: std::result::Result<&Id, &FetchError>,
 ) -> Result<String> {
-    let ms = |d: u128| Value::Int(d.min(xin_store::canon::MAX_SAFE_INT as u128) as i64);
+    let rec = record_value(ih, job_id, check, spec, start, t0.elapsed().as_millis(), stderr, result);
+    Ok(store.put_exec_record(ih, &rec)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_value(
+    ih: &Id,
+    job_id: Option<&str>,
+    check: Option<&str>,
+    spec: &FetchSpec,
+    start: Timestamp,
+    wall_ms: u128,
+    stderr: Id,
+    result: std::result::Result<&Id, &FetchError>,
+) -> Value {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Detail {
+        Text(String),
+        Mismatch { expected: String, got: String },
+    }
+    #[derive(Serialize)]
+    struct Record<'a> {
+        v: u32,
+        ih: &'a Id,
+        kind: &'a str,
+        job_id: Option<&'a str>,
+        check: Option<&'a str>,
+        source: &'a str,
+        start_ms: i64,
+        wall_ms: i64,
+        status: &'a str,
+        detail: Option<Detail>,
+        xin: &'a str,
+        logs: BTreeMap<&'a str, Id>,
+        outputs: Option<BTreeMap<&'a str, Id>>,
+    }
     let (status, detail, outputs) = match result {
-        Ok(oh) => ("ok", Value::Null, Value::object([("out", Value::id(*oh))])),
+        Ok(oh) => ("ok", None, Some([("out", *oh)].into())),
         // The source served other content than the pin (D-93: evidence of a source that
         // doesn't reproduce).
-        Err(FetchError::Mismatch { expected, got, .. }) => (
-            "mismatch",
-            Value::object([("expected", Value::str(expected)), ("got", Value::str(got))]),
-            Value::Null,
-        ),
-        Err(e) => ("failed", Value::str(e.to_string()), Value::Null),
+        Err(FetchError::Mismatch { expected, got, .. }) => {
+            ("mismatch", Some(Detail::Mismatch { expected: expected.clone(), got: got.clone() }), None)
+        }
+        Err(e) => ("failed", Some(Detail::Text(e.to_string())), None),
     };
-    let rec = Value::object([
-        ("v", Value::Int(1)),
-        ("ih", Value::id(*ih)),
-        ("kind", Value::str("fetch")),
-        ("job_id", job_id.map_or(Value::Null, Value::str)),
-        ("check", check.map_or(Value::Null, Value::str)),
-        ("source", Value::str(spec.source())),
-        ("start_ms", Value::Int(start.as_millisecond())),
-        ("wall_ms", ms(t0.elapsed().as_millis())),
-        ("status", Value::str(status)),
-        ("detail", detail),
-        ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
-        ("logs", Value::object([("stderr", Value::id(stderr))])),
-        ("outputs", outputs),
-    ]);
-    Ok(store.put_exec_record(ih, &rec)?)
+    to_value(&Record {
+        v: 1,
+        ih,
+        kind: "fetch",
+        job_id,
+        check,
+        source: spec.source(),
+        start_ms: start.as_millisecond(),
+        wall_ms: wall_ms.min(xin_store::canon::MAX_SAFE_INT as u128) as i64,
+        status,
+        detail,
+        xin: env!("CARGO_PKG_VERSION"),
+        logs: [("stderr", stderr)].into(),
+        outputs,
+    })
+    .expect("a record is plain data")
 }
 
 /// Run a host command, appending its stderr to `log`.

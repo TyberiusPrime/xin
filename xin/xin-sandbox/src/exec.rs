@@ -14,16 +14,18 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_with::serde_as;
 
 use fs_err as fs;
 
 use xin_store::{
-    Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value,
+    CanonBytes, CanonError, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value,
 };
 
 use crate::bwrap::{self, SandboxSpec};
 use crate::deadlock;
-use crate::cgroup::{CgroupError, JobCgroup, Limits, Supervisor, Usage};
+use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usage};
 use crate::trace::{self, Seen, Tracer};
 use crate::fork::{Fork, HostSpec};
 use crate::host::{self, Event, Host, Phase};
@@ -57,6 +59,12 @@ pub enum ExecError {
     Process { what: String, source: io::Error },
 }
 
+impl From<CanonError> for ExecError {
+    fn from(e: CanonError) -> Self {
+        ExecError::Store(e.into())
+    }
+}
+
 pub(crate) fn io_ctx(what: impl Into<String>) -> impl FnOnce(io::Error) -> ExecError {
     let what = what.into();
     move |source| ExecError::Process { what, source }
@@ -83,27 +91,29 @@ impl From<NixPath> for Ref {
     }
 }
 
-impl Ref {
-    /// In the recipe: `"oh_…"` or `"/nix/store/…"` (the store path is the identity, D-14).
-    pub(crate) fn to_value(&self) -> Value {
+/// In a recipe: `"oh_…"` or `"/nix/store/…"` (the store path is the identity, D-14).
+impl Serialize for Ref {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Ref::Object(id) => Value::id(*id),
-            Ref::Nix(p) => Value::str(p.as_str()),
+            Ref::Object(id) => id.serialize(s),
+            Ref::Nix(p) => p.serialize(s),
         }
     }
+}
 
-    fn from_value(v: &Value) -> Result<Self> {
-        match v {
-            Value::Str(s) if s.starts_with('/') => {
-                Ok(Ref::Nix(NixPath::new(s).map_err(|e| ExecError::Invalid(e.to_string()))?))
-            }
-            Value::Str(s) => Ok(Ref::Object(
-                Id::parse_as(HashKind::Oh, s).map_err(|e| ExecError::Invalid(e.to_string()))?,
-            )),
-            _ => Err(ExecError::Invalid("an input must be an oh_ id or a Nix store path".into())),
+impl<'de> Deserialize<'de> for Ref {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let s = String::deserialize(d)?;
+        if s.starts_with('/') {
+            NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
+        } else {
+            Id::parse_as(HashKind::Oh, &s).map(Ref::Object).map_err(D::Error::custom)
         }
     }
+}
 
+impl Ref {
     /// The path as seen from the job's cwd: relative for xin objects (§5.2), absolute
     /// for Nix paths (fixed and content-addressed, D-9.3).
     fn sandbox_path(&self) -> OsString {
@@ -121,17 +131,36 @@ impl Ref {
         }
     }
 
-    fn describe(&self) -> Value {
+    fn describe(&self) -> Described {
         let kind = match self {
             Ref::Object(_) => "xin",
             Ref::Nix(_) => "nix",
         };
-        Value::object([("kind", Value::str(kind)), ("path", Value::bytes(self.sandbox_path().as_bytes()))])
+        Described { kind, path: self.sandbox_path().into_vec() }
     }
 }
 
+/// A reference as `$XIN_INPUTS` describes it.
+#[serde_as]
+#[derive(Serialize)]
+struct Described {
+    kind: &'static str,
+    #[serde_as(as = "CanonBytes")]
+    path: Vec<u8>,
+}
+
+/// An input as `$XIN_INPUTS` describes it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DescribedInput {
+    One(Described),
+    List(Vec<Described>),
+    Labelled(BTreeMap<String, Described>),
+}
+
 /// One named input of a build job.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum Input {
     /// `$in_<name>` is the path.
     One(Ref),
@@ -162,37 +191,18 @@ impl Input {
         }
     }
 
-    pub(crate) fn to_value(&self) -> Value {
-        match self {
-            Input::One(r) => r.to_value(),
-            Input::List(v) => Value::Array(v.iter().map(Ref::to_value).collect()),
-            Input::Labelled(m) => Value::object(m.iter().map(|(k, v)| (k.clone(), v.to_value()))),
-        }
-    }
-
-    fn from_value(v: &Value) -> Result<Self> {
-        Ok(match v {
-            Value::Str(_) => Input::One(Ref::from_value(v)?),
-            Value::Array(a) => Input::List(a.iter().map(Ref::from_value).collect::<Result<_>>()?),
-            Value::Object(m) => Input::Labelled(
-                m.iter().map(|(k, v)| Ok((k.clone(), Ref::from_value(v)?))).collect::<Result<_>>()?,
-            ),
-            _ => return Err(ExecError::Invalid("bad input value".into())),
-        })
-    }
-
     /// The value of `$in_<name>`, and the description for `$XIN_INPUTS`.
-    fn render(&self) -> (OsString, Value) {
+    fn render(&self) -> (OsString, DescribedInput) {
         let join = |rs: &mut dyn Iterator<Item = &Ref>| {
             let parts: Vec<Vec<u8>> = rs.map(|r| r.sandbox_path().into_vec()).collect();
             OsString::from_vec(parts.join(&b' '))
         };
         match self {
-            Input::One(r) => (r.sandbox_path(), r.describe()),
-            Input::List(v) => (join(&mut v.iter()), Value::Array(v.iter().map(Ref::describe).collect())),
+            Input::One(r) => (r.sandbox_path(), DescribedInput::One(r.describe())),
+            Input::List(v) => (join(&mut v.iter()), DescribedInput::List(v.iter().map(Ref::describe).collect())),
             Input::Labelled(m) => (
                 join(&mut m.values()),
-                Value::object(m.iter().map(|(k, v)| (k.clone(), v.describe()))),
+                DescribedInput::Labelled(m.iter().map(|(k, v)| (k.clone(), v.describe())).collect()),
             ),
         }
     }
@@ -233,87 +243,85 @@ pub fn netbuild_ih(oh: &Id) -> Id {
     netbuild_identity(oh).encode_with_id(HashKind::Ih).1
 }
 
+/// The recipe of a build job (the shape that is hashed).
+#[derive(Serialize, Deserialize)]
+struct Recipe {
+    v: u32,
+    kind: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    sandbox: String,
+    base: Ref,
+    builder: Builder,
+    inputs: BTreeMap<String, Input>,
+    path: Vec<String>,
+    outputs: Vec<String>,
+    salt: String,
+    /// Only when false, so recipes from before D-71 keep their hash.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    list_env: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub(crate) fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// What a recipe runs: the command line and the environment (bytes, as Linux has them).
+#[serde_as]
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Builder {
+    #[serde_as(as = "Vec<CanonBytes>")]
+    pub(crate) argv: Vec<Vec<u8>>,
+    #[serde_as(as = "BTreeMap<_, CanonBytes>")]
+    pub(crate) env: BTreeMap<String, Vec<u8>>,
+}
+
 impl BuildJob {
     /// The resolved recipe whose hash is the IH.
     pub fn recipe(&self) -> Value {
-        let Value::Object(mut m) = self.recipe_v1() else { unreachable!("an object") };
-        // Only when false, so recipes from before D-71 keep their hash.
-        if !self.list_env {
-            m.insert("list_env".into(), Value::Bool(false));
-        }
-        if self.net {
-            m.insert("kind".into(), Value::str("netbuild"));
-        }
-        Value::Object(m)
+        to_value(&Recipe {
+            v: 1,
+            kind: if self.net { "netbuild" } else { "build" }.into(),
+            platform: PLATFORM.into(),
+            sandbox: bwrap::PROFILE.into(),
+            base: self.base.clone(),
+            builder: self.builder(),
+            inputs: self.inputs.clone(),
+            path: self.path.clone(),
+            outputs: self.outputs.clone(),
+            salt: self.salt.clone(),
+            list_env: self.list_env,
+        })
+        .expect("a recipe is plain data")
     }
 
-    fn recipe_v1(&self) -> Value {
-        Value::object([
-            ("v", Value::Int(1)),
-            ("kind", Value::str("build")),
-            ("platform", Value::str(PLATFORM)),
-            ("sandbox", Value::str(bwrap::PROFILE)),
-            ("base", self.base.to_value()),
-            (
-                "builder",
-                Value::object([
-                    ("argv", Value::Array(self.argv.iter().map(|a| Value::bytes(a)).collect())),
-                    (
-                        "env",
-                        Value::object(self.env.iter().map(|(k, v)| (k.clone(), Value::bytes(v)))),
-                    ),
-                ]),
-            ),
-            ("inputs", Value::object(self.inputs.iter().map(|(k, v)| (k.clone(), v.to_value())))),
-            ("path", Value::Array(self.path.iter().map(Value::str).collect())),
-            ("outputs", Value::Array(self.outputs.iter().map(Value::str).collect())),
-            ("salt", Value::str(&self.salt)),
-        ])
+    pub(crate) fn builder(&self) -> Builder {
+        Builder { argv: self.argv.clone(), env: self.env.clone() }
     }
 
     /// Parse a stored recipe back (for `xin job enter`).
     pub fn from_recipe(v: &Value) -> Result<Self> {
         let bad = |w: &str| ExecError::Invalid(format!("recipe: {w}"));
-        let Value::Object(m) = v else { return Err(bad("not an object")) };
-        let net = match m.get("kind") {
-            Some(k) if *k == Value::str("build") => false,
-            Some(k) if *k == Value::str("netbuild") => true,
+        let r: Recipe = from_value(v).map_err(|e| bad(&e.to_string()))?;
+        let net = match r.kind.as_str() {
+            "build" => false,
+            "netbuild" => true,
             _ => return Err(bad("not a build recipe")),
         };
-        let str_of = |k: &str| match m.get(k) {
-            Some(Value::Str(s)) => Ok(s.clone()),
-            _ => Err(bad(k)),
-        };
-        let Some(Value::Object(builder)) = m.get("builder") else { return Err(bad("builder")) };
-        let Some(Value::Array(argv)) = builder.get("argv") else { return Err(bad("argv")) };
-        let Some(Value::Object(env)) = builder.get("env") else { return Err(bad("env")) };
-        let Some(Value::Object(inputs)) = m.get("inputs") else { return Err(bad("inputs")) };
-        let Some(Value::Array(outputs)) = m.get("outputs") else { return Err(bad("outputs")) };
-        let Some(Value::Array(path)) = m.get("path") else { return Err(bad("path")) };
-        let names = |a: &[Value], what: &str| {
-            a.iter()
-                .map(|o| match o {
-                    Value::Str(s) => Ok(s.clone()),
-                    _ => Err(bad(what)),
-                })
-                .collect::<Result<Vec<_>>>()
-        };
         Ok(BuildJob {
-            base: Ref::from_value(m.get("base").ok_or_else(|| bad("base"))?)?,
-            argv: argv.iter().map(|a| a.as_bytes().map_err(|e| bad(&e.to_string()))).collect::<Result<_>>()?,
-            env: env
-                .iter()
-                .map(|(k, v)| Ok((k.clone(), v.as_bytes().map_err(|e| bad(&e.to_string()))?)))
-                .collect::<Result<_>>()?,
-            inputs: inputs.iter().map(|(k, v)| Ok((k.clone(), Input::from_value(v)?))).collect::<Result<_>>()?,
-            path: names(path, "path entry")?,
-            outputs: names(outputs, "output name")?,
-            salt: str_of("salt")?,
-            list_env: match m.get("list_env") {
-                None => true,
-                Some(Value::Bool(b)) => *b,
-                Some(_) => return Err(bad("list_env")),
-            },
+            base: r.base,
+            argv: r.builder.argv,
+            env: r.builder.env,
+            inputs: r.inputs,
+            path: r.path,
+            outputs: r.outputs,
+            salt: r.salt,
+            list_env: r.list_env,
             net,
         })
     }
@@ -542,7 +550,7 @@ pub(crate) fn prepare(
         }
     }
 
-    let mut described = BTreeMap::new();
+    let mut described: BTreeMap<String, DescribedInput> = BTreeMap::new();
     for (name, input) in &job.inputs {
         let (val, json) = input.render();
         let many = !matches!(input, Input::One(_));
@@ -557,7 +565,7 @@ pub(crate) fn prepare(
         }
         described.insert(name.clone(), json);
     }
-    fs::write(xin_etc.join("inputs.json"), Value::Object(described).pretty())?;
+    fs::write(xin_etc.join("inputs.json"), to_value(&described)?.pretty())?;
     // A script runs from a file, so its length doesn't count against the command line (D-71).
     let argv = if argv.len() == SCRIPT_PREFIX.len() + 1 && argv.iter().zip(SCRIPT_PREFIX).all(|(a, p)| a.as_bytes() == p) {
         fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes())?;
@@ -828,7 +836,7 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     let record = exec_record(&ExecInfo {
         ih: &ih,
         hints,
-        sup,
+        cores_method: sup.cores_method(),
         usage: &usage,
         wall,
         start: start_wall,
@@ -841,12 +849,12 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         captures_total,
         accessed,
         fork: match (&hints.fork, &fork_outcome) {
-            (Some(f), Some(o)) => Value::object([
-                ("host", Value::id(HostSpec::of(job, &f.fork, hints.limits.cpus.len()).identity())),
-                ("id", Value::str(&f.fork.host)),
-                ("outcome", Value::str(o)),
-            ]),
-            _ => Value::Null,
+            (Some(f), Some(o)) => Some(ForkRef {
+                host: HostSpec::of(job, &f.fork, hints.limits.cpus.len()).identity(),
+                id: &f.fork.host,
+                outcome: o,
+            }),
+            _ => None,
         },
     });
     let record = match record {
@@ -1135,7 +1143,7 @@ fn enter(store: &Store, sup: &Supervisor, job: &BuildJob, outputs: Vec<(String, 
 struct ExecInfo<'a> {
     ih: &'a Id,
     hints: &'a Hints,
-    sup: &'a Supervisor,
+    cores_method: CoresMethod,
     usage: &'a Usage,
     wall: Duration,
     start: Timestamp,
@@ -1147,101 +1155,168 @@ struct ExecInfo<'a> {
     captures: &'a [Capture],
     captures_total: u64,
     accessed: Value,
-    fork: Value,
+    fork: Option<ForkRef<'a>>,
+}
+
+/// `fork` of an execution record: the host the job was forked from, and how it went.
+#[derive(Serialize)]
+struct ForkRef<'a> {
+    host: Id,
+    id: &'a str,
+    outcome: &'a str,
+}
+
+/// An execution record of a `build` job.
+#[serde_as]
+#[derive(Serialize)]
+struct ExecRecord<'a> {
+    v: u32,
+    ih: &'a Id,
+    job_id: Option<&'a str>,
+    group: Option<&'a str>,
+    snapshot: Option<Id>,
+    check: Option<&'a str>,
+    start_ms: i64,
+    wall_ms: i64,
+    status: &'a str,
+    detail: Option<Detail<'a>>,
+    host: String,
+    uid: u32,
+    xin: &'a str,
+    scanner: &'a str,
+    resources: Resources<'a>,
+    logs: Logs,
+    outputs: Option<&'a BTreeMap<String, Id>>,
+    failed: Option<&'a str>,
+    captures: Vec<CaptureRecord<'a>>,
+    captures_total: i64,
+    accessed: &'a Value,
+    fork: &'a Option<ForkRef<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Detail<'a> {
+    Code(i32),
+    Text(&'a str),
+    Mismatch { expected: Id, got: Id },
+}
+
+#[derive(Serialize)]
+struct Resources<'a> {
+    requested: Requested,
+    used: ResourcesUsed<'a>,
+}
+
+#[derive(Serialize)]
+struct Requested {
+    cpus: Vec<i64>,
+    memory_bytes: Option<i64>,
+    pids: Option<i64>,
+    walltime_ms: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ResourcesUsed<'a> {
+    method: &'a str,
+    cores_method: &'a str,
+    cpu_user_us: i64,
+    cpu_system_us: i64,
+    memory_peak_bytes: i64,
+    read_bytes: i64,
+    write_bytes: i64,
+    pids_peak: i64,
+    oom_kills: i64,
+}
+
+#[derive(Serialize)]
+struct Logs {
+    stdout: Id,
+    stderr: Id,
+}
+
+#[serde_as]
+#[derive(Serialize)]
+struct CaptureRecord<'a> {
+    #[serde_as(as = "CanonBytes")]
+    path: Vec<u8>,
+    offset: i64,
+    pattern: &'a str,
+    excerpt: &'a str,
+}
+
+/// A count as a record's integer: within what a [`Value`] holds.
+fn int(x: u64) -> i64 {
+    i64::try_from(x).unwrap_or(i64::MAX).min(xin_store::canon::MAX_SAFE_INT)
 }
 
 fn exec_record(i: &ExecInfo) -> Value {
-    let int = |x: u64| Value::Int(i64::try_from(x).unwrap_or(i64::MAX).min(xin_store::canon::MAX_SAFE_INT));
     let (status, detail) = match i.failure {
-        None => ("ok", Value::Null),
-        Some(Failure::Exit(c)) => ("exit", Value::Int(i64::from(*c))),
-        Some(Failure::Signal(s)) => ("signal", Value::Int(i64::from(*s))),
-        Some(Failure::OutOfMemory) => ("oom", Value::Null),
-        Some(Failure::Timeout) => ("timeout", Value::Null),
-        Some(Failure::Cancelled) => ("cancelled", Value::Null),
-        Some(Failure::Deadlock(d)) => ("deadlock", Value::str(d)),
-        Some(Failure::Commit(e)) => ("commit", Value::str(e)),
-        Some(Failure::InputChanged(e)) => ("input_changed", Value::str(e)),
-        Some(Failure::Mismatch { expected, got }) => (
-            "mismatch",
-            Value::object([("expected", Value::id(*expected)), ("got", Value::id(*got))]),
-        ),
+        None => ("ok", None),
+        Some(Failure::Exit(c)) => ("exit", Some(Detail::Code(*c))),
+        Some(Failure::Signal(s)) => ("signal", Some(Detail::Code(*s))),
+        Some(Failure::OutOfMemory) => ("oom", None),
+        Some(Failure::Timeout) => ("timeout", None),
+        Some(Failure::Cancelled) => ("cancelled", None),
+        Some(Failure::Deadlock(d)) => ("deadlock", Some(Detail::Text(d))),
+        Some(Failure::Commit(e)) => ("commit", Some(Detail::Text(e))),
+        Some(Failure::InputChanged(e)) => ("input_changed", Some(Detail::Text(e))),
+        Some(Failure::Mismatch { expected, got }) => ("mismatch", Some(Detail::Mismatch { expected: *expected, got: *got })),
     };
-    let start_ms = i.start.as_millisecond();
     let (l, u) = (&i.hints.limits, i.usage);
-    Value::object([
-        ("v", Value::Int(1)),
-        ("ih", Value::id(*i.ih)),
-        ("job_id", i.hints.job_id.as_deref().map_or(Value::Null, Value::str)),
-        ("group", i.hints.group.as_deref().map_or(Value::Null, Value::str)),
-        ("snapshot", i.hints.snapshot.map_or(Value::Null, Value::id)),
-        ("check", i.hints.check.as_deref().map_or(Value::Null, Value::str)),
-        ("start_ms", Value::Int(start_ms)),
-        ("wall_ms", int(i.wall.as_millis() as u64)),
-        ("status", Value::str(status)),
-        ("detail", detail),
-        ("host", Value::str(fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim())),
-        ("uid", Value::Int(i64::from(unsafe { libc::getuid() }))),
-        ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
-        ("scanner", Value::str(env!("CARGO_PKG_VERSION"))),
-        (
-            "resources",
-            Value::object([
-                (
-                    "requested",
-                    Value::object([
-                        ("cpus", Value::Array(l.cpus.iter().map(|c| int(*c as u64)).collect())),
-                        ("memory_bytes", l.memory_bytes.map_or(Value::Null, int)),
-                        ("pids", l.pids.map_or(Value::Null, int)),
-                        ("walltime_ms", i.hints.walltime.map_or(Value::Null, |w| int(w.as_millis() as u64))),
-                    ]),
-                ),
-                (
-                    "used",
-                    Value::object([
-                        ("method", Value::str("cgroup2")),
-                        ("cores_method", Value::str(i.sup.cores_method().as_str())),
-                        ("cpu_user_us", int(u.cpu_user_usec)),
-                        ("cpu_system_us", int(u.cpu_system_usec)),
-                        ("memory_peak_bytes", int(u.memory_peak_bytes)),
-                        ("read_bytes", int(u.read_bytes)),
-                        ("write_bytes", int(u.write_bytes)),
-                        ("pids_peak", int(u.pids_peak)),
-                        ("oom_kills", int(u.oom_kills)),
-                    ]),
-                ),
-            ]),
-        ),
-        ("logs", Value::object([("stdout", Value::id(i.stdout)), ("stderr", Value::id(i.stderr))])),
-        (
-            "outputs",
-            if i.failure.is_some() {
-                Value::Null
-            } else {
-                Value::object(i.outputs.iter().map(|(k, v)| (k.clone(), Value::id(*v))))
+    let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    to_value(&ExecRecord {
+        v: 1,
+        ih: i.ih,
+        job_id: i.hints.job_id.as_deref(),
+        group: i.hints.group.as_deref(),
+        snapshot: i.hints.snapshot,
+        check: i.hints.check.as_deref(),
+        start_ms: i.start.as_millisecond(),
+        wall_ms: int(i.wall.as_millis() as u64),
+        status,
+        detail,
+        host: hostname.trim().to_owned(),
+        uid: unsafe { libc::getuid() },
+        xin: env!("CARGO_PKG_VERSION"),
+        scanner: env!("CARGO_PKG_VERSION"),
+        resources: Resources {
+            requested: Requested {
+                cpus: l.cpus.iter().map(|c| int(*c as u64)).collect(),
+                memory_bytes: l.memory_bytes.map(int),
+                pids: l.pids.map(int),
+                walltime_ms: i.hints.walltime.map(|w| int(w.as_millis() as u64)),
             },
-        ),
-        ("failed", i.failed.map_or(Value::Null, Value::str)),
-        (
-            "captures",
-            Value::Array(
-                i.captures
-                    .iter()
-                    .map(|c| {
-                        Value::object([
-                            ("path", Value::bytes(c.path.as_os_str().as_bytes())),
-                            ("offset", int(c.offset)),
-                            ("pattern", Value::str(&c.pattern)),
-                            ("excerpt", Value::str(&c.excerpt)),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-        ("captures_total", int(i.captures_total)),
-        ("accessed", i.accessed.clone()),
-        ("fork", i.fork.clone()),
-    ])
+            used: ResourcesUsed {
+                method: "cgroup2",
+                cores_method: i.cores_method.as_str(),
+                cpu_user_us: int(u.cpu_user_usec),
+                cpu_system_us: int(u.cpu_system_usec),
+                memory_peak_bytes: int(u.memory_peak_bytes),
+                read_bytes: int(u.read_bytes),
+                write_bytes: int(u.write_bytes),
+                pids_peak: int(u.pids_peak),
+                oom_kills: int(u.oom_kills),
+            },
+        },
+        logs: Logs { stdout: i.stdout, stderr: i.stderr },
+        outputs: i.failure.is_none().then_some(i.outputs),
+        failed: i.failed,
+        captures: i
+            .captures
+            .iter()
+            .map(|c| CaptureRecord {
+                path: c.path.as_os_str().as_bytes().to_vec(),
+                offset: int(c.offset),
+                pattern: &c.pattern,
+                excerpt: &c.excerpt,
+            })
+            .collect(),
+        captures_total: int(i.captures_total),
+        accessed: &i.accessed,
+        fork: &i.fork,
+    })
+    .expect("a record is plain data")
 }
 
 /// Paths kept per object in `accessed`; `total` has the full count.
@@ -1287,11 +1362,6 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
         };
         below(&p[root_len.min(p.len())..]).unwrap_or_default().to_vec()
     };
-    #[derive(Default)]
-    struct Used {
-        opened: BTreeSet<Vec<u8>>,
-        looked_up: usize,
-    }
     let mut by_ref: BTreeMap<String, Used> = BTreeMap::new();
     for p in &seen.opened {
         if let Some(key) = locate(p) {
@@ -1304,22 +1374,43 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
             by_ref.entry(key).or_default().looked_up += 1;
         }
     }
-    let int = |x: usize| Value::Int(x.min(xin_store::canon::MAX_SAFE_INT as usize) as i64);
-    Value::object([
-        ("method", Value::str(trace::METHOD)),
-        ("calls", int(seen.calls as usize)),
-        (
-            "objects",
-            Value::object(by_ref.into_iter().map(|(k, u)| {
-                let opened = u.opened.len();
-                let kept = u.opened.iter().take(MAX_ACCESSED_PATHS).map(|p| Value::bytes(p)).collect();
-                (
-                    k,
-                    Value::object([("opened", int(opened)), ("paths", Value::Array(kept)), ("looked_up", int(u.looked_up))]),
-                )
-            })),
-        ),
-    ])
+    accessed_record(seen.calls as usize, by_ref)
+}
+
+#[derive(Default)]
+struct Used {
+    opened: BTreeSet<Vec<u8>>,
+    looked_up: usize,
+}
+
+#[serde_as]
+#[derive(Serialize)]
+struct AccessedUse {
+    opened: i64,
+    #[serde_as(as = "Vec<CanonBytes>")]
+    paths: Vec<Vec<u8>>,
+    looked_up: i64,
+}
+
+fn accessed_record(calls: usize, by_ref: BTreeMap<String, Used>) -> Value {
+    #[derive(Serialize)]
+    struct Accessed {
+        method: &'static str,
+        calls: i64,
+        objects: BTreeMap<String, AccessedUse>,
+    }
+    let objects = by_ref
+        .into_iter()
+        .map(|(k, u)| {
+            let use_ = AccessedUse {
+                opened: int(u.opened.len() as u64),
+                paths: u.opened.into_iter().take(MAX_ACCESSED_PATHS).collect(),
+                looked_up: int(u.looked_up as u64),
+            };
+            (k, use_)
+        })
+        .collect();
+    to_value(&Accessed { method: trace::METHOD, calls: int(calls as u64), objects }).expect("a record is plain data")
 }
 
 /// Single-quote each argument for /bin/sh.

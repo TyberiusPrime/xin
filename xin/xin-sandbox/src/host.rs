@@ -3,7 +3,7 @@
 //! [`crate::exec::run_build_into`] with a [`crate::exec::ForkHint`]; [`Host::stop`] ends it and
 //! records it (`x/<identity>/`, like a job's attempt, with its logs: the prelude's output).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStringExt;
@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use jiff::Timestamp;
-use xin_store::{Id, Stage, Store, Value};
+use serde::Serialize;
+use xin_store::{Id, Stage, Store, Value, to_value};
 
 use crate::bwrap::{self, Mount};
-use crate::cgroup::{JobCgroup, Limits, Supervisor};
+use crate::cgroup::{JobCgroup, Limits, Supervisor, Usage};
 use crate::exec::{Prepared, Result, dir_stage, io_ctx, prepare, random_hex};
 use crate::fork::{Conn, HOST_FD, HOST_VAR, HostSpec, SERVER};
 
@@ -371,38 +372,7 @@ impl Host {
         let usage = self.cg.usage()?;
         let stdout = store.put_log_file(&self.logs.payload().join("stdout"))?;
         let stderr = store.put_log_file(&self.logs.payload().join("stderr"))?;
-        let ms = |d: Duration| Value::Int(d.as_millis().min(i64::MAX as u128) as i64);
-        let int = |x: u64| Value::Int(x.min(xin_store::canon::MAX_SAFE_INT as u64) as i64);
-        let (outcome, detail) = match &phase {
-            Phase::Starting => ("stopped while starting", Value::Null),
-            Phase::Ready => ("ok", Value::Null),
-            Phase::Unsafe(w) if w == POISONED => ("poisoned", Value::str(w)),
-            Phase::Unsafe(w) => ("unsafe", Value::str(w)),
-            Phase::Gone(w) => ("gone", Value::str(w)),
-        };
-        let record = Value::object([
-            ("v", Value::Int(1)),
-            ("kind", Value::str("fork-host")),
-            ("ih", Value::id(self.identity)),
-            ("job_id", Value::str(&self.spec.id)),
-            ("start_ms", Value::Int(self.start_wall.as_millisecond())),
-            ("wall_ms", ms(wall)),
-            ("ready_ms", ready_after.map_or(Value::Null, ms)),
-            ("status", Value::str(outcome)),
-            ("detail", detail),
-            ("cpus", Value::Int(self.spec.cpus as i64)),
-            ("forked", int(forked)),
-            (
-                "used",
-                Value::object([
-                    ("method", Value::str("cgroup2")),
-                    ("cpu_user_usec", int(usage.cpu_user_usec)),
-                    ("cpu_system_usec", int(usage.cpu_system_usec)),
-                    ("memory_peak_bytes", int(usage.memory_peak_bytes)),
-                ]),
-            ),
-            ("logs", Value::object([("stdout", Value::id(stdout)), ("stderr", Value::id(stderr))])),
-        ]);
+        let record = host_record(&self.identity, &self.spec.id, self.start_wall, wall, ready_after, &phase, self.spec.cpus, forked, &usage, stdout, stderr);
         let record = store.put_exec_record(&self.identity, &record)?;
         let r = HostRecord {
             record,
@@ -512,3 +482,73 @@ pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
         _ => None,
     }))
 }
+
+#[allow(clippy::too_many_arguments)]
+fn host_record(
+    identity: &Id,
+    id: &str,
+    start_wall: Timestamp,
+    wall: Duration,
+    ready_after: Option<Duration>,
+    phase: &Phase,
+    cpus: usize,
+    forked: u64,
+    usage: &Usage,
+    stdout: Id,
+    stderr: Id,
+) -> Value {
+    let ms = |d: Duration| d.as_millis().min(i64::MAX as u128) as i64;
+    let int = |x: u64| x.min(xin_store::canon::MAX_SAFE_INT as u64) as i64;
+    let (outcome, detail) = match phase {
+        Phase::Starting => ("stopped while starting", None),
+        Phase::Ready => ("ok", None),
+        Phase::Unsafe(w) if w == POISONED => ("poisoned", Some(w.as_str())),
+        Phase::Unsafe(w) => ("unsafe", Some(w.as_str())),
+        Phase::Gone(w) => ("gone", Some(w.as_str())),
+    };
+    #[derive(Serialize)]
+    struct Used {
+        method: &'static str,
+        cpu_user_usec: i64,
+        cpu_system_usec: i64,
+        memory_peak_bytes: i64,
+    }
+    #[derive(Serialize)]
+    struct Record<'a> {
+        v: u32,
+        kind: &'a str,
+        ih: &'a Id,
+        job_id: &'a str,
+        start_ms: i64,
+        wall_ms: i64,
+        ready_ms: Option<i64>,
+        status: &'a str,
+        detail: Option<&'a str>,
+        cpus: i64,
+        forked: i64,
+        used: Used,
+        logs: BTreeMap<&'a str, Id>,
+    }
+    to_value(&Record {
+        v: 1,
+        kind: "fork-host",
+        ih: identity,
+        job_id: id,
+        start_ms: start_wall.as_millisecond(),
+        wall_ms: ms(wall),
+        ready_ms: ready_after.map(ms),
+        status: outcome,
+        detail,
+        cpus: cpus as i64,
+        forked: int(forked),
+        used: Used {
+            method: "cgroup2",
+            cpu_user_usec: int(usage.cpu_user_usec),
+            cpu_system_usec: int(usage.cpu_system_usec),
+            memory_peak_bytes: int(usage.memory_peak_bytes),
+        },
+        logs: [("stdout", stdout), ("stderr", stderr)].into(),
+    })
+    .expect("a record is plain data")
+}
+

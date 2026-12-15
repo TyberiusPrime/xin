@@ -9,6 +9,8 @@ base64 = "0.23.1"
 fs-err = "3.3.2"
 jiff = "1.1.1"
 libc = "0.2.191"
+serde = { version = "1", features = ["derive"] }
+serde_with = "3"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 xin-store = { version = "0.1.0", path = "../xin-store" }

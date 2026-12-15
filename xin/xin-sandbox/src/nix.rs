@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fs_err as fs;
+use serde::{Deserialize, Serialize};
 
-use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value};
+use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Store, StoreError, Value, from_value, to_value};
 
 use crate::exec::PLATFORM;
 
@@ -66,7 +67,8 @@ pub enum NixError {
 type Result<T, E = NixError> = std::result::Result<T, E>;
 
 /// What to take from the flake.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Select {
     /// An installable fragment (`hello`, `packages.x86_64-linux.tool`, `curl^bin`);
     /// `None` is the flake's default package.
@@ -112,21 +114,19 @@ impl NixSpec {
     }
 
     pub fn value(&self) -> Value {
-        let (k, v) = match &self.select {
-            Select::Attr(a) => ("attr", a.as_deref().map_or(Value::Null, Value::str)),
-            Select::Expr(e) => ("expr", Value::str(e)),
-        };
-        let mut fields = vec![
-            ("kind", Value::str("nix")),
-            ("flake", Value::str(&self.flake)),
-            (k, v),
-            ("system", Value::str(PLATFORM)),
-        ];
-        // Only when there are some: the keys of flake nodes without inputs stay as they were.
-        if !self.inputs.is_empty() {
-            fields.push(("inputs", inputs_value(&self.inputs)));
+        #[derive(Serialize)]
+        struct Key<'a> {
+            kind: &'a str,
+            flake: &'a str,
+            #[serde(flatten)]
+            select: &'a Select,
+            system: &'a str,
+            /// Only when there are some: the keys of flake nodes without inputs stay as they were.
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            inputs: &'a BTreeMap<String, ExprInput>,
         }
-        Value::object(fields)
+        to_value(&Key { kind: "nix", flake: &self.flake, select: &self.select, system: PLATFORM, inputs: &self.inputs })
+            .expect("a key is plain data")
     }
 
     /// A local flake is re-checked on every resolve: editing it (or its `flake.lock`)
@@ -138,7 +138,8 @@ impl NixSpec {
 }
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum ExprInput {
     Object(Id),
     Nix(NixPath),
@@ -150,16 +151,6 @@ pub enum ExprInput {
 pub struct ExprSpec {
     pub expr: String,
     pub inputs: BTreeMap<String, ExprInput>,
-}
-
-fn inputs_value(inputs: &BTreeMap<String, ExprInput>) -> Value {
-    Value::object(inputs.iter().map(|(k, i)| {
-        let v = match i {
-            ExprInput::Object(oh) => Value::id(*oh),
-            ExprInput::Nix(p) => Value::str(p.as_str()),
-        };
-        (k.clone(), v)
-    }))
 }
 
 /// The inputs as Nix attributes, each a locked tree (pure mode refuses plain paths, even in
@@ -198,12 +189,14 @@ fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = I
 
 impl ExprSpec {
     pub fn value(&self) -> Value {
-        Value::object([
-            ("kind", Value::str("nix")),
-            ("expr", Value::str(&self.expr)),
-            ("inputs", inputs_value(&self.inputs)),
-            ("system", Value::str(PLATFORM)),
-        ])
+        #[derive(Serialize)]
+        struct Key<'a> {
+            kind: &'a str,
+            expr: &'a str,
+            inputs: &'a BTreeMap<String, ExprInput>,
+            system: &'a str,
+        }
+        to_value(&Key { kind: "nix", expr: &self.expr, inputs: &self.inputs, system: PLATFORM }).expect("a key is plain data")
     }
 
     /// The expression Nix evaluates: `expr` applied to the inputs and `system`.
@@ -234,7 +227,7 @@ pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by
             (got, How::Resolved)
         }
     };
-    lock.pin(&key, Value::object([("paths", Value::Array(paths.iter().map(|p| Value::str(p.as_str())).collect()))]), used_by);
+    lock.pin(&key, to_value(&PathsPin { paths: paths.clone() }).expect("a pin is plain data"), used_by);
     import_rooted(store, &paths)?;
     Ok(Resolved {
         paths,
@@ -244,20 +237,18 @@ pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by
     })
 }
 
+/// A pin in `xin.lock`: the paths Nix gave (all an expression node keeps).
+#[derive(Serialize, Deserialize)]
+struct PathsPin {
+    paths: Vec<NixPath>,
+}
+
+fn bad_pin(e: impl std::fmt::Display) -> NixError {
+    NixError::Parse { cmd: "xin.lock".into(), why: e.to_string() }
+}
+
 pub(crate) fn parse_paths(v: &Value) -> Result<Vec<NixPath>> {
-    let bad = |why: &str| NixError::Parse {
-        cmd: "xin.lock".into(),
-        why: why.to_owned(),
-    };
-    let Value::Object(m) = v else { return Err(bad("pin is not an object")) };
-    let Some(Value::Array(paths)) = m.get("paths") else { return Err(bad("paths")) };
-    paths
-        .iter()
-        .map(|p| match p {
-            Value::Str(s) => NixPath::new(s).map_err(|e| bad(&e.to_string())),
-            _ => Err(bad("path")),
-        })
-        .collect()
+    Ok(from_value::<PathsPin>(v).map_err(bad_pin)?.paths)
 }
 
 /// How a resolve was answered.
@@ -323,37 +314,22 @@ pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Opti
     Ok(resolved)
 }
 
+/// A flake node's pin in `xin.lock`.
+#[derive(Serialize, Deserialize)]
+struct Pin {
+    locked: String,
+    source_nar_hash: String,
+    paths: Vec<NixPath>,
+}
+
 fn pin_value(r: &Resolved) -> Value {
-    Value::object([
-        ("locked", Value::str(&r.locked)),
-        ("source_nar_hash", Value::str(&r.source_nar_hash)),
-        ("paths", Value::Array(r.paths.iter().map(|p| Value::str(p.as_str())).collect())),
-    ])
+    to_value(&Pin { locked: r.locked.clone(), source_nar_hash: r.source_nar_hash.clone(), paths: r.paths.clone() })
+        .expect("a pin is plain data")
 }
 
 pub(crate) fn parse_pin(v: &Value) -> Result<Resolved> {
-    let bad = |why: &str| NixError::Parse {
-        cmd: "xin.lock".into(),
-        why: why.to_owned(),
-    };
-    let Value::Object(m) = v else { return Err(bad("pin is not an object")) };
-    let s = |k: &str| match m.get(k) {
-        Some(Value::Str(s)) => Ok(s.clone()),
-        _ => Err(bad(k)),
-    };
-    let Some(Value::Array(paths)) = m.get("paths") else { return Err(bad("paths")) };
-    Ok(Resolved {
-        paths: paths
-            .iter()
-            .map(|p| match p {
-                Value::Str(s) => NixPath::new(s).map_err(|e| bad(&e.to_string())),
-                _ => Err(bad("path")),
-            })
-            .collect::<Result<_>>()?,
-        locked: s("locked")?,
-        source_nar_hash: s("source_nar_hash")?,
-        how: How::Pinned,
-    })
+    let p: Pin = from_value(v).map_err(bad_pin)?;
+    Ok(Resolved { paths: p.paths, locked: p.locked, source_nar_hash: p.source_nar_hash, how: How::Pinned })
 }
 
 /// Is `p` there to use: copied into `store` (D-106), or in the host's `/nix/store`?

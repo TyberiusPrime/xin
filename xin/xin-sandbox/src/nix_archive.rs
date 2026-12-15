@@ -9,7 +9,8 @@ use std::process::Command;
 
 use fs_err as fs;
 
-use xin_store::{HashKind, Id, LockFile, NixArchive, NixImport, NixPath, Store, Value};
+use serde::Deserialize;
+use xin_store::{LockFile, NixArchive, NixImport, NixPath, Store, Value, from_value};
 
 use crate::nix::{self, ExprInput, ExprSpec, NixError, NixSpec, Select, copied, installable, json, nix_cmd, path_info};
 
@@ -54,6 +55,16 @@ fn one_line(s: &str) -> String {
     }
 }
 
+/// A `nix` node's lock key, as far as `xin nix archive` reads it.
+#[derive(Deserialize)]
+struct LockedSpec {
+    #[serde(default)]
+    inputs: BTreeMap<String, ExprInput>,
+    flake: Option<String>,
+    attr: Option<String>,
+    expr: Option<String>,
+}
+
 /// The `nix` nodes pinned in `lock`, those used by one of `jobs` if any are given.
 /// `dir`: the project root, which relative flake references are resolved against.
 pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<Pinned>> {
@@ -70,31 +81,12 @@ pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<
             cmd: "xin.lock".into(),
             why: why.to_owned(),
         };
-        let inputs = match k.get("inputs") {
-            None => BTreeMap::new(),
-            Some(Value::Object(m)) => m
-                .iter()
-                .map(|(name, v)| {
-                    let Value::Str(s) = v else { return Err(bad("input")) };
-                    let i = match NixPath::new(s) {
-                        Ok(p) => ExprInput::Nix(p),
-                        Err(_) => ExprInput::Object(Id::parse_as(HashKind::Oh, s).map_err(|e| bad(&e.to_string()))?),
-                    };
-                    Ok((name.clone(), i))
-                })
-                .collect::<Result<_>>()?,
-            Some(_) => return Err(bad("inputs")),
-        };
-        let s = |key: &str| match k.get(key) {
-            Some(Value::Str(s)) => Some(s.clone()),
-            _ => None,
-        };
-        let node = match s("flake") {
+        let k: LockedSpec = from_value(&e.spec).map_err(|e| bad(&e.to_string()))?;
+        let node = match k.flake {
             Some(flake) => {
-                let select = match (k.get("attr"), s("expr")) {
+                let select = match (k.attr, k.expr) {
                     (_, Some(e)) => Select::Expr(e),
-                    (Some(Value::Str(a)), None) => Select::Attr(Some(a.clone())),
-                    _ => Select::Attr(None),
+                    (a, None) => Select::Attr(a),
                 };
                 let pin = nix::parse_pin(&e.pin)?;
                 PinnedNode::Flake {
@@ -102,14 +94,14 @@ pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<
                         flake,
                         select,
                         dir: Some(dir.to_owned()),
-                        inputs,
+                        inputs: k.inputs,
                     },
                     locked: pin.locked,
                 }
             }
             None => PinnedNode::Expr(ExprSpec {
-                expr: s("expr").ok_or_else(|| bad("expr"))?,
-                inputs,
+                expr: k.expr.ok_or_else(|| bad("expr"))?,
+                inputs: k.inputs,
             }),
         };
         out.push(Pinned {

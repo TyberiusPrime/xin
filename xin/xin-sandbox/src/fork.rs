@@ -12,10 +12,11 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
-use xin_store::{Digest, HashKind, Id, Value};
+use serde::Serialize;
+use xin_store::{Digest, HashKind, Id, Value, to_value};
 
 use crate::bwrap;
-use crate::exec::{BuildJob, PLATFORM};
+use crate::exec::{BuildJob, Builder, Input, PLATFORM, Ref, is_true};
 
 /// One part of a job with a prelude: code, or a file (a shell expression for its path, such as
 /// `$in_script` or `$in_lib/setup.py`).
@@ -228,6 +229,21 @@ impl Fork {
     }
 }
 
+#[derive(Serialize)]
+struct HostRecipe<'a> {
+    v: u32,
+    kind: &'a str,
+    platform: &'a str,
+    sandbox: &'a str,
+    base: &'a Ref,
+    builder: Builder,
+    inputs: &'a BTreeMap<String, Input>,
+    path: &'a [String],
+    cpus: usize,
+    #[serde(skip_serializing_if = "is_true")]
+    list_env: bool,
+}
+
 /// A fork host (D-91): what its prelude sees, as a job without outputs, and the CPU count its
 /// thread pools are sized for. Its recipe (`kind: fork-host`, in `d/`) is its identity:
 /// the jobs it serves differ only in what is their own.
@@ -272,27 +288,19 @@ impl HostSpec {
     /// env}, inputs, path, cpus}` (and `list_env: false` when so, as in a build's).
     pub fn recipe(&self) -> Value {
         let j = &self.job;
-        let mut m = BTreeMap::from([
-            ("v".to_owned(), Value::Int(1)),
-            ("kind".to_owned(), Value::str("fork-host")),
-            ("platform".to_owned(), Value::str(PLATFORM)),
-            ("sandbox".to_owned(), Value::str(bwrap::PROFILE)),
-            ("base".to_owned(), j.base.to_value()),
-            (
-                "builder".to_owned(),
-                Value::object([
-                    ("argv", Value::Array(j.argv.iter().map(|a| Value::bytes(a)).collect())),
-                    ("env", Value::object(j.env.iter().map(|(k, v)| (k.clone(), Value::bytes(v))))),
-                ]),
-            ),
-            ("inputs".to_owned(), Value::object(j.inputs.iter().map(|(k, v)| (k.clone(), v.to_value())))),
-            ("path".to_owned(), Value::Array(j.path.iter().map(Value::str).collect())),
-            ("cpus".to_owned(), Value::Int(self.cpus as i64)),
-        ]);
-        if !j.list_env {
-            m.insert("list_env".into(), Value::Bool(false));
-        }
-        Value::Object(m)
+        to_value(&HostRecipe {
+            v: 1,
+            kind: "fork-host",
+            platform: PLATFORM,
+            sandbox: bwrap::PROFILE,
+            base: &j.base,
+            builder: j.builder(),
+            inputs: &j.inputs,
+            path: &j.path,
+            cpus: self.cpus,
+            list_env: j.list_env,
+        })
+        .expect("a recipe is plain data")
     }
 
     /// The host's identity: the hash of its recipe.

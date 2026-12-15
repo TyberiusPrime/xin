@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 
-use xin_store::{ClaimOutcome, Id, NixPath, Store, Value};
+use serde::Serialize;
+use xin_store::{ClaimOutcome, Id, NixPath, Store, Value, to_value};
 
 use crate::nix::NixError;
 
@@ -74,24 +75,7 @@ pub fn copy_result(
     if let Some(recipe) = project.recipe(ih)? {
         to.put_recipe(&recipe)?;
     }
-    let ms = |d: u128| Value::Int(d.min(xin_store::canon::MAX_SAFE_INT as u128) as i64);
-    let name = |n: Option<&str>| n.map_or(Value::Null, Value::str);
-    let rec = Value::object([
-        ("v", Value::Int(1)),
-        ("ih", Value::id(*ih)),
-        ("kind", Value::str("copy")),
-        ("job_id", name(job_id)),
-        ("from", name(from)),
-        ("to", name(to_name)),
-        ("to_store_id", Value::str(&to.header().store_id)),
-        ("objects", Value::Int(objects as i64)),
-        ("start_ms", Value::Int(start.as_millisecond())),
-        ("wall_ms", ms(t0.elapsed().as_millis())),
-        ("status", Value::str("ok")),
-        ("detail", Value::Null),
-        ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
-        ("outputs", Value::object(outputs.iter().map(|(k, v)| (k.clone(), Value::id(*v))))),
-    ]);
+    let rec = copy_record(ih, job_id, from, to_name, &to.header().store_id, objects, start, t0.elapsed().as_millis(), outputs);
     let record = project.put_exec_record(ih, &rec)?;
     let at_dest = if to.header().store_id == project.header().store_id {
         record.clone()
@@ -101,3 +85,52 @@ pub fn copy_result(
     let claim = to.claim(ih, outputs, Some(&at_dest))?;
     Ok(Copied { objects, claim, record })
 }
+
+#[allow(clippy::too_many_arguments)]
+fn copy_record(
+    ih: &Id,
+    job_id: Option<&str>,
+    from: Option<&str>,
+    to_name: Option<&str>,
+    to_store_id: &str,
+    objects: usize,
+    start: Timestamp,
+    wall_ms: u128,
+    outputs: &BTreeMap<String, Id>,
+) -> Value {
+    #[derive(Serialize)]
+    struct Record<'a> {
+        v: u32,
+        ih: &'a Id,
+        kind: &'a str,
+        job_id: Option<&'a str>,
+        from: Option<&'a str>,
+        to: Option<&'a str>,
+        to_store_id: &'a str,
+        objects: i64,
+        start_ms: i64,
+        wall_ms: i64,
+        status: &'a str,
+        detail: Option<&'a str>,
+        xin: &'a str,
+        outputs: &'a BTreeMap<String, Id>,
+    }
+    to_value(&Record {
+        v: 1,
+        ih,
+        kind: "copy",
+        job_id,
+        from,
+        to: to_name,
+        to_store_id,
+        objects: objects as i64,
+        start_ms: start.as_millisecond(),
+        wall_ms: wall_ms.min(xin_store::canon::MAX_SAFE_INT as u128) as i64,
+        status: "ok",
+        detail: None,
+        xin: env!("CARGO_PKG_VERSION"),
+        outputs,
+    })
+    .expect("a record is plain data")
+}
+
