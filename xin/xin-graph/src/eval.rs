@@ -275,7 +275,7 @@ struct Ready {
     checked: Option<Box<Settled>>,
     /// An ephemeral job run again because a job that uses it has to run (D-115): the
     /// outputs it is expected to make, and the first job that needed them.
-    remake: Option<(Vec<Id>, String)>,
+    remake: Option<(BTreeMap<String, Id>, String)>,
 }
 
 impl Ready {
@@ -338,7 +338,7 @@ enum Done {
         /// A netbuild's first result (D-83): its lock key and output, to pin.
         pin: Option<(Value, Id)>,
         /// An ephemeral job run again (D-115): the outputs it was to make, and for whom.
-        remake: Option<(Vec<Id>, String)>,
+        remake: Option<(BTreeMap<String, Id>, String)>,
     },
     /// An object and its closure from remote number `remote`.
     Download { oh: Id, remote: usize, result: Result<Fetched, FetchError> },
@@ -402,8 +402,7 @@ impl Transfers {
 
     /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
     fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Id>) {
-        let expected: Vec<Id> = outputs.values().copied().collect();
-        let maker = Box::new(Ready { remake: Some((expected, String::new())), ..r.clone() });
+        let maker = Box::new(Ready { remake: Some((outputs.clone(), String::new())), ..r.clone() });
         for oh in outputs.values() {
             self.makers.insert(*oh, maker.clone());
         }
@@ -1219,6 +1218,7 @@ pub fn evaluate_versions(
                         // goes on, or fails. Its own status was settled before.
                         if let Some((expected, by)) = remake {
                             let ours = run.tasks.remove(&task).is_some();
+                            let short = |oh: &Id| oh.to_string()[..15].to_owned();
                             let why = match &result {
                                 Ok((Status::Built { ih, outputs, claim, wall, into, .. }, _)) => {
                                     if ours {
@@ -1233,28 +1233,31 @@ pub fn evaluate_versions(
                                         progress(&id, &s);
                                         run.sched.statuses.insert(id.clone(), s);
                                     }
-                                    "gave other outputs than before".to_owned()
+                                    let changed: Vec<String> = expected
+                                        .iter()
+                                        .filter(|(n, oh)| outputs.get(*n) != Some(*oh))
+                                        .map(|(n, oh)| format!("{n}: {} now, {} before", outputs.get(n).map_or("none".into(), short), short(oh)))
+                                        .collect();
+                                    format!(
+                                        "it gave other outputs ({}).\n{id} isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True",
+                                        changed.join("; ")
+                                    )
                                 }
-                                Ok((Status::Failed { why, .. }, _)) => format!("failed: {why}"),
-                                Ok((s, _)) => s.state().to_owned(),
-                                Err(e) => format!("failed: {e}"),
+                                Ok((Status::Failed { why, .. }, _)) => format!("it failed: {why}"),
+                                Ok((s, _)) => format!("it was {}", s.state()),
+                                Err(e) => format!("it failed: {e}"),
                             };
                             if let Err(e) = result {
                                 fatal.get_or_insert(e);
                             }
                             let mut go_on = vec![];
-                            for oh in expected {
+                            for oh in expected.into_values() {
                                 if cx.store.available(&oh) {
                                     go_on.extend(transfers.arrived(oh));
                                 } else {
-                                    let why = format!("needs {oh} of the ephemeral job {id}, whose outputs were collected; running it again {why}");
-                                    go_on.extend(transfers.failed(oh).into_iter().map(|(wid, after)| {
-                                        let ih = match &after {
-                                            After::Run(Queued { work: Work::Build(r), .. }) => Some(r.ih),
-                                            _ => None,
-                                        };
-                                        (wid, After::Finish(failed_status(ih, why.clone()), None))
-                                    }));
+                                    // Nothing of the waiting job ran: no ih, so no hints at its logs.
+                                    let why = format!("its input {id} is ephemeral, and its outputs were collected; run again, {why}");
+                                    go_on.extend(transfers.failed(oh).into_iter().map(|(wid, _)| (wid, After::Finish(failed_status(None, why.clone()), None))));
                                 }
                             }
                             for (wid, after) in go_on {

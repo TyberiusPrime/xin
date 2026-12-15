@@ -3546,7 +3546,8 @@ not anything needs it, so the next `xin build` would run the job again.
   remote object is downloaded first (D-50). Its line then says `built … (ephemeral, its outputs were collected: <job> needs
   them)`, naming one job that needed it. If that run fails, or
   gives other outputs than before (nondeterministic: D-4), the job that needed it fails and
-  says why.
+  says why, with both outputs and what to do (make the job deterministic, or drop
+  `ephemeral`); the ephemeral job is then `blocked`, as any conflict.
 - Removing the outputs as soon as every job that uses them has succeeded, without waiting for
   GC, is for later: it needs care while `xin watch` may start a new version that wants them.
 

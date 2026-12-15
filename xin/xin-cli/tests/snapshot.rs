@@ -279,3 +279,44 @@ fn the_program_declares_its_retention() {
     let o = xin(dir, &["build"]);
     assert!(!o.status.success() && text(&o).contains("xin.retention is declared twice"), "{}", text(&o));
 }
+
+/// D-115: an ephemeral job that gives another output when made again (a bug in the job) fails
+/// the job that needed it, loudly: the conflict, and why the job that needed it can't run.
+#[test]
+fn an_ephemeral_job_that_changes_its_output_fails_loudly() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs_err::os::unix::fs::symlink("busybox", dir.join("base/bin/od")).unwrap();
+    let graph = |top: &str| {
+        let text = fs::read_to_string(dir.join("xin.json")).unwrap();
+        let (head, _) = text.rsplit_once("}}").unwrap();
+        let nodes = format!(
+            r#",
+"mid": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "r1"}}, "script": "od -An -N16 -tx1 /dev/urandom > big"}}, "meta": {{"ephemeral": true}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "mid"}}, "script": "{top}"}}}}"#
+        );
+        fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+    };
+    graph("cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(xin(dir, &["store", "gc"]).status.success());
+
+    graph("echo v2; cat $in_r/big > f");
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let mid = out.lines().find(|l| l.starts_with("built") && l.contains("mid")).unwrap_or_else(|| panic!("{out}"));
+    assert!(mid.contains("CONFLICT"), "{mid}");
+    assert!(out.contains("its input mid is ephemeral, and its outputs were collected; run again, it gave other outputs (out: oh_"), "{out}");
+    assert!(out.contains("mid isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True"), "{out}");
+    assert!(!out.contains("xin job log 'top'"), "top never ran: {out}");
+    // From now on its recipe has two results: blocked until resolved (D-4).
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(!o.status.success() && out.contains("BLOCKED   mid: conflicting realisations"), "{out}");
+}
