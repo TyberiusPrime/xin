@@ -19,6 +19,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
@@ -1184,6 +1185,8 @@ struct ProgramHost {
     store: Option<PathBuf>,
     /// The files the program read, as it said when it ended.
     loaded: xin_py::MadeFrom,
+    /// Stops this run (`xin watch`, D-110): its children are registered there.
+    stopper: Option<Arc<watch::Stopper>>,
 }
 
 impl ProgramHost {
@@ -1197,10 +1200,32 @@ impl ProgramHost {
         }
         // Our status line stays ours: the child's output scrolls above it.
         cmd.args(["--color", style::child_arg(), "--no-status", "build", "--quiet", "-f"]).arg(graph).arg(export);
-        match cmd.status() {
+        // It ends with us: as a stop does, a SIGTERM (D-110). (The signal comes when the thread
+        // that started it ends: this one, which waits for it.)
+        // SAFETY: prctl(2) is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("can't run xin build: {e}"))?;
+        if let Some(s) = &self.stopper {
+            s.started(child.id(), libc::SIGTERM);
+        }
+        let st = child.wait();
+        if let Some(s) = &self.stopper {
+            s.ended(child.id());
+            if s.asked() {
+                return Err("stopped".into());
+            }
+        }
+        match st {
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
-            Err(e) => Err(format!("can't run xin build: {e}")),
+            Err(e) => Err(format!("can't wait for xin build: {e}")),
         }
     }
 }
@@ -1231,18 +1256,29 @@ impl xin_py::Host for ProgramHost {
     fn loaded(&mut self, files: &xin_py::MadeFrom) {
         self.loaded = files.clone();
     }
+
+    fn child(&mut self, pid: u32, running: bool) {
+        if let Some(s) = &self.stopper {
+            if running { s.started(pid, libc::SIGKILL) } else { s.ended(pid) }
+        }
+    }
 }
 
 /// Run the graph program at `program`, writing its graph next to it (D-74).
 pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py::Evaluation, xin_py::PyError> {
-    run_program_loaded(program, store).0
+    run_program_loaded(program, store, None).0
 }
 
 /// [`run_program`], and the files it read (also when it failed; at least the program), with
 /// their fingerprints from before they were read (D-109).
-pub(crate) fn run_program_loaded(program: &Path, store: Option<&Path>) -> (Result<xin_py::Evaluation, xin_py::PyError>, xin_py::MadeFrom) {
+/// `stopper` can stop it (D-110).
+pub(crate) fn run_program_loaded(
+    program: &Path,
+    store: Option<&Path>,
+    stopper: Option<Arc<watch::Stopper>>,
+) -> (Result<xin_py::Evaluation, xin_py::PyError>, xin_py::MadeFrom) {
     let fp = xin_py::fingerprint(program);
-    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: xin_py::MadeFrom::new() };
+    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: xin_py::MadeFrom::new(), stopper };
     let r = std::env::current_exe().map_err(xin_py::PyError::from).and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
     let mut loaded = host.loaded;
     if loaded.is_empty() {
@@ -1283,7 +1319,7 @@ pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, ta
     let fail = |error: Box<dyn std::error::Error + Send + Sync>, watch: &xin_py::MadeFrom| NotLoaded { error, watch: watch.clone() };
     let (file, text, made_from) = match program {
         Some(p) => {
-            let (r, loaded) = run_program_loaded(p, store);
+            let (r, loaded) = run_program_loaded(p, store, None);
             let ev = r.map_err(|e| fail(e.into(), &loaded))?;
             let file = fs::canonicalize(p).map_err(|e| fail(e.into(), &loaded))?.with_file_name("xin.json");
             (file, ev.text, ev.made_from)

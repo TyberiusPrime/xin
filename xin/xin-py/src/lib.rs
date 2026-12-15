@@ -119,6 +119,9 @@ pub trait Host {
     /// The project files the program read (absolute, the program included), also when it
     /// failed: what to watch for a fix.
     fn loaded(&mut self, _files: &MadeFrom) {}
+    /// The program's child (bwrap) runs as `pid` (`running`), or is about to be waited for:
+    /// whoever stops the run kills it (D-110).
+    fn child(&mut self, _pid: u32, _running: bool) {}
 }
 
 /// Run the program at `program` (its directory is the project root) and write the graph to
@@ -149,11 +152,16 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
+    host.child(ch.id(), true);
+    // A child that is gone (killed: D-110, or crashed) is an error when we write to it, not a
+    // SIGPIPE that ends xin (which takes the default action, for `xin … | head`).
+    let _pipe = NoSigpipe::new();
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
     let mut parent = Parent { root: &root, host, rounds: 0, served: MadeFrom::new(), reported: false };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
+    parent.host.child(ch.id(), false);
     let status = ch.wait()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
     let mut loaded = parent.served.clone();
@@ -172,6 +180,38 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let graph = Value::decode_lenient(ev.text.as_bytes())?;
     editor::update(&root, &graph, &editors, parent.host)?;
     Ok(ev)
+}
+
+/// SIGPIPE blocked on this thread while it lives: a write to a closed pipe is `EPIPE`. One that
+/// came meanwhile is taken off before the old mask is back (else it would be delivered then).
+struct NoSigpipe(libc::sigset_t);
+
+impl NoSigpipe {
+    fn new() -> Self {
+        // SAFETY: plain signal-mask calls on initialised sets.
+        unsafe {
+            let mut pipe: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut pipe);
+            libc::sigaddset(&mut pipe, libc::SIGPIPE);
+            let mut old: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, &mut old);
+            NoSigpipe(old)
+        }
+    }
+}
+
+impl Drop for NoSigpipe {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`; sigtimedwait with a zero timeout doesn't block.
+        unsafe {
+            let mut pipe: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut pipe);
+            libc::sigaddset(&mut pipe, libc::SIGPIPE);
+            let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            while libc::sigtimedwait(&pipe, std::ptr::null_mut(), &zero) == libc::SIGPIPE {}
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
 }
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.

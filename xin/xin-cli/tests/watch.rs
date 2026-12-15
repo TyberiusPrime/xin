@@ -153,9 +153,8 @@ async def main():
     w.until("running xinfile.py", 10);
     w.until("IFD round 1", 10);
     fs::write(dir.join("xinfile.py"), program("v1", r#"xin.literal("extra", "E")"#)).unwrap();
-    w.until("graph done", 60);
-    // The second edit is seen: the program runs again, and `extra` is built.
-    w.until("written   extra", 30);
+    // The second edit is seen: the program runs again (D-110: at once), and `extra` is built.
+    w.until("written   extra", 60);
 }
 
 /// D-110: an edit stops a run of the program whose IFD round takes long: its build is stopped
@@ -191,6 +190,7 @@ async def main():
     let line = w.until("stopping xinfile.py", 10);
     assert!(line.contains("xinfile.py changed: stopping xinfile.py, running it again"), "{line}");
     w.until("written   extra", 30);
+    w.until("graph done", 30);
     assert!(t.elapsed() < Duration::from_secs(60), "the IFD round wasn't stopped: {:?}", t.elapsed());
     assert!(!w.seen.iter().any(|l| l.contains("Ctrl-C again")), "{}", w.seen.join("\n"));
     assert_eq!(fs::read_to_string(dir.join("xin-results/slow/out.txt")).unwrap(), "v2\n");

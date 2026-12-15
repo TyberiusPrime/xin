@@ -38,6 +38,10 @@ All reads made before the program waits are answered in one round, so independen
 in parallel. After a read, the node read and what it depends on can't be changed any more: the
 graph would no longer match what was read.
 
+Keep IFD rounds short: the program waits for them. Under `xin watch`, a save while one runs
+stops it (its running jobs are cancelled, as by Ctrl-C) and runs the program again, so a slow
+round is started over on every save.
+
 ## Declaring is idempotent
 
 Declaring a job id again with the same arguments returns the same node; with other arguments,

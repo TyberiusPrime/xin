@@ -3428,8 +3428,9 @@ after a failed run (`Host::loaded`), and in `xin watch`'s wait for a broken prog
 - A file that changes between its fingerprint and its read runs the program once more than
   needed; never once too few.
 
-**D-110. `xin watch` stops the graph program when what it reads changes** (refines D-53,
-D-59, D-107, D-109). A new version stops what the current one no longer wants (D-53), but
+**D-110. `xin watch` stops the graph program when what it reads changes** (implemented:
+`Stopper` and `FileWatch::rerun` in `xin-cli/src/watch.rs`, `Host::child` in `xin-py`; refines
+D-53, D-59, D-107, D-109). A new version stops what the current one no longer wants (D-53), but
 running the program came before that and couldn't be stopped: an edit saved while
 `xinfile.py` ran, an IFD round's builds included, waited for the whole run, then ran it again
 (D-109). A slow IFD round held every edit back by its length.
@@ -3446,6 +3447,12 @@ running the program came before that and couldn't be stopped: an edit saved whil
 - The previous version's jobs keep running meanwhile, as before: a version is replaced only by
   a new one.
 - Ctrl-C while the program runs stops the run the same way, then xin.
+- **A program that is gone is an error, not the end of xin:** `xin_py::evaluate` blocks SIGPIPE
+  on its thread while it talks to the child (xin otherwise dies of SIGPIPE, for `xin … |
+  head`): answering a killed program, or one that crashed during an IFD round, killed xin
+  (`xin build` too) without a word.
+- **An IFD round's `xin build` ends with xin** (`PR_SET_PDEATHSIG`, SIGTERM): one left behind by
+  a killed `xin watch` kept building.
 - Not: keeping an IFD round's jobs that the next run wants too. They are a separate process
   (D-59's child `xin build`); a slow IFD round is the program's to avoid.
 

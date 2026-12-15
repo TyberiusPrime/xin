@@ -222,6 +222,9 @@ impl<'a> FileWatch<'a> {
             }
         }
         let ran = self.rerun();
+        if ran == Rerun::Stopped {
+            return None;
+        }
         let failed = ran == Rerun::Failed;
         let ran = ran != Rerun::No;
         let text = fs::read_to_string(&self.file).unwrap_or_default();
@@ -339,7 +342,48 @@ impl FileWatch<'_> {
         self.begin();
         println!("{}", crate::style::header(&format!("--- {} {what}: running {program}", now())));
         self.status.phase(Some(format!("running {program}")));
-        let (r, loaded) = crate::run_program_loaded(&path, store.as_deref());
+        // Until a run isn't stopped by a change (D-110).
+        let mut sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
+        let (r, loaded) = loop {
+            // A change from here on stops this run: the files as they are before it reads them.
+            if let Some(p) = &mut self.program {
+                for (f, fp) in &mut p.made_from {
+                    *fp = xin_py::fingerprint(f);
+                }
+            }
+            let stopper = Arc::new(Stopper::default());
+            let (r, loaded, why) = std::thread::scope(|scope| {
+                let s = stopper.clone();
+                let run = scope.spawn(|| crate::run_program_loaded(&path, store.as_deref(), Some(s)));
+                let mut why: Option<Option<String>> = None;
+                while !run.is_finished() {
+                    if why.is_none() && crate::interrupt::interrupted() {
+                        stopper.stop();
+                        why = Some(None);
+                    }
+                    if why.is_some() || !self.inotify.wait(TICK).unwrap_or(false) {
+                        continue;
+                    }
+                    let start = Instant::now();
+                    while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE).unwrap_or(false) {}
+                    if let Some(what) = self.changed_meanwhile(graph.as_ref(), sources.as_ref()) {
+                        stopper.stop();
+                        why = Some(Some(what));
+                    }
+                }
+                let (r, loaded) = run.join().expect("the program's thread doesn't panic");
+                (r, loaded, why)
+            });
+            match why {
+                None => break (r, loaded),
+                // Ctrl-C: xin stops.
+                Some(None) => return Rerun::Stopped,
+                Some(Some(what)) => {
+                    println!("{}", crate::style::header(&format!("--- {} {what}: stopping {program}, running it again", now())));
+                    sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
+                }
+            }
+        };
         match r {
             Ok(ev) => {
                 if let Some(p) = &mut self.program {
@@ -363,12 +407,71 @@ impl FileWatch<'_> {
     }
 }
 
+impl FileWatch<'_> {
+    /// While the program runs (D-110): what changed of the files it is made from (as last
+    /// known), or of the sources of `graph` since `sources`.
+    fn changed_meanwhile(&self, graph: Option<&Graph>, sources: Option<&BTreeMap<String, Option<Digest>>>) -> Option<String> {
+        if let Some(f) = self.program.as_ref().and_then(|p| p.changed()) {
+            return Some(format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()));
+        }
+        let (graph, before) = (graph?, sources?);
+        let changed: Vec<String> = fingerprints(&self.root, graph).into_iter().filter(|(id, fp)| before.get(id) != Some(fp)).map(|(id, _)| id).collect();
+        (!changed.is_empty()).then(|| format!("the sources of {} changed", changed.join(", ")))
+    }
+}
+
 /// Whether [`FileWatch::rerun`] ran the program.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rerun {
     No,
     Ran,
     Failed,
+    /// Stopped by Ctrl-C.
+    Stopped,
+}
+
+/// Stops a run of the graph program (D-110): its child processes register here, with the
+/// signal that stops each (the program's bwrap: SIGKILL; an IFD round's `xin build`: SIGTERM,
+/// its clean stop).
+#[derive(Default)]
+pub struct Stopper {
+    asked: AtomicBool,
+    children: std::sync::Mutex<Vec<(u32, libc::c_int)>>,
+}
+
+impl Stopper {
+    /// Stop the run: signal its children, and those that start from now on.
+    pub fn stop(&self) {
+        let children = self.children.lock().expect("not poisoned");
+        self.asked.store(true, Ordering::SeqCst);
+        for (pid, sig) in children.iter() {
+            kill(*pid, *sig);
+        }
+    }
+
+    /// Whether the run was stopped.
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// `pid` is a child of the run (stopped at once if the run is).
+    pub fn started(&self, pid: u32, sig: libc::c_int) {
+        let mut children = self.children.lock().expect("not poisoned");
+        if self.asked() {
+            kill(pid, sig);
+        }
+        children.push((pid, sig));
+    }
+
+    /// `pid` is about to be waited for: no longer signalled (its pid may be reused after).
+    pub fn ended(&self, pid: u32) {
+        self.children.lock().expect("not poisoned").retain(|(p, _)| *p != pid);
+    }
+}
+
+fn kill(pid: u32, sig: libc::c_int) {
+    // SAFETY: kill(2) on our own child, not yet waited for (registered until then).
+    unsafe { libc::kill(pid as libc::pid_t, sig) };
 }
 
 impl Watch for FileWatch<'_> {

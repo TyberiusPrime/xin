@@ -148,7 +148,9 @@ running, waiting for CPUs or for their inputs, and how much CPU and memory the b
 Press Enter to list the jobs running now, with how long each has run, `f` for the jobs that
 failed, and `?` for the keys.
 If you save a program that doesn't run, `xin watch` shows the error and waits for the next
-save. It even starts that way.
+save. It even starts that way. If you save while the program still runs (say, while the
+table it reads is being built), xin stops that run and starts the program again on what you
+saved; jobs of the last version that are still running carry on until there is a new one.
 
 ## What you've learned
 
