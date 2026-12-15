@@ -687,6 +687,8 @@ async def main() -> None:
     assert!(o.status.success(), "{out}");
     assert!(out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"), "{out}");
     assert!(out.contains("got A B"), "{out}"); // a one-file literal is its file, for reads too
+    // D-112: the round's view is xin's own, not in the project root.
+    assert!(dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir.join("xin-results-xin-ifd").exists());
     assert!(out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited") && out.contains("xinfile.py:12"), "{out}");
     assert!(out.contains("coroutine 'helper' was never awaited") && out.contains("xinfile.py:13"), "{out}");
 
@@ -1040,7 +1042,7 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
     // The environment's own files see it too: an entry rooted at it.
     assert!(py.contains(&format!("root = \"{site}\"\npythonVersion = \"3.12\"\nextraPaths = [\"{site}\"]")), "{py}");
     assert!(!out.contains(&format!("in {site}/")), "{out}");
-    assert!(dir.join("xin-results-xin-editor/env").exists());
+    assert!(dir.join(".xin/views/xin-editor/env").exists() && !dir.join("xin-results-xin-editor").exists());
 
     // Again: nothing changes, nothing said.
     let o = xin(dir, &["eval"]);
@@ -1055,7 +1057,7 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
         fs::read_to_string(dir.join("pyproject.toml")).unwrap(),
         "[tool.pyright]\npythonVersion = \"3.14\"\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n"
     );
-    assert!(!dir.join("xin-results-xin-editor").exists());
+    assert!(!dir.join(".xin/views/xin-editor").exists());
 
     let head = "import xin\na = xin.literal(\"a\", \"A\")\nb = xin.literal(\"b\", \"B\")\n";
     for (body, want) in [
@@ -1070,4 +1072,26 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
         let o = xin(dir, &["eval"]);
         assert!(!o.status.success() && text(&o).contains(want), "{body}: {}", text(&o));
     }
+}
+
+/// D-112: views of xin's own exports from before are removed by the next evaluation (their links
+/// and the directories that leaves empty; anything else in them stays).
+#[test]
+fn old_views_of_xins_own_exports_go() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for d in ["xin-results-xin-ifd/x", "xin-results-xin-ifd-partial", "xin-results-xin-editor"] {
+        fs::create_dir_all(dir.join(d)).unwrap();
+        fs_err::os::unix::fs::symlink("/nowhere", dir.join(d).join("link")).unwrap();
+    }
+    fs::write(dir.join("xin-results-xin-editor/mine.txt"), "kept").unwrap();
+    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\n").unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!dir.join("xin-results-xin-ifd").exists() && !dir.join("xin-results-xin-ifd-partial").exists());
+    assert!(!dir.join("xin-results-xin-editor/link").exists());
+    assert_eq!(fs::read_to_string(dir.join("xin-results-xin-editor/mine.txt")).unwrap(), "kept");
 }

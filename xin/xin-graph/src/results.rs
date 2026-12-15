@@ -435,6 +435,21 @@ mod tests {
         assert_eq!(project_root(&p.join(".xin")), None);
     }
 
+    /// D-112: xin's own views are in `.xin/views/`, roots like the user's.
+    #[test]
+    fn views_are_the_users_and_xins_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["xin-results", "xin-results-qc", ".xin/views/xin-ifd", ".xin/views/xin-editor-partial", ".xin/store", "data"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let got: Vec<String> = view_dirs(root).unwrap().iter().map(|d| d.strip_prefix(root).unwrap().display().to_string()).collect();
+        assert_eq!(got, [".xin/views/xin-editor-partial", ".xin/views/xin-ifd", "xin-results", "xin-results-qc"]);
+        assert_eq!(crate::format::view_name("xin-ifd"), ".xin/views/xin-ifd");
+        assert_eq!(crate::format::view_name("xin-editor"), ".xin/views/xin-editor");
+        assert_eq!(crate::format::view_name("qc"), "xin-results-qc");
+    }
+
     #[test]
     fn relative_paths() {
         let r = relative_to(Path::new("/p/.xin/store/o/ab/abcd"), Path::new("/p/xin-results/align/s1"));

@@ -3468,6 +3468,20 @@ that a moving name was frozen, nor how to move on.
 - Not an error: naming a branch and pinning it is the intended way to follow a library
   (`how-to/xinkit.md`); the program states the commit only when it wants it in the code.
 
+**D-112. xin's own views live in `.xin/views/`** (refines D-59, D-61, D-102). The view of an
+IFD round's export `xin-ifd` was `xin-results-xin-ifd/`, the editors' export `xin-editor`'s
+`xin-results-xin-editor/`, both in the project root, next to the user's results. Nobody looks
+at them: they exist so that what they link to is a GC root (D-41), and the program reads its
+IFD results through them. They cluttered the project and its completions.
+- **`view_name` puts xin's own exports** (`xin-ifd`, `xin-editor`, `OWN_EXPORTS` in
+  `xin-graph`) **under `.xin/views/`**: `.xin/views/xin-ifd/`, with its `-live` and `-partial`
+  states next to it. `.xin/` is git-ignored already (`xin init`).
+- **GC keeps reading them** (`results::view_dirs`): the root's `xin-results*/` and
+  `.xin/views/*/`.
+- **The old directories go:** the next evaluation of the program removes
+  `xin-results-xin-ifd*/` and `xin-results-xin-editor*/` (their links and the directories that
+  leaves empty, as `remove_view` does), so existing projects are cleaned up too.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
