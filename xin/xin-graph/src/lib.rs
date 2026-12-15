@@ -19,7 +19,7 @@ pub fn shell_word(s: &str) -> String {
 
 pub use eval::{Check, CheckJob, Context, EvalError, Evaluation, Load, Status, evaluate, evaluate_with};
 pub use sched::Budget;
-pub use format::{BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Leaf, Node, RefExpr, RemoteDecl, Resources, StoreDecl, Target, parse, topo_order};
+pub use format::{BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Leaf, Needs, Node, RefExpr, RemoteDecl, Resources, StoreDecl, Target, parse, topo_order};
 
 #[cfg(test)]
 mod tests {

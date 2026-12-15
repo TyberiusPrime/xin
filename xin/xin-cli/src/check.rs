@@ -10,7 +10,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use fs_err as fs;
-use xin_graph::{BuildNode, Cpus, Graph, Node, Status};
+use petgraph::visit::{Dfs, Walker};
+use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
 use xin_store::{ClaimOutcome, HashKind, Id, Store, Value};
 
 use crate::Res;
@@ -329,21 +330,8 @@ fn known_set(ev: &BTreeMap<String, Result<Evidence, String>>) -> BTreeSet<String
 }
 
 /// A job of `bad` that `id` needs (directly or not), if any.
-fn upstream_of(graph: &Graph, id: &str, bad: &BTreeSet<String>) -> Option<String> {
-    let mut seen = BTreeSet::new();
-    let mut stack: Vec<&str> = graph.nodes[id].deps().into_iter().collect();
-    while let Some(d) = stack.pop() {
-        if !seen.insert(d) {
-            continue;
-        }
-        if bad.contains(d) {
-            return Some(d.to_owned());
-        }
-        if let Some(n) = graph.nodes.get(d) {
-            stack.extend(n.deps());
-        }
-    }
-    None
+fn upstream_of(needs: &Needs, id: &str, bad: &BTreeSet<String>) -> Option<String> {
+    Dfs::new(needs, id).iter(needs).skip(1).find(|d| bad.contains(*d)).map(str::to_owned)
 }
 
 /// What `xin check` was asked.
@@ -429,6 +417,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
     let mut todo: Vec<Todo> = vec![];
     let evs = evidences(store, &sc)?;
     let conflicted = known_set(&evs);
+    let needs = sc.graph.needs(sc.graph.nodes.keys().map(String::as_str));
     for id in &sc.ids {
         if skip.iter().any(|g| g.matches(id)) {
             skipped_by_user.push(id.clone());
@@ -446,7 +435,7 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             known.push(id.clone());
             continue;
         }
-        if let Some(d) = upstream_of(&sc.graph, id, &conflicted) {
+        if let Some(d) = upstream_of(&needs, id, &conflicted) {
             not_checkable.push((id.clone(), format!("its input {d} differs: fixing that gives it a new recipe")));
             continue;
         }

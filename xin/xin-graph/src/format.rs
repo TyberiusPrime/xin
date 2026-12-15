@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use petgraph::graphmap::DiGraphMap;
+use petgraph::visit::{DfsPostOrder, NodeFiltered};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as J;
@@ -1377,59 +1379,68 @@ fn check_refs(g: &Graph) -> Result<()> {
     Ok(())
 }
 
+/// The jobs and what they need, as a graph (D-118): a node per job id, an edge from each job
+/// to each of its dependencies among `ids`. Nodes and edges are inserted in `ids`' order, so a
+/// node's dependents (`neighbors_directed(id, Incoming)`) come in that order too.
+pub type Needs<'a> = DiGraphMap<&'a str, ()>;
+
+impl Graph {
+    /// [`Needs`] for the nodes `ids` (each a node of the graph).
+    pub fn needs<'a>(&'a self, ids: impl IntoIterator<Item = &'a str>) -> Needs<'a> {
+        let mut g = Needs::new();
+        let ids: Vec<&str> = ids.into_iter().map(|id| g.add_node(id)).collect();
+        for id in ids {
+            // In reverse: a depth-first search takes the last neighbour first, so it visits a
+            // node's dependencies in id order.
+            for dep in self.nodes[id].deps().into_iter().rev() {
+                if g.contains_node(dep) {
+                    g.add_edge(id, dep, ());
+                }
+            }
+        }
+        g
+    }
+}
+
 /// Dependencies before dependents, deterministic (by job id). With `targets`, only the
 /// targets and what they need. Errors on cycles.
 pub fn topo_order(g: &Graph, targets: Option<&[String]>) -> Result<Vec<String>> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mark {
-        Active,
-        Done,
+    let needs = g.needs(g.nodes.keys().map(String::as_str));
+    if let Some(cycle) = a_cycle(&needs) {
+        return invalid(cycle[0], format!("dependency cycle: {}", cycle.join(" -> ")));
     }
-    fn visit<'a>(
-        g: &'a Graph,
-        id: &'a str,
-        marks: &mut BTreeMap<&'a str, Mark>,
-        stack: &mut Vec<&'a str>,
-        out: &mut Vec<String>,
-    ) -> Result<()> {
-        match marks.get(id) {
-            Some(Mark::Done) => return Ok(()),
-            Some(Mark::Active) => {
-                let start = stack.iter().position(|s| *s == id).unwrap_or(0);
-                let mut cycle: Vec<&str> = stack[start..].to_vec();
-                cycle.push(id);
-                return invalid(id, format!("dependency cycle: {}", cycle.join(" -> ")));
-            }
-            None => {}
-        }
-        marks.insert(id, Mark::Active);
-        stack.push(id);
-        for dep in g.nodes[id].deps() {
-            visit(g, dep, marks, stack, out)?;
-        }
-        stack.pop();
-        marks.insert(id, Mark::Done);
-        out.push(id.to_owned());
-        Ok(())
-    }
-    let mut marks = BTreeMap::new();
-    let mut out = Vec::new();
     let roots: Vec<&str> = match targets {
         None => g.nodes.keys().map(String::as_str).collect(),
         Some(t) => {
-            for id in t {
-                if !g.nodes.contains_key(id) {
-                    return invalid(id, "no such node");
-                }
+            if let Some(id) = t.iter().find(|id| !g.nodes.contains_key(*id)) {
+                return invalid(id, "no such node");
             }
             t.iter().map(String::as_str).collect()
         }
     };
-    for id in roots {
-        visit(g, id, &mut marks, &mut Vec::new(), &mut out)?;
+    let mut dfs = DfsPostOrder::empty(&needs);
+    let mut out = Vec::new();
+    for root in roots {
+        dfs.move_to(root);
+        while let Some(id) = dfs.next(&needs) {
+            out.push(id.to_owned());
+        }
     }
     Ok(out)
 }
+
+/// A dependency cycle, if there is one: from the first job (by id) of the first cycle around
+/// and back to it, by the shortest way.
+fn a_cycle<'a>(needs: &Needs<'a>) -> Option<Vec<&'a str>> {
+    let cyclic = |c: &Vec<&str>| c.len() > 1 || needs.contains_edge(c[0], c[0]);
+    let scc = petgraph::algo::tarjan_scc(needs).into_iter().filter(cyclic).min_by_key(|c| c.iter().min().copied())?;
+    let start = *scc.iter().min()?;
+    let inside = NodeFiltered::from_fn(needs, |n| scc.contains(&n));
+    let next = needs.neighbors(start).filter(|n| scc.contains(n)).min()?;
+    let (_, back) = petgraph::algo::astar(&inside, next, |n| n == start, |_| 1, |_| 0)?;
+    Some([start].into_iter().chain(back).collect())
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1786,3 +1797,4 @@ mod tests {
         assert_eq!(parse_duration("3"), None);
     }
 }
+

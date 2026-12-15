@@ -15,7 +15,8 @@ use xin_remote::{FetchError, Fetched, Remote};
 use xin_sandbox::{BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
 use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Referenced, Store, StoreError, Value};
 
-use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Node, RefExpr, topo_order};
+use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Needs, Node, RefExpr, topo_order};
+use petgraph::Direction::Incoming;
 use crate::hosts::{Candidate, HostEvent, Hosts, Plan};
 use crate::sched::{Admission, Budget, pin_thread};
 
@@ -544,22 +545,21 @@ impl Run {
         let graph = version.graph.clone();
         let targets = version.targets.as_deref();
         let order = topo_order(&graph, targets)?;
+        let needs = graph.needs(order.iter().map(String::as_str));
         *estimates = learn(cx.store, &graph, &order);
-        let mut priority = critical_paths(&graph, &order, estimates);
+        let mut priority = critical_paths(&graph, &needs, &order, estimates);
         if let Some(c) = cx.check {
             check_priorities(&mut priority, c);
         }
-        let wanted = wanted(&graph, &order, targets);
-        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
-        for id in &order {
-            for d in graph.nodes[id].deps() {
-                users.entry(d).or_default().push(id);
-            }
-        }
+        let wanted = wanted(&needs, &order, targets);
+        // Ephemeral builds only builds use: made only when one of those runs (D-115).
         let lazy = order
             .iter()
             .filter(|id| matches!(&graph.nodes[*id], Node::Build(b) if b.ephemeral && !b.net) && !version.linked.contains(*id))
-            .filter(|id| users.get(id.as_str()).is_some_and(|u| u.iter().all(|u| matches!(graph.nodes[*u], Node::Build(_)))))
+            .filter(|id| {
+                let mut users = needs.neighbors_directed(id, Incoming).peekable();
+                users.peek().is_some() && users.all(|u| matches!(graph.nodes[u], Node::Build(_)))
+            })
             .cloned()
             .collect();
         let mut host_jobs: HashMap<String, (Vec<String>, Option<Option<u64>>)> = HashMap::new();
@@ -576,7 +576,7 @@ impl Run {
         let host_jobs = host_jobs.into_iter().map(|(k, (j, m))| (k, (j, m.flatten()))).collect();
         Ok(Run {
             host_jobs,
-            sched: Sched::new(graph, &order),
+            sched: Sched::new(graph.clone(), &needs),
             version,
             order,
             priority,
@@ -1414,12 +1414,11 @@ fn proceed(sched: &mut Sched, queue: &mut Vec<Queued>, id: String, after: After,
 /// The nodes whose results the user wants on disk (D-50): the targets, or without targets
 /// the nodes nothing else in the graph depends on. Remote hits of other nodes stay remote
 /// until a local build needs them.
-fn wanted(graph: &Graph, order: &[String], targets: Option<&[String]>) -> BTreeSet<String> {
+fn wanted(needs: &Needs, order: &[String], targets: Option<&[String]>) -> BTreeSet<String> {
     if let Some(targets) = targets {
         return targets.iter().cloned().collect();
     }
-    let used: BTreeSet<&str> = order.iter().flat_map(|id| graph.nodes[id].deps()).collect();
-    order.iter().filter(|id| !used.contains(id.as_str())).cloned().collect()
+    order.iter().filter(|id| needs.neighbors_directed(id, Incoming).next().is_none()).cloned().collect()
 }
 
 /// The objects a job binds (its base and inputs).
@@ -1462,16 +1461,10 @@ struct Sched {
 }
 
 impl Sched {
-    fn new(graph: Arc<Graph>, order: &[String]) -> Self {
-        let mut waiting = HashMap::new();
-        let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
-        for id in order {
-            let deps = graph.nodes[id].deps();
-            waiting.insert(id.clone(), deps.len());
-            for d in deps {
-                dependents.entry(d.to_owned()).or_default().push(id.clone());
-            }
-        }
+    fn new(graph: Arc<Graph>, needs: &Needs) -> Self {
+        let waiting = needs.nodes().map(|id| (id.to_owned(), needs.neighbors(id).count())).collect();
+        let dependents =
+            needs.nodes().map(|id| (id.to_owned(), needs.neighbors_directed(id, Incoming).map(str::to_owned).collect())).collect();
         Sched {
             graph,
             waiting,
@@ -2302,13 +2295,7 @@ fn reservation(b: &BuildNode, learned: Option<Learned>) -> u64 {
 
 /// Per node: the expected time from its start to the end of the longest chain of
 /// dependents (each build counts its last wall time, at least 1 ms).
-fn critical_paths(graph: &Graph, order: &[String], learned: &Estimates) -> HashMap<String, u64> {
-    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
-    for id in order {
-        for d in graph.nodes[id].deps() {
-            dependents.entry(d).or_default().push(id);
-        }
-    }
+fn critical_paths(graph: &Graph, needs: &Needs, order: &[String], learned: &Estimates) -> HashMap<String, u64> {
     let mut out: HashMap<String, u64> = HashMap::new();
     for id in order.iter().rev() {
         let own = match &graph.nodes[id] {
@@ -2316,7 +2303,7 @@ fn critical_paths(graph: &Graph, order: &[String], learned: &Estimates) -> HashM
             _ => None,
         };
         let own = own.unwrap_or(0).max(1);
-        let after = dependents.get(id.as_str()).into_iter().flatten().map(|d| out[*d]).max().unwrap_or(0);
+        let after = needs.neighbors_directed(id, Incoming).map(|d| out[d]).max().unwrap_or(0);
         out.insert(id.clone(), own + after);
     }
     out
