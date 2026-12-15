@@ -157,3 +157,60 @@ async def main():
     // The second edit is seen: the program runs again, and `extra` is built.
     w.until("written   extra", 30);
 }
+
+/// D-110: an edit stops a run of the program whose IFD round takes long: its build is stopped
+/// as by Ctrl-C (said without the Ctrl-C hint), and the program runs again at once.
+#[test]
+fn an_edit_stops_a_slow_ifd_round() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    base(dir);
+    let program = |script: &str, extra: &str| {
+        format!(
+            r#"import xin
+sh = xin.with_base(xin.ingest("base"))
+slow = sh.build("slow", script=t"{script}")
+
+async def main():
+    await xin.read_text(slow, "out.txt")
+{extra}
+"#
+        )
+    };
+    fs::write(dir.join("xinfile.py"), program("echo v0 > out.txt", "")).unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    let t = std::time::Instant::now();
+    fs::write(dir.join("xinfile.py"), program("sleep 120; echo v1 > out.txt", "")).unwrap();
+    w.until("IFD round 1", 10);
+    std::thread::sleep(Duration::from_millis(500));
+    fs::write(dir.join("xinfile.py"), program("echo v2 > out.txt", r#"xin.literal("extra", "E")"#)).unwrap();
+    let line = w.until("stopping xinfile.py", 10);
+    assert!(line.contains("xinfile.py changed: stopping xinfile.py, running it again"), "{line}");
+    w.until("written   extra", 30);
+    assert!(t.elapsed() < Duration::from_secs(60), "the IFD round wasn't stopped: {:?}", t.elapsed());
+    assert!(!w.seen.iter().any(|l| l.contains("Ctrl-C again")), "{}", w.seen.join("\n"));
+    assert_eq!(fs::read_to_string(dir.join("xin-results/slow/out.txt")).unwrap(), "v2\n");
+}
+
+/// D-110: a program that doesn't end is stopped by the next edit.
+#[test]
+fn an_edit_stops_a_program_that_runs_on() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\n").unwrap();
+    let mut w = Watching::start(dir);
+    w.until("watching for changes", 60);
+    fs::write(dir.join("xinfile.py"), "import xin\nwhile True:\n    pass\n").unwrap();
+    w.until("running xinfile.py", 10);
+    std::thread::sleep(Duration::from_millis(500));
+    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\nxin.literal(\"b\", \"B\")\n").unwrap();
+    w.until("stopping xinfile.py", 10);
+    w.until("written   b", 30);
+}

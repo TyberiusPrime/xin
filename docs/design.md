@@ -3428,6 +3428,27 @@ after a failed run (`Host::loaded`), and in `xin watch`'s wait for a broken prog
 - A file that changes between its fingerprint and its read runs the program once more than
   needed; never once too few.
 
+**D-110. `xin watch` stops the graph program when what it reads changes** (refines D-53,
+D-59, D-107, D-109). A new version stops what the current one no longer wants (D-53), but
+running the program came before that and couldn't be stopped: an edit saved while
+`xinfile.py` ran, an IFD round's builds included, waited for the whole run, then ran it again
+(D-109). A slow IFD round held every edit back by its length.
+- **While the program runs, the watcher keeps watching.** The program runs on a thread of its
+  own; the watcher waits for inotify events as it does between runs. When a file the program is
+  made from (as last known: the previous run's, with their fingerprints, and the program) or a
+  source of the current graph changed, the run is stopped and started again:
+  `--- 16:07:04 xinfile.py changed: stopping xinfile.py, running it again`.
+- **Stopping:** the program's child (bwrap, D-75) is killed: it is pure, nothing is lost. An
+  IFD round's `xin build` (and the editors' build, D-102) gets SIGTERM, which stops it as the
+  first Ctrl-C does (D-107): its running jobs are cancelled, what finished stays in the store and
+  is found again as cached. Its `--- interrupted` lines are shown; a SIGTERM doesn't print
+  `xin: stopping (Ctrl-C again to kill)` (that line is for the person at the terminal).
+- The previous version's jobs keep running meanwhile, as before: a version is replaced only by
+  a new one.
+- Ctrl-C while the program runs stops the run the same way, then xin.
+- Not: keeping an IFD round's jobs that the next run wants too. They are a separate process
+  (D-59's child `xin build`); a slow IFD round is the program's to avoid.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
