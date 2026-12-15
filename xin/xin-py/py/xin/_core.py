@@ -13,7 +13,7 @@ import re
 import sys
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from string.templatelib import Interpolation, Template
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypedDict, Unpack
 
 if TYPE_CHECKING:
     import asyncio
@@ -381,6 +381,24 @@ class Flake:
         """A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
         pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`."""
         return Packages(self).expr(id, expr, inputs=inputs, export=export)
+
+    def source_node(self, id: str | None = None, *, export: Export = False) -> Node:
+        """The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
+        read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
+        `xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
+        `xin.follow` as the flake's packages do. The same as
+        `xin.nix(id, flake=, expr="_: f.outPath")`."""
+        return Packages(self).expr(id if id is not None else f"/flakes/{self.name}", "_: f.outPath", export=export)
+
+    def export(self, *_: object, **__: object) -> NoReturn:
+        """A flake isn't a job, so it can't be exported: export one of its jobs. Its source is
+        `flake.source_node().export()`, its default package `flake.pkg().export()`."""
+        raise XinError(
+            f"{self!r}.export(): a flake isn't a job, it is a pin its jobs come from. Export one of them: "
+            f"its source with {self.name}.source_node(export=True) (at /flakes/{self.name}), "
+            f"its default package with {self.name}.pkg(export=True) (at /{self.name}), a package with {self.name}.pkg('tool', export=True)"
+            f"\n{where(user_stack(), 'called')}"
+        )
 
     def with_(
         self,
@@ -1088,8 +1106,19 @@ class State:
     # named flakes (D-64)
 
     def flake(self, name: str, url: str, stack: Stack) -> Flake:
-        if not re.fullmatch(r"[A-Za-z0-9._+-]+", name) or not url:
-            raise XinError(f"xin.flake({name!r}, {url!r}): a name of [A-Za-z0-9._+-] and a flake url\n{where(stack, 'declared')}")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._+-]+", name):  # pyright: ignore[reportUnnecessaryIsInstance]
+            word = re.sub(r"[^A-Za-z0-9._+-]+", "-", name.rsplit("/", 1)[-1]).strip("-") if isinstance(name, str) else ""  # pyright: ignore[reportUnnecessaryIsInstance]
+            word = word or "nixpkgs"
+            raise XinError(
+                f"xin.flake({name!r}, …): a flake's name is one word of letters, digits and . _ + - (like {word!r}).\n"
+                "It isn't a job id: it is the key `xin.follow` matches, the same for every library (like an input's name in a "
+                "Nix flake), so it can't be put under a prefix.\n"
+                f"Where its jobs go is up to you: {word}.pkg('tool', id='/flakes/{word}/tool'), "
+                f"{word}.with_(under='/flakes/{word}').pkg('tool'), and its source as a job: {word}.source_node() "
+                f"(at /flakes/{word})\n{where(stack, 'declared')}"
+            )
+        if not isinstance(url, str) or not url:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.flake({name!r}, {url!r}): the second argument is a flake url, like 'github:NixOS/nixpkgs/<rev>' or './flakes/{name}'\n{where(stack, 'declared')}")
         f = Flake(name, url, stack)
         pins = self.flakes.setdefault(name, [])
         for old in pins:

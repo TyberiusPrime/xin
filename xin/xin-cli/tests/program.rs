@@ -407,6 +407,11 @@ fn package_sets() {
         ("p = xin.flake('ext', 'github:a/b')\nxin.nix('t', flake=p.with_(allow_unfree=True), attr='x')", "that's a package set; use its own .pkg"),
         ("p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')", "pkg('a..b'): an attribute (path)"),
         ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True).pkg()", "the flake's default package doesn't come from the package set"),
+        // A flake's name is the key `follow` matches, not a job id; a flake isn't a job.
+        ("xin.flake('flakes/caveman', 'github:a/b')", "It isn't a job id: it is the key `xin.follow` matches"),
+        ("xin.flake('flakes/caveman', 'github:a/b')", "caveman.source_node() (at /flakes/caveman)"),
+        ("xin.flake('ext', '')", "the second argument is a flake url"),
+        ("xin.flake('ext', 'github:a/b').export()", "a flake isn't a job, it is a pin its jobs come from. Export one of them: its source with ext.source_node(export=True)"),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{}\n", bad.0)).unwrap();
         let o = xin(dir, &["eval"]);
@@ -420,6 +425,8 @@ fn package_sets() {
         r#"import xin
 p = xin.flake("ext", "github:a/b")
 p.pkg()
+p.source_node()
+p.source_node(id="/src")
 p.pkg("tool")
 p.with_(under="/mine").pkg("a.b")
 with xin.under("lib"):
@@ -430,7 +437,7 @@ with xin.under("lib"):
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    for id in [r#""ext": {"#, r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
+    for id in [r#""ext": {"#, r#""flakes/ext": {"#, r#""src": {"#, r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
         assert!(graph.contains(id), "{id}: {graph}");
     }
     assert!(graph.contains(r#""attr": "a.b""#), "an unconfigured set is `attr`, as xin.nix's: {graph}");
@@ -465,6 +472,7 @@ plain = xin.flake("plain", "./flakes/plain")
 xin.export("plain-tool", plain.pkg("tool"))
 xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
 plain.pkg(export="plain-default")
+plain.source_node(export="source")
 "#,
     )
     .unwrap();
@@ -479,6 +487,10 @@ plain.pkg(export="plain-default")
     let o = xin(dir, &["build", "plain-default"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fs::read_to_string(dir.join("xin-results-plain-default/plain")).unwrap(), "the default");
+    // The flake's source, as a job.
+    let o = xin(dir, &["build", "source"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin-results-source/flakes/plain/flake.nix")).unwrap(), PLAIN_FLAKE);
 
     // Config needs a nixpkgs package set; overlays an extensible one (the default is `packages`).
     let o = xin(dir, &["build", "config"]);

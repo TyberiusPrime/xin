@@ -147,7 +147,8 @@ def flake(name: str, url: str) -> Flake:
     """A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`.
     Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/python3`), `nixpkgs.expr(id, "pkgs: …")`,
     configured with `nixpkgs.with_(under="/unfree", allow_unfree=True, overlays=[…])`
-    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. A library pins its own this way and
+    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. Its source, as a job: `nixpkgs.source_node()`.
+    `name` isn't a job id but the key `xin.follow` matches: one word. A library pins its own this way and
     works on its own; the project can make every flake of a name one with `xin.follow`.
     One name with several pins (and no `follow`) is a warning."""
     return STATE.flake(name, url, user_stack())

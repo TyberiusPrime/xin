@@ -2028,6 +2028,13 @@ bases.
   again (TOFU, D-23).
 - Following trades a library's tested revision for sharing: a library may break on the
   project's revision. Only the project can make that choice, and it does so explicitly.
+- **A flake is a pin, not a node** (added 2026-12-15). Its name is that global key, not a
+  job id: one word, no `/`, not under `xin.under`'s prefix (else a library's `under("qc")`
+  would stop it from following). The error says so and how to place its jobs
+  (`pkg(id=)`, `with_(under=)`). What the flake gives as jobs: its packages (`pkg`, `pkg()`
+  for the default one, D-89) and its source tree, `flake.source_node(id="/flakes/<name>")`
+  (`xin.nix(id, flake=, expr="_: f.outPath")`), which can be exported or used as an input.
+  `flake.export()` is an error that points to these.
 
 **D-65. A library may take the caller's base: `xin.CALLER` and `under(base=)`** (Python API;
 refines D-16). Some libraries don't care which base they get, as long as it has `/bin/sh`.

@@ -179,7 +179,8 @@ def flake(name: str, url: str) -> Flake
 A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`.
 Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/python3`), `nixpkgs.expr(id, "pkgs: …")`,
 configured with `nixpkgs.with_(under="/unfree", allow_unfree=True, overlays=[…])`
-(`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. A library pins its own this way and
+(`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. Its source, as a job: `nixpkgs.source_node()`.
+`name` isn't a job id but the key `xin.follow` matches: one word. A library pins its own this way and
 works on its own; the project can make every flake of a name one with `xin.follow`.
 One name with several pins (and no `follow`) is a warning.
 
@@ -732,6 +733,23 @@ def Flake.expr(
 
 A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
 pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`.
+
+```python
+def Flake.source_node(id: str | None = None, *, export: Export = False) -> Node
+```
+
+The flake's source tree, as Nix fetched it (its `outPath`), as a job: to export,
+read, or give to a job as input. At `/flakes/<flake name>` unless `id=` names it:
+`xin.flake("caveman", url).source_node(export=True)` is `/flakes/caveman`. It follows
+`xin.follow` as the flake's packages do. The same as
+`xin.nix(id, flake=, expr="_: f.outPath")`.
+
+```python
+def Flake.export(*_: object, **__: object) -> NoReturn
+```
+
+A flake isn't a job, so it can't be exported: export one of its jobs. Its source is
+`flake.source_node().export()`, its default package `flake.pkg().export()`.
 
 ```python
 def Flake.with_(
