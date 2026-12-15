@@ -3502,6 +3502,8 @@ used (D-100), and prune decides which snapshots stay.
   writers do (D-108). It is committed, so the removal shows in its diff and can be undone
   there; a pin removed and needed again is pinned anew, with the build's `pinned in xin.lock`.
 - Other working copies' `xin.lock` (clones, D-68) are theirs: prune in each.
+- **`--keep-pins`** leaves `xin.lock` as it is: `pins:      kept (--keep-pins)`. For a lock that
+  others share (a lab's template project), or to prune history now and pins later.
 - D-23's "never pruned" stays true of builds: nothing else removes entries.
 
 ## 9. Parked topics

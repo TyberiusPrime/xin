@@ -177,6 +177,14 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     assert!(out.contains("  fetch  b"), "{out}");
     assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
+    // --keep-pins: the history goes, the lock stays.
+    let o = xin(dir, &["store", "prune", "-y", "--keep-pins", "--before", &cut]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("pins:      kept (--keep-pins)") && out.contains("0 pin(s)"), "{out}");
+    assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
+
+    // Without: the pins that only the pruned snapshot used go too, also when it is gone already.
     let o = xin(dir, &["store", "prune", "-y", "--before", &cut]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
