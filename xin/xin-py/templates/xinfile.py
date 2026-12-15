@@ -12,7 +12,7 @@ Results are kept by content: a job runs again only when its script or its inputs
 import xin
 
 # Tools come from Nix, from one pinned nixpkgs (resolved once, then recorded in xin.lock).
-nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b")
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/14d4af170a8e85bc9734b08c8776bbd734f5db70")
 # Unfree packages, nixpkgs config or overlays: a configured set of its own, e.g.
 # unfree = nixpkgs.with_(under="/unfree", allow_unfree=True); unfree.pkg("…")
 

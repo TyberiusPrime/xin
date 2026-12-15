@@ -1,0 +1,1251 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ let's continue our todo.txt step by step. Next up is "- FLAKY TEST (found     
+  2026-12-15, fails ~1 in 12 also before today's changes):                      
+    xin-cli check.rs checks_find_what_differs_and_remember_what_was_reproduced: 
+  with -j 1 the                                                                 
+    'one det job before rand' order doesn't always hold"                        
+
+  Listed 2 directories, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Checking xin check's ranking, since a det job's position relative to rand
+  depends on measured wall times; next I'm confirming how the scheduler uses
+  that rank. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The scheduler follows the ranks exactly, so the flakiness must come from the
+  ranking itself. Reproducing it to confirm.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The failing run reproduces on 10 of 40 tries, and the order flips because the
+  check ranks rand and the first det job on build timing, which is effectively a
+  coin toss. I'll make rand clearly the more expensive job so the
+  cheapest-first order is fixed. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/check.rs'…)
+  ⎿  fails: 0/60
+  ⎿  Updated xin/xin/xin-cli/tests/check.rs +4 -2
+      64              ("det/s1", &[("r", "r1")], "cat $in_r $in_r > f", "
+          "),
+      65              ("det/s2", &[("r", "r2")], "cat $in_r $in_r > f", "
+          "),
+      66              ("det/s3", &[("r", "r3")], "cat $in_r $in_r > f", "
+          "),
+      67 -            ("rand", &[], "head -c 8 /dev/urandom | od -x > noi
+         -se", ""),                                                      
+      67 +            // Slower than the `det` jobs, so the order below d
+         +oesn't hang on a few ms.                                       
+      68 +            ("rand", &[], "sleep 0.3; head -c 8 /dev/urandom | 
+         +od -x > noise", ""),                                           
+      69              ("after", &[("x", "rand")], "cat $in_x/noise > f",
+          ""),
+      70              ("cores", &[], "nproc > n", r#"{"resources": {"cpus
+          ": 2}}"#),
+      71          ],
+     ...
+      80      assert!(out.contains("6 jobs not run again yet"), "{out}");
+      81 
+      82      // One per group first: the three `det` jobs are one group,
+           so one of them comes before
+      82 -    // the other two. With one CPU the order is the order they 
+         -run in.                                                        
+      83 +    // the other two. Among the groups' first jobs the cheapest
+         + goes first (the build's wall                                  
+      84 +    // times): `det` before the slower `rand`. With one CPU the
+         + order is the order they run in.                               
+      85      let o = xin(dir, &["check", "-j", "1", "--skip", "cores"]);
+      86      let out = text(&o);
+      87      assert!(!o.status.success(), "rand differs: {out}");
+  ⎿  (timeout 10m)
+
+● 0 failures in 60 runs; before the fix it was about 1 in 12. Now the full suite
+  and clippy:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Updating todo.txt and committing:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The flaky test is fixed. The test was wrong, not xin check: the check ordered
+  the jobs correctly.
+
+  Cause: xin check ranks jobs by how often they've been reproduced, then their
+  place in their group, then how long they took in the last build. The det
+  group's first job and rand both have place 0, so the build time decided which
+  went first. Both take a few milliseconds, so when rand happened to measure
+  faster it was correctly ranked first, and all three det jobs came after it. I
+  caught one failing run where rand went first and det/s1, det/s3 and det/s2
+  followed.
+
+  Fix: only in the test (xin-cli/tests/check.rs). rand's script now starts with
+  sleep 0.3, so it is clearly the more expensive job and det always goes first.
+  I also updated the comment to say the cheapest first job goes first. The test
+  takes about 0.6s longer.
+
+  Checked: before the fix it failed on run 10 of 40; after the fix it passed 60
+  runs in a row. The full cargo nextest run passes (242 passed, 2 skipped) and
+  clippy has no warnings.
+
+  I committed it as jj qtooqwrx and marked the todo.txt item DONE.
+
+  Ready for the next item when you are.
+
+✻ Cogitated for 2m 36s · done 1:31 PM
+
+❯ next, are questions / problems about xin.flake. A) Why are they not nodes?    
+  They seem to follow special naming rules, and I can't export them. B) on      
+  nodes returned by flake.pkg(), export requires a name, export(True) doesn't   
+  work. That's wrong, the 'export definition' must be one type, and that takes  
+  True|False|'export name', like on build(export=). Refactor and correct.       
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Reading the design notes on flakes (D-64) to answer A before I refactor B.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● A is a question, so I'll answer it and log it. B is the refactor. Checking how
+  .export() is used and typed today:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+❯ c) the export on flake.pkg() get's you a folder with                          
+  packages.x86_64-linux.default ->                                              
+  /nix/store/496c0qzfc8z80phy9whixlhi2lsg0hd6-caveman-1.15.5 - we could have    
+  linked the store node dirrectly.                                              
+
+● Adding C (the export link goes one level too deep) to the list. Doing B first:
+  one Export type that every export= and .export() accepts.
+
+● Bash(cd /project/xin/xin/xin-py/py/xin && python3 - <<'EOF'
+      import re…)
+  ⎿  __init__.py:7:What a build is for is an export: a named list of jobs,
+     shown by job id.
+     __init__.py:219:    export: _core.Export = False,
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-py/py/xin/_core.py +32 -19
+      247          carries everything its jobs need."""
+      248          return Builder(SubPath(self, sub), lang, base)
+      249 
+      250 -    def export(self, name: str = "default") -> Node:          
+      251 -        """Add this node (its output `out`) to the export `nam
+          -e`, as `xin.export(name, node)`                               
+      252 -        does; the node, for chaining: `tool = nixpkgs.pkg("sam
+          -tools").export()`."""                                         
+      253 -        export(name, self)                                    
+      254 -        return self                                           
+      250 +    def export(self, export: Export = True) -> Node:          
+      251 +        """Add this node to an export, as `export=` where it i
+          +s declared does (`Export`): `True`                            
+      252 +        its `out` to `default`, `"tools"` to `tools`, `{"out":
+          + True, "dev": True}` those outputs                            
+      253 +        to `default`, `False` nothing. The node, for chaining:
+      254 +        `tool = nixpkgs.pkg("samtools").export()`."""         
+      255 +        return export_as(self, export)                        
+      256 
+      257      def set(self, *, override: bool = False, **fields: Unpack[
+           Fields]) -> Node:
+      258          """Change fields of this node; takes the keyword argum
+           ents of `build`.
+     ...
+      294          """The interpreter at `sub` in this output; see `Node.
+           builder`."""
+      295          return Builder(SubPath(self, sub), lang, base)
+      296 
+      296 -    def export(self, name: str = "default") -> Output:        
+      297 -        """Add this output to the export `name`; see `Node.exp
+          -ort`."""                                                      
+      298 -        export(name, self)                                    
+      297 +    def export(self, export: Export = True) -> Output:        
+      298 +        """Add this output to an export: `True` to `default`, 
+          +`"figures"` to `figures`, `False`                             
+      299 +        nothing; see `Node.export`."""                        
+      300 +        export_as(self, export)                               
+      301          return self
+      302 
+      303      def __repr__(self) -> str:
+     ...
+      368      def __repr__(self) -> str:
+      369          return f"flake({self.name!r}, {self.url!r})"
+      370 
+      369 -    def pkg(self, attr: str, *, id: str | None = None, export:
+          - bool | str = False) -> Node:                                 
+      371 +    def pkg(self, attr: str, *, id: str | None = None, export:
+          + Export = False) -> Node:                                     
+      372          """One package of the flake: `nixpkgs.pkg("python3")`,
+            under `/<flake name>/` (here
+      373          `/nixpkgs/python3`) unless `id=` names it. The same as
+            `xin.nix(id, flake=, attr=)`."""
+      374          return Packages(self).pkg(attr, id=id, export=export)
+      375 
+      376      def expr(
+     … +69 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-py/py/xin/__init__.py +10 -12
+      90      "Code",
+      91      "ExportMap",
+      92      "ExportRef",
+      93 +    "Export",                                                  
+      94      "Exportable",
+      95      "Exports",
+      96      "Flake",
+     ...
+      216      attr: str | None = None,
+      217      expr: str | Template | None = None,
+      218      inputs: Mapping[str, Node | Output] | None = None,
+      218 -    export: bool | str = False,                               
+      219 +    export: _core.Export = False,                             
+      220  ) -> Node:
+      221      """Tools from Nix: one store path, pinned in `xin.lock` on
+            first use.
+      222 
+     ...
+      261      *,
+      262      filename: str | None = None,
+      263      executable: bool | Sequence[str] = False,
+      263 -    export: bool | str = False,                               
+      264 +    export: _core.Export = False,                             
+      265  ) -> Node:
+      266      """Files whose text is part of the graph: a `pyproject.tom
+           l` made from a package list, a
+      267      config, a sample sheet. Its output is a directory holding
+           them.
+     ...
+      331      return STATE.declare("/" + path, kind, {"path": path}, use
+           r_stack())
+      332 
+      333 
+      333 -def ingest(id: str, path: str | None = None, *, export: bool |
+          - str = False) -> Node:                                        
+      334 +def ingest(id: str, path: str | None = None, *, export: _core.
+          +Export = False) -> Node:                                      
+      335      """A file or directory of the project (relative to its roo
+           t, or absolute), copied into the
+      336      store. Its identity is its content: editing the data rebui
+           lds what uses it.
+      337 
+     ...
+      341      return _core.export_as(_data("ingest", id, path), export)
+      342 
+      343 
+      343 -def reference(id: str, path: str | None = None, *, export: boo
+          -l | str = False) -> Node:                                     
+      344 +def reference(id: str, path: str | None = None, *, export: _co
+          +re.Export = False) -> Node:                                   
+      345      """A file or directory of the project (relative to its roo
+           t, or absolute) used where it is,
+      346      not copied: for data too big to copy. Its content is pinne
+           d in `xin.lock` on first use; when
+      347      the data changes, the node fails until `xin lock update <i
+           d>` accepts the new content.
+     ...
+      360      strip: int | None = None,
+     … +42 lines (ctrl+o to expand)
+
+❯ no A is not a question, tha's a discussion you and I are having               
+
+● Understood: A is our design discussion, so I won't log it as a FAQ entry. I'll
+  give my take on it at the end. Continuing with B.
+
+● Bash(python3 - <<'EOF'
+      p='__init__.py'; s=open(p).read()…)
+  ⎿  7:What a build is for is an export: a named list of jobs, shown by job
+      id.
+     12:    count = xin.build("count", script=t"wc -l < {reads} > n.txt", e
+     … +67 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-py/py/xin/__init__.py +1
+      54      Builder,
+      55      Caller,
+      56      Code,
+      57 +    Export,                                                    
+      58      Exportable,
+      59      ExportMap,
+      60      ExportRef,
+
+● Updating docstrings, then the test, which now also covers .export(True),
+  .export(False) and an output dict on a pkg:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='_core.py'; s=open(p).read()…)
+  ⎿  279:p.pkg("wget").export(False)
+
+         thread 'export_from_any_node' (19861) panicked at xin-cli/tests/pr
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-py/py/xin/_core.py +1 -1
+      494          """One package: `pkgs.pkg("python3")` is `<under>/pyth
+           on3`, or `id=`. `attr` may be a
+      495          path, `"python3Packages.numpy"`, and pick outputs as N
+           ix does: `"perl^out"`,
+      496          `"openssl^out,dev"`, `"openssl^*"` (the id leaves them
+            out: `<under>/perl`).
+      497 -        `export`: True (the `default` export) or an export's n
+          -ame."""                                                       
+      497 +        `export`: where it goes (`Export`), as `node.export()`
+          +."""                                                          
+      498          path, hat, outs = attr.partition("^") if isinstance(at
+           tr, str) else ("", "", "")  # pyright: ignore[reportUnnecessar
+           yIsInstance]
+      499          names = outs.split(",")
+      500          if not path or not all(path.split(".")) or (hat and ou
+           ts != "*" and not all(re.fullmatch(r"[A-Za-z0-9_-]+", o) for o
+            in names)):
+  ⎿  Updated xin/xin/xin-py/py/xin/__init__.py +3 -2
+      440        the latest build, unless a result view links them, and a
+            build makes them again only when
+      441        a job that uses them has to run.
+      442 
+      443 -    `export` adds the job to an export, as `xin.export` does: 
+          -`True` its `out` to                                           
+      444 -    `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png":
+          - True}` those outputs to `default`.                           
+      443 +    `export` adds the job to an export (`Export`, as every nod
+          +e's `export=` and `node.export()`):                           
+      444 +    `True` its `out` to `default`, `"qc"` its `out` to `qc`, `
+          +{"pdf": True, "png": True}` those                             
+      445 +    outputs to `default`.                                     
+      446      """
+      447      fields = {k: v for k, v in locals().items() if k not in ("
+           id", "export") and v is not None}
+      448      return _build(id, fields, export, None)
+  ⎿  Updated xin/xin/xin-cli/tests/program.rs +9 -4
+      275  p = xin.flake("nixpkgs", "github:a/b")
+      276  p.pkg("hello", export=True)
+      277  p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools
+           ")
+      278 +p.pkg("curl").export(True)                                    
+      279 +p.pkg("wget").export(False)                                   
+      280 +p.pkg("openssl^out,dev").export({"dev": True})                
+      281  p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
+      282  xin.nix("x/hi", flake=p, attr="hello", export="tools")
+      283  xin.ingest("a.txt", export=True)
+     ...
+      294      let graph = fs::read_to_string(dir.join("xin.json")).unwra
+           p();
+      295      let exports = &graph[graph.find(r#""exports""#).unwrap()..
+           ];
+      296      for want in [
+      294 -        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkg
+          -s/hello": ["out"], "note": ["out"], "r": ["out"]}"#,          
+      297 +        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkg
+          +s/curl": ["out"], "nixpkgs/hello": ["out"], "nixpkgs/openssl":
+          + ["dev"], "note": ["out"], "r": ["out"]}"#,                   
+      298          r#""figures": {"two": ["two"]}"#,
+      299          r#""tools": {"tools/e": ["out"], "u/jq": ["out"], "x/h
+           i": ["out"]}"#,
+      300      ] {
+      301          assert!(exports.replace('\n', "").split_whitespace().c
+           ollect::<String>().contains(&want.split_whitespace().collect::
+           <String>()), "{want}: {exports}");
+      302      }
+      303      for (bad, want) in [
+      301 -        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export= i
+          -s True or an export's name, not 1"),                          
+      302 -        (r#"xin.build("b", base=xin.ingest("a.txt"), script="t
+          -rue", export=None)"#, "or a dict of outputs to export, not Non
+          -e"),                                                          
+      303 -        (r#"xin.ingest("a.txt").export(3)"#, "the export's nam
+          -e is a non-empty str"),                                       
+      304 +        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export is
+          + True, False, an export's name, or a dict of outputs, not 1"),
+      305 +        (r#"xin.build("b", base=xin.ingest("a.txt"), script="t
+          +rue", export=None)"#, "or a dict of outputs, not None"),      
+      306 +        (r#"xin.ingest("a.txt").export(3)"#, "a.txt: export is
+          + True, False, an export's name, or a dict of outputs, not 3"),
+      307 +        (r#"xin.ingest("a.txt").export({"out": "yes"})"#, "exp
+          +ort= as a dict maps output names to True or False"),          
+      308 +        (r#"xin.ingest("a.txt").out("out").export({"out": True
+          +})"#, "a.txt^out: export is True, False or an export's name"),
+      309      ] {
+      310          fs::write(dir.join("xinfile.py"), format!("import xin\
+           n{bad}\n")).unwrap();
+      311          let o = xin(dir, &["eval"]);
+
+● Nix nodes only have out, so I'll test the output dict on the build node
+  instead, then look at what out holds on a nix node. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'; s=open(p).read()…)
+  ⎿          PASS [   0.272s] (2/3) xin-cli::program export_from_any_node
+             PASS [   0.403s] (3/3) xin-cli::program library_exports_mapped
+     _nested_and_removed
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/tests/program.rs +2 -2
+      277  p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools
+           ")
+      278  p.pkg("curl").export(True)
+      279  p.pkg("wget").export(False)
+      280 -p.pkg("openssl^out,dev").export({"dev": True})                
+      280  p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
+      281  xin.nix("x/hi", flake=p, attr="hello", export="tools")
+      282  xin.ingest("a.txt", export=True)
+     ...
+      285  xin.literal("note", "n\n", export=True)
+      286  b = xin.build("two", base=xin.node("x/hi"), script="true", out
+           puts=["one", "two"])
+      287  b.out("two").export("figures")
+      288 +b.export({"one": True})                                       
+      289  "#,
+      290      )
+      291      .unwrap();
+     ...
+      294      let graph = fs::read_to_string(dir.join("xin.json")).unwra
+           p();
+      295      let exports = &graph[graph.find(r#""exports""#).unwrap()..
+           ];
+      296      for want in [
+      297 -        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkg
+          -s/curl": ["out"], "nixpkgs/hello": ["out"], "nixpkgs/openssl":
+          - ["dev"], "note": ["out"], "r": ["out"]}"#,                   
+      297 +        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkg
+          +s/curl": ["out"], "nixpkgs/hello": ["out"], "note": ["out"], "
+          +r": ["out"], "two": ["one"]}"#,                               
+      298          r#""figures": {"two": ["two"]}"#,
+      299          r#""tools": {"tools/e": ["out"], "u/jq": ["out"], "x/h
+           i": ["out"]}"#,
+      300      ] {
+
+● B passes. Updating D-90 in design.md, then looking at C:
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  71:    /// An installable fragment (`hello`, `packages.x86_64-linux.to
+     ol`, `curl^bin`);
+     75:    /// if it has one, else `packages.<system>`. E.g.
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +7 -4
+      2682  - **`export=`** on `nix`, `fetch`, `ingest`, `reference`, `li
+            teral`, and a package set's
+      2683    `pkg` and `expr`: `True` (the `default` export) or an expor
+            t's name. Builds keep their
+      2684    third form, a dict of outputs.
+      2685 -- **`node.export(name="default")`** and `node.out("pdf").expo
+           -rt(name)` add to an export                                   
+      2686 -  later. Each returns its receiver, so a call can be chained:
+      2685 +- **`node.export(export=True)`** and `node.out("pdf").export(
+           +…)` add to an export later.                                  
+      2686 +  Each returns its receiver, so a call can be chained:       
+      2687    `samtools = nixpkgs.pkg("samtools").export("tools")`. Nodes
+             from helpers (`UV2Nix(…).env`)
+      2688    are exported this way too.
+      2689 -- Anything else given as `export=` is an error naming the nod
+           -e; an export's name must be a                                
+      2690 -  non-empty str.                                             
+      2689 +- **One type, `xin.Export`**, for every `export=` and `.expor
+           +t()` (refined 2026-12-15: the                                
+      2690 +  method took only a name, so `.export(True)` and `.export(fl
+           +ag)` failed): `True` (`out` to                               
+      2691 +  `default`), `False` (nowhere), an export's name, or a dict 
+           +of outputs to `default` (on a node                           
+      2692 +  only: an `Output` is one output).                          
+      2693 +- Anything else is an error naming the node; an export's name
+           + must be a non-empty str.                                    
+      2694 
+      2695  **D-91. Fork hosts: a prelude, a runner with a fork point, an
+            d a host per identity**
+      2696  (implements D-20; refines D-32, D-63, D-82). Many jobs of a g
+            roup start the same way:
+
+  Searched for 2 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● The extra folder comes from the job id, which defaults to /<flake name>/<attr>
+  in pkg(attr). Next I'll check whether a node caveman can sit beside
+  caveman/…, since that decides how flake.pkg() without an attr can be called. 
+  · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Nested ids are fine, and xin.nix already defaults to the flake's main package
+  without attr, so flake.pkg() will export /<flake name> as the default package.
+  I'm implementing that now. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='_core.py'; s=open(p).read()…)
+  ⎿      > 3  c.pkg(export=True)
+           4  c.pkg("hello")
+     TypeError: Flake.pkg() missing 1 required positional argument: 'attr'
+     … +7 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated xin/xin/xin-py/py/xin/_core.py +14 -3
+      368      def __repr__(self) -> str:
+      369          return f"flake({self.name!r}, {self.url!r})"
+      370 
+      371 -    def pkg(self, attr: str, *, id: str | None = None, export:
+          - Export = False) -> Node:                                     
+      371 +    def pkg(self, attr: str | None = None, *, id: str | None =
+          + None, export: Export = False) -> Node:                       
+      372          """One package of the flake: `nixpkgs.pkg("python3")`,
+            under `/<flake name>/` (here
+      373 -        `/nixpkgs/python3`) unless `id=` names it. The same as
+          - `xin.nix(id, flake=, attr=)`."""                             
+      373 +        `/nixpkgs/python3`) unless `id=` names it. The same as
+          + `xin.nix(id, flake=, attr=)`.                                
+      374 +        Without `attr`, the flake's default package (`packages
+          +.<system>.default`), at                                       
+      375 +        `/<flake name>`: `xin.flake("caveman", url).pkg()` is 
+          +`/caveman`."""                                                
+      376          return Packages(self).pkg(attr, id=id, export=export)
+      377 
+      378      def expr(
+     ...
+      492          ins = _merge_inputs(self.inputs, inputs, "with_(inputs
+           =…)")
+      493          return Packages(self.flake, under or self.under, cfg,
+           tuple(ovs), ins)
+      494 
+      493 -    def pkg(self, attr: str, *, id: str | None = None, export:
+          - Export = False) -> Node:                                     
+      495 +    def pkg(self, attr: str | None = None, *, id: str | None =
+          + None, export: Export = False) -> Node:                       
+      496          """One package: `pkgs.pkg("python3")` is `<under>/pyth
+           on3`, or `id=`. `attr` may be a
+      497          path, `"python3Packages.numpy"`, and pick outputs as N
+           ix does: `"perl^out"`,
+      498          `"openssl^out,dev"`, `"openssl^*"` (the id leaves them
+            out: `<under>/perl`).
+      499 +        Without `attr`, the flake's default package, at `<unde
+          +r>` itself (not configured                                    
+      500 +        sets: their config and overlays apply to the package s
+          +et, not to the flake's packages).                             
+      501          `export`: where it goes (`Export`), as `node.export()`
+           ."""
+      502 +        if attr is None:                                      
+      503 +            if self._configured():                            
+      504 +                raise XinError(                               
+      505 +                    f"{self!r}.pkg(): the flake's default pack
+          +age doesn't come from the package set, so config and overlays 
+          +"                                                             
+      506 +                    f"don't reach it: name the package (pkg('h
+          +ello')), or take the default from the flake itself ({self.flak
+          +e.name}.pkg())"                                               
+      507 +                )                                             
+      508 +            return export_as(STATE.declare(id if id is not Non
+          +e else self.under, "nix", {"flake": self.flake}, user_stack())
+          +, export)                                                     
+      509          path, hat, outs = attr.partition("^") if isinstance(at
+           tr, str) else ("", "", "")  # pyright: ignore[reportUnnecessar
+           yIsInstance]
+      510          names = outs.split(",")
+      511          if not path or not all(path.split(".")) or (hat and ou
+           ts != "*" and not all(re.fullmatch(r"[A-Za-z0-9_-]+", o) for o
+            in names)):
+
+● The xin Python package is embedded in the binary, so I need to rebuild before
+  trying it:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both work: caveman.pkg() gives /caveman, exported as caveman, and a configured
+  set says why it can't. Now a real Nix test. Looking for an existing
+  local-flake test to extend:
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'; s=open(p).read()…)
+  ⎿    Cancelling due to test failure:
+     ────────────
+          Summary [   0.560s] 4 tests run: 3 passed, 1 failed, 18 skipped
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/tests/program.rs +11 -3
+      383    };
+      384  }
+      385  "#;
+      386 -const PLAIN_FLAKE: &str = r#"{ outputs = { self }: { packages.
+          -x86_64-linux.tool = builtins.toFile "tool" "plain"; }; }      
+      386 +const PLAIN_FLAKE: &str = r#"{ outputs = { self }: { packages.
+          +x86_64-linux = { tool = builtins.toFile "tool" "plain"; defaul
+          +t = builtins.toFile "default" "the default"; }; }; }          
+      387  "#;
+      388 
+      389  /// Package sets (D-89): `flake.pkg/expr`, `with_(under=, conf
+           ig=, overlays=, inputs=)`.
+     ...
+      403          ("p = xin.flake('ext', 'github:a/b')\nq = p.with_(inpu
+           ts={'s': xin.ingest('f')})\nq.expr('t', 'p: 1', inputs={'s': x
+           in.ingest('g')})", "'s' is already an input"),
+      404          ("p = xin.flake('ext', 'github:a/b')\nxin.nix('t', fla
+           ke=p.with_(allow_unfree=True), attr='x')", "that's a package s
+           et; use its own .pkg"),
+      405          ("p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')",
+           "pkg('a..b'): an attribute (path)"),
+      406 +        ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_un
+          +free=True).pkg()", "the flake's default package doesn't come f
+          +rom the package set"),                                        
+      407      ] {
+      408          fs::write(dir.join("xinfile.py"), format!("import xin\
+           n{}\n", bad.0)).unwrap();
+      409          let o = xin(dir, &["eval"]);
+      410          assert!(!o.status.success() && text(&o).contains(bad.1
+           ), "{}: {}", bad.0, text(&o));
+      411      }
+      412 
+      412 -    // Ids: `/<flake name>/<attr>`, `under=` absolute or relat
+          -ive to `xin.under`.                                           
+      413 +    // Ids: `/<flake name>/<attr>`, `under=` absolute or relat
+          +ive to `xin.under`; the default                               
+      414 +    // package at `/<flake name>`.                            
+      415      fs::write(
+      416          dir.join("xinfile.py"),
+      417          r#"import xin
+      418  p = xin.flake("ext", "github:a/b")
+      419 +p.pkg()                                                       
+      420  p.pkg("tool")
+      421  p.with_(under="/mine").pkg("a.b")
+      422  with xin.under("lib"):
+     ...
+      427      let o = xin(dir, &["eval"]);
+      428      assert!(o.status.success(), "{}", text(&o));
+      429      let graph = fs::read_to_string(dir.join("xin.json")).unwra
+           p();
+      427 -    for id in [r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib
+          -/rel/tool": {"#] {                                            
+      430 +    for id in [r#""ext": {"#, r#""ext/tool": {"#, r#""mine/a.b
+          +": {"#, r#""lib/rel/tool": {"#] {                             
+      431          assert!(graph.contains(id), "{id}: {graph}");
+      432      }
+      433      assert!(graph.contains(r#""attr": "a.b""#), "an unconfigur
+           ed set is `attr`, as xin.nix's: {graph}");
+     ...
+      461  plain = xin.flake("plain", "./flakes/plain")
+      462  xin.export("plain", plain.pkg("tool"))
+      463  xin.export("plain-ov", plain.with_(under="/o", overlays=["fina
+           l: prev: { }"]).pkg("tool"))
+     … +14 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Export names and job ids share one namespace, so the test's export plain
+  clashes with the new job /plain; I'm renaming the test's export. · summary
+
+● Bash(sed -i 's/xin.export("plain", plain.pkg("tool"))/xin.export("plain-tool",
+      plain.pkg("tool"))/; s/let o = xin(dir, &\["build", "plain"\]);/let o =
+      xin(dir, \&["b…)
+  ⎿  462:xin.export("plain-tool", plain.pkg("tool"))
+     473:    let o = xin(dir, &["build", "plain-tool"]);
+     653:plain = xin.nix("plain", expr='{ system }: builtins.toFile "plain-
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/tests/program.rs +2 -2
+      459  xin.export("default", patched.pkg("tool"))
+      460  xin.export("config", p.with_(under="/c", config={"x": True}).p
+           kg("tool"))
+      461  plain = xin.flake("plain", "./flakes/plain")
+      462 -xin.export("plain", plain.pkg("tool"))                        
+      462 +xin.export("plain-tool", plain.pkg("tool"))                   
+      463  xin.export("plain-ov", plain.with_(under="/o", overlays=["fina
+           l: prev: { }"]).pkg("tool"))
+      464  plain.pkg(export="plain-default")
+      465  "#,
+     ...
+      470      let read = |p: &str| fs::read_to_string(dir.join("xin-resu
+           lts").join(p)).unwrap();
+      471      assert_eq!(read("ext/tool"), "base");
+      472      assert_eq!(read("patched/tool"), "patched, from xin", "an 
+           overlay, with an input");
+      473 -    let o = xin(dir, &["build", "plain"]);                    
+      473 +    let o = xin(dir, &["build", "plain-tool"]);               
+      474      assert!(o.status.success(), "a plain set's packages: {}",
+           text(&o));
+      475      // The default package, linked at the flake's name: no `pa
+           ckages.<system>.default` folder.
+      476      let o = xin(dir, &["build", "plain-default"]);
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The Nix builds ran too, not skipped. Next: the D-89 note, the generated
+  reference docs, and the full checks.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05
+     s
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +6
+      2646    expr=, inputs=)`: the same node and the same lock key. A de
+            fault id is
+      2647    `/<flake name>/<attr path>`, without any `^outputs`; `id=`
+            overrides it. `xin.nix` stays,
+      2648    for flakes and expressions that need none of this.
+      2649 +- **The default package** (added 2026-12-15): `flake.pkg()` w
+           +ithout an attr is the flake's                                
+      2650 +  default package (`xin.nix(id, flake=)` without `attr`), at 
+           +`/<flake name>`. Before, the only                            
+      2651 +  way was `pkg("packages.x86_64-linux.default")`: the system 
+           +written into the program, and                                
+      2652 +  the result one folder too deep (`caveman/packages.x86_64-li
+           +nux.default`). A configured set's                            
+      2653 +  `pkg()` is an error: config and overlays apply to the packa
+           +ge set, not to the flake's                                   
+      2654 +  `packages`.                                                
+      2655  - **Configured sets:** `flake.with_(under=, config=, allow_un
+            free=, overlays=, inputs=)`
+      2656    returns a `xin.Packages` with the same `pkg`, `expr` and `w
+            ith_`. Each `with_` adds to the
+      2657    set's settings: config keys are laid over, overlays appende
+            d, inputs merged (the same name
+  ⎿  Updated xin/docs/content/reference/python-api.md +40 -21
+      51  ### `xin.ingest` {#ingest}
+      52 
+      53  ```python
+      54 -def ingest(id: str, path: str | None = None, *, export: bool | 
+         -str = False) -> Node                                           
+      54 +def ingest(id: str, path: str | None = None, *, export: _core.E
+         +xport = False) -> Node                                         
+      55  ```
+      56 
+      57  A file or directory of the project (relative to its root, or ab
+          solute), copied into the
+     ...
+      64  ### `xin.reference` {#reference}
+      65 
+      66  ```python
+      67 -def reference(id: str, path: str | None = None, *, export: bool
+         - | str = False) -> Node                                        
+      67 +def reference(id: str, path: str | None = None, *, export: _cor
+         +e.Export = False) -> Node                                      
+      68  ```
+      69 
+      70  A file or directory of the project (relative to its root, or ab
+          solute) used where it is,
+     ...
+      86      strip: int | None = None,
+      87      rev: str | None = None,
+      88      submodules: bool | None = None,
+      89 -    export: bool | str = False,                                
+      89 +    export: _core.Export = False,                              
+      90  ) -> Node
+      91  ```
+      92 
+     ...
+      109      *,
+      110      filename: str | None = None,
+      111      executable: bool | Sequence[str] = False,
+      112 -    export: bool | str = False,                               
+      112 +    export: _core.Export = False,                             
+      113  ) -> Node
+      114  ```
+      115 
+     ...
+      139      attr: str | None = None,
+      140      expr: str | Template | None = None,
+      141      inputs: Mapping[str, Node | Output] | None = None,
+      142 -    export: bool | str = False,                               
+      142 +    export: _core.Export = False,                             
+      143  ) -> Node
+      144  ```
+      145 
+     … +136 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The signatures say _core.Export, which leaks a private module into the docs
+  and stubs. Switching them to the public Export:
+
+● Bash(cd /project/xin/xin && sed -i 's/_core\.Export\b/Export/g'
+      xin-py/py/xin/__init__.py && cargo build 2>&1 | tail -1 && python3
+      ../docs/gen_reference.py target_cl…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.20
+     s
+     54:def ingest(id: str, path: str | None = None, *, export: Export = Fa
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-py/py/xin/__init__.py +8 -8
+      217      attr: str | None = None,
+      218      expr: str | Template | None = None,
+      219      inputs: Mapping[str, Node | Output] | None = None,
+      220 -    export: _core.Export = False,                             
+      220 +    export: Export = False,                                   
+      221  ) -> Node:
+      222      """Tools from Nix: one store path, pinned in `xin.lock` on
+            first use.
+      223 
+     ...
+      262      *,
+      263      filename: str | None = None,
+      264      executable: bool | Sequence[str] = False,
+      265 -    export: _core.Export = False,                             
+      265 +    export: Export = False,                                   
+      266  ) -> Node:
+      267      """Files whose text is part of the graph: a `pyproject.tom
+           l` made from a package list, a
+      268      config, a sample sheet. Its output is a directory holding
+           them.
+     ...
+      332      return STATE.declare("/" + path, kind, {"path": path}, use
+           r_stack())
+      333 
+      334 
+      335 -def ingest(id: str, path: str | None = None, *, export: _core.
+          -Export = False) -> Node:                                      
+      335 +def ingest(id: str, path: str | None = None, *, export: Export
+          + = False) -> Node:                                            
+      336      """A file or directory of the project (relative to its roo
+           t, or absolute), copied into the
+      337      store. Its identity is its content: editing the data rebui
+           lds what uses it.
+      338 
+     ...
+      342      return _core.export_as(_data("ingest", id, path), export)
+      343 
+      344 
+      345 -def reference(id: str, path: str | None = None, *, export: _co
+          -re.Export = False) -> Node:                                   
+      345 +def reference(id: str, path: str | None = None, *, export: Exp
+          +ort = False) -> Node:                                         
+      346      """A file or directory of the project (relative to its roo
+           t, or absolute) used where it is,
+      347      not copied: for data too big to copy. Its content is pinne
+           d in `xin.lock` on first use; when
+      348      the data changes, the node fails until `xin lock update <i
+           d>` accepts the new content.
+     ...
+      361      strip: int | None = None,
+      362      rev: str | None = None,
+      363      submodules: bool | None = None,
+      364 -    export: _core.Export = False,                             
+      364 +    export: Export = False,                                   
+      365  ) -> Node:
+      366      """A download, done by xin outside the sandbox (jobs have 
+           no network).
+      367 
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/content/reference/python-api.md +7 -7
+      51  ### `xin.ingest` {#ingest}
+      52 
+      53  ```python
+      54 -def ingest(id: str, path: str | None = None, *, export: _core.E
+         -xport = False) -> Node                                         
+      54 +def ingest(id: str, path: str | None = None, *, export: Export 
+         += False) -> Node                                               
+      55  ```
+      56 
+      57  A file or directory of the project (relative to its root, or ab
+          solute), copied into the
+     ...
+      64  ### `xin.reference` {#reference}
+      65 
+      66  ```python
+      67 -def reference(id: str, path: str | None = None, *, export: _cor
+         -e.Export = False) -> Node                                      
+      67 +def reference(id: str, path: str | None = None, *, export: Expo
+         +rt = False) -> Node                                            
+      68  ```
+      69 
+      70  A file or directory of the project (relative to its root, or ab
+          solute) used where it is,
+     ...
+      86      strip: int | None = None,
+      87      rev: str | None = None,
+      88      submodules: bool | None = None,
+      89 -    export: _core.Export = False,                              
+      89 +    export: Export = False,                                    
+      90  ) -> Node
+      91  ```
+      92 
+     ...
+      109      *,
+      110      filename: str | None = None,
+      111      executable: bool | Sequence[str] = False,
+      112 -    export: _core.Export = False,                             
+      112 +    export: Export = False,                                   
+      113  ) -> Node
+      114  ```
+      115 
+     ...
+      139      attr: str | None = None,
+      140      expr: str | Template | None = None,
+      141      inputs: Mapping[str, Node | Output] | None = None,
+      142 -    export: _core.Export = False,                             
+      142 +    export: Export = False,                                   
+      143  ) -> Node
+      144  ```
+      145 
+     … +16 lines (ctrl+o to expand)
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The reference now lists xin.Export with the other type aliases. Running the
+  full suite and clippy:
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● All 242 tests pass. Clippy reports one warning in xin-py/src/lib.rs, which
+  this change didn't touch. CLAUDE.md asks for zero warnings, so I'm fixing it:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-py/src/lib.rs'; s=open(p).read()…)
+  ⎿  0
+          Summary [   8.984s] 242 tests run: 242 passed, 2 skipped
+  ⎿  Updated xin/xin/xin-py/src/lib.rs +3 -3
+      340              if let (true, Some(Value::Str(p))) = (leaf, get(no
+           de, "drv").and_then(|d| get(d, "path"))) {
+      341                  let p = self.root.join(p);
+      342                  let p = fs::canonicalize(&p).unwrap_or(p);
+      343 -                if !self.read.contains_key(&p) {              
+      344 -                    let fp = fingerprint(&p);                 
+      345 -                    self.read.insert(p, fp);                  
+      343 +                if let std::collections::btree_map::Entry::Vac
+          +ant(e) = self.read.entry(p) {                                 
+      344 +                    let fp = fingerprint(e.key());            
+      345 +                    e.insert(fp);                             
+      346                  }
+      347              }
+      348          }
+  ⎿  (timeout 10m)
+
+● Clean. Checking the usual commit format, then committing and updating
+  todo.txt:
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● I did B and C and committed them together as jj snutuvvn. All 242 tests pass
+  and clippy has no warnings. My take on A is at the end.
+
+  B: one export type
+
+  - The problem: node.export() and output.export() only accepted an export's
+    name, so .export(True) and .export(flag) failed, while every export= took
+    True, False or a name.
+  - The fix: there's now one public type, xin.Export: True (out to default),
+    False (nowhere), an export's name, or a dict of outputs. Every export= and
+    both .export() methods use it, and one function applies it.
+  - .export() with no argument still exports to default, as before.
+  - A dict of outputs only works on a node. node.out("x").export({...}) is an
+    error that says an output is one output.
+  - On a Nix node a dict only makes sense as {"out": True}, because a Nix node
+    only has out.
+  - I updated D-90 and regenerated python-api.md.
+
+  C: the extra folder
+
+  The extra level came from the job id. pkg("packages.x86_64-linux.default")
+  gets the default id caveman/packages.x86_64-linux.default, and the view links
+  that id. The link itself already pointed straight at the Nix store path.
+
+  - The fix: flake.pkg() with no attr is now the flake's default package, at
+    /caveman. The view becomes xin-results/caveman -> 
+    /nix/store/…-caveman-1.15.5, and the system no longer appears in your
+    program. That also covers the todo item "flake.default_package that fills in
+    system".
+  - On a configured set (with_(…)), pkg() is an error, because config and
+    overlays don't reach the flake's own packages.
+  - One thing to watch for: export names and job ids share a namespace, so an
+    export called caveman next to the job /caveman is an error. The error
+    message says so clearly. I hit this in a test and renamed the test's export.
+  - This is noted in D-89, and the Nix part of the test actually built the
+    package rather than skipping.
+
+  Also:
+  - I fixed a clippy warning in xin-py/src/lib.rs that wasn't from this change,
+    to get to zero warnings.
+  - I marked "fetch has no export" in todo.txt as stale: xin.fetch already takes
+    export=.
+
+  A: why flakes aren't nodes
+
+  Right now a flake isn't something that gets built. It's a pin: a name plus a
+  URL. In the graph there's no flake node. Each Nix node carries the resolved
+  URL as a string, and Nix fetches the flake while it evaluates (D-64: "the
+  graph format doesn't change").
+
+  The name is a different thing from a job id. It's the global key that
+  xin.follow matches, like an input name in a Nix flake. That's why it can't
+  contain / and isn't prefixed by under(). If a library's under("qc") changed
+  it, the project could no longer unify that library's nixpkgs with its own. So
+  flakes/caveman is refused on purpose. The current message ("a name of
+  [A-Za-z0-9._+-]") just doesn't say why.
+
+  "Exporting the flake" has nothing built to export, unless it means one of two
+  things:
+  - Its default package: that's now caveman.pkg().
+  - Its source tree: that would be a Nix node over f.outPath. Nobody has asked
+    for it yet.
+
+  My recommendation: keep flakes as pins, not nodes. Making them nodes would
+  change the graph format and mix two kinds of names, global follow keys and
+  hierarchical job ids, for little gain now that pkg() covers the export case.
+  The one change I'd make is to the name error: say that the name is the key
+  xin.follow matches, not a job id, and that you choose where the nodes go with
+  pkg(id=) or with_(under="/flakes/caveman").
+
+  Do you agree, or did you have a case in mind where a flake as a node would
+  earn its keep?
+
+✻ Sautéed for 4m 8s · done 1:37 PM
+
+❯ I get that now, do update the error message so it makes sense to the user.    
+  And add a flake.source_node(id=<defaults to <flakes/flake.name>) that does    
+  get us a job that exports the source. Guess we could even hint for that when  
+  the user tries flake.export()                                                 
+● Starting with the Nix side of source_node: checking that a Nix node whose
+  expression is _: f.outPath builds and gives the flake's source.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That works: the view links flakes/plain straight to the fetched source. Now
+  the code: the name error, source_node, and a hint on flake.export().
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='_core.py'; s=open(p).read()…)
+  ⎿  16:from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDi
+     ct, Unpack
+     393:    def export(self, *_: object, **__: object) -> NoReturn:
+  ⎿  Updated xin/xin/xin-py/py/xin/_core.py +31 -2
+      382          pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake
+           =, expr=, inputs=)`."""
+      383          return Packages(self).expr(id, expr, inputs=inputs, ex
+           port=export)
+      384 
+      385 +    def source_node(self, id: str | None = None, *, export: Ex
+          +port = False) -> Node:                                        
+      386 +        """The flake's source tree, as Nix fetched it (its `ou
+          +tPath`), as a job: to export,                                 
+      387 +        read, or give to a job as input. At `/flakes/<flake na
+          +me>` unless `id=` names it:                                   
+      388 +        `xin.flake("caveman", url).source_node(export=True)` i
+          +s `/flakes/caveman`. It follows                               
+      389 +        `xin.follow` as the flake's packages do. The same as  
+      390 +        `xin.nix(id, flake=, expr="_: f.outPath")`."""        
+      391 +        return Packages(self).expr(id if id is not None else f
+          +"/flakes/{self.name}", "_: f.outPath", export=export)         
+      392 +                                                              
+      393 +    def export(self, *_: object, **__: object) -> NoReturn:   
+      394 +        """A flake isn't a job, so it can't be exported: expor
+          +t one of its jobs. Its source is                              
+      395 +        `flake.source_node().export()`, its default package `f
+          +lake.pkg().export()`."""                                      
+      396 +        raise XinError(                                       
+      397 +            f"{self!r}.export(): a flake isn't a job, it is a 
+          +pin its jobs come from. Export one of them: "                 
+      398 +            f"its source with {self.name}.source_node(export=T
+          +rue) (at /flakes/{self.name}), "                              
+      399 +            f"its default package with {self.name}.pkg(export=
+          +True) (at /{self.name}), a package with {self.name}.pkg('tool'
+          +, export=True)"                                               
+      400 +            f"\n{where(user_stack(), 'called')}"              
+      401 +        )                                                     
+      402 +                                                              
+      403      def with_(
+      404          self,
+      405          *,
+     ...
+      1106      # named flakes (D-64)
+      1107 
+      1108      def flake(self, name: str, url: str, stack: Stack) -> Fla
+            ke:
+      1091 -        if not re.fullmatch(r"[A-Za-z0-9._+-]+", name) or not
+           - url:                                                        
+      1092 -            raise XinError(f"xin.flake({name!r}, {url!r}): a 
+           -name of [A-Za-z0-9._+-] and a flake url\n{where(stack, 'decla
+           -red')}")                                                     
+      1109 +        if not isinstance(name, str) or not re.fullmatch(r"[A
+           +-Za-z0-9._+-]+", name):  # pyright: ignore[reportUnnecessaryI
+           +sInstance]                                                   
+      1110 +            word = re.sub(r"[^A-Za-z0-9._+-]+", "-", name.rsp
+           +lit("/", 1)[-1]).strip("-") if isinstance(name, str) else "" 
+           + # pyright: ignore[reportUnnecessaryIsInstance]              
+      1111 +            word = word or "nixpkgs"                         
+      1112 +            raise XinError(                                  
+      1113 +                f"xin.flake({name!r}, …): a flake's name is o
+           +ne word of letters, digits and . _ + - (like {word!r}).\n"   
+      1114 +                "It isn't a job id: it is the key `xin.follow
+           +` matches, the same for every library (like an input's name i
+           +n a "                                                        
+      1115 +                "Nix flake), so it can't be put under a prefi
+           +x.\n"                                                        
+      1116 +                f"Where its jobs go is up to you: {word}.pkg(
+           +'tool', id='/flakes/{word}/tool'), "                         
+      1117 +                f"{word}.with_(under='/flakes/{word}').pkg('t
+           +ool'), and its source as a job: {word}.source_node() "       
+      1118 +                f"(at /flakes/{word})\n{where(stack, 'declare
+           +d')}"                                                        
+      1119 +            )                                                
+     … +5 lines (ctrl+o to expand)
+
+● Bash(sed -i '16s/NamedTuple, TypedDict/NamedTuple, NoReturn, TypedDict/'
+      _core.py && python3 - <<'EOF'
+      p='__init__.py'; s=open(p).read()…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.57
+     s
+     error: xin.flake('flakes/caveman', …): a flake's name is one word of l
+     … +17 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated xin/xin/xin-py/py/xin/_core.py +1 -1
+      13  import sys
+      14  from collections.abc import Callable, Generator, Iterator, Mapp
+          ing, Sequence
+      15  from string.templatelib import Interpolation, Template
+      16 -from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Typ
+         -edDict, Unpack                                                 
+      16 +from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoR
+         +eturn, TypedDict, Unpack                                       
+      17 
+      18  if TYPE_CHECKING:
+      19      import asyncio
+  ⎿  Updated xin/xin/xin-py/py/xin/__init__.py +2 -1
+      147      """A named flake with this pin: `nixpkgs = xin.flake("nixp
+           kgs", "github:NixOS/nixpkgs/<rev>")`.
+      148      Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/pyth
+           on3`), `nixpkgs.expr(id, "pkgs: …")`,
+      149      configured with `nixpkgs.with_(under="/unfree", allow_unfr
+           ee=True, overlays=[…])`
+      150 -    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. A librar
+          -y pins its own this way and                                   
+      150 +    (`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. Its sour
+          +ce, as a job: `nixpkgs.source_node()`.                        
+      151 +    `name` isn't a job id but the key `xin.follow` matches: on
+          +e word. A library pins its own this way and                   
+      152      works on its own; the project can make every flake of a na
+           me one with `xin.follow`.
+      153      One name with several pins (and no `follow`) is a warning.
+           """
+      154      return STATE.flake(name, url, user_stack())
+
+● All three messages read well, and source_node(export=True) links
+  xin-results/flakes/plain to the source. Adding tests:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Passing, with the Nix builds run. Now the design note, the generated docs, the
+  full checks, and the commit:
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05
+     s
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +7
+      2028    again (TOFU, D-23).
+      2029  - Following trades a library's tested revision for sharing: a
+             library may break on the
+      2030    project's revision. Only the project can make that choice,
+            and it does so explicitly.
+      2031 +- **A flake is a pin, not a node** (added 2026-12-15). Its na
+           +me is that global key, not a                                 
+      2032 +  job id: one word, no `/`, not under `xin.under`'s prefix (e
+           +lse a library's `under("qc")`                                
+      2033 +  would stop it from following). The error says so and how to
+           + place its jobs                                              
+      2034 +  (`pkg(id=)`, `with_(under=)`). What the flake gives as jobs
+           +: its packages (`pkg`, `pkg()`                               
+      2035 +  for the default one, D-89) and its source tree, `flake.sour
+           +ce_node(id="/flakes/<name>")`                                
+      2036 +  (`xin.nix(id, flake=, expr="_: f.outPath")`), which can be 
+           +exported or used as an input.                                
+      2037 +  `flake.export()` is an error that points to these.         
+      2038 
+      2039  **D-65. A library may take the caller's base: `xin.CALLER` an
+            d `under(base=)`** (Python API;
+      2040  refines D-16). Some libraries don't care which base they get,
+             as long as it has `/bin/sh`.
+  ⎿  Updated xin/docs/content/reference/python-api.md +19 -1
+      179  A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "
+           github:NixOS/nixpkgs/<rev>")`.
+      180  Its packages: `nixpkgs.pkg("python3")` (job `/nixpkgs/python3`
+           ), `nixpkgs.expr(id, "pkgs: …")`,
+      181  configured with `nixpkgs.with_(under="/unfree", allow_unfree=T
+           rue, overlays=[…])`
+      182 -(`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. A library pi
+          -ns its own this way and                                       
+      182 +(`xin.Packages`); or `xin.nix(…, flake=nixpkgs)`. Its source, 
+          +as a job: `nixpkgs.source_node()`.                            
+      183 +`name` isn't a job id but the key `xin.follow` matches: one wo
+          +rd. A library pins its own this way and                       
+      184  works on its own; the project can make every flake of a name o
+           ne with `xin.follow`.
+      185  One name with several pins (and no `follow`) is a warning.
+      186 
+     ...
+      735  pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=
+           , inputs=)`.
+      736 
+      737  ```python
+      738 +def Flake.source_node(id: str | None = None, *, export: Export
+          + = False) -> Node                                             
+      739 +```                                                           
+      740 +                                                              
+      741 +The flake's source tree, as Nix fetched it (its `outPath`), as
+          + a job: to export,                                            
+      742 +read, or give to a job as input. At `/flakes/<flake name>` unl
+          +ess `id=` names it:                                           
+      743 +`xin.flake("caveman", url).source_node(export=True)` is `/flak
+          +es/caveman`. It follows                                       
+      744 +`xin.follow` as the flake's packages do. The same as          
+      745 +`xin.nix(id, flake=, expr="_: f.outPath")`.                   
+      746 +                                                              
+      747 +```python                                                     
+      748 +def Flake.export(*_: object, **__: object) -> NoReturn        
+      749 +```                                                           
+      750 +                                                              
+      751 +A flake isn't a job, so it can't be exported: export one of it
+          +s jobs. Its source is                                         
+      752 +`flake.source_node().export()`, its default package `flake.pkg
+          +().export()`.                                                 
+      753 +                                                              
+      754 +```python                                                     
+      755  def Flake.with_(
+      756      *,
+      757      under: str | None = None,
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added flake.source_node(), rewritten the flake-name error, and made
+  flake.export() point to the jobs you can export instead. It's committed as jj
+  twrvsyuz. All 242 tests pass, the Nix part of the flake test ran rather than
+  skipping, and clippy has no warnings.
+
+  The name error now reads:
+  error: xin.flake('flakes/caveman', …): a flake's name is one word of letters, 
+  digits and . _ + - (like 'caveman').
+  It isn't a job id: it is the key `xin.follow` matches, the same for every 
+  library (like an input's name in a Nix flake), so it can't be put under a 
+  prefix.
+  Where its jobs go is up to you: caveman.pkg('tool', 
+  id='/flakes/caveman/tool'), 
+  caveman.with_(under='/flakes/caveman').pkg('tool'), and its source as a job: 
+  caveman.source_node() (at /flakes/caveman)
+  An empty URL now has its own message, which shows what a flake URL looks like.
+
+  flake.source_node(id=None, *, export=False):
+  - It's the same as xin.nix(id, flake=…, expr="_: f.outPath"), so it uses the
+    URL xin.follow sets, like the flake's packages do.
+  - By default it sits at /flakes/<name>, and id= puts it somewhere else.
+  - It's a normal job, so you can export it, read it or give it to a job as
+    input. caveman.source_node(export=True) gives xin-results/flakes/caveman -> 
+    /nix/store/…-source.
+  - export= takes the new xin.Export type, like every other node.
+
+  flake.export() is an error that names what you can export instead:
+  flake('caveman', …).export(): a flake isn't a job, it is a pin its jobs come 
+  from. Export one of them: its source with caveman.source_node(export=True) (at
+  /flakes/caveman), its default package with caveman.pkg(export=True) (at 
+  /caveman), a package with caveman.pkg('tool', export=True)
+
+  The flake test now covers all three error messages, both ids for source_node,
+  and a real build that checks the exported source contains the flake's
+  flake.nix. I added a note on flakes being pins, not nodes, to D-64,
+  regenerated the reference docs and marked the item DONE in todo.txt.
+
+  One thing you'll see in the reference docs: Flake.export is listed as a
+  method, with a docstring saying it's an error and what to use instead. That
+  keeps editors and type checkers from suggesting .export() on a flake looks
+  fine.
+
+✻ Brewed for 1m 22s · done 1:43 PM
