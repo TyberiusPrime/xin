@@ -247,11 +247,12 @@ class Node:
         carries everything its jobs need."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, name: str = "default") -> Node:
-        """Add this node (its output `out`) to the export `name`, as `xin.export(name, node)`
-        does; the node, for chaining: `tool = nixpkgs.pkg("samtools").export()`."""
-        export(name, self)
-        return self
+    def export(self, export: Export = True) -> Node:
+        """Add this node to an export, as `export=` where it is declared does (`Export`): `True`
+        its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those outputs
+        to `default`, `False` nothing. The node, for chaining:
+        `tool = nixpkgs.pkg("samtools").export()`."""
+        return export_as(self, export)
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build`.
@@ -293,9 +294,10 @@ class Output:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
 
-    def export(self, name: str = "default") -> Output:
-        """Add this output to the export `name`; see `Node.export`."""
-        export(name, self)
+    def export(self, export: Export = True) -> Output:
+        """Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
+        nothing; see `Node.export`."""
+        export_as(self, export)
         return self
 
     def __repr__(self) -> str:
@@ -366,13 +368,15 @@ class Flake:
     def __repr__(self) -> str:
         return f"flake({self.name!r}, {self.url!r})"
 
-    def pkg(self, attr: str, *, id: str | None = None, export: bool | str = False) -> Node:
+    def pkg(self, attr: str | None = None, *, id: str | None = None, export: Export = False) -> Node:
         """One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here
-        `/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`."""
+        `/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
+        Without `attr`, the flake's default package (`packages.<system>.default`), at
+        `/<flake name>`: `xin.flake("caveman", url).pkg()` is `/caveman`."""
         return Packages(self).pkg(attr, id=id, export=export)
 
     def expr(
-        self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: bool | str = False
+        self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: Export = False
     ) -> Node:
         """A Nix function of the flake's package set: `nixpkgs.expr("/tools/base", "pkgs:
         pkgs.buildEnv { … }")`. The same as `xin.nix(id, flake=, expr=, inputs=)`."""
@@ -488,11 +492,20 @@ class Packages:
         ins = _merge_inputs(self.inputs, inputs, "with_(inputs=…)")
         return Packages(self.flake, under or self.under, cfg, tuple(ovs), ins)
 
-    def pkg(self, attr: str, *, id: str | None = None, export: bool | str = False) -> Node:
+    def pkg(self, attr: str | None = None, *, id: str | None = None, export: Export = False) -> Node:
         """One package: `pkgs.pkg("python3")` is `<under>/python3`, or `id=`. `attr` may be a
         path, `"python3Packages.numpy"`, and pick outputs as Nix does: `"perl^out"`,
         `"openssl^out,dev"`, `"openssl^*"` (the id leaves them out: `<under>/perl`).
-        `export`: True (the `default` export) or an export's name."""
+        Without `attr`, the flake's default package, at `<under>` itself (not configured
+        sets: their config and overlays apply to the package set, not to the flake's packages).
+        `export`: where it goes (`Export`), as `node.export()`."""
+        if attr is None:
+            if self._configured():
+                raise XinError(
+                    f"{self!r}.pkg(): the flake's default package doesn't come from the package set, so config and overlays "
+                    f"don't reach it: name the package (pkg('hello')), or take the default from the flake itself ({self.flake.name}.pkg())"
+                )
+            return export_as(STATE.declare(id if id is not None else self.under, "nix", {"flake": self.flake}, user_stack()), export)
         path, hat, outs = attr.partition("^") if isinstance(attr, str) else ("", "", "")  # pyright: ignore[reportUnnecessaryIsInstance]
         names = outs.split(",")
         if not path or not all(path.split(".")) or (hat and outs != "*" and not all(re.fullmatch(r"[A-Za-z0-9_-]+", o) for o in names)):
@@ -511,7 +524,7 @@ class Packages:
         return export_as(self._declare(id, f"xin_pkgs: {sel}", None), export)
 
     def expr(
-        self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: bool | str = False
+        self, id: str, expr: str | Template, *, inputs: Mapping[str, Node | Output] | None = None, export: Export = False
     ) -> Node:
         """A Nix function of the package set (with `f`, the flake, and `inputs` in scope, as in
         `xin.nix`): `pkgs.expr("/tools/base", "pkgs: pkgs.buildEnv { … }")`."""
@@ -770,7 +783,7 @@ class Builder:
         group: str | None = None,
         trace: bool | None = None,
         ephemeral: bool | None = None,
-        export: bool | str | Mapping[str, bool] = False,
+        export: Export = False,
     ) -> Node:
         """A job whose script is in this builder's language, with its base; takes what `xin.build`
         takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
@@ -814,7 +827,7 @@ class Builder:
         store: str | Store | None = None,
         group: str | None = None,
         trace: bool | None = None,
-        export: bool | str | Mapping[str, bool] = False,
+        export: Export = False,
     ) -> Node:
         """`xin.netbuild` with this builder's language and base: a job with network, identified by
         its one output (`out`), which is pinned in `xin.lock` on first run."""
@@ -1743,16 +1756,27 @@ def _export_ops(into: dict[str, list[ExportOp]], verb: str, name: str, what: Seq
         ops.append(ExportOp(w, stack))
 
 
-def export_as(n: Node, export_: bool | str, *, outputs: bool = False) -> Node:
-    """A declarer's `export=`: `True` (the `default` export) or an export's name.
-    (Builds also take a dict of outputs; they handle it themselves.)"""
+type Export = bool | str | Mapping[str, bool]
+"""Where a node goes, for every declarer's `export=` and `node.export()` (D-90): `True` its
+`out` to the `default` export, an export's name (`"tools"`) its `out` there, a dict of outputs
+(`{"pdf": True, "png": True}`) those to `default`, `False` nowhere."""
+
+
+def export_as[N: (Node, Output)](n: N, export_: Export) -> N:
+    """Apply an `Export` to `n`, a node or one output; `n`, for chaining."""
     if export_ is True:
         export("default", n)
     elif isinstance(export_, str) and export_:
         export(export_, n)
+    elif isinstance(export_, Mapping) and isinstance(n, Node):
+        bad = [(o, on) for o, on in export_.items() if not isinstance(o, str) or not isinstance(on, bool)]  # pyright: ignore[reportUnnecessaryIsInstance]
+        if bad or not export_:
+            raise XinError(f"{n.id}: export= as a dict maps output names to True or False, like {{\"pdf\": True}}, not {export_!r}\n{where(user_stack(), 'declared')}")
+        export("default", *(n.out(o) for o, on in export_.items() if on))
     elif export_ is not False:
-        more = ", or a dict of outputs to export" if outputs else ""
-        raise XinError(f"{n.id}: export= is True or an export's name{more}, not {export_!r}\n{where(user_stack(), 'declared')}")
+        what = "True, False or an export's name" if isinstance(n, Output) else "True, False, an export's name, or a dict of outputs"
+        name = f"{n.id}^{n.name}" if isinstance(n, Output) else n.id
+        raise XinError(f"{name}: export is {what}, not {export_!r}\n{where(user_stack(), 'declared')}")
     return n
 
 

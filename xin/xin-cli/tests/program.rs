@@ -278,6 +278,8 @@ fn export_from_any_node() {
 p = xin.flake("nixpkgs", "github:a/b")
 p.pkg("hello", export=True)
 p.with_(under="/u", allow_unfree=True).pkg("jq").export("tools")
+p.pkg("curl").export(True)
+p.pkg("wget").export(False)
 p.expr("/tools/e", "pkgs: pkgs.hello", export="tools")
 xin.nix("x/hi", flake=p, attr="hello", export="tools")
 xin.ingest("a.txt", export=True)
@@ -286,6 +288,7 @@ xin.fetch("f", url="https://example.org/f", export=True)
 xin.literal("note", "n\n", export=True)
 b = xin.build("two", base=xin.node("x/hi"), script="true", outputs=["one", "two"])
 b.out("two").export("figures")
+b.export({"one": True})
 "#,
     )
     .unwrap();
@@ -294,16 +297,18 @@ b.out("two").export("figures")
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     let exports = &graph[graph.find(r#""exports""#).unwrap()..];
     for want in [
-        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkgs/hello": ["out"], "note": ["out"], "r": ["out"]}"#,
+        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkgs/curl": ["out"], "nixpkgs/hello": ["out"], "note": ["out"], "r": ["out"], "two": ["one"]}"#,
         r#""figures": {"two": ["two"]}"#,
         r#""tools": {"tools/e": ["out"], "u/jq": ["out"], "x/hi": ["out"]}"#,
     ] {
         assert!(exports.replace('\n', "").split_whitespace().collect::<String>().contains(&want.split_whitespace().collect::<String>()), "{want}: {exports}");
     }
     for (bad, want) in [
-        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export= is True or an export's name, not 1"),
-        (r#"xin.build("b", base=xin.ingest("a.txt"), script="true", export=None)"#, "or a dict of outputs to export, not None"),
-        (r#"xin.ingest("a.txt").export(3)"#, "the export's name is a non-empty str"),
+        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export is True, False, an export's name, or a dict of outputs, not 1"),
+        (r#"xin.build("b", base=xin.ingest("a.txt"), script="true", export=None)"#, "or a dict of outputs, not None"),
+        (r#"xin.ingest("a.txt").export(3)"#, "a.txt: export is True, False, an export's name, or a dict of outputs, not 3"),
+        (r#"xin.ingest("a.txt").export({"out": "yes"})"#, "export= as a dict maps output names to True or False"),
+        (r#"xin.ingest("a.txt").out("out").export({"out": True})"#, "a.txt^out: export is True, False or an export's name"),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
         let o = xin(dir, &["eval"]);
@@ -381,7 +386,7 @@ const EXT_FLAKE: &str = r#"{
   };
 }
 "#;
-const PLAIN_FLAKE: &str = r#"{ outputs = { self }: { packages.x86_64-linux.tool = builtins.toFile "tool" "plain"; }; }
+const PLAIN_FLAKE: &str = r#"{ outputs = { self }: { packages.x86_64-linux = { tool = builtins.toFile "tool" "plain"; default = builtins.toFile "default" "the default"; }; }; }
 "#;
 
 /// Package sets (D-89): `flake.pkg/expr`, `with_(under=, config=, overlays=, inputs=)`.
@@ -401,17 +406,20 @@ fn package_sets() {
         ("p = xin.flake('ext', 'github:a/b')\nq = p.with_(inputs={'s': xin.ingest('f')})\nq.expr('t', 'p: 1', inputs={'s': xin.ingest('g')})", "'s' is already an input"),
         ("p = xin.flake('ext', 'github:a/b')\nxin.nix('t', flake=p.with_(allow_unfree=True), attr='x')", "that's a package set; use its own .pkg"),
         ("p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')", "pkg('a..b'): an attribute (path)"),
+        ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True).pkg()", "the flake's default package doesn't come from the package set"),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{}\n", bad.0)).unwrap();
         let o = xin(dir, &["eval"]);
         assert!(!o.status.success() && text(&o).contains(bad.1), "{}: {}", bad.0, text(&o));
     }
 
-    // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`.
+    // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`; the default
+    // package at `/<flake name>`.
     fs::write(
         dir.join("xinfile.py"),
         r#"import xin
 p = xin.flake("ext", "github:a/b")
+p.pkg()
 p.pkg("tool")
 p.with_(under="/mine").pkg("a.b")
 with xin.under("lib"):
@@ -422,7 +430,7 @@ with xin.under("lib"):
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    for id in [r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
+    for id in [r#""ext": {"#, r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
         assert!(graph.contains(id), "{id}: {graph}");
     }
     assert!(graph.contains(r#""attr": "a.b""#), "an unconfigured set is `attr`, as xin.nix's: {graph}");
@@ -454,8 +462,9 @@ patched = p.with_(under="/patched", overlays=[t"final: prev: {{ msg = {'patched,
 xin.export("default", patched.pkg("tool"))
 xin.export("config", p.with_(under="/c", config={"x": True}).pkg("tool"))
 plain = xin.flake("plain", "./flakes/plain")
-xin.export("plain", plain.pkg("tool"))
+xin.export("plain-tool", plain.pkg("tool"))
 xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pkg("tool"))
+plain.pkg(export="plain-default")
 "#,
     )
     .unwrap();
@@ -464,8 +473,12 @@ xin.export("plain-ov", plain.with_(under="/o", overlays=["final: prev: { }"]).pk
     let read = |p: &str| fs::read_to_string(dir.join("xin-results").join(p)).unwrap();
     assert_eq!(read("ext/tool"), "base");
     assert_eq!(read("patched/tool"), "patched, from xin", "an overlay, with an input");
-    let o = xin(dir, &["build", "plain"]);
+    let o = xin(dir, &["build", "plain-tool"]);
     assert!(o.status.success(), "a plain set's packages: {}", text(&o));
+    // The default package, linked at the flake's name: no `packages.<system>.default` folder.
+    let o = xin(dir, &["build", "plain-default"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(dir.join("xin-results-plain-default/plain")).unwrap(), "the default");
 
     // Config needs a nixpkgs package set; overlays an extensible one (the default is `packages`).
     let o = xin(dir, &["build", "config"]);

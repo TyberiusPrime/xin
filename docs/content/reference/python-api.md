@@ -51,7 +51,7 @@ Each declares one node of the graph and returns it.
 ### `xin.ingest` {#ingest}
 
 ```python
-def ingest(id: str, path: str | None = None, *, export: bool | str = False) -> Node
+def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node
 ```
 
 A file or directory of the project (relative to its root, or absolute), copied into the
@@ -64,7 +64,7 @@ With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even
 ### `xin.reference` {#reference}
 
 ```python
-def reference(id: str, path: str | None = None, *, export: bool | str = False) -> Node
+def reference(id: str, path: str | None = None, *, export: Export = False) -> Node
 ```
 
 A file or directory of the project (relative to its root, or absolute) used where it is,
@@ -86,7 +86,7 @@ def fetch(
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -109,7 +109,7 @@ def literal(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -139,7 +139,7 @@ def nix(
     attr: str | None = None,
     expr: str | Template | None = None,
     inputs: Mapping[str, Node | Output] | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -218,7 +218,7 @@ def build(
     group: str | None = None,
     trace: bool | None = None,
     ephemeral: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -262,8 +262,9 @@ Hints (changing them never rebuilds):
   the latest build, unless a result view links them, and a build makes them again only when
   a job that uses them has to run.
 
-`export` adds the job to an export, as `xin.export` does: `True` its `out` to
-`default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
+`export` adds the job to an export (`Export`, as every node's `export=` and `node.export()`):
+`True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
+outputs to `default`.
 
 ### `xin.netbuild` {#netbuild}
 
@@ -288,7 +289,7 @@ def netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -597,7 +598,7 @@ def Builder.build(
     group: str | None = None,
     trace: bool | None = None,
     ephemeral: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -634,7 +635,7 @@ def Builder.netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -706,11 +707,18 @@ project's `xin.follow(name, url)` replaces `url` for every flake of that name.
 - `url: str`: The pin of whoever declared it (a library's own, unless the project follows).
 
 ```python
-def Flake.pkg(attr: str, *, id: str | None = None, export: bool | str = False) -> Node
+def Flake.pkg(
+    attr: str | None = None,
+    *,
+    id: str | None = None,
+    export: Export = False,
+) -> Node
 ```
 
 One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here
 `/nixpkgs/python3`) unless `id=` names it. The same as `xin.nix(id, flake=, attr=)`.
+Without `attr`, the flake's default package (`packages.<system>.default`), at
+`/<flake name>`: `xin.flake("caveman", url).pkg()` is `/caveman`.
 
 ```python
 def Flake.expr(
@@ -718,7 +726,7 @@ def Flake.expr(
     expr: str | Template,
     *,
     inputs: Mapping[str, Node | Output] | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -786,11 +794,13 @@ the base environment of its jobs (unless a job gives its own), so a library's bu
 carries everything its jobs need.
 
 ```python
-def Node.export(name: str = 'default') -> Node
+def Node.export(export: Export = True) -> Node
 ```
 
-Add this node (its output `out`) to the export `name`, as `xin.export(name, node)`
-does; the node, for chaining: `tool = nixpkgs.pkg("samtools").export()`.
+Add this node to an export, as `export=` where it is declared does (`Export`): `True`
+its `out` to `default`, `"tools"` to `tools`, `{"out": True, "dev": True}` those outputs
+to `default`, `False` nothing. The node, for chaining:
+`tool = nixpkgs.pkg("samtools").export()`.
 
 ```python
 def Node.set(*, override: bool = False, **fields: Unpack[Fields]) -> Node
@@ -827,10 +837,11 @@ def Output.builder(
 The interpreter at `sub` in this output; see `Node.builder`.
 
 ```python
-def Output.export(name: str = 'default') -> Output
+def Output.export(export: Export = True) -> Output
 ```
 
-Add this output to the export `name`; see `Node.export`.
+Add this output to an export: `True` to `default`, `"figures"` to `figures`, `False`
+nothing; see `Node.export`.
 
 ### `xin.Packages` {#Packages}
 
@@ -878,13 +889,20 @@ These packages, changed (this set stays as it is):
   inputs={"src": xin.fetch(…)})`.
 
 ```python
-def Packages.pkg(attr: str, *, id: str | None = None, export: bool | str = False) -> Node
+def Packages.pkg(
+    attr: str | None = None,
+    *,
+    id: str | None = None,
+    export: Export = False,
+) -> Node
 ```
 
 One package: `pkgs.pkg("python3")` is `<under>/python3`, or `id=`. `attr` may be a
 path, `"python3Packages.numpy"`, and pick outputs as Nix does: `"perl^out"`,
 `"openssl^out,dev"`, `"openssl^*"` (the id leaves them out: `<under>/perl`).
-`export`: True (the `default` export) or an export's name.
+Without `attr`, the flake's default package, at `<under>` itself (not configured
+sets: their config and overlays apply to the package set, not to the flake's packages).
+`export`: where it goes (`Export`), as `node.export()`.
 
 ```python
 def Packages.expr(
@@ -892,7 +910,7 @@ def Packages.expr(
     expr: str | Template,
     *,
     inputs: Mapping[str, Node | Output] | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node
 ```
 
@@ -989,6 +1007,7 @@ A mistake in the graph program. The message names the line(s) it comes from.
 For annotations in libraries.
 
 - `xin.ExportMap`: `Literal[False] | str | Mapping[str, bool | str]`
+- `xin.Export`: `bool | str | Mapping[str, bool]`
 - `xin.Exportable`: `Node | Output | Selection | ExportRef | str`
 - `xin.InputValue`: `Ref | Sequence[Ref] | Mapping[str, Ref]`
 - `xin.NixValue`: `None | bool | int | float | str | Template | Sequence[NixValue] | Mapping[str, NixValue]`

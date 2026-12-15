@@ -54,6 +54,7 @@ from ._core import (
     Builder,
     Caller,
     Code,
+    Export,
     Exportable,
     ExportMap,
     ExportRef,
@@ -90,6 +91,7 @@ __all__ = [
     "Code",
     "ExportMap",
     "ExportRef",
+    "Export",
     "Exportable",
     "Exports",
     "Flake",
@@ -215,7 +217,7 @@ def nix(
     attr: str | None = None,
     expr: str | Template | None = None,
     inputs: Mapping[str, Node | Output] | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node:
     """Tools from Nix: one store path, pinned in `xin.lock` on first use.
 
@@ -260,7 +262,7 @@ def literal(
     *,
     filename: str | None = None,
     executable: bool | Sequence[str] = False,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node:
     """Files whose text is part of the graph: a `pyproject.toml` made from a package list, a
     config, a sample sheet. Its output is a directory holding them.
@@ -330,7 +332,7 @@ def _data(kind: str, id: str, path: str | None) -> Node:
     return STATE.declare("/" + path, kind, {"path": path}, user_stack())
 
 
-def ingest(id: str, path: str | None = None, *, export: bool | str = False) -> Node:
+def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node:
     """A file or directory of the project (relative to its root, or absolute), copied into the
     store. Its identity is its content: editing the data rebuilds what uses it.
 
@@ -340,7 +342,7 @@ def ingest(id: str, path: str | None = None, *, export: bool | str = False) -> N
     return _core.export_as(_data("ingest", id, path), export)
 
 
-def reference(id: str, path: str | None = None, *, export: bool | str = False) -> Node:
+def reference(id: str, path: str | None = None, *, export: Export = False) -> Node:
     """A file or directory of the project (relative to its root, or absolute) used where it is,
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
@@ -359,7 +361,7 @@ def fetch(
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
-    export: bool | str = False,
+    export: Export = False,
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
 
@@ -396,7 +398,7 @@ def build(
     group: str | None = None,
     trace: bool | None = None,
     ephemeral: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node:
     """A job: a script run in the sandbox, with its inputs read-only and no network.
 
@@ -438,8 +440,9 @@ def build(
       the latest build, unless a result view links them, and a build makes them again only when
       a job that uses them has to run.
 
-    `export` adds the job to an export, as `xin.export` does: `True` its `out` to
-    `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those outputs to `default`.
+    `export` adds the job to an export (`Export`, as every node's `export=` and `node.export()`):
+    `True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
+    outputs to `default`.
     """
     fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
     return _build(id, fields, export, None)
@@ -465,7 +468,7 @@ def netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    export: bool | str | Mapping[str, bool] = False,
+    export: Export = False,
 ) -> Node:
     """A job with network: for what xin's fetchers can't download, such as other version control
     systems or a resolution that looks things up (`uv lock --exclude-newer <date>`).
@@ -484,7 +487,7 @@ def netbuild(
 
 
 def _build(
-    id: str, fields: dict[str, object], export: bool | str | Mapping[str, bool], builder: Builder | None, kind: str = "build"
+    id: str, fields: dict[str, object], export: Export, builder: Builder | None, kind: str = "build"
 ) -> Node:
     caller = isinstance(fields.get("base"), Caller)
     if caller:  # D-65: the base of the innermost `under(base=)`, if any
@@ -498,10 +501,7 @@ def _build(
     n = _core.build_node(id, fields, user_stack(), builder, kind)
     if caller:
         STATE.nodes[n.id].caller = True
-    if isinstance(export, Mapping):
-        _core.export("default", *(n.out(o) for o, on in export.items() if on))
-        return n
-    return _core.export_as(n, export, outputs=True)
+    return _core.export_as(n, export)
 
 
 def with_base(base: Ref | Caller) -> Builder:

@@ -2646,6 +2646,12 @@ config.
   expr=, inputs=)`: the same node and the same lock key. A default id is
   `/<flake name>/<attr path>`, without any `^outputs`; `id=` overrides it. `xin.nix` stays,
   for flakes and expressions that need none of this.
+- **The default package** (added 2026-12-15): `flake.pkg()` without an attr is the flake's
+  default package (`xin.nix(id, flake=)` without `attr`), at `/<flake name>`. Before, the only
+  way was `pkg("packages.x86_64-linux.default")`: the system written into the program, and
+  the result one folder too deep (`caveman/packages.x86_64-linux.default`). A configured set's
+  `pkg()` is an error: config and overlays apply to the package set, not to the flake's
+  `packages`.
 - **Configured sets:** `flake.with_(under=, config=, allow_unfree=, overlays=, inputs=)`
   returns a `xin.Packages` with the same `pkg`, `expr` and `with_`. Each `with_` adds to the
   set's settings: config keys are laid over, overlays appended, inputs merged (the same name
@@ -2682,12 +2688,15 @@ config.
 - **`export=`** on `nix`, `fetch`, `ingest`, `reference`, `literal`, and a package set's
   `pkg` and `expr`: `True` (the `default` export) or an export's name. Builds keep their
   third form, a dict of outputs.
-- **`node.export(name="default")`** and `node.out("pdf").export(name)` add to an export
-  later. Each returns its receiver, so a call can be chained:
+- **`node.export(export=True)`** and `node.out("pdf").export(…)` add to an export later.
+  Each returns its receiver, so a call can be chained:
   `samtools = nixpkgs.pkg("samtools").export("tools")`. Nodes from helpers (`UV2Nix(…).env`)
   are exported this way too.
-- Anything else given as `export=` is an error naming the node; an export's name must be a
-  non-empty str.
+- **One type, `xin.Export`**, for every `export=` and `.export()` (refined 2026-12-15: the
+  method took only a name, so `.export(True)` and `.export(flag)` failed): `True` (`out` to
+  `default`), `False` (nowhere), an export's name, or a dict of outputs to `default` (on a node
+  only: an `Output` is one output).
+- Anything else is an error naming the node; an export's name must be a non-empty str.
 
 **D-91. Fork hosts: a prelude, a runner with a fork point, and a host per identity**
 (implements D-20; refines D-32, D-63, D-82). Many jobs of a group start the same way:
