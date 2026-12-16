@@ -1643,7 +1643,7 @@ sh.build("by-object", script=t"true", store=shared)
     }
 }
 
-/// `xin build --profile`: the program runs under cProfile; xin shows where its time went (the
+/// `xin build --profile` (and `xin eval --profile`): the program runs under cProfile; xin shows where its time went (the
 /// user's functions by their place) and writes the statistics for pstats. Also when the
 /// program fails.
 #[test]
@@ -1677,6 +1677,15 @@ xin.literal("note.txt", "n", export=True)
         "{out}"
     );
     assert!(fs::metadata(dir.join(".xin/profile.pstats")).unwrap().len() > 0);
+    // `xin eval --profile` too.
+    fs::remove_file(dir.join(".xin/profile.pstats")).unwrap();
+    let o = xin(dir, &["eval", "--profile"]);
+    assert!(
+        o.status.success() && text(&o).contains("busy  xinfile.py:4"),
+        "{}",
+        text(&o)
+    );
+    assert!(dir.join(".xin/profile.pstats").exists());
     // Without --profile: no report.
     let o = xin(dir, &["build"]);
     assert!(!text(&o).contains("--- profile"), "{}", text(&o));

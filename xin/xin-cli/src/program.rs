@@ -174,8 +174,9 @@ impl xin_py::Host for ProgramHost<'_> {
 pub(crate) fn run_program(
     program: &Path,
     store: Option<&Path>,
+    profile: bool,
 ) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
-    run_program_loaded(program, store, None, None, false).0
+    run_program_loaded(program, store, None, None, profile).0
 }
 
 /// [`run_program`], and the files it read (also when it failed; at least the program), with

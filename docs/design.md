@@ -3838,7 +3838,7 @@ same store`), so a project couldn't use both libraries with its one store.
   hold a result "elsewhere" and remove it from the store that should keep it.
 - `xin store list` shows the other names: `also named other_shared`.
 
-**D-131. `xin build --profile` profiles the graph program** (implemented: `_send_profile` in
+**D-131. `xin eval --profile` and `xin build --profile` profile the graph program** (implemented: `_send_profile` in
 `xin-py/py/xin/_run.py`, `ProgramHost::profiled` in `xin-cli/src/program.rs`, the test
 `profile`). A program runs on every build; a large one (`dev/larger`: 0.4 s for 1852 nodes) is
 worth profiling, and its child is hard to reach: py-spy has to follow it into bwrap, Python
@@ -3853,7 +3853,8 @@ sandbox lacked cProfile's extension.
 - **The statistics** (`marshal`ed, as `pstats` writes them) go to `.xin/profile.pstats`, for
   snakeviz and `python -m pstats`. File names in it are as the child saw them (store paths for
   `xin.use(node)` code, `<xin>/xin/…` for the library).
-- Only `xin build` (not `watch`, `eval`). Later: Python 3.15's sampler, once xin embeds 3.15.
+- On `xin eval` (the program alone: the natural place) and `xin build`; not on `watch`, where
+  every save would print a report. Later: Python 3.15's sampler, once xin embeds 3.15.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

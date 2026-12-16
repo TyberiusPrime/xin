@@ -162,6 +162,10 @@ Options:
           [default: auto]
           [possible values: auto, always, never]
 
+      --profile
+          Run it under Python's profiler: show where its time went, and write the statistics to
+          `.xin/profile.pstats`
+
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`)
 

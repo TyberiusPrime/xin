@@ -75,6 +75,10 @@ enum Cmd {
         /// The graph program [default: `xinfile.py`].
         #[arg(short, long, default_value = xin_py::PROGRAM)]
         file: PathBuf,
+        /// Run it under Python's profiler: show where its time went, and write the
+        /// statistics to `.xin/profile.pstats`.
+        #[arg(long)]
+        profile: bool,
     },
     /// Internal: the graph program's sandboxed child (D-74).
     #[command(name = "py-child", hide = true)]
@@ -184,7 +188,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
     let cx = Ctx::new(cli.store);
     match cli.cmd {
         Cmd::Init { dir } => build::init(&dir),
-        Cmd::Eval { file } => build::eval(&cx, &file),
+        Cmd::Eval { file, profile } => build::eval(&cx, &file, profile),
         Cmd::PyChild {
             project,
             program,

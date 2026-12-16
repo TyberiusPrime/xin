@@ -98,9 +98,9 @@ pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> 
     run(cx, a.file.as_deref(), &a.targets, budget, how)
 }
 
-/// `xin eval`: run the program, write its graph.
-pub(crate) fn eval(cx: &Ctx, file: &Path) -> Res<ExitCode> {
-    let ev = run_program(file, cx.given.as_deref()).pass()?;
+/// `xin eval`: run the program, write its graph. `profile`: under Python's profiler (D-131).
+pub(crate) fn eval(cx: &Ctx, file: &Path, profile: bool) -> Res<ExitCode> {
+    let ev = run_program(file, cx.given.as_deref(), profile).pass()?;
     let graph = xin_graph::parse(&ev.text)
         .wrap(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
     println!(

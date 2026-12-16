@@ -972,7 +972,7 @@ Format per entry:
 
 - **Q:** How can a user profile their `xinfile.py`? Isn't there a new sampling profiler in Python
   (3.15 only)?
-- **A (current behaviour, since D-131):** `xin build --profile` runs the program under cProfile,
+- **A (current behaviour, since D-131):** `xin eval --profile` (or `xin build --profile`) runs the program under cProfile,
   prints your functions by cumulative time and everything by own time, and writes
   `.xin/profile.pstats` (snakeviz, `python -m pstats`). Before D-131, and still as alternatives:
   - **py-spy from outside:** `py-spy record --subprocesses --idle -- xin build` samples the
