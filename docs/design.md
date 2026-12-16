@@ -1665,6 +1665,11 @@ question is which inputs a job uses at all. The paths it opened are recorded as 
   input file don't scale), `LD_PRELOAD` (misses static binaries, the busybox base among them),
   ptrace (slower, and it conflicts with debuggers in the job). bwrap's `--seccomp` can't be used,
   because it doesn't return a listener.
+- **No seccomp crate.** `seccompiler` has no user-notification action, listener flag or
+  ioctls. The `libseccomp` crate binds the C library, and its filter loading builds the BPF
+  in the forked child, which must not allocate. So the BPF program is built by hand (and tested
+  with a small interpreter), and the few seccomp syscalls are in `trace::notify`. Everything
+  else (socket pair, `SCM_RIGHTS`, `poll`, `openat2`, `no_new_privs`) goes through `rustix`.
 - **What counts as using an object.** Opening or executing a path in it (**opened**). Also
   looking at one without opening it (**looked up**): its metadata (stat, access, readlink), or a
   path that doesn't exist, which counts for its nearest existing ancestor. A file's size and the

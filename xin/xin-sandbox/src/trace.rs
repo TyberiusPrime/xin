@@ -21,11 +21,14 @@
 //! Not seen: `fstat`-like calls on an empty path (`AT_EMPTY_PATH`: the file is open already,
 //! so its open was seen), 32-bit (i386) processes and the x32 ABI. It is a hint for removing
 //! inputs, not an enforcement.
+//!
+//! System calls go through `rustix`; the seccomp ones, which no crate offers with user
+//! notification, are in [`notify`] (D-57).
 
 use std::collections::HashSet;
-use std::ffi::CString;
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::{self, IoSlice, IoSliceMut};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
@@ -34,6 +37,13 @@ use std::thread::JoinHandle;
 
 use fs_err as fs;
 use fs_err::os::unix::fs::OpenOptionsExt;
+use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::fs::{Mode, OFlags, ResolveFlags};
+use rustix::io::Errno;
+use rustix::net::{
+    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
+};
 
 /// Name and version of the method, recorded with the result.
 pub const METHOD: &str = "seccomp-notify-2";
@@ -132,25 +142,13 @@ pub struct Tracer {
 
 impl Tracer {
     pub fn start() -> io::Result<Self> {
-        let mut fds = [0; 2];
-        // SAFETY: socketpair writes two descriptors into `fds`.
-        if unsafe {
-            libc::socketpair(
-                libc::AF_UNIX,
-                libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
-                0,
-                fds.as_mut_ptr(),
-            )
-        } != 0
-        {
-            return Err(io::Error::other(format!(
-                "tracer socket pair: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        // SAFETY: both are fresh descriptors we own.
-        let (ours, theirs) =
-            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (ours, theirs) = rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .map_err(|e| io::Error::other(format!("tracer socket pair: {e}")))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new()
@@ -172,29 +170,19 @@ impl Tracer {
             .expect("hook before spawned()")
             .as_raw_fd();
         let filter = filter();
+        // Everything below is async-signal-safe: rustix makes the syscalls itself and
+        // nothing allocates.
         move || {
-            let prog = libc::sock_fprog {
-                len: filter.len() as u16,
-                filter: filter.as_ptr().cast_mut(),
-            };
-            // SAFETY: plain syscalls on memory owned by this closure; async-signal-safe.
-            unsafe {
-                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let listener = libc::syscall(
-                    libc::SYS_seccomp,
-                    libc::SECCOMP_SET_MODE_FILTER,
-                    libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                    &prog as *const libc::sock_fprog,
-                );
-                if listener < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let r = send_fd(sock, listener as RawFd, libc::getpid());
-                libc::close(listener as RawFd);
-                r
-            }
+            // SAFETY: the parent keeps `child_end` open until `spawned()`, i.e. past the
+            // fork, so the child has it too.
+            let sock = unsafe { BorrowedFd::borrow_raw(sock) };
+            rustix::thread::set_no_new_privs(true)?;
+            let listener = notify::install(&filter)?;
+            send_fd(
+                sock,
+                listener.as_fd(),
+                rustix::process::getpid().as_raw_pid(),
+            )
         }
     }
 
@@ -292,30 +280,18 @@ fn filter() -> Vec<libc::sock_filter> {
 }
 
 /// Send `fd` and `pid` over `sock`. Async-signal-safe (runs between fork and exec).
-unsafe fn send_fd(sock: RawFd, fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
-    let mut data = pid.to_ne_bytes();
-    let mut iov = libc::iovec {
-        iov_base: data.as_mut_ptr().cast(),
-        iov_len: data.len(),
-    };
-    // Room for one descriptor, aligned for cmsghdr.
-    let mut cbuf = [0u64; 4];
-    // SAFETY: msghdr is plain data; the pointers stay valid during sendmsg.
-    unsafe {
-        let mut msg: libc::msghdr = std::mem::zeroed();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = cbuf.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
-        let c = libc::CMSG_FIRSTHDR(&msg);
-        (*c).cmsg_level = libc::SOL_SOCKET;
-        (*c).cmsg_type = libc::SCM_RIGHTS;
-        (*c).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as usize;
-        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<RawFd>(), fd);
-        if libc::sendmsg(sock, &msg, 0) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
+fn send_fd(sock: BorrowedFd, fd: BorrowedFd, pid: libc::pid_t) -> io::Result<()> {
+    let data = pid.to_ne_bytes();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let fds = [fd];
+    assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+    rustix::net::sendmsg(
+        sock,
+        &[IoSlice::new(&data)],
+        &mut control,
+        SendFlags::empty(),
+    )?;
     Ok(())
 }
 
@@ -323,38 +299,25 @@ unsafe fn send_fd(sock: RawFd, fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 /// child went away without sending.
 fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
     let mut data = [0u8; 4];
-    let mut iov = libc::iovec {
-        iov_base: data.as_mut_ptr().cast(),
-        iov_len: data.len(),
-    };
-    let mut cbuf = [0u64; 4];
-    // SAFETY: as in send_fd; the received descriptor is taken over below.
-    unsafe {
-        let mut msg: libc::msghdr = std::mem::zeroed();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = cbuf.as_mut_ptr().cast();
-        msg.msg_controllen = std::mem::size_of_val(&cbuf);
-        let n = libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
-        if n < 0 {
-            return Err(io::Error::other(format!(
-                "tracer: receiving the listener: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        if n == 0 {
-            return Ok(None);
-        }
-        let c = libc::CMSG_FIRSTHDR(&msg);
-        if c.is_null() || (*c).cmsg_type != libc::SCM_RIGHTS {
-            return Err(io::Error::other("tracer: the child sent no listener"));
-        }
-        let fd = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<RawFd>());
-        Ok(Some((
-            libc::pid_t::from_ne_bytes(data),
-            OwnedFd::from_raw_fd(fd),
-        )))
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let got = rustix::net::recvmsg(
+        sock,
+        &mut [IoSliceMut::new(&mut data)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )
+    .map_err(|e| io::Error::other(format!("tracer: receiving the listener: {e}")))?;
+    if got.bytes == 0 {
+        return Ok(None);
     }
+    let listener = control.drain().find_map(|m| match m {
+        RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
+        _ => None,
+    });
+    let listener =
+        listener.ok_or_else(|| io::Error::other("tracer: the child sent no listener"))?;
+    Ok(Some((libc::pid_t::from_ne_bytes(data), listener)))
 }
 
 /// The tracer thread: answer every notification until the job is gone.
@@ -364,78 +327,32 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
         return Ok(seen);
     };
     drop(sock);
-    let mut sizes: libc::seccomp_notif_sizes = unsafe { std::mem::zeroed() };
-    // SAFETY: the kernel fills `sizes`.
-    if unsafe {
-        libc::syscall(
-            libc::SYS_seccomp,
-            libc::SECCOMP_GET_NOTIF_SIZES,
-            0,
-            &mut sizes as *mut _,
-        )
-    } != 0
-    {
-        return Err(io::Error::other(format!(
-            "tracer: seccomp notification sizes: {}",
-            io::Error::last_os_error()
-        )));
-    }
-    // u64 elements: aligned for both structs.
-    let words = |kernel: u16, ours: usize| (usize::from(kernel).max(ours)).div_ceil(8);
-    let mut req = vec![
-        0u64;
-        words(
-            sizes.seccomp_notif,
-            std::mem::size_of::<libc::seccomp_notif>()
-        )
-    ];
-    let mut resp = vec![
-        0u64;
-        words(
-            sizes.seccomp_notif_resp,
-            std::mem::size_of::<libc::seccomp_notif_resp>()
-        )
-    ];
+    let mut listener = notify::Listener::new(listener)?;
     let mut started = false;
+    let tick = Timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
     loop {
-        let mut pfd = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
+        let mut pfd = [PollFd::new(&listener, PollFlags::IN)];
+        let r = match rustix::event::poll(&mut pfd, Some(&tick)) {
+            Ok(r) => r,
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(io::Error::other(format!("tracer: poll: {e}"))),
         };
-        // SAFETY: one pollfd.
-        let r = unsafe { libc::poll(&mut pfd, 1, 100) };
-        if r < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(io::Error::other(format!("tracer: poll: {e}")));
-        }
-        if r == 0 || pfd.revents & libc::POLLIN == 0 {
+        let revents = pfd[0].revents();
+        if r == 0 || !revents.contains(PollFlags::IN) {
             // POLLHUP: no process uses the filter any more.
-            if stop.load(Ordering::Relaxed) || pfd.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            if stop.load(Ordering::Relaxed) || revents.intersects(PollFlags::HUP | PollFlags::ERR) {
                 return Ok(seen);
             }
             continue;
         }
-        req.fill(0);
-        // SAFETY: `req` is zeroed and at least as large as the kernel's seccomp_notif.
-        if unsafe {
-            libc::ioctl(
-                listener.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_RECV,
-                req.as_mut_ptr(),
-            )
-        } != 0
-        {
-            // ENOENT: the caller was killed meanwhile.
+        // An error (ENOENT: the caller was killed meanwhile) leaves nothing to answer.
+        let Ok(n) = listener.recv() else {
             continue;
-        }
-        // SAFETY: the kernel wrote a seccomp_notif; the buffer is aligned for it.
-        let n = unsafe { &*req.as_ptr().cast::<libc::seccomp_notif>() };
-        let (id, pid) = (n.id, n.pid as libc::pid_t);
-        let (nr, args) = (libc::c_long::from(n.data.nr), n.data.args);
+        };
+        let (id, pid, nr, args) = (n.id, n.pid, n.nr, n.args);
         let exec = nr == libc::SYS_execve || nr == libc::SYS_execveat;
         if !started && exec && pid != bwrap_pid {
             started = true;
@@ -455,7 +372,7 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
             };
             if let Some(path) = read_path(pid, addr)
                 // The pid still names the caller (it can't have been reused).
-                && unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &id) } == 0
+                && listener.id_valid(id)
             {
                 match resolve(pid, dirfd, &path, follow) {
                     Some(Resolved::Exists(p)) if c.opens => {
@@ -468,22 +385,8 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
                 }
             }
         }
-        resp.fill(0);
-        {
-            // SAFETY: zeroed and large enough for seccomp_notif_resp.
-            let r = unsafe { &mut *resp.as_mut_ptr().cast::<libc::seccomp_notif_resp>() };
-            r.id = id;
-            r.flags = libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32;
-        }
         // An error (ENOENT: the caller is gone) leaves nothing to answer.
-        // SAFETY: as above.
-        unsafe {
-            libc::ioctl(
-                listener.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_SEND,
-                resp.as_mut_ptr(),
-            )
-        };
+        let _ = listener.respond_continue(id);
     }
 }
 
@@ -543,35 +446,27 @@ fn resolve(pid: libc::pid_t, dirfd: i32, path: &[u8], follow: bool) -> Option<Re
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
         .open(format!("/proc/{pid}/root"))
         .ok()?;
-    let canonical = |p: &[u8], follow: bool| -> Result<Vec<u8>, io::ErrorKind> {
-        let c = CString::new(p).map_err(|_| io::ErrorKind::InvalidInput)?;
-        // SAFETY: plain data; zero is a valid value of every field.
-        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-        how.flags =
-            (libc::O_PATH | libc::O_CLOEXEC | if follow { 0 } else { libc::O_NOFOLLOW }) as u64;
-        // Magic links (/proc/self/…) would resolve in xin, not in the job.
-        how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS;
-        // SAFETY: valid path, `how` and its size.
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_openat2,
-                root.file().as_raw_fd(),
-                c.as_ptr(),
-                &how as *const libc::open_how,
-                std::mem::size_of::<libc::open_how>(),
-            )
+    let canonical = |p: &[u8], follow: bool| -> Result<Vec<u8>, Errno> {
+        let nofollow = if follow {
+            OFlags::empty()
+        } else {
+            OFlags::NOFOLLOW
         };
-        if fd < 0 {
-            return Err(io::Error::last_os_error().kind());
-        }
-        // SAFETY: a fresh descriptor.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-        let p = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|e| e.kind())?;
+        // Magic links (/proc/self/…) would resolve in xin, not in the job.
+        let fd = rustix::fs::openat2(
+            &root,
+            p,
+            OFlags::PATH | OFlags::CLOEXEC | nofollow,
+            Mode::empty(),
+            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+        )?;
+        let p = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
         Ok(p.as_os_str().as_bytes().to_vec())
     };
     match canonical(&full, follow) {
         Ok(p) => return Some(Resolved::Exists(p)),
-        Err(io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        Err(Errno::NOENT | Errno::NOTDIR) => {}
         Err(_) => return None,
     }
     // Missing: its nearest existing ancestor was looked into.
@@ -586,6 +481,154 @@ fn resolve(pid: libc::pid_t, dirfd: i32, path: &[u8], follow: bool) -> Option<Re
         }
     }
     None
+}
+
+/// seccomp user notification (`seccomp_unotify(2)`): the syscalls no crate wraps. The
+/// `seccomp` crates either lack it (`seccompiler`) or bind the C libseccomp, whose filter
+/// loading allocates, which the forked child must not (D-57).
+mod notify {
+    use std::io;
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+
+    /// Install `filter` for this process and its future children, and return its
+    /// listener. Needs `no_new_privs`. Async-signal-safe.
+    pub fn install(filter: &[libc::sock_filter]) -> io::Result<OwnedFd> {
+        let prog = libc::sock_fprog {
+            len: u16::try_from(filter.len()).map_err(|_| io::Error::other("filter too long"))?,
+            filter: filter.as_ptr().cast_mut(),
+        };
+        // SAFETY: `prog` points to `filter`, which outlives the call; the kernel copies it.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+                &prog as *const libc::sock_fprog,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor, ours alone.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+    }
+
+    /// A stopped call.
+    pub struct Notif {
+        pub id: u64,
+        pub pid: libc::pid_t,
+        pub nr: libc::c_long,
+        pub args: [u64; 6],
+    }
+
+    /// The listener, with buffers sized for the running kernel's structs.
+    pub struct Listener {
+        fd: OwnedFd,
+        req: Vec<u64>,
+        resp: Vec<u64>,
+    }
+
+    impl AsFd for Listener {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.fd.as_fd()
+        }
+    }
+
+    impl Listener {
+        pub fn new(fd: OwnedFd) -> io::Result<Self> {
+            // SAFETY: plain data; zero is a valid value of every field.
+            let mut sizes: libc::seccomp_notif_sizes = unsafe { std::mem::zeroed() };
+            // SAFETY: the kernel fills `sizes`.
+            if unsafe {
+                libc::syscall(
+                    libc::SYS_seccomp,
+                    libc::SECCOMP_GET_NOTIF_SIZES,
+                    0,
+                    &mut sizes as *mut libc::seccomp_notif_sizes,
+                )
+            } != 0
+            {
+                return Err(io::Error::other(format!(
+                    "tracer: seccomp notification sizes: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            // A newer kernel's structs may be larger than libc's. u64 elements: aligned
+            // for both structs.
+            let words = |kernel: u16, ours: usize| usize::from(kernel).max(ours).div_ceil(8);
+            Ok(Listener {
+                fd,
+                req: vec![0; words(sizes.seccomp_notif, size_of::<libc::seccomp_notif>())],
+                resp: vec![
+                    0;
+                    words(
+                        sizes.seccomp_notif_resp,
+                        size_of::<libc::seccomp_notif_resp>()
+                    )
+                ],
+            })
+        }
+
+        /// The next stopped call; blocks unless the listener polled readable.
+        pub fn recv(&mut self) -> io::Result<Notif> {
+            self.req.fill(0);
+            // SAFETY: `req` is zeroed and at least as large as the kernel's seccomp_notif.
+            if unsafe {
+                libc::ioctl(
+                    self.fd.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_RECV,
+                    self.req.as_mut_ptr(),
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the kernel wrote a seccomp_notif; the buffer is aligned for it.
+            let n = unsafe { &*self.req.as_ptr().cast::<libc::seccomp_notif>() };
+            Ok(Notif {
+                id: n.id,
+                pid: n.pid as libc::pid_t,
+                nr: libc::c_long::from(n.data.nr),
+                args: n.data.args,
+            })
+        }
+
+        /// Whether call `id` is still stopped, so its pid still names the caller.
+        pub fn id_valid(&self, id: u64) -> bool {
+            // SAFETY: reads one u64.
+            let r = unsafe {
+                libc::ioctl(
+                    self.fd.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
+                    &id as *const u64,
+                )
+            };
+            r == 0
+        }
+
+        /// Let call `id` go on unchanged.
+        pub fn respond_continue(&mut self, id: u64) -> io::Result<()> {
+            self.resp.fill(0);
+            {
+                // SAFETY: zeroed, aligned and large enough for seccomp_notif_resp.
+                let r = unsafe { &mut *self.resp.as_mut_ptr().cast::<libc::seccomp_notif_resp>() };
+                r.id = id;
+                r.flags = libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32;
+            }
+            // SAFETY: as above.
+            if unsafe {
+                libc::ioctl(
+                    self.fd.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_SEND,
+                    self.resp.as_mut_ptr(),
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
