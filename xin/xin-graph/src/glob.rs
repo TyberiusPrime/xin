@@ -7,8 +7,11 @@ pub fn is_glob(s: &str) -> bool {
     s.contains(['*', '?'])
 }
 
-pub fn glob_matcher(pattern: &str) -> Result<globset::GlobMatcher, globset::Error>{
-    Ok(globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher())
+pub fn glob_matcher(pattern: &str) -> Result<globset::GlobMatcher, globset::Error> {
+    Ok(globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()?
+        .compile_matcher())
 }
 
 #[cfg(test)]
@@ -46,12 +49,7 @@ mod tests {
             ("gc**", "g/c", false),
         ];
         for (p, id, want) in cases {
-            assert_eq!(
-                glob_matcher(p).unwrap()
-                    .is_match(id),
-                want,
-                "{p} ~ {id}"
-            );
+            assert_eq!(glob_matcher(p).unwrap().is_match(id), want, "{p} ~ {id}");
         }
         //assert!(glob_matcher("qc**").is_err()); behaviour change from teh old style
         assert!(is_glob("a/*") && !is_glob("a/b"));

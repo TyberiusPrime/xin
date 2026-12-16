@@ -489,10 +489,11 @@ impl Graph {
                         e.clone()
                     } else if crate::glob::is_glob(t) {
                         // Every node it matches, as a job named on its own.
-                        let g = crate::glob::glob_matcher(t).map_err(|why| FormatError::Invalid {
-                            at: "targets".into(),
-                            why: why.to_string(),
-                        })?;
+                        let g =
+                            crate::glob::glob_matcher(t).map_err(|why| FormatError::Invalid {
+                                at: "targets".into(),
+                                why: why.to_string(),
+                            })?;
                         let add: Export = self
                             .nodes
                             .keys()
