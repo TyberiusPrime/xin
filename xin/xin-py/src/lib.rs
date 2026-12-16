@@ -193,11 +193,10 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
         )));
     };
     let editors = editor::declared(&done)?;
-    let mut ev = finish(&root, &program, program_fp, parent.served, done)?;
+    let (mut ev, graph) = finish(&root, &program, program_fp, parent.served, done)?;
     for (f, fp) in parent.read {
         ev.made_from.entry(f).or_insert(fp);
     }
-    let graph = Value::decode_lenient(ev.text.as_bytes()).pass()?;
     editor::update(&root, &graph, &editors, parent.host)?;
     Ok(ev)
 }
@@ -239,20 +238,27 @@ impl Drop for NoSigpipe {
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
 /// `served`: the project files the program was given (D-75), what the graph was made from.
+/// Returns the graph too, as written.
 fn finish(
     root: &Path,
     program: &Path,
     program_fp: Option<xin_store::Digest>,
     served: MadeFrom,
     done: Value,
-) -> Result<Evaluation> {
+) -> Result<(Evaluation, Value)> {
     let mut sources: Vec<Value> = served
         .keys()
         .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
         .collect();
     sources.dedup();
     // What the graph was made from: `xin build` keeps these files in the snapshot (D-66).
-    let mut graph = field(&done, "graph")?.clone();
+    let Value::Object(mut done) = done else {
+        return Err(Report::new(PyError::Protocol("expected an object".into())));
+    };
+    let mut graph = done
+        .remove("graph")
+        .ok_or_else(|| Report::new(PyError::Protocol("graph: missing".into())))?;
+    let done = Value::Object(done);
     let Value::Object(g) = &mut graph else {
         return Err(Report::new(PyError::Protocol(
             "the graph is not an object".into(),
@@ -281,7 +287,7 @@ fn finish(
     py_tree(root, &modules, stubs).pass()?;
     let mut made_from = served;
     made_from.entry(program.to_owned()).or_insert(program_fp);
-    Ok(Evaluation { text, made_from })
+    Ok((Evaluation { text, made_from }, graph))
 }
 
 /// Serves the child's requests.
@@ -779,14 +785,26 @@ fn ifd_path(root: &Path, wanted: &[(String, String)], job: &str, out: &str) -> P
 // ---------------------------------------------------------------- messages
 
 fn send(w: &mut impl Write, v: &Value) -> io::Result<()> {
-    let b = v.encode();
+    send_bytes(w, &v.encode())
+}
+
+/// A message that is JSON already (the child's, as Python wrote it): sent as it is, the
+/// receiver decodes it.
+fn send_bytes(w: &mut impl Write, b: &[u8]) -> io::Result<()> {
     let n = u32::try_from(b.len()).map_err(|_| io::Error::other("message too large"))?;
     w.write_all(&n.to_le_bytes())?;
-    w.write_all(&b)?;
+    w.write_all(b)?;
     w.flush()
 }
 
 fn recv(r: &mut impl Read) -> Result<Option<Value>> {
+    match recv_bytes(r)? {
+        Some(b) => Ok(Some(Value::decode_lenient(&b).pass()?)),
+        None => Ok(None),
+    }
+}
+
+fn recv_bytes(r: &mut impl Read) -> Result<Option<Vec<u8>>> {
     let mut n = [0u8; 4];
     match r.read_exact(&mut n) {
         Ok(()) => {}
@@ -795,7 +813,7 @@ fn recv(r: &mut impl Read) -> Result<Option<Value>> {
     }
     let mut b = vec![0u8; u32::from_le_bytes(n) as usize];
     r.read_exact(&mut b).pass()?;
-    Ok(Some(Value::decode_lenient(&b).pass()?))
+    Ok(Some(b))
 }
 
 fn obj(v: &Value) -> Result<&BTreeMap<String, Value>> {
@@ -1102,23 +1120,20 @@ mod _xin {
     use pyo3::exceptions::{PyRuntimeError, PyValueError};
     use pyo3::types::PyBytes;
 
-    fn parse(msg: &str) -> PyResult<Value> {
-        Value::decode_lenient(msg.as_bytes()).map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-
     /// Send a message to the parent and wait for its answer (JSON text both ways). Releases the
     /// interpreter while waiting.
     #[pyfunction]
     fn request(py: Python<'_>, msg: &str) -> PyResult<String> {
-        let v = parse(msg)?;
         py.detach(|| {
             let mut g = PROTO.lock().expect("not poisoned");
             let (r, w) = g
                 .as_mut()
                 .ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
-            super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))?;
-            match recv(r) {
-                Ok(Some(a)) => Ok(String::from_utf8(a.encode()).expect("JSON is UTF-8")),
+            super::send_bytes(w, msg.as_bytes())
+                .map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))?;
+            match recv_bytes(r) {
+                Ok(Some(a)) => String::from_utf8(a)
+                    .map_err(|e| PyRuntimeError::new_err(format!("parent: {e}"))),
                 Ok(None) => Err(PyRuntimeError::new_err("the parent went away")),
                 Err(e) => Err(PyRuntimeError::new_err(format!("parent: {e}"))),
             }
@@ -1128,12 +1143,12 @@ mod _xin {
     /// Send a message that has no answer.
     #[pyfunction]
     fn send(msg: &str) -> PyResult<()> {
-        let v = parse(msg)?;
         let mut g = PROTO.lock().expect("not poisoned");
         let (_, w) = g
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
-        super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
+        super::send_bytes(w, msg.as_bytes())
+            .map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
     }
 
     /// Validate one node of the graph format (`docs/content/reference/graph-format.md`), as
