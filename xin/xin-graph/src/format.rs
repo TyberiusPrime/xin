@@ -184,6 +184,9 @@ pub struct StoreDecl {
     pub path: PathBuf,
     /// The store's `store_id`; if given, a different store at `path` is an error.
     pub id: Option<String>,
+    /// Other names declared for the same path (D-130): jobs naming them are placed here,
+    /// under `name`.
+    pub aliases: Vec<String>,
 }
 
 /// A xin server the project uses (D-50): `{"name", "url", "keys"}`. Its claims count only
@@ -1324,16 +1327,42 @@ fn parse_stores(raw: Vec<RawStore>) -> Result<Vec<StoreDecl>> {
         if !store_name_ok(&name) {
             return invalid(at("name"), "expected [A-Za-z0-9._-]+");
         }
-        if out.iter().any(|s| s.name == name) {
+        if out
+            .iter()
+            .any(|s| s.name == name || s.aliases.contains(&name))
+        {
             return invalid(at("name"), format!("store {name:?} is declared twice"));
         }
         if s.path.is_empty() {
             return invalid(at("path"), "empty");
         }
+        let path = PathBuf::from(s.path);
+        // The same path under another name (two libraries' names for one store): an alias.
+        if let Some(first) = out
+            .iter_mut()
+            .find(|d| d.path.components().eq(path.components()))
+        {
+            match (&first.id, s.id) {
+                (Some(a), Some(b)) if *a != b => {
+                    return invalid(
+                        at("id"),
+                        format!(
+                            "{name:?} has the path of store {:?}, but another id ({b}, not {a})",
+                            first.name
+                        ),
+                    );
+                }
+                (None, Some(b)) => first.id = Some(b),
+                _ => {}
+            }
+            first.aliases.push(name);
+            continue;
+        }
         out.push(StoreDecl {
             name,
-            path: PathBuf::from(s.path),
+            path,
             id: s.id,
+            aliases: Vec::new(),
         });
     }
     Ok(out)
@@ -1348,7 +1377,11 @@ fn parse_remotes(raw: Vec<RawRemote>, stores: &[StoreDecl]) -> Result<Vec<Remote
         if !store_name_ok(&name) {
             return invalid(at("name"), "expected [A-Za-z0-9._-]+");
         }
-        if out.iter().any(|s| s.name == name) || stores.iter().any(|s| s.name == name) {
+        if out.iter().any(|s| s.name == name)
+            || stores
+                .iter()
+                .any(|s| s.name == name || s.aliases.contains(&name))
+        {
             return invalid(at("name"), format!("store {name:?} is declared twice"));
         }
         let url = r.url;
@@ -1700,17 +1733,28 @@ fn parse_store_name(
             format!("{s:?} is a remote: outputs can't be placed there"),
         );
     }
-    if !stores.iter().any(|d| d.name == s) {
-        let known: Vec<&str> = stores.iter().map(|d| d.name.as_str()).collect();
-        return invalid(
-            at,
-            format!(
-                "no store {s:?} in `stores` (declared: {})",
-                known.join(", ")
-            ),
-        );
+    // An alias names its store by the first name (D-130).
+    match stores
+        .iter()
+        .find(|d| d.name == s || d.aliases.iter().any(|a| a == s))
+    {
+        Some(d) => Ok(Some(d.name.clone())),
+        None => {
+            let known: Vec<&str> = stores
+                .iter()
+                .flat_map(|d| {
+                    std::iter::once(d.name.as_str()).chain(d.aliases.iter().map(String::as_str))
+                })
+                .collect();
+            invalid(
+                at,
+                format!(
+                    "no store {s:?} in `stores` (declared: {})",
+                    known.join(", ")
+                ),
+            )
+        }
     }
-    Ok(Some(s.to_owned()))
 }
 
 fn parse_build(
@@ -2183,6 +2227,44 @@ mod tests {
         assert_eq!(kind_fields("nope"), None);
     }
 
+    /// Two names for one path (D-130): the second is an alias, jobs naming it are placed under
+    /// the first name; ids must agree, and an id given once is the store's.
+    #[test]
+    fn store_aliases() {
+        let g = parse(
+            r#"{"xin": 1,
+              "stores": [{"name": "shared", "path": "/data/lab/"},
+                         {"name": "other", "path": "/data/lab", "id": "x"}],
+              "defaults": {"meta": {"store": "other"}},
+              "nodes": {"a": {"kind": "build", "drv": {"base": "b", "script": "true"}, "meta": {"store": "other"}},
+                        "c": {"kind": "build", "drv": {"base": "b", "script": "true"}},
+                        "b": {"kind": "ingest", "drv": {"path": "b"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(g.stores.len(), 1);
+        assert_eq!(g.stores[0].aliases, ["other"]);
+        assert_eq!(g.stores[0].id.as_deref(), Some("x"));
+        assert!(matches!(&g.nodes["c"], Node::Build(b) if b.store.as_deref() == Some("shared")));
+        assert!(matches!(&g.nodes["a"], Node::Build(b) if b.store.as_deref() == Some("shared")));
+        let e = parse(
+            r#"{"xin": 1, "stores": [{"name": "a", "path": "/l", "id": "x"}, {"name": "b", "path": "/l", "id": "y"}], "nodes": {}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains(r#""b" has the path of store "a", but another id"#),
+            "{e}"
+        );
+        let e = parse(
+            r#"{"xin": 1, "stores": [{"name": "a", "path": "/l"}, {"name": "b", "path": "/l"}, {"name": "b", "path": "/m"}], "nodes": {}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string().contains(r#"store "b" is declared twice"#),
+            "{e}"
+        );
+    }
+
     const EXAMPLE: &str = r#"{
       "xin": 1,
       "stores": [{"name": "lab", "path": "/data/xin/lab"}],
@@ -2218,7 +2300,8 @@ mod tests {
             [StoreDecl {
                 name: "lab".into(),
                 path: "/data/xin/lab".into(),
-                id: None
+                id: None,
+                aliases: Vec::new(),
             }]
         );
         let Node::Build(b) = &g.nodes["align/s1"] else {

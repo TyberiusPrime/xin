@@ -68,7 +68,8 @@ pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String
         }
         if let Some((other, _)) = out.iter().find(|(_, o)| o.header().store_id == *id) {
             return Err(Report::new(StoreError::Invalid(format!(
-                "stores {other:?} and {:?} are the same store ({id})",
+                "stores {other:?} and {:?} are the same store ({id}) at different paths; \
+                 declare both with the same path to use the two names for it",
                 a.name
             ))));
         }

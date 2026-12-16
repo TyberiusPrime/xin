@@ -954,15 +954,16 @@ Format per entry:
 
 - **Q:** What happens with `xin.store("shared", pathXY)` and `xin.store("other_shared", pathXY)`,
   the same path under two names?
-- **A (current behaviour):** The program accepts it (store declarations are checked by name
-  only) and `xin eval` writes the graph with both entries. `xin build` (and `xin watch`, and an
-  IFD round) then refuses when it opens the attached stores, before anything runs:
-  `stores "shared" and "other_shared" are the same store (<store_id>)`.
-  - The check compares the stores' ids, not their paths: two paths to the same store (a
-    symlink, a second mount) are caught too, and so is an attached store that is the project
-    store itself (`store "shared" is the project store itself`).
-  - To let a library's store name land in a store the project already uses: the project store
-    has `xin.store("shared", local=True)` (D-129); there is no alias for another attached store.
-- **Refs:** D-42, D-129; `xin-store/src/shared.rs` (`open_attached`),
-  `xin-graph/src/format.rs` (`parse_stores`: names unique), `xin-py/py/xin/_core.py`
-  (`declare_store`).
+- **A (current behaviour, since D-130):** One store under two names. The graph parser makes the
+  second name an alias of the first (same path, compared by components); jobs naming
+  `other_shared` are placed in `shared`, and `xin store list` shows `also named other_shared`.
+  Their ids must agree (an id given once is the store's).
+  - Before D-130, `xin build` refused when it opened the stores:
+    `stores "shared" and "other_shared" are the same store (<store_id>)`.
+  - Two *different* paths that lead to one store are still refused when the stores are opened:
+    the message says to declare both with the same path.
+  - That check compares the stores' ids: an attached store that is the project store itself is
+    refused too (`store "shared" is the project store itself`); for that,
+    `xin.store("shared", local=True)` (D-129).
+- **Refs:** D-42, D-129, D-130; `xin-graph/src/format.rs` (`parse_stores`, `parse_store_name`),
+  `xin-store/src/shared.rs` (`open_attached`), `xin-py/py/xin/_core.py` (`declare_store`).

@@ -1223,7 +1223,7 @@ fn opening_declared_stores() {
         decl("a", shared.root(), None),
         decl("b", shared.root(), None),
     ];
-    snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid])"#);
+    snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid]) at different paths; declare both with the same path to use the two names for it"#);
     snap!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string(), @r#"store "me" is the project store itself"#);
     let twice = [
         decl("a", shared.root(), None),

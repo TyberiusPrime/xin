@@ -238,7 +238,12 @@ fn list(cx: &Ctx) -> Res<()> {
             Ok(_) => "ok".to_owned(),
             Err(e) => format!("unavailable: {e}"),
         };
-        println!("{:<16} {}  ({state})", s.name, path.display());
+        let also = if s.aliases.is_empty() {
+            String::new()
+        } else {
+            format!("  also named {}", s.aliases.join(", "))
+        };
+        println!("{:<16} {}  ({state}){also}", s.name, path.display());
     }
     Ok(())
 }

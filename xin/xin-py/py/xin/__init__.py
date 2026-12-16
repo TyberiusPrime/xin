@@ -172,7 +172,8 @@ def store(
     puts outputs there. `path` is absolute or relative to the project root; `id` (recommended,
     as `xin store init` prints it) makes another store at `path` an error. `default=True`:
     builds that name no store put their outputs here. The lookup order is the order of
-    declaration. Declaring it again with the same values (e.g. in a library) is fine.
+    declaration. Declaring it again with the same values (e.g. in a library) is fine. Another
+    name with the same path is that store too: two libraries' names for one lab store.
 
     `local=True` (no path): the name stands for the project store. A library's jobs that put
     their outputs into `store="shared"` put them into this project's own store after

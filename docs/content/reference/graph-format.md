@@ -96,6 +96,9 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 of a silent switch. A missing store is an error; after a move, fix `path` and run `xin store attach`.
 Removing a store from the graph leaves the project's root in it until it goes stale or
 `xin --store <path> store unroot <project id>` removes it.
+Two entries with the same `path` are one store under two names (D-130): the later name is an
+alias, and nodes naming it are placed under the first (their `id`s must agree). Two different
+paths that lead to the same store are an error.
 
 **Remotes** are xin servers (`xin serve`, D-48), asked after the local stores. `name` shares
 the namespace of `stores`; `url` is `http://` or `https://`; `keys` (required) are the public

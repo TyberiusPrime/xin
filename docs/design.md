@@ -3820,6 +3820,24 @@ reference store). A project without that store had to declare one: there was no 
 - Declaring the name otherwise too (a library's `xin.store("shared", "/data/…")`) is an error,
   as for any store declared twice differently.
 
+**D-130. Two store names with the same path are one store** (implemented: `parse_stores` and
+`parse_store_name` in `xin-graph/src/format.rs`, the test `store_aliases`; refines D-42).
+Libraries name the store their outputs go to, and two libraries may name the same lab store
+differently. Declaring both names with one path was refused when the stores were opened (`the
+same store`), so a project couldn't use both libraries with its one store.
+- **When the graph is parsed**, a `stores` entry whose path is that of an earlier one (compared
+  by path components: `/data/lab/` is `/data/lab`) becomes an alias of it: `StoreDecl::aliases`.
+  Nodes (and `defaults.meta.store`) naming an alias get the first name, so placement, the
+  project's roots in the store, `xin store locations` and the rest see one store under one name.
+- **Ids must agree:** two different ids for one path are an error; an id given once is the
+  store's.
+- **Not by store id:** two different paths that lead to the same store (a symlink, a second mount)
+  stay an error, now saying to declare both with the same path. Found only when the stores are
+  opened, after the graph is parsed, an alias then would have to be applied everywhere a store
+  name is compared; without it, `xin store locations makeitso` would see the one store twice,
+  hold a result "elsewhere" and remove it from the store that should keep it.
+- `xin store list` shows the other names: `also named other_shared`.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
