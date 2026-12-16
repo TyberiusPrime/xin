@@ -439,6 +439,51 @@ sh.build("two-tools", script=t"true", path=[tool, lock])
     );
 }
 
+/// `node / "sub"` is `node.path("sub")`, and chains (D-123).
+#[test]
+fn slash_is_a_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+data = xin.ingest("data")
+xin.build("a", base=data, script=t"cat {data / 'x.txt'} {data / 'sub' / 'y.txt'} {data.out('out') / 'z'} > out")
+script = t""
+for name in ["p", "q"]:
+    script += t"cp {data / name} .;"
+xin.build("b", base=data, script=script)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(
+        graph.contains("cat $in_data/x.txt $in_data/sub/y.txt $in_data_out_out/z > out"),
+        "{graph}"
+    );
+    // One input for every file of a loop.
+    assert!(
+        graph.contains("cp $in_data/p .;cp $in_data/q .;"),
+        "{graph}"
+    );
+
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\ndata = xin.ingest(\"data\")\nxin.build(\"a\", base=data, script=t\"cat {data / '../x'}\")\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(
+        !o.status.success() && text(&o).contains("want a relative path without '.', '..' or '//'"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// `xin.nix` without a flake (D-84): `expr` over `inputs`, references in the graph.
 #[test]
 fn nix_over_inputs() {

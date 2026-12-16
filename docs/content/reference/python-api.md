@@ -805,8 +805,9 @@ read is (the node is resolved first): `v = await python.version`.
 def Node.path(sub: str) -> SubPath
 ```
 
-A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")`, then
-`t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output.
+A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")` (or
+`tools / "bin/perl"`), then `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still
+gets the whole output.
 
 ```python
 def Node.builder(
@@ -1082,8 +1083,8 @@ def Store.emit() -> dict[str, Any]
 
 ### `xin.SubPath` {#SubPath}
 
-A path inside an output: `node.path("bin/perl")`. In a script it becomes
-`$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
+A path inside an output: `node.path("bin/perl")`, or `node / "bin/perl"`. In a script it
+becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
 which paths the script names (the script text does). Only usable in scripts.
 
 - `of: Node | Output`: The node or output the path is in.

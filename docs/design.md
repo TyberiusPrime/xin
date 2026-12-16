@@ -1982,7 +1982,7 @@ outputs of each.
   environment variables: one is at most 128 KiB, all together about 2 MiB, which a list of
   some thousand inputs exceeds). So `open({table})` works without quoting:
 
-  | | `{x}` | `{xs}` (a list) | `{d}` (labelled) | `{d:labels}` | `{v:env}` | `{x.path("a/b")}` |
+  | | `{x}` | `{xs}` (a list) | `{d}` (labelled) | `{d:labels}` | `{v:env}` | `{x.path("a/b")}`, `{x / "a/b"}` |
   |---|---|---|---|---|---|---|
   | python | `J["x"]["path"]` | list of paths | dict label → path | list of labels | `os.environ["p_v"]` | `(… + "/a/b")` |
   | R | `J[["x"]][["path"]]` | character vector | named character vector | `names(…)` | `Sys.getenv("p_v")` | `file.path(…, "a/b")` |
@@ -3715,6 +3715,17 @@ hour-long job nearly done is lost. Wanted: stop handing out work, but let what r
   (x): <k>/<n> done · watching for changes`. `Load::draining`; the watcher's `busy` counts only
   what runs.
 - Ctrl-C after `x` still cancels what runs.
+
+**D-123. `node / "sub"` is `node.path("sub")`** (implemented: `__truediv__` on `Node`, `Output`,
+`SubPath` and `_SLASH` in `xin-py/py/xin/_core.py`; refines D-59). Iterating over a listing
+read `t"cp {data}/{name} ."`, which puts the name into the script as text next to the node. With
+`/`, the path goes in as a path: `for name in await xin.ls(data): … t"cp {data / name} ."`.
+- `node / "a"`, `output / "a"` and `node / "a" / "b"` (= `node.path("a/b")`) all make a
+  `SubPath`, with its checks: no `.`, `..` or `//`, only `[A-Za-z0-9._+@%=,:/-]`.
+- **The input is named after the left operand** (`{data / name}` → `$in_data/<name>`), not the
+  whole expression as for `{x.path("a")}` (`$in_x_path_a`), so a loop's paths share one input.
+  The left operand is a name, maybe dotted, maybe with one string argument (`data.out("x")`);
+  anything else falls back to the whole expression.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

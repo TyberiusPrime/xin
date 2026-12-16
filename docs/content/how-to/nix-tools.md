@@ -36,7 +36,7 @@ sh.build("sorted", script=t"samtools sort -o sorted.bam {bam}", path=[samtools])
 ```
 
 `path=[…]` puts each node's `bin/` on the job's `PATH`. A tool can also go into the script
-directly: `t"{samtools}/bin/samtools sort …"`, or `samtools.path("bin/samtools")`.
+directly: `t"{samtools}/bin/samtools sort …"`, or `samtools / "bin/samtools"` (the same as `samtools.path("bin/samtools")`).
 
 ## An environment of several packages
 

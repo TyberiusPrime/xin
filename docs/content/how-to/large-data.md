@@ -35,8 +35,11 @@ async def main() -> None:
     names = await xin.ls(run7, suffix=".fq.gz")
     for n in names:
         with xin.under(f"qc/{n.removesuffix('.fq.gz')}"):
-            sh.build("fastqc", script=t"fastqc -o . {run7}/{n}", path=[fastqc])
+            sh.build("fastqc", script=t"fastqc -o . {run7 / n}", path=[fastqc])
 ```
+
+`{run7 / n}` is the path of the file `n` in `run7` (`$in_run7/<n>` in the script); a name with
+characters a script can't take unquoted (a space, say) is an error.
 
 ## Keep in mind
 

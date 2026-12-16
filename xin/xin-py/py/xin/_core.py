@@ -209,8 +209,16 @@ class Node:
         return nix_version(self, user_stack())
 
     def path(self, sub: str) -> SubPath:
-        """A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")`, then
-        `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still gets the whole output."""
+        """A path inside the output `out`, for scripts: `perl = tools.path("bin/perl")` (or
+        `tools / "bin/perl"`), then `t"{perl} -pe …"` gives `$in_perl/bin/perl`. The job still
+        gets the whole output."""
+        return SubPath(self, sub)
+
+    def __truediv__(self, sub: str) -> SubPath:
+        """`node / "bin/perl"` is `node.path("bin/perl")` (D-123): `t"cp {data / name} ."` for
+        each `name` in `await xin.ls(data)`."""
+        if not isinstance(sub, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return NotImplemented
         return SubPath(self, sub)
 
     def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
@@ -264,6 +272,12 @@ class Output:
         """A path inside this output, for scripts; see `Node.path`."""
         return SubPath(self, sub)
 
+    def __truediv__(self, sub: str) -> SubPath:
+        """`output / "a/b"` is `output.path("a/b")`."""
+        if not isinstance(sub, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return NotImplemented
+        return SubPath(self, sub)
+
     def builder(self, sub: str, *, lang: str | None = None, base: Ref | Caller | None = None) -> Builder:
         """The interpreter at `sub` in this output; see `Node.builder`."""
         return Builder(SubPath(self, sub), lang, base)
@@ -279,8 +293,8 @@ class Output:
 
 
 class SubPath:
-    """A path inside an output: `node.path("bin/perl")`. In a script it becomes
-    `$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
+    """A path inside an output: `node.path("bin/perl")`, or `node / "bin/perl"`. In a script it
+    becomes `$in_<name>/bin/perl`; the job's input is the whole output, so its IH doesn't depend on
     which paths the script names (the script text does). Only usable in scripts."""
 
     __slots__ = ("of", "sub")
@@ -296,6 +310,12 @@ class SubPath:
         if not re.fullmatch(r"[A-Za-z0-9._+@%=,:/-]+", sub):
             raise XinError(f"{of!r}.path({sub!r}): only letters, digits and ._+@%=,:-/ (it goes into a script unquoted)")
         self.of, self.sub = of, sub
+
+    def __truediv__(self, sub: str) -> SubPath:
+        """A path further down: `node / "a" / "b"` is `node.path("a/b")`."""
+        if not isinstance(sub, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return NotImplemented
+        return SubPath(self.of, self.sub.removesuffix("/") + "/" + sub)
 
     def __repr__(self) -> str:
         return f"{self.of!r}.path({self.sub!r})"
@@ -1548,6 +1568,11 @@ def _name(expr: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]+", "_", expr).strip("_") or "x"
 
 
+# The left operand of `node / …` in an interpolation: a name, maybe dotted, maybe with a call
+# taking one string (`data.out("x")`).
+_SLASH = re.compile(r"""\s*([A-Za-z_][\w.]*(?:\(\s*(?:'[^']*'|"[^"]*")\s*\))?)\s*/""")
+
+
 def dedent(s: str) -> str:
     if s.startswith("\n"):
         s = s[1:]
@@ -1690,6 +1715,8 @@ def render(
                 raise XinError(f"{{{item.expression}!{item.conversion}}}: a node can't be converted")
             want = _input(v)
             name = _name(item.expression)
+            if sub is not None and (left := _SLASH.match(item.expression)):
+                name = _name(left.group(1))  # `{data / name}`: the input is `data` (D-123)
             if name in inputs and inputs[name] != want and isinstance(want, str):
                 # The same expression with another value (a template built in a loop): name the
                 # input after the job it refers to.
