@@ -1,0 +1,975 @@
+//! The evaluation loop (D-46, D-47, D-53): one thread hands work to tasks and takes their
+//! results from a channel. Each turn it queues ready leaves, starts fetches and downloads,
+//! looks up a wave of ready builds, admits queued work in priority order as CPUs and memory
+//! allow, reports a finished version, then waits for what tasks send back. Reproducibility
+//! checks ([`super::check`]) and downloads ([`super::transfers`]) are hooks at those points.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::Scope;
+use std::time::{Duration, Instant};
+
+use xin_remote::{FetchError, Fetched};
+use xin_sandbox::Ref;
+use xin_store::{Forbidden, Id, LockFile, Pass, Report, passed};
+
+use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
+use super::check::{self, CHECKED_COLD};
+use super::estimates::{Estimates, reservation};
+use super::leaf::eval_leaf;
+use super::lookup::{lookup_wave, pin_netbuilds};
+use super::run::{Run, supersede};
+use super::transfers::{After, Transfers, remake_failure};
+use super::{
+    Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Version,
+    Watch, failed_status,
+};
+use crate::format::{Cpus, Node};
+use crate::hosts::{Candidate, HostEvent, Hosts};
+use crate::sched::{Admission, Budget, pin_thread};
+
+/// Fetches running at once. They wait on the network, not on our CPUs, so they don't count
+/// against the budget (D-46).
+const FETCH_SLOTS: usize = 4;
+/// Ingest hashes and copies on one CPU, streaming.
+const INGEST_RESERVATION: u64 = 256 << 20;
+/// A Nix evaluation (of nixpkgs, say) easily takes a gigabyte or two.
+const NIX_RESERVATION: u64 = 2 << 30;
+
+/// What waits for CPUs and memory: a build that missed, or an ingest or Nix node.
+pub(super) enum Work {
+    Build(Box<Ready>),
+    Leaf(String),
+}
+
+pub(super) struct Queued {
+    pub(super) work: Work,
+    pub(super) cpus: Cpus,
+    pub(super) reserve: u64,
+    pub(super) priority: u64,
+    /// An OOM retry reserving the whole budget (D-51): its reservation is fixed.
+    pub(super) alone: bool,
+}
+
+/// What tasks and the watcher send to the evaluating thread.
+pub(super) enum Done {
+    /// `token`: its admission; `None` for a fetch (a fetch slot). `task`: see [`Run::tasks`].
+    Leaf {
+        task: u64,
+        id: String,
+        token: Option<u64>,
+        result: NodeResult,
+        lock: LockFile,
+    },
+    Build {
+        task: u64,
+        id: String,
+        token: u64,
+        built: Built,
+    },
+    /// An object and its closure from remote number `remote`.
+    Download {
+        oh: Id,
+        remote: usize,
+        result: Result<Fetched, Report<FetchError>>,
+    },
+    /// A new version of the graph (D-53).
+    Version(Box<Version>),
+    /// The watcher is done.
+    NoMore,
+}
+
+/// The callbacks of [`super::evaluate_versions`].
+pub(super) struct Callbacks<'f> {
+    pub(super) progress: &'f mut dyn FnMut(&str, &Status),
+    pub(super) started: &'f mut dyn FnMut(&Version, &[Carried]),
+    pub(super) done: &'f mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
+}
+
+/// The state of an evaluation, over all its versions.
+pub(super) struct Engine<'a, 'f> {
+    cx: &'a Context<'a>,
+    forbidden: &'a [Forbidden],
+    on: Callbacks<'f>,
+    lock: LockFile,
+    estimates: Estimates,
+    /// The current version.
+    run: Run,
+    queue: Vec<Queued>,
+    admission: Admission,
+    fetches: VecDeque<String>,
+    fetches_running: usize,
+    /// Build and leaf tasks running, of any version (fetches included).
+    in_flight: usize,
+    /// When each running task started (any version).
+    task_started: HashMap<u64, Instant>,
+    next_task: u64,
+    cancels: HashMap<u64, Arc<AtomicBool>>,
+    /// Stops starting new work; running jobs finish, then it is returned.
+    fatal: Option<Report<EvalError>>,
+    transfers: Transfers,
+    /// Builds run again alone after an OOM kill (D-51).
+    retried: BTreeSet<String>,
+    /// More versions may come (a watcher runs).
+    more: bool,
+    /// Interrupted (`cx.interrupt`): the builds cancelled then, until the version is reported.
+    interrupted: Option<Vec<String>>,
+    /// Jobs that failed after the interrupt was asked for, before it was acted on: cancelled
+    /// too (they may have died of the same Ctrl-C). One that succeeded keeps its result.
+    ended_interrupted: Vec<String>,
+    hosts: Hosts,
+    tx: mpsc::Sender<Done>,
+}
+
+/// Tell [`Context::hosts`] about fork hosts.
+fn host_events<'c>(cx: &'c Context) -> impl FnMut(HostEvent) + 'c {
+    move |e| {
+        if let Some(f) = cx.hosts {
+            f(&e);
+        }
+    }
+}
+
+/// Which of `ohs` the project store can't give a job.
+fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Id>) -> BTreeSet<Id> {
+    ohs.filter(|oh| !cx.store.available(oh)).copied().collect()
+}
+
+/// How many CPUs a job with `req` gets from `budget`.
+fn cpu_count(req: Cpus, budget: &Budget) -> usize {
+    match req {
+        Cpus::Count(n) => n,
+        Cpus::All | Cpus::Exclusive => budget.cpus.len(),
+    }
+}
+
+/// Hand a version's evaluation to `done`, after saving the lock file, with the lock keys its
+/// jobs used (D-100).
+fn deliver(
+    lock: &mut LockFile,
+    done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
+    version: &Version,
+    mut e: Evaluation,
+) -> EvalResult<()> {
+    e.lock_used = lock.used().clone();
+    lock.save().pass()?;
+    done(version, e)
+}
+
+impl<'a, 'f> Engine<'a, 'f> {
+    pub(super) fn new(
+        cx: &'a Context<'a>,
+        forbidden: &'a [Forbidden],
+        first: Version,
+        budget: Budget,
+        on: Callbacks<'f>,
+        tx: mpsc::Sender<Done>,
+        more: bool,
+    ) -> EvalResult<Self> {
+        let lock = LockFile::load(cx.lock).pass()?;
+        let mut estimates = Estimates::default();
+        let run = Run::new(cx, first, &mut estimates)?;
+        Ok(Engine {
+            cx,
+            forbidden,
+            on,
+            lock,
+            estimates,
+            run,
+            queue: Vec::new(),
+            admission: Admission::new(budget),
+            fetches: VecDeque::new(),
+            fetches_running: 0,
+            in_flight: 0,
+            task_started: HashMap::new(),
+            next_task: 0,
+            cancels: HashMap::new(),
+            fatal: None,
+            transfers: Transfers::new(cx.remotes.len()),
+            retried: BTreeSet::new(),
+            more,
+            interrupted: None,
+            ended_interrupted: Vec::new(),
+            hosts: Hosts::default(),
+            tx,
+        })
+    }
+
+    /// Evaluate until every version is done (see [`super::evaluate_versions`]).
+    pub(super) fn run(
+        mut self,
+        watch: Option<&mut dyn Watch>,
+        rx: mpsc::Receiver<Done>,
+    ) -> EvalResult<()> {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            if let Some(w) = watch {
+                let (tx, stop) = (self.tx.clone(), &stop);
+                scope.spawn(move || {
+                    while let Some(v) = w.next(stop) {
+                        if tx.send(Done::Version(Box::new(v))).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(Done::NoMore);
+                });
+            }
+            (self.on.started)(&self.run.version, &[]);
+            self.run.start(self.on.progress);
+            loop {
+                self.interrupt(&stop);
+                if self.fatal.is_none() && self.interrupted.is_none() {
+                    self.queue_leaves();
+                    self.spawn_fetches(scope);
+                    self.transfers.spawn(scope, self.cx, &self.tx);
+                    if !self.run.sched.lookups.is_empty() {
+                        self.look_up();
+                        // Finished hits may have readied more nodes: look them up first.
+                        continue;
+                    }
+                    self.queue_remakes();
+                    self.reprioritize();
+                    self.admit(scope);
+                }
+                self.report_if_done();
+                self.report_load(0);
+                let idle = self.idle();
+                if idle && self.report_interrupted() {
+                    break;
+                }
+                // Interrupted after the version was reported (`xin watch` waiting): nothing
+                // to say.
+                if idle
+                    && (self.fatal.is_some()
+                        || (!self.more && self.nothing_left())
+                        || self.interrupted.is_some())
+                {
+                    break;
+                }
+                let Some(first) = self.wait(&rx) else { break };
+                // Before what finished is reported: a host's line comes before its jobs'.
+                self.poll_hosts();
+                let Some(first) = first else { continue };
+                for message in std::iter::once(first).chain(rx.try_iter()) {
+                    self.on_message(message);
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let cx = self.cx;
+        if let Err(e) = self
+            .hosts
+            .poll(
+                cx.store,
+                &mut self.admission,
+                &|_, _| true,
+                &mut host_events(cx),
+            )
+            .and_then(|()| self.hosts.stop_all(cx.store, &mut self.admission))
+        {
+            self.fatal.get_or_insert(passed(e));
+        }
+        if let Some(e) = self.fatal {
+            let _ = self.lock.save();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn asked(&self) -> bool {
+        self.cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed))
+    }
+
+    /// Act on an interrupt once: like a new version that keeps nothing, what runs is
+    /// cancelled (leaves and fetches finish), what waits is dropped.
+    fn interrupt(&mut self, stop: &AtomicBool) {
+        if self.interrupted.is_some() || !self.asked() {
+            return;
+        }
+        let mut cancelled = std::mem::take(&mut self.ended_interrupted);
+        for (task, id) in self.run.tasks.drain() {
+            if let Some(c) = self.cancels.get(&task) {
+                c.store(true, Ordering::Relaxed);
+                cancelled.push(id);
+            }
+        }
+        cancelled.sort();
+        self.interrupted = Some(cancelled);
+        self.queue.clear();
+        self.fetches.clear();
+        self.run.sched.leaves.clear();
+        self.run.sched.lookups.clear();
+        self.transfers.stop();
+        self.more = false;
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    /// A task number for a task that starts now.
+    fn new_task(&mut self) -> u64 {
+        let task = self.next_task;
+        self.next_task += 1;
+        self.in_flight += 1;
+        self.task_started.insert(task, Instant::now());
+        task
+    }
+
+    fn task_ended(&mut self, task: u64) {
+        self.in_flight -= 1;
+        self.task_started.remove(&task);
+    }
+
+    fn finish(&mut self, id: String, s: Status, v: Option<BTreeMap<String, Ref>>) {
+        self.run.sched.finish(id, s, v, self.on.progress);
+    }
+
+    /// A job whose downloads are done (or not needed) goes on.
+    fn proceed(&mut self, id: String, after: After) {
+        match after {
+            After::Run(q) => self.queue.push(q),
+            After::Finish(s, v) => self.finish(id, s, v),
+        }
+    }
+
+    /// Ready leaves wait for the machine (fetches for a fetch slot).
+    fn queue_leaves(&mut self) {
+        while let Some(id) = self.run.sched.leaves.pop_front() {
+            let reserve = match &self.run.graph().nodes[&id] {
+                Node::Fetch(_) => {
+                    self.fetches.push_back(id);
+                    continue;
+                }
+                Node::Nix { .. } | Node::NixExpr { .. } => NIX_RESERVATION,
+                _ => INGEST_RESERVATION,
+            };
+            self.queue.push(Queued {
+                priority: self.run.priority[&id],
+                work: Work::Leaf(id),
+                cpus: Cpus::Count(1),
+                reserve,
+                alone: false,
+            });
+        }
+    }
+
+    fn spawn_fetches<'s>(&mut self, scope: &'s Scope<'s, '_>)
+    where
+        'a: 's,
+    {
+        let cx = self.cx;
+        while self.fetches_running < FETCH_SLOTS
+            && let Some(id) = self.fetches.pop_front()
+        {
+            let (node, mut lock, tx) = (
+                self.run.graph().nodes[&id].clone(),
+                self.lock.fork(),
+                self.tx.clone(),
+            );
+            self.fetches_running += 1;
+            let task = self.new_task();
+            self.run.tasks.insert(task, id.clone());
+            scope.spawn(move || {
+                let result = check::fetch(cx, &mut lock, &id, &node);
+                let _ = tx.send(Done::Leaf {
+                    task,
+                    id,
+                    token: None,
+                    result,
+                    lock,
+                });
+            });
+        }
+    }
+
+    /// Look up the ready builds, one wave, and go on with each: done, waiting for downloads,
+    /// or queued to run.
+    fn look_up(&mut self) {
+        let mut wave = std::mem::take(&mut self.run.sched.lookups);
+        self.report_load(wave.len());
+        let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
+        let results = match lookup_wave(self.cx, wave, &self.run.lazy, &mut self.transfers) {
+            Ok(r) => r,
+            Err(e) => {
+                self.fatal = Some(e);
+                return;
+            }
+        };
+        for (ready, hit) in results.into_iter().chain(unpinned) {
+            match check::lookup(self.cx, ready, hit) {
+                Ok(Ok((ready, hit))) => self.decided(ready, hit),
+                Ok(Err((id, s))) => self.finish(id, s, None),
+                Err(e) => {
+                    self.fatal.get_or_insert(e);
+                }
+            }
+        }
+    }
+
+    /// A looked-up build: a hit is done (once a wanted remote hit is downloaded, D-50), a
+    /// miss is queued.
+    fn decided(&mut self, mut ready: Ready, hit: Hit) {
+        let cx = self.cx;
+        let Some((s, v)) = hit else {
+            let graph = self.run.version.graph.clone();
+            if let Node::Build(b) = &graph.nodes[&ready.id]
+                && let Some(f) = &b.fork
+                && b.store.is_none()
+                && !b.trace
+                && !check::cold(cx, &ready.id)
+            {
+                let cpus = cpu_count(check::cpus(cx, &ready.id, b), self.admission.budget());
+                ready.host = Some(
+                    Candidate {
+                        job: &ready.job,
+                        fork: f,
+                        cpus,
+                    }
+                    .identity(),
+                );
+            }
+            self.queue_build(ready);
+            return;
+        };
+        // A remote hit: its outputs are only fetched for a target.
+        let absent = match &s {
+            Status::Cached { outputs, .. }
+                if self.run.wanted.contains(&ready.id) && !self.run.lazy.contains(&ready.id) =>
+            {
+                absent(cx, outputs.values())
+            }
+            _ => BTreeSet::new(),
+        };
+        let id = ready.id;
+        if let Some(after) = self.transfers.need(id.clone(), After::Finish(s, v), absent) {
+            self.proceed(id, after);
+        }
+    }
+
+    /// Queue a build to run, once its inputs' closure is here.
+    fn queue_build(&mut self, ready: Ready) {
+        let cx = self.cx;
+        let graph = self.run.version.graph.clone();
+        let Node::Build(b) = &graph.nodes[&ready.id] else {
+            unreachable!()
+        };
+        let missing = absent(cx, job_objects(&ready.job).iter());
+        let id = ready.id.clone();
+        let q = Queued {
+            cpus: check::cpus(cx, &id, b),
+            reserve: reservation(b, self.estimates.get(&id, &b.group(&id))),
+            priority: self.run.priority[&id],
+            alone: false,
+            work: Work::Build(Box::new(ready)),
+        };
+        if let Some(after) = self.transfers.need(id.clone(), After::Run(q), missing) {
+            self.proceed(id, after);
+        }
+    }
+
+    /// Ephemeral jobs a job that has to run needs (D-115): queued like it, after what they
+    /// need in turn.
+    fn queue_remakes(&mut self) {
+        while let Some(r) = self.transfers.next_remake() {
+            self.queue_build(r);
+        }
+    }
+
+    /// Group estimates grow as members finish (D-53); a check reorders its jobs.
+    fn reprioritize(&mut self) {
+        for q in &mut self.queue {
+            if let (Work::Build(r), false) = (&q.work, q.alone)
+                && let Node::Build(b) = &self.run.graph().nodes[&r.id]
+            {
+                q.reserve = reservation(b, self.estimates.get(&r.id, &b.group(&r.id)));
+            }
+        }
+        check::demote(self.cx, &self.run, &mut self.queue);
+    }
+
+    /// Start queued work by priority while it fits. The head waits for room, and nothing
+    /// overtakes it: a job needing many CPUs is not starved by a stream of small ones.
+    fn admit<'s>(&mut self, scope: &'s Scope<'s, '_>)
+    where
+        'a: 's,
+    {
+        self.queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
+        while let Some(q) = self.queue.first() {
+            if !self.admission.possible(q.cpus) {
+                let q = self.queue.remove(0);
+                let (Cpus::Count(n), Work::Build(r)) = (q.cpus, q.work) else {
+                    unreachable!("leaves take one CPU")
+                };
+                let why = format!(
+                    "requests {n} cpus, but only {} are available",
+                    self.admission.budget().cpus.len()
+                );
+                self.finish(r.id, failed_status(Some(r.ih), why), None);
+                continue;
+            }
+            let Some((token, cpus)) = self.admission.try_admit(q.cpus, q.reserve) else {
+                if self.free_hosts() {
+                    continue;
+                }
+                break;
+            };
+            let task = self.new_task();
+            match self.queue.remove(0).work {
+                Work::Build(r) => self.start_build(scope, task, token, cpus, r),
+                Work::Leaf(id) => self.start_leaf(scope, task, token, cpus, id),
+            }
+        }
+    }
+
+    /// Idle fork hosts no queued job needs give their memory back: whether one did.
+    fn free_hosts(&mut self) -> bool {
+        let wanted: Vec<Id> = self.queued_hosts().collect();
+        match self.hosts.free(self.cx.store, &mut self.admission, &wanted) {
+            Ok(freed) => freed,
+            Err(e) => {
+                self.fatal = Some(passed(e));
+                false
+            }
+        }
+    }
+
+    /// The fork host identities of the queued builds.
+    fn queued_hosts(&self) -> impl Iterator<Item = Id> + '_ {
+        self.queue.iter().filter_map(|q| match &q.work {
+            Work::Build(r) => r.host,
+            Work::Leaf(_) => None,
+        })
+    }
+
+    fn start_build<'s>(
+        &mut self,
+        scope: &'s Scope<'s, '_>,
+        task: u64,
+        token: u64,
+        cpus: Vec<usize>,
+        mut r: Box<Ready>,
+    ) where
+        'a: 's,
+    {
+        let cx = self.cx;
+        // The check's time is up: it keeps its result, unchecked (D-93).
+        if let Some((s, v)) = check::expired(cx, &mut r) {
+            self.admission.release(token);
+            self.task_ended(task);
+            self.finish(r.id.clone(), s, v);
+            return;
+        }
+        let Node::Build(b) = self.run.graph().nodes[&r.id].clone() else {
+            unreachable!()
+        };
+        if let Some(f) = &b.fork {
+            r.fork = Some(match r.host {
+                Some(ih) => {
+                    let c = Candidate {
+                        job: &r.job,
+                        fork: f,
+                        cpus: cpus.len(),
+                    };
+                    let plan = self.run.host_plan(&f.host, &r.id);
+                    self.hosts.assign(
+                        cx.store,
+                        cx.sup,
+                        &mut self.admission,
+                        task,
+                        c,
+                        ih,
+                        &cpus,
+                        plan,
+                        &mut host_events(cx),
+                    )
+                }
+                // Placed or traced: `run_build_into` says why it runs cold.
+                None => xin_sandbox::ForkHint {
+                    fork: f.clone(),
+                    host: None,
+                    cold: check::cold(cx, &r.id).then(|| CHECKED_COLD.to_owned()),
+                },
+            });
+        }
+        let forbidden = self.forbidden;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancels.insert(task, cancel.clone());
+        self.run.tasks.insert(task, r.id.clone());
+        let snapshot = self.run.version.snapshot;
+        let tx = self.tx.clone();
+        scope.spawn(move || {
+            let id = r.id.clone();
+            let built = build_task(cx, forbidden, r, &b, cpus, snapshot, cancel);
+            let _ = tx.send(Done::Build {
+                task,
+                id,
+                token,
+                built,
+            });
+        });
+    }
+
+    fn start_leaf<'s>(
+        &mut self,
+        scope: &'s Scope<'s, '_>,
+        task: u64,
+        token: u64,
+        cpus: Vec<usize>,
+        id: String,
+    ) where
+        'a: 's,
+    {
+        let cx = self.cx;
+        let (node, mut lock) = (self.run.graph().nodes[&id].clone(), self.lock.fork());
+        let inputs = self.run.sched.leaf_inputs.remove(&id);
+        self.run.tasks.insert(task, id.clone());
+        let tx = self.tx.clone();
+        scope.spawn(move || {
+            // Our own hashing, and the `nix` processes we start, stay on the granted CPU
+            // (affinity is inherited).
+            pin_thread(&cpus);
+            let result = eval_leaf(cx, &mut lock, &id, &node, inputs);
+            let _ = tx.send(Done::Leaf {
+                task,
+                id,
+                token: Some(token),
+                result,
+                lock,
+            });
+        });
+    }
+
+    /// The current version is done: report it (once).
+    fn report_if_done(&mut self) {
+        if self.fatal.is_some() || self.run.reported || !self.run.done() {
+            return;
+        }
+        self.run.reported = true;
+        let e = self.run.evaluation(&mut self.transfers, false);
+        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+            self.fatal = Some(e);
+        }
+    }
+
+    /// Interrupted, and everything stopped: report the current version as interrupted. Whether
+    /// it was.
+    fn report_interrupted(&mut self) -> bool {
+        if self.fatal.is_some() || self.run.reported {
+            return false;
+        }
+        let Some(cancelled) = self.interrupted.take() else {
+            return false;
+        };
+        self.run.reported = true;
+        let mut e = self.run.evaluation(&mut self.transfers, false);
+        e.interrupted = true;
+        e.cancelled = cancelled;
+        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+            self.fatal = Some(e);
+        }
+        true
+    }
+
+    /// No task, fetch or download runs.
+    fn idle(&self) -> bool {
+        self.fetches_running == 0 && self.admission.idle() && !self.transfers.downloading()
+    }
+
+    /// Nothing waits to start.
+    fn nothing_left(&self) -> bool {
+        self.run.sched.leaves.is_empty()
+            && self.run.sched.lookups.is_empty()
+            && self.queue.is_empty()
+            && self.fetches.is_empty()
+            && self.transfers.idle()
+    }
+
+    /// The next message; `Some(None)` after a while without one, `None`: no sender is left.
+    /// Hosts are looked at now and then (their preludes finish, they idle), and so is the
+    /// interrupt.
+    fn wait(&self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
+        if self.hosts.any() || self.cx.interrupt.is_some() {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(m) => Some(Some(m)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            }
+        } else {
+            rx.recv().ok().map(Some)
+        }
+    }
+
+    fn poll_hosts(&mut self) {
+        let cx = self.cx;
+        let queued: HashSet<Id> = self.queued_hosts().collect();
+        let run = &self.run;
+        let needed = |ih: &Id, host: &str| queued.contains(ih) || run.host_pending(host);
+        if let Err(e) =
+            self.hosts
+                .poll(cx.store, &mut self.admission, &needed, &mut host_events(cx))
+        {
+            self.fatal.get_or_insert(passed(e));
+        }
+    }
+
+    fn on_message(&mut self, message: Done) {
+        let (id, result) = match message {
+            Done::NoMore => {
+                self.more = false;
+                return;
+            }
+            Done::Version(v) => return self.next_version(*v),
+            Done::Leaf {
+                task,
+                id,
+                token,
+                result,
+                lock,
+            } => {
+                self.task_ended(task);
+                match token {
+                    Some(t) => self.admission.release(t),
+                    None => self.fetches_running -= 1,
+                }
+                self.lock.merge(lock);
+                let Some(result) = self.ours(task, result) else {
+                    return;
+                };
+                (id, result)
+            }
+            Done::Build {
+                task,
+                id,
+                token,
+                built,
+            } => {
+                let Some(result) = self.build_ended(task, &id, token, built) else {
+                    return;
+                };
+                (id, result)
+            }
+            Done::Download { oh, remote, result } => {
+                match self.transfers.downloaded(self.cx, oh, remote, result) {
+                    Ok(go_on) => {
+                        for (id, after) in go_on {
+                            self.proceed(id, after);
+                        }
+                    }
+                    Err(e) => {
+                        self.fatal.get_or_insert(e);
+                    }
+                }
+                return;
+            }
+        };
+        let result = check::result(self.cx, &mut self.run, &id, result);
+        match result {
+            Ok((s, v)) => self.finish(id, s, v),
+            // Store errors are not the job's fault: stop.
+            Err(e) => {
+                self.fatal.get_or_insert(e);
+            }
+        }
+    }
+
+    /// A finished task's result, if it is the current version's to settle: of a superseded
+    /// version it is dropped (its pins are kept), and one that failed after an interrupt was
+    /// asked for counts as cancelled.
+    fn ours(&mut self, task: u64, result: NodeResult) -> Option<NodeResult> {
+        if self.interrupted.is_none()
+            && self.asked()
+            && matches!(&result, Ok((s, _)) if !s.ok())
+            && let Some(id) = self.run.tasks.remove(&task)
+        {
+            self.ended_interrupted.push(id);
+            return None;
+        }
+        if self.run.tasks.remove(&task).is_none() {
+            if let Err(e) = result {
+                self.fatal.get_or_insert(e);
+            }
+            return None;
+        }
+        Some(result)
+    }
+
+    /// A build task ended: its result to settle, if any.
+    fn build_ended(&mut self, task: u64, id: &str, token: u64, built: Built) -> Option<NodeResult> {
+        let cx = self.cx;
+        self.task_ended(task);
+        self.admission.release(token);
+        self.hosts.finished(task);
+        self.cancels.remove(&task);
+        let Built {
+            result,
+            oom,
+            used,
+            pin,
+            remake,
+        } = built;
+        // Pinned whether or not this version still wants it (as for leaves).
+        if let Some((key, oh)) = pin {
+            self.lock.pin(&key, netbuild_pin_value(&oh), Some(id));
+        }
+        if let Some(l) = used
+            && let Some(Node::Build(b)) = self.run.graph().nodes.get(id)
+        {
+            self.estimates.record(cx.store, &b.group(id), id, l);
+        }
+        if let Some((expected, by)) = remake {
+            self.remade(task, id, result, expected, by);
+            return None;
+        }
+        let result = self.ours(task, result)?;
+        // Undeclared memory is only a reservation: another job's growth may have caused the
+        // kill. Once more, with the whole budget reserved, i.e. alone (D-51).
+        if let Some(r) = oom
+            && self.fatal.is_none()
+            && self.retried.insert(id.to_owned())
+        {
+            let Node::Build(b) = &self.run.graph().nodes[id] else {
+                unreachable!()
+            };
+            self.queue.push(Queued {
+                cpus: check::cpus(cx, id, b),
+                reserve: self.admission.budget().memory_bytes,
+                priority: self.run.priority[id],
+                work: Work::Build(r),
+                alone: true,
+            });
+            return None;
+        }
+        Some(match result {
+            Ok((
+                Status::Failed {
+                    why,
+                    ih,
+                    record,
+                    kept,
+                },
+                v,
+            )) if self.retried.contains(id) => Ok((
+                Status::Failed {
+                    why: format!("{why}; also when run alone"),
+                    ih,
+                    record,
+                    kept,
+                },
+                v,
+            )),
+            r => r,
+        })
+    }
+
+    /// An ephemeral job made again (D-115): what waited for its outputs goes on, or fails.
+    /// Its own status was settled before; `by` the first job that needed it.
+    fn remade(
+        &mut self,
+        task: u64,
+        id: &str,
+        result: NodeResult,
+        expected: BTreeMap<String, Id>,
+        by: String,
+    ) {
+        let ours = self.run.tasks.remove(&task).is_some();
+        if ours
+            && let Ok((
+                Status::Built {
+                    ih,
+                    outputs,
+                    claim,
+                    wall,
+                    into,
+                    ..
+                },
+                _,
+            )) = &result
+        {
+            let s = Status::Built {
+                ih: *ih,
+                outputs: outputs.clone(),
+                claim: claim.clone(),
+                wall: *wall,
+                into: into.clone(),
+                again_for: Some(by),
+            };
+            (self.on.progress)(id, &s);
+            self.run.sched.statuses.insert(id.to_owned(), s);
+        }
+        let why = remake_failure(id, &expected, &result);
+        if let Err(e) = result {
+            self.fatal.get_or_insert(e);
+        }
+        for (wid, after) in self.transfers.remade(self.cx.store, id, expected, &why) {
+            self.proceed(wid, after);
+        }
+    }
+
+    /// A new version of the graph (D-53): it takes over what the current one keeps, and the
+    /// current one is reported as superseded.
+    fn next_version(&mut self, v: Version) {
+        if self.fatal.is_some() || self.interrupted.is_some() || self.asked() {
+            return;
+        }
+        let mut new = match Run::new(self.cx, v, &mut self.estimates) {
+            Ok(r) => r,
+            Err(e) => {
+                self.fatal = Some(e);
+                return;
+            }
+        };
+        let cancelled = supersede(&mut self.run, &mut new, &self.cancels);
+        let old = std::mem::replace(&mut self.run, new);
+        // What waited for the old version's nodes is evaluated anew.
+        self.queue.clear();
+        self.fetches.clear();
+        self.transfers.forget_jobs();
+        self.retried.clear();
+        if !old.reported {
+            let mut e = old.evaluation(&mut self.transfers, true);
+            e.cancelled = cancelled;
+            if let Err(e) = deliver(&mut self.lock, self.on.done, &old.version, e) {
+                self.fatal = Some(e);
+                return;
+            }
+        }
+        // Pins as they are now: `xin lock update`, an IFD round's (D-108).
+        if let Err(e) = self.lock.reload() {
+            self.fatal = Some(passed(e));
+            return;
+        }
+        let mut carried: Vec<Carried> = self
+            .run
+            .sched
+            .statuses
+            .iter()
+            .map(|(id, s)| (id.clone(), s.clone()))
+            .collect();
+        carried.sort_by(|a, b| a.0.cmp(&b.0));
+        (self.on.started)(&self.run.version, &carried);
+        self.run.start(self.on.progress);
+    }
+
+    /// Tell [`Context::load`] what is going on: `deciding` builds are being looked up.
+    fn report_load(&self, deciding: usize) {
+        let Some(f) = self.cx.load else { return };
+        let run = &self.run;
+        let running = run.tasks.len();
+        let mut jobs: Vec<(String, Instant)> = run
+            .tasks
+            .iter()
+            .filter_map(|(task, id)| Some((id.clone(), *self.task_started.get(task)?)))
+            .collect();
+        jobs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        f(&Load {
+            total: run.order.len(),
+            done: run.sched.statuses.len(),
+            failed: run.sched.statuses.values().filter(|s| !s.ok()).count(),
+            running,
+            queued: self.queue.len() + self.fetches.len(),
+            deciding,
+            downloading: self.transfers.waiting(),
+            stopping: self.in_flight.saturating_sub(running),
+            jobs,
+        });
+    }
+}

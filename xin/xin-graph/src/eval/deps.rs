@@ -1,0 +1,333 @@
+//! The scheduling core: which nodes of one version wait for which, and what is known so far.
+//! A node starts when its dependencies are done: a build becomes a lookup (with its job and
+//! IH), any other node a leaf to run; one whose inputs did not succeed is skipped.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use petgraph::Direction::Incoming;
+use xin_sandbox::{ExprInput, Ref};
+use xin_store::{ClaimOutcome, HashKind, Id};
+
+use super::Status;
+use super::build::{Ready, build_job, resolve_ref};
+use crate::format::{Graph, Needs, Node};
+
+/// Which nodes wait for which, and what is known so far, for one version of the graph.
+pub(super) struct Sched {
+    graph: Arc<Graph>,
+    /// Per node: dependencies not finished yet.
+    pub(super) waiting: HashMap<String, usize>,
+    dependents: HashMap<String, Vec<String>>,
+    pub(super) values: HashMap<String, BTreeMap<String, Ref>>,
+    pub(super) statuses: HashMap<String, Status>,
+    /// Started (or taken over from the previous version, D-53).
+    pub(super) begun: HashSet<String>,
+    /// The IHs of builds that got one.
+    pub(super) ihs: HashMap<String, Id>,
+    pub(super) leaves: VecDeque<String>,
+    pub(super) lookups: Vec<Ready>,
+    /// The inputs of ready `nix` expression nodes (D-84), until they run.
+    pub(super) leaf_inputs: HashMap<String, BTreeMap<String, ExprInput>>,
+}
+
+impl Sched {
+    pub(super) fn new(graph: Arc<Graph>, needs: &Needs) -> Self {
+        let waiting = needs
+            .nodes()
+            .map(|id| (id.to_owned(), needs.neighbors(id).count()))
+            .collect();
+        let dependents = needs
+            .nodes()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    needs
+                        .neighbors_directed(id, Incoming)
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            })
+            .collect();
+        Sched {
+            graph,
+            waiting,
+            dependents,
+            values: HashMap::new(),
+            statuses: HashMap::new(),
+            begun: HashSet::new(),
+            ihs: HashMap::new(),
+            leaves: VecDeque::new(),
+            lookups: Vec::new(),
+            leaf_inputs: HashMap::new(),
+        }
+    }
+
+    /// Why a job is skipped: its inputs that did not succeed, grouped by what happened to
+    /// them: "its inputs a and b failed, c was skipped", "its inputs a, b and 3 more failed".
+    fn why_skipped(&self, missing: &[&str]) -> String {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for d in missing {
+            let state = self
+                .statuses
+                .get(*d)
+                .map_or("did not succeed", |s| match s {
+                    Status::Failed { .. } => "failed",
+                    Status::Built {
+                        claim: ClaimOutcome::Conflict { .. },
+                        ..
+                    }
+                    | Status::Differs { .. } => "differs",
+                    Status::Blocked { .. } => "blocked",
+                    Status::Skipped { .. } => "skipped",
+                    _ => "did not succeed",
+                });
+            match groups.iter_mut().find(|(s, _)| *s == state) {
+                Some((_, ds)) => ds.push(d),
+                None => groups.push((state, vec![d])),
+            }
+        }
+        let parts: Vec<String> = groups
+            .iter()
+            .map(|(state, ds)| {
+                // Two names at most: a job with many failed inputs stays one line.
+                let names = match ds.as_slice() {
+                    [one] => (*one).to_owned(),
+                    [a, b] => format!("{a} and {b}"),
+                    [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+                    [] => unreachable!(),
+                };
+                let verb = match (*state, ds.len()) {
+                    ("blocked", 1) => "is blocked",
+                    ("blocked", _) => "are blocked",
+                    ("skipped", 1) => "was skipped",
+                    ("differs", 1) => "differs",
+                    ("differs", _) => "differ",
+                    ("skipped", _) => "were skipped",
+                    (s, _) => s,
+                };
+                format!("{names} {verb}")
+            })
+            .collect();
+        format!(
+            "{} {}",
+            if missing.len() == 1 {
+                "its input"
+            } else {
+                "its inputs"
+            },
+            parts.join(", ")
+        )
+    }
+
+    /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
+    pub(super) fn start(&mut self, id: &str) -> Option<Status> {
+        self.begun.insert(id.to_owned());
+        let node = &self.graph.nodes[id];
+        let missing: Vec<&str> = node
+            .deps()
+            .into_iter()
+            .filter(|d| !self.values.contains_key(*d))
+            .collect();
+        if !missing.is_empty() {
+            return Some(Status::Skipped {
+                because: self.why_skipped(&missing),
+            });
+        }
+        match node {
+            Node::Build(b) => {
+                let job = build_job(b, &self.values);
+                let ih = match b.expect {
+                    Some(oh) => xin_sandbox::exec::netbuild_ih(&oh),
+                    None => job.recipe().encode_with_id(HashKind::Ih).1,
+                };
+                self.ihs.insert(id.to_owned(), ih);
+                self.lookups.push(Ready {
+                    id: id.to_owned(),
+                    job,
+                    ih,
+                    trace: b.trace,
+                    expected: b.expect,
+                    host: None,
+                    fork: None,
+                    checked: None,
+                    remake: None,
+                });
+            }
+            Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
+                let resolved = inputs
+                    .iter()
+                    .map(|(name, r)| {
+                        let input = match resolve_ref(r, &self.values) {
+                            Ref::Object(oh) => ExprInput::Object(oh),
+                            Ref::Nix(p) => ExprInput::Nix(p),
+                        };
+                        (name.clone(), input)
+                    })
+                    .collect();
+                self.leaf_inputs.insert(id.to_owned(), resolved);
+                self.leaves.push_back(id.to_owned());
+            }
+            _ => self.leaves.push_back(id.to_owned()),
+        }
+        None
+    }
+
+    /// A status carried over from the previous version (D-53): recorded, its dependents'
+    /// counts lowered, nothing started (see [`Run::start`]).
+    pub(super) fn settle(
+        &mut self,
+        id: &str,
+        status: Status,
+        value: Option<BTreeMap<String, Ref>>,
+    ) {
+        self.begun.insert(id.to_owned());
+        if let Some(v) = value {
+            self.values.insert(id.to_owned(), v);
+        }
+        self.statuses.insert(id.to_owned(), status);
+        for d in self.dependents.get(id).into_iter().flatten() {
+            *self
+                .waiting
+                .get_mut(d)
+                .expect("dependents are in the order") -= 1;
+        }
+    }
+
+    /// Record a finished node and start what waited for it.
+    pub(super) fn finish(
+        &mut self,
+        id: String,
+        status: Status,
+        value: Option<BTreeMap<String, Ref>>,
+        progress: &mut dyn FnMut(&str, &Status),
+    ) {
+        let mut work = vec![(id, status, value)];
+        while let Some((id, status, value)) = work.pop() {
+            progress(&id, &status);
+            if let Some(v) = value {
+                self.values.insert(id.clone(), v);
+            }
+            let dependents = self.dependents.get(&id).cloned().unwrap_or_default();
+            self.statuses.insert(id, status);
+            for d in dependents {
+                let w = self
+                    .waiting
+                    .get_mut(&d)
+                    .expect("dependents are in the order");
+                *w -= 1;
+                if *w == 0
+                    && !self.begun.contains(&d)
+                    && let Some(s) = self.start(&d)
+                {
+                    work.push((d, s, None));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{parse, topo_order};
+    use xin_store::{Digest, Ingested};
+
+    const GRAPH: &str = r#"{"xin":1,"nodes":{
+        "a":{"kind":"ingest","drv":{"path":"a"}},
+        "b":{"kind":"ingest","drv":{"path":"b"}},
+        "c":{"kind":"build","drv":{"base":"a","inputs":{"x":"b"},"argv":["/bin/sh"]}},
+        "d":{"kind":"build","drv":{"base":"c","argv":["/bin/sh"]}}
+    }}"#;
+
+    /// The graph's scheduler, its ready nodes started.
+    fn sched() -> Sched {
+        let graph = Arc::new(parse(GRAPH).unwrap());
+        let order = topo_order(&graph, None).unwrap();
+        let needs = graph.needs(order.iter().map(String::as_str));
+        let mut s = Sched::new(graph.clone(), &needs);
+        for id in &order {
+            if s.waiting[id] == 0 {
+                assert_eq!(s.start(id), None);
+            }
+        }
+        s
+    }
+
+    fn ingested(name: &str) -> (Status, Option<BTreeMap<String, Ref>>) {
+        let oh = Id::new(HashKind::Oh, Digest::of(name.as_bytes()));
+        let value = [("out".to_owned(), Ref::Object(oh))].into();
+        (
+            Status::Ingested {
+                oh,
+                how: Ingested::Copied,
+            },
+            Some(value),
+        )
+    }
+
+    #[test]
+    fn a_build_is_looked_up_once_its_inputs_are_done() {
+        let mut s = sched();
+        assert_eq!(s.leaves, ["a", "b"]);
+        let mut seen = vec![];
+        let mut progress = |id: &str, _: &Status| seen.push(id.to_owned());
+        let (st, v) = ingested("a");
+        s.finish("a".into(), st, v, &mut progress);
+        assert!(s.lookups.is_empty(), "c still waits for b");
+        let (st, v) = ingested("b");
+        s.finish("b".into(), st, v, &mut progress);
+        let [c] = s.lookups.as_slice() else {
+            panic!("c is ready")
+        };
+        assert_eq!(c.id, "c");
+        assert_eq!(s.ihs["c"], c.ih);
+        assert_eq!(seen, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_failure_skips_its_dependents_and_theirs() {
+        let mut s = sched();
+        let mut seen = vec![];
+        let mut progress = |id: &str, st: &Status| seen.push((id.to_owned(), st.clone()));
+        let failed = super::super::failed_status(None, "no");
+        s.finish("a".into(), failed, None, &mut progress);
+        let (st, v) = ingested("b");
+        s.finish("b".into(), st, v, &mut progress);
+        let skipped: Vec<(&str, &str)> = seen
+            .iter()
+            .filter_map(|(id, st)| match st {
+                Status::Skipped { because } => Some((id.as_str(), because.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("c", "its input a failed"),
+                ("d", "its input c was skipped")
+            ]
+        );
+        assert!(s.lookups.is_empty());
+        assert_eq!(s.statuses.len(), 4);
+    }
+
+    #[test]
+    fn why_skipped_names_two_inputs_at_most() {
+        let mut s = sched();
+        for id in ["a", "b", "c"] {
+            s.statuses
+                .insert(id.into(), super::super::failed_status(None, "no"));
+        }
+        s.statuses.insert(
+            "d".into(),
+            Status::Skipped {
+                because: String::new(),
+            },
+        );
+        assert_eq!(
+            s.why_skipped(&["a", "b", "c", "d"]),
+            "its inputs a, b and 1 more failed, d was skipped"
+        );
+    }
+}

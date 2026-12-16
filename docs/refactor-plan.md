@@ -93,6 +93,16 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
   `checked_cold`, `check_priorities`), and remote transfers (`Transfers`) likewise.
 - Pull out a scheduling core on top of the petgraph job graph; checks and transfers become
   hooks around it. Same behaviour, smaller functions, each part testable on its own.
+- **Status (done):** `eval.rs` is the module `eval/`. `mod.rs` keeps the public API unchanged;
+  `engine.rs` is the loop, an `Engine` whose turn is a dozen named steps (queue leaves, spawn
+  fetches, look up a wave, admit, report, take messages), none longer than ≈80 lines;
+  `deps.rs` (`Sched`) and `run.rs` (one version, `supersede`) are the scheduling core;
+  `build.rs`, `leaf.rs`, `lookup.rs`, `estimates.rs` do a node's work. Checks (D-93) are the
+  hooks in `check.rs` (`priorities`, `demote`, `cpus`, `cold`, `lookup`, `expired`, `result`,
+  `fetch`), downloads and ephemeral remakes (D-50, D-115) are `Transfers`' methods: the engine
+  no longer reaches into either. New unit tests for `Sched` and `Transfers`. Lines rose
+  (2990 → 3650, ≈250 of them new tests; the rest module headers and the engine's state as
+  struct fields): as in 1b, the gain is structure, not size.
 
 ## Phase 1e: one engine for removal
 

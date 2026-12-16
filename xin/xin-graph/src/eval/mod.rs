@@ -1,0 +1,413 @@
+//! Evaluating a graph (D-36, D-46, D-47): ingest, fetch and resolve the leaves, then for
+//! each build node compute its IH and either use an existing realisation (cache hit) or
+//! build it. Independent nodes run in parallel within the machine's budget; lookups are
+//! batched per wave. A failure stops the node's dependents, not its siblings.
+//!
+//! - [`engine`]: the loop that schedules and admits work, around
+//! - [`deps`]: which nodes of a version wait for which, and [`run`]: one version (D-53);
+//! - [`lookup`], [`build`], [`leaf`]: deciding and doing a node's work, [`estimates`]: what
+//!   jobs are expected to use;
+//! - hooks: [`check`] (reproducibility checks, D-93) and [`transfers`] (downloads from
+//!   remotes, D-50, and ephemeral jobs made again, D-115).
+
+mod build;
+mod check;
+mod deps;
+mod engine;
+mod estimates;
+mod leaf;
+mod lookup;
+mod run;
+mod transfers;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use xin_remote::{Fetched, Remote};
+use xin_sandbox::{How, Ref, Supervisor};
+use xin_store::{
+    ClaimOutcome, Id, Ingested, LockError, NixPath, Passed, Referenced, Report, Store, StoreError,
+};
+
+pub use build::describe_failure;
+pub use check::{CHECKED_COLD, Check, CheckJob};
+
+use crate::format::{FormatError, Graph};
+use crate::hosts::HostEvent;
+use crate::sched::Budget;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EvalError {
+    #[error(transparent)]
+    Format(#[from] Passed<FormatError>),
+    #[error(transparent)]
+    Lock(#[from] Passed<LockError>),
+    #[error(transparent)]
+    Store(#[from] Passed<StoreError>),
+}
+
+/// What happened to one node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ingested {
+        oh: Id,
+        how: Ingested,
+    },
+    /// A literal's files (D-85), committed; `new`: the object wasn't in the store yet.
+    Written {
+        oh: Id,
+        new: bool,
+    },
+    /// Used where it is, its content pinned (D-62).
+    Referenced {
+        oh: Id,
+        how: Referenced,
+    },
+    Resolved {
+        path: NixPath,
+        how: How,
+    },
+    /// `from`: the attached store it was glued in from (D-42).
+    Fetched {
+        oh: Id,
+        ih: Id,
+        how: xin_sandbox::fetch::How,
+        pin: String,
+        from: Option<String>,
+    },
+    /// A realisation existed and all its outputs are present; `from` names the attached
+    /// store it was found in (its outputs are glued into the project store, D-42).
+    Cached {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        from: Option<String>,
+    },
+    /// `into`: the attached store the outputs were placed into (D-43).
+    /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
+    Built {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        claim: ClaimOutcome,
+        wall: Duration,
+        into: Option<String>,
+        again_for: Option<String>,
+    },
+    /// Copied into the store the graph wants it in (`xin store locations makeitso`, D-45):
+    /// `from` where the project had it, `into` where it is now (`None`: the project store).
+    Placed {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        from: Option<String>,
+        into: Option<String>,
+    },
+    Failed {
+        why: String,
+        ih: Option<Id>,
+        record: Option<String>,
+        kept: Option<String>,
+    },
+    /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
+    Blocked {
+        ih: Id,
+    },
+    /// A check (D-93) ran a netbuild or fetch again, and the network gave other content than
+    /// its pin: `before` the pin, `now` what came (output names, or `sha256`/`commit`, to an
+    /// `oh_…` or a hash). Not a conflict: the pin stays. `record`: the run's execution record.
+    Differs {
+        ih: Id,
+        before: BTreeMap<String, String>,
+        now: BTreeMap<String, String>,
+        record: Option<String>,
+    },
+    /// A dependency did not succeed.
+    Skipped {
+        because: String,
+    },
+    /// Not finished when a new version of the graph was taken (D-53): cancelled, or
+    /// finished into the new version. `ih` if it had one.
+    Superseded {
+        ih: Option<Id>,
+    },
+}
+
+impl Status {
+    pub fn ok(&self) -> bool {
+        matches!(
+            self,
+            Status::Ingested { .. }
+                | Status::Written { .. }
+                | Status::Referenced { .. }
+                | Status::Fetched { .. }
+                | Status::Resolved { .. }
+                | Status::Cached { .. }
+                | Status::Built { .. }
+                | Status::Placed { .. }
+        )
+    }
+
+    /// The store a successful job's outputs are in: an attached one by name, or `None` for
+    /// the project store (D-42, D-43). Recorded in snapshots.
+    pub fn store(&self) -> Option<&str> {
+        match self {
+            Status::Ingested {
+                how: xin_store::Ingested::Glued { from },
+                ..
+            } => Some(from),
+            Status::Fetched { from, .. } | Status::Cached { from, .. } => from.as_deref(),
+            Status::Built { into, .. } | Status::Placed { into, .. } => into.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The word recorded in snapshots and shown by `xin snapshot list`.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Status::Ingested { .. } => "ingested",
+            Status::Written { .. } => "written",
+            Status::Referenced { .. } => "referenced",
+            Status::Fetched { .. } => "fetched",
+            Status::Resolved { .. } => "resolved",
+            Status::Cached { .. } => "cached",
+            Status::Built { .. } => "built",
+            Status::Placed { .. } => "placed",
+            Status::Failed { .. } => "failed",
+            Status::Blocked { .. } => "blocked",
+            Status::Differs { .. } => "differs",
+            Status::Skipped { .. } => "skipped",
+            Status::Superseded { .. } => "superseded",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Evaluation {
+    /// In evaluation order.
+    pub nodes: Vec<(String, Status)>,
+    /// What was downloaded, per remote (D-50).
+    pub transfers: BTreeMap<String, Fetched>,
+    /// Remotes that were down, and the jobs decided while they were (D-47): built here, or
+    /// failed, although that remote might have had them.
+    pub soft_misses: BTreeMap<String, SoftMisses>,
+    /// A new version was taken before this one was done (D-53).
+    pub superseded: bool,
+    /// The evaluation was interrupted ([`Context::interrupt`]): what had no status yet is
+    /// `superseded`, and recorded as `interrupted`.
+    pub interrupted: bool,
+    /// The running builds that were cancelled then (superseded or interrupted).
+    pub cancelled: Vec<String>,
+    /// The lock keys each job used (D-100): recorded in the snapshot result, so a pruned
+    /// clone keeps only the pins its jobs need. Over a watch session, a job's keys of every
+    /// version so far.
+    pub lock_used: BTreeMap<String, BTreeSet<Id>>,
+}
+
+/// A remote was down during a lookup: why, and the jobs that missed everywhere else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoftMisses {
+    pub why: String,
+    pub jobs: Vec<String>,
+}
+
+impl Evaluation {
+    pub fn ok(&self) -> bool {
+        self.nodes.iter().all(|(_, s)| s.ok())
+    }
+}
+
+pub struct Context<'a> {
+    pub store: &'a Store,
+    pub sup: &'a Supervisor,
+    /// Project root: relative ingest paths and flakes are resolved against it, and it
+    /// must not appear in outputs.
+    pub root: &'a Path,
+    pub lock: &'a Path,
+    /// Other stores, by name, in lookup order after `store` (D-12, D-42).
+    pub attached: &'a [(String, Store)],
+    /// xin servers, in lookup order after `attached` (D-47, D-50).
+    pub remotes: &'a [Remote],
+    /// Told when a fork host started or can't be used (D-91), from the evaluating thread.
+    pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
+    /// A reproducibility check (D-93): run these jobs again although their result exists.
+    pub check: Option<&'a Check>,
+    /// Told what the evaluation is doing whenever that may have changed, from the evaluating
+    /// thread (for a status line). Called often: it should be cheap.
+    pub load: Option<&'a (dyn Fn(&Load) + Sync)>,
+    /// Once set (Ctrl-C), stop: running builds are cancelled, nothing new starts, no new
+    /// version is taken, and the current version is reported to `done` as interrupted.
+    pub interrupt: Option<&'a AtomicBool>,
+}
+
+/// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
+/// version's nodes, but for `stopping`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Load {
+    /// Nodes of the version.
+    pub total: usize,
+    /// …with a status (cache hits included).
+    pub done: usize,
+    /// …of them failed (or were blocked).
+    pub failed: usize,
+    /// Builds, ingests, fetches and Nix evaluations running.
+    pub running: usize,
+    /// Waiting for CPUs or memory.
+    pub queued: usize,
+    /// Ready, being looked up in the stores: is there a result already, or must it run?
+    pub deciding: usize,
+    /// Waiting for objects to be downloaded from a remote.
+    pub downloading: usize,
+    /// Running tasks of a superseded version that weren't carried over: cancelled, ending.
+    pub stopping: usize,
+    /// The `running` jobs, and when each started (longest-running first).
+    pub jobs: Vec<(String, std::time::Instant)>,
+}
+
+impl Load {
+    /// Nodes waiting for their inputs to be done.
+    pub fn blocked(&self) -> usize {
+        self.total.saturating_sub(
+            self.done + self.running + self.queued + self.deciding + self.downloading,
+        )
+    }
+}
+
+/// One version of the graph (D-53): `xin build` evaluates one, `xin watch` one per change.
+pub struct Version {
+    pub graph: Arc<Graph>,
+    /// Its snapshot, written when it arrived: execution records name it.
+    pub snapshot: Option<Id>,
+    /// Ingest nodes (and Nix nodes of project-local flakes) whose sources changed since the
+    /// previous version: they are evaluated anew.
+    pub changed: BTreeSet<String>,
+    /// The job ids to evaluate, with what they need (the jobs of the target export, D-61);
+    /// `None`: every node.
+    pub targets: Option<Vec<String>>,
+    /// The jobs the result view links (D-115): an ephemeral one among them is made even when
+    /// no job needs it.
+    pub linked: BTreeSet<String>,
+}
+
+impl Version {
+    pub fn new(graph: Graph, targets: Option<Vec<String>>) -> Self {
+        Version {
+            graph: Arc::new(graph),
+            snapshot: None,
+            changed: BTreeSet::new(),
+            targets,
+            linked: BTreeSet::new(),
+        }
+    }
+}
+
+/// A status a version took over from the previous one, by job id (D-53).
+pub type Carried = (String, Status);
+
+/// Where new versions come from (`xin watch`, D-53).
+pub trait Watch: Send {
+    /// Block until the next version; `None`: there will be none (also once `stop` is set,
+    /// which it must check now and then).
+    fn next(&mut self, stop: &AtomicBool) -> Option<Version>;
+}
+
+/// [`evaluate_with`] the resources of this machine.
+pub fn evaluate(
+    cx: &Context,
+    graph: &Graph,
+    targets: &[String],
+    progress: &mut dyn FnMut(&str, &Status),
+) -> Result<Evaluation, Report<EvalError>> {
+    evaluate_with(cx, graph, targets, Budget::detect(), progress)
+}
+
+/// [`evaluate_versions`] for one graph.
+pub fn evaluate_with(
+    cx: &Context,
+    graph: &Graph,
+    targets: &[String],
+    budget: Budget,
+    progress: &mut dyn FnMut(&str, &Status),
+) -> Result<Evaluation, Report<EvalError>> {
+    let mut out = None;
+    let targets = (!targets.is_empty()).then(|| targets.to_vec());
+    evaluate_versions(
+        cx,
+        Version::new(graph.clone(), targets),
+        budget,
+        None,
+        progress,
+        &mut |_, _| {},
+        &mut |_, e| {
+            out = Some(e);
+            Ok(())
+        },
+    )?;
+    Ok(out.expect("one version, evaluated"))
+}
+
+/// Evaluate each version's `targets` (all nodes if `None`) and what they need, in parallel (D-46, D-47):
+/// - a node becomes ready when its dependencies are done; a build node then has an IH;
+/// - ready builds are looked up in *waves*: each store tier is asked once for all of
+///   them (`lookup_many`), the attached stores only for the project store's misses;
+/// - misses queue for the machine, by longest remaining path (learned from earlier runs),
+///   and start when their CPUs and memory reservation fit [`Budget`] (see [`crate::sched::Admission`]);
+/// - ingest and Nix nodes queue the same way (one CPU each; they hash, copy and evaluate),
+///   fetches run beside them in a few slots of their own.
+///
+/// With `watch`, new versions of the graph are taken while running (D-53, [`run::supersede`]),
+/// until it has no more and the last one is done.
+///
+/// A failure stops the node's dependents, not its siblings. A store error stops starting
+/// new work; running jobs finish, then it is returned. `progress` is called as each node
+/// finishes; `started` when a version starts, with the successful statuses it carried over
+/// from the previous one (they are not reported to `progress` again); `done` for each version
+/// when it is done or superseded, after the lock file is saved (also when nodes failed).
+pub fn evaluate_versions(
+    cx: &Context,
+    first: Version,
+    budget: Budget,
+    watch: Option<&mut dyn Watch>,
+    progress: &mut dyn FnMut(&str, &Status),
+    started: &mut dyn FnMut(&Version, &[Carried]),
+    done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
+) -> EvalResult<()> {
+    let forbidden = build::forbidden(cx.root);
+    let (tx, rx) = mpsc::channel();
+    let on = engine::Callbacks {
+        progress,
+        started,
+        done,
+    };
+    let more = watch.is_some();
+    engine::Engine::new(cx, &forbidden, first, budget, on, tx, more)?.run(watch, rx)
+}
+
+type EvalResult<T> = Result<T, Report<EvalError>>;
+
+type NodeResult = Result<(Status, Option<BTreeMap<String, Ref>>), Report<EvalError>>;
+/// A node's status and value (its outputs), once it is settled.
+type Settled = (Status, Option<BTreeMap<String, Ref>>);
+/// A lookup's answer for one build: its status and value if it needs no run.
+type Hit = Option<Settled>;
+
+fn out(r: Ref) -> Option<BTreeMap<String, Ref>> {
+    Some([("out".to_owned(), r)].into())
+}
+
+fn failed_status(ih: Option<Id>, why: impl Into<String>) -> Status {
+    Status::Failed {
+        why: why.into(),
+        ih,
+        record: None,
+        kept: None,
+    }
+}
+
+fn failed(why: impl Into<String>) -> NodeResult {
+    failed_ih(None, why)
+}
+
+fn failed_ih(ih: Option<Id>, why: impl Into<String>) -> NodeResult {
+    Ok((failed_status(ih, why), None))
+}
