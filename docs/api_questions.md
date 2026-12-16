@@ -949,3 +949,20 @@ Format per entry:
 - **Refs:** D-14, D-35, D-42, D-106; `xin-sandbox/src/nix/mod.rs` (`import_rooted`, `reregister_roots`),
   `xin-sandbox/src/nix/archive.rs`,
   `xin-store/src/gc.rs`.
+
+## Two store names for the same path
+
+- **Q:** What happens with `xin.store("shared", pathXY)` and `xin.store("other_shared", pathXY)`,
+  the same path under two names?
+- **A (current behaviour):** The program accepts it (store declarations are checked by name
+  only) and `xin eval` writes the graph with both entries. `xin build` (and `xin watch`, and an
+  IFD round) then refuses when it opens the attached stores, before anything runs:
+  `stores "shared" and "other_shared" are the same store (<store_id>)`.
+  - The check compares the stores' ids, not their paths: two paths to the same store (a
+    symlink, a second mount) are caught too, and so is an attached store that is the project
+    store itself (`store "shared" is the project store itself`).
+  - To let a library's store name land in a store the project already uses: the project store
+    has `xin.store("shared", local=True)` (D-129); there is no alias for another attached store.
+- **Refs:** D-42, D-129; `xin-store/src/shared.rs` (`open_attached`),
+  `xin-graph/src/format.rs` (`parse_stores`: names unique), `xin-py/py/xin/_core.py`
+  (`declare_store`).
