@@ -1643,6 +1643,59 @@ sh.build("by-object", script=t"true", store=shared)
     }
 }
 
+/// `xin build --profile`: the program runs under cProfile; xin shows where its time went (the
+/// user's functions by their place) and writes the statistics for pstats. Also when the
+/// program fails.
+#[test]
+fn profile() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+
+def busy():
+    return sum(i * i for i in range(200000))
+
+
+busy()
+xin.literal("note.txt", "n", export=True)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build", "--profile"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("--- profile of xinfile.py:")
+            && out.contains("busy  xinfile.py:4")
+            && out.contains("statistics: .xin/profile.pstats"),
+        "{out}"
+    );
+    assert!(fs::metadata(dir.join(".xin/profile.pstats")).unwrap().len() > 0);
+    // Without --profile: no report.
+    let o = xin(dir, &["build"]);
+    assert!(!text(&o).contains("--- profile"), "{}", text(&o));
+    // A program that fails is profiled too.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nraise ValueError('no')\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["build", "--profile"]);
+    let out = text(&o);
+    assert!(
+        !o.status.success()
+            && out.contains("ValueError")
+            && out.contains("--- profile of xinfile.py:"),
+        "{out}"
+    );
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

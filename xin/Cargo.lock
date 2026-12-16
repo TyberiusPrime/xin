@@ -1958,6 +1958,7 @@ dependencies = [
 name = "xin-py"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "fs-err",
  "insta",
  "libc",

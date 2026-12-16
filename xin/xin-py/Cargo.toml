@@ -6,6 +6,7 @@
   build = "build.rs"
 
 [dependencies]
+  base64.workspace = true
   fs-err.workspace = true
   libc.workspace = true
   pyo3 = { version = "0.27.2", default-features = false, features = ["macros"] }

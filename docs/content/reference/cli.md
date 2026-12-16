@@ -216,6 +216,10 @@ Options:
           Show only the jobs that did something or went wrong: no cache hits, no leaves that were
           already there, and no summary unless something failed
 
+      --profile
+          Run the graph program under Python's profiler: show where its time went, and write the
+          statistics to `.xin/profile.pstats`
+
   -h, --help
           Print help (see a summary with '-h')
 ```

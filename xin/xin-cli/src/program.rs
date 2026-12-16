@@ -24,6 +24,8 @@ struct ProgramHost<'a> {
     stopper: Option<Arc<watch::Stopper>>,
     /// The build's setup, to evaluate IFD rounds in this process (D-126).
     rounds: Option<&'a build::Rounds<'a>>,
+    /// `xin build --profile` (D-131): the project root, where the statistics go.
+    profile: Option<PathBuf>,
     /// Its IFD rounds so far, and how long they took together.
     n_rounds: usize,
     in_rounds: Duration,
@@ -137,6 +139,26 @@ impl xin_py::Host for ProgramHost<'_> {
         self.loaded = files.clone();
     }
 
+    fn profile(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn profiled(&mut self, report: &str, pstats: &[u8]) {
+        print!("{report}");
+        let Some(root) = &self.profile else { return };
+        let file = root.join(PROFILE);
+        match fs::write(&file, pstats) {
+            Ok(()) => println!(
+                "{}",
+                style::quiet(&format!(
+                    "    statistics: {} (pstats; e.g. snakeviz)",
+                    file.strip_prefix(root).unwrap_or(&file).display()
+                ))
+            ),
+            Err(e) => eprintln!("xin: can't write the profile: {e}"),
+        }
+    }
+
     fn child(&mut self, pid: u32, running: bool) {
         if let Some(s) = &self.stopper {
             if running {
@@ -153,17 +175,19 @@ pub(crate) fn run_program(
     program: &Path,
     store: Option<&Path>,
 ) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
-    run_program_loaded(program, store, None, None).0
+    run_program_loaded(program, store, None, None, false).0
 }
 
 /// [`run_program`], and the files it read (also when it failed; at least the program), with
 /// their fingerprints from before they were read (D-109).
 /// `stopper` can stop it (D-110). With `rounds`, its IFD rounds are evaluated in this process.
+/// `profile`: under Python's profiler (D-131).
 pub(crate) fn run_program_loaded(
     program: &Path,
     store: Option<&Path>,
     stopper: Option<Arc<watch::Stopper>>,
     rounds: Option<&build::Rounds>,
+    profile: bool,
 ) -> (
     Result<xin_py::Evaluation, Report<xin_py::PyError>>,
     xin_py::MadeFrom,
@@ -174,6 +198,12 @@ pub(crate) fn run_program_loaded(
         loaded: xin_py::MadeFrom::new(),
         stopper,
         rounds,
+        profile: profile.then(|| {
+            fs::canonicalize(program)
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_owned))
+                .unwrap_or_else(|| PathBuf::from("."))
+        }),
         n_rounds: 0,
         in_rounds: Duration::ZERO,
     };
@@ -229,6 +259,9 @@ fn remove_old_own_views(root: &Path) {
     }
 }
 
+/// Where `xin build --profile` writes the program's statistics, under the project root (D-131).
+const PROFILE: &str = ".xin/profile.pstats";
+
 /// A graph read for `xin build` and `xin watch`: from the program, or the graph file.
 pub(crate) struct Loaded {
     /// The graph file.
@@ -267,6 +300,7 @@ pub(crate) fn load(
     store: Option<&Path>,
     targets: &[String],
     rounds: Option<&build::Rounds>,
+    profile: bool,
 ) -> Result<Loaded, NotLoaded> {
     let fail =
         |error: xin_store::Report<crate::error::CliError>, watch: &xin_py::MadeFrom| NotLoaded {
@@ -275,7 +309,7 @@ pub(crate) fn load(
         };
     let (file, text, made_from) = match program {
         Some(p) => {
-            let (r, loaded) = run_program_loaded(p, store, None, rounds);
+            let (r, loaded) = run_program_loaded(p, store, None, rounds, profile);
             let ev = r.map_err(|e| fail(passed(e), &loaded))?;
             let file = fs::canonicalize(p)
                 .map_err(|e| fail(passed(e), &loaded))?

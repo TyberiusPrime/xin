@@ -3838,6 +3838,23 @@ same store`), so a project couldn't use both libraries with its one store.
   hold a result "elsewhere" and remove it from the store that should keep it.
 - `xin store list` shows the other names: `also named other_shared`.
 
+**D-131. `xin build --profile` profiles the graph program** (implemented: `_send_profile` in
+`xin-py/py/xin/_run.py`, `ProgramHost::profiled` in `xin-cli/src/program.rs`, the test
+`profile`). A program runs on every build; a large one (`dev/larger`: 0.4 s for 1852 nodes) is
+worth profiling, and its child is hard to reach: py-spy has to follow it into bwrap, Python
+3.15's sampling profiler (PEP 799) can't attach to xin's embedded 3.14 interpreter, and the
+sandbox lacked cProfile's extension.
+- **cProfile in the child:** `--profile` goes to `xin py-child`, which profiles from loading the
+  program to its resolved graph (IFD rounds included: time in `_xin.request` is waiting for
+  xin). `_lsprof` joins the allowed extension modules (D-76): harmless.
+- **The report**, from the child (a `profile` message, before `done`; also when the program
+  failed): the user's functions by cumulative time and everything by own time, 15 each, places
+  as error messages show them (`lib/ensembl.py:89`, `xinkit/wget.py:66`).
+- **The statistics** (`marshal`ed, as `pstats` writes them) go to `.xin/profile.pstats`, for
+  snakeviz and `python -m pstats`. File names in it are as the child saw them (store paths for
+  `xin.use(node)` code, `<xin>/xin/…` for the library).
+- Only `xin build` (not `watch`, `eval`). Later: Python 3.15's sampler, once xin embeds 3.15.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

@@ -281,6 +281,50 @@ class _Lines(io.TextIOBase):
         _xin.send(json.dumps({"t": "print", "stream": self.stream, "text": line}))
 
 
+def _send_profile(prof: Any, program: str) -> None:
+    """The program's profile (D-131): a report of where its time went, and the statistics as
+    `pstats` writes them (marshal), for snakeviz and the like."""
+    if prof is None:
+        return
+    prof.disable()
+    prof.create_stats()
+    import base64
+    import marshal
+
+    import _xin
+
+    from . import _core
+
+    stats: dict[tuple[str, int, str], tuple[int, int, float, float, Any]] = prof.stats
+    total = sum(tt for _, _, tt, _, _ in stats.values()) or 1e-9
+
+    def label(key: tuple[str, int, str]) -> str:
+        file, line, func = key
+        if file == "~":  # a built-in: `<built-in method _xin.request>` is waiting for xin
+            return func
+        where = _core.show_path(file) if _core.is_user(file) else "/".join(file.split("/")[-2:])
+        return f"{func}  {where}:{line}"
+
+    def row(key: tuple[str, int, str], t: float, calls: int) -> str:
+        return f"    {t:8.3f}s {100 * t / total:5.1f}% {calls:8d}  {label(key)}"
+
+    shown = 15
+    mine = sorted(((k, v) for k, v in stats.items() if k[0] != "~" and _core.is_user(k[0])), key=lambda kv: -kv[1][3])
+    own = sorted(stats.items(), key=lambda kv: -kv[1][2])
+    name = os.path.basename(program)
+    lines = [
+        f"--- profile of {name}: {total:.2f}s in Python (waiting for xin included)",
+        "  your code, by time with what it calls:      time      %    calls",
+        *(row(k, ct, nc) for k, (_, nc, _, ct, _) in mine[:shown]),
+        "  everything, by its own time:",
+        *(row(k, tt, nc) for k, (_, nc, tt, _, _) in own[:shown]),
+    ]
+    for s in (sys.stdout, sys.stderr):
+        s.flush()
+    data = base64.b64encode(marshal.dumps(stats)).decode()
+    _xin.send(json.dumps({"t": "profile", "report": "\n".join(lines) + "\n", "pstats": data}))
+
+
 def _message(level: str, text: str) -> None:
     """An error or warning from xin about the program (D-77)."""
     import _xin
@@ -486,9 +530,10 @@ def _locals(scope: dict[str, object]) -> list[str]:
     return ["    locals:"] + out if out else []
 
 
-def main(project: str, program: str, stubs: bool) -> int:
+def main(project: str, program: str, stubs: bool, profile: bool = False) -> int:
     """Run the graph program `program` (`xinfile.py`, D-74) and send the graph to the parent.
-    `stubs`: send the stubs too (`.xin/py/xin/__init__.pyi`)."""
+    `stubs`: send the stubs too (`.xin/py/xin/__init__.pyi`). `profile`: under cProfile, and
+    send where its time went (D-131), also when it fails."""
     global PROJECT
     PROJECT = project
     import _xin
@@ -497,6 +542,11 @@ def main(project: str, program: str, stubs: bool) -> int:
 
     _core.PROJECT = project
     sys.stdout, sys.stderr = _Lines("stdout"), _Lines("stderr")
+    prof = None
+    if profile:
+        import cProfile
+
+        prof = cProfile.Profile()
     _install_policy()
     # A coroutine never awaited is reported where it was made (see `_showwarning`).
     sys.set_coroutine_origin_tracking_depth(64)
@@ -506,6 +556,8 @@ def main(project: str, program: str, stubs: bool) -> int:
     sys.meta_path.insert(0, UseFinder())
     sys.meta_path.append(HintFinder())
     try:
+        if prof is not None:
+            prof.enable()
         if _code.load(program) != "file":
             raise _core.XinError(f"{os.path.relpath(program, project)}: not found")
         spec = _spec("xinfile", program)
@@ -533,7 +585,9 @@ def main(project: str, program: str, stubs: bool) -> int:
             _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
         _report(e)
+        _send_profile(prof, program)
         return 1
+    _send_profile(prof, program)
     modules = [{"name": n, "path": p} for n, p in sorted(_core.STATE.modules.items())]
     msg: dict[str, Any] = {
         "t": "done",

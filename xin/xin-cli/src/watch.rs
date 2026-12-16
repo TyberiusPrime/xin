@@ -446,6 +446,7 @@ impl FileWatch<'_> {
                         store.as_deref(),
                         Some(s),
                         self.rounds,
+                        false,
                     )
                 });
                 let mut why: Option<Option<String>> = None;

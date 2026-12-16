@@ -50,6 +50,10 @@ pub(crate) struct BuildArgs {
     /// that were already there, and no summary unless something failed.
     #[arg(short, long)]
     quiet: bool,
+    /// Run the graph program under Python's profiler: show where its time went, and write
+    /// the statistics to `.xin/profile.pstats`.
+    #[arg(long)]
+    profile: bool,
 }
 
 /// `xin watch`'s arguments.
@@ -77,6 +81,7 @@ pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> 
         watching: false,
         quiet: a.quiet,
         show_status,
+        profile: a.profile,
     };
     run(cx, a.file.as_deref(), &a.targets, budget, how)
 }
@@ -88,6 +93,7 @@ pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> 
         watching: true,
         quiet: false,
         show_status,
+        profile: false,
     };
     run(cx, a.file.as_deref(), &a.targets, budget, how)
 }
@@ -132,6 +138,8 @@ struct How {
     quiet: bool,
     /// The status line (D-107).
     show_status: bool,
+    /// `xin build --profile` (D-131).
+    profile: bool,
 }
 
 /// What the graph program's IFD rounds need, set up once by `xin build` and `xin watch`: the
@@ -194,6 +202,7 @@ impl Rounds<'_> {
                 watching: false,
                 quiet: true,
                 show_status: false,
+                profile: false,
             },
             status: &status,
             remotes: g.remotes.iter().map(|r| r.name.clone()).collect(),
@@ -294,7 +303,14 @@ fn run(
         root: root.clone(),
         budget: budget.clone(),
     };
-    let loaded = match load(program.as_deref(), &file, store_arg, targets, Some(&rounds)) {
+    let loaded = match load(
+        program.as_deref(),
+        &file,
+        store_arg,
+        targets,
+        Some(&rounds),
+        how.profile,
+    ) {
         Ok(l) => l,
         // `xin watch` starts with a broken program or graph file too: it waits for a fix.
         Err(e) if watching => {
@@ -302,7 +318,14 @@ fn run(
             watch_header();
             header_shown = true;
             match watch::until_loaded(e.watch, &status, &mut || {
-                load(program.as_deref(), &file, store_arg, targets, Some(&rounds))
+                load(
+                    program.as_deref(),
+                    &file,
+                    store_arg,
+                    targets,
+                    Some(&rounds),
+                    false,
+                )
             })
             .pass()?
             {

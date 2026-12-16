@@ -40,7 +40,7 @@ include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
 /// The graph program's file name, in the project root (D-74).
 pub const PROGRAM: &str = "xinfile.py";
 /// The hidden `xin` subcommand that runs the program's child: `xin py-child <root> <program>
-/// [--stubs]`. The CLI dispatches it to [`child`].
+/// [--stubs] [--profile]`. The CLI dispatches it to [`child`].
 pub const CHILD_COMMAND: &str = "py-child";
 /// The export an IFD round builds (D-61), and its view: a view of its own, so the user's views
 /// stay as they are, out of their way in `.xin/views/` (D-112, `xin_graph::view_name`).
@@ -123,6 +123,12 @@ pub trait Host {
     /// The program's child (bwrap) runs as `pid` (`running`), or is about to be waited for:
     /// whoever stops the run kills it (D-110).
     fn child(&mut self, _pid: u32, _running: bool) {}
+    /// Run the program under Python's profiler (D-131): it then sends [`Host::profiled`].
+    fn profile(&self) -> bool {
+        false
+    }
+    /// The program's profile: a report to show, and the statistics in `pstats`' file format.
+    fn profiled(&mut self, _report: &str, _pstats: &[u8]) {}
 }
 
 /// Run the program at `program` (its directory is the project root) and write the graph to
@@ -150,6 +156,9 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
         .args([&root, &program]);
     if stubs {
         cmd.arg("--stubs");
+    }
+    if host.profile() {
+        cmd.arg("--profile");
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut ch = cmd.spawn().map_err(PyError::Bwrap)?;
@@ -319,6 +328,13 @@ impl Parent<'_> {
                 "use" => {
                     let reply = self.use_(&msg)?;
                     send(to, &reply).pass()?;
+                }
+                "profile" => {
+                    use base64::Engine as _;
+                    let pstats = base64::engine::general_purpose::STANDARD
+                        .decode(str_field(&msg, "pstats")?)
+                        .map_err(|e| Report::new(PyError::Protocol(format!("pstats: {e}"))))?;
+                    self.host.profiled(str_field(&msg, "report")?, &pstats);
                 }
                 "print" => {
                     let stderr =
@@ -624,6 +640,8 @@ fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
 
 /// The extension modules the program may load (D-76); the rest of `lib-dynload` is missing.
 const EXTENSIONS: &[&str] = &[
+    // cProfile, for `xin build --profile` (D-131)
+    "_lsprof",
     // asyncio doesn't import without these
     "_asyncio",
     "_socket",
@@ -990,7 +1008,7 @@ static PROTO: Mutex<Option<(File, File)>> = Mutex::new(None);
 
 /// The child: run the program at `program` in the project `project`, talking to the parent
 /// over stdin and stdout. `stubs`: also render the stubs.
-pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
+pub fn child(project: &Path, program: &Path, stubs: bool, profile: bool) -> ! {
     // SAFETY: plain fd juggling before any other thread exists.
     unsafe {
         let pin = libc::dup(0);
@@ -1007,7 +1025,7 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         install_library(py)?;
         let run = py.import("xin._run")?;
         let (project, program) = (project.to_string_lossy(), program.to_string_lossy());
-        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs))?
+        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs, profile))?
             .extract()
     });
     let code = code.unwrap_or_else(|e| {
