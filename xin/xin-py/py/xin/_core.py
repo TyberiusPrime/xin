@@ -365,23 +365,26 @@ class Store:
     """One of the project's other stores, from `xin.store(name, path)`: lookup for
     builds, fetches and ingests, and a place for outputs (`build(store=lab)`)."""
 
-    __slots__ = ("default", "id", "name", "path", "stack")
+    __slots__ = ("default", "id", "local", "name", "path", "stack")
     name: str
     path: str
-    """Absolute, or relative to the project root."""
+    """Absolute, or relative to the project root; `""` for a local one."""
     id: str | None
     """Its `store_id`: another store at `path` is an error instead of a silent switch."""
     default: bool
     """Builds that name no store put their outputs here."""
+    local: bool
+    """The name stands for the project store (D-129): a library's store is this project's own."""
 
-    def __init__(self, name: str, path: str, id: str | None, default: bool, stack: Stack) -> None:
+    def __init__(self, name: str, path: str, id: str | None, default: bool, stack: Stack, local: bool = False) -> None:
         self.name, self.path, self.id, self.default, self.stack = name, path, id, default, stack
+        self.local = local
 
     def _key(self) -> tuple[object, ...]:
-        return (self.name, self.path, self.id, self.default)
+        return (self.name, self.path, self.id, self.default, self.local)
 
     def __repr__(self) -> str:
-        return f"store({self.name!r}, {self.path!r})"
+        return f"store({self.name!r}, local=True)" if self.local else f"store({self.name!r}, {self.path!r})"
 
     def emit(self) -> dict[str, Any]:
         return {"name": self.name, "path": self.path} | ({"id": self.id} if self.id else {})
@@ -903,7 +906,7 @@ class State:
     def top_level(self) -> dict[str, Any]:
         """`stores`, `remotes` and `defaults` for the graph (D-69)."""
         out: dict[str, Any] = {}
-        stores = [s.emit() for s in self.stores.values() if isinstance(s, Store)]
+        stores = [s.emit() for s in self.stores.values() if isinstance(s, Store) and not s.local]
         remotes = [r.emit() for r in self.stores.values() if isinstance(r, Remote)]
         if stores:
             out["stores"] = stores
@@ -1230,6 +1233,9 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
     if isinstance(meta.get("store"), (Store, Remote)):
         meta["store"] = meta["store"].name
+    # A name for the project store (D-129): its outputs go there, as those naming no store.
+    if isinstance(name := meta.get("store"), str) and isinstance(s := STATE.stores.get(name), Store) and s.local:
+        del meta["store"]
     if "hosts" in meta:  # D-121: one may be given as a str; matched as URLs name them
         hosts = [meta["hosts"]] if isinstance(meta["hosts"], str) else meta["hosts"]
         if isinstance(hosts, (list, tuple)):  # anything else: the format says what it expects

@@ -1590,6 +1590,59 @@ fn use_of_an_ingest_needs_no_round() {
     assert!(graph.contains(r#""lib/helper.py""#), "{graph}");
 }
 
+/// `xin.store(name, local=True)`: the name stands for the project store, so jobs that name it
+/// (a library's `store="shared"`) put their outputs there, as jobs naming no store do.
+#[test]
+fn local_store_names() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+shared = xin.store("shared", local=True)
+xin.store("shared", local=True)  # again, the same: fine
+sh = xin.with_base(xin.ingest("base"))
+sh.build("by-name", script=t"true", store="shared")
+sh.build("by-object", script=t"true", store=shared)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(
+        !graph.contains(r#""store""#) && !graph.contains(r#""stores""#),
+        "{graph}"
+    );
+    for (bad, want) in [
+        (
+            r#"xin.store("shared", "/x", local=True)"#,
+            "xin.store('shared', local=True): the project store: no path, id or default",
+        ),
+        (
+            r#"xin.store("shared")"#,
+            "xin.store('shared'): give its path, or local=True for the project store",
+        ),
+        (
+            "xin.store(\"shared\", local=True)\nxin.store(\"shared\", \"/x\")",
+            "'shared' is declared twice, differently",
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{bad}: {}",
+            text(&o)
+        );
+    }
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

@@ -54,6 +54,17 @@ $ xin store locations verify       # which results are elsewhere
 $ xin store locations makeitso     # copy them there
 ```
 
+## Keep a library's results in your own store
+
+A library may put its results into a store it names, `store="shared"`, that your project
+doesn't have. Say the name stands for your project's own store:
+
+```python
+xin.store("shared", local=True)
+```
+
+Its jobs then put their results where jobs naming no store do.
+
 ## Keep it tidy
 
 Each project registers what it uses in the shared store. `xin store gc --store /data/xin/lab` keeps

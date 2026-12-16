@@ -163,15 +163,30 @@ def follow(name: str, url: str) -> None:
     STATE.follow(name, url, user_stack())
 
 
-def store(name: str, path: str, *, id: str | None = None, default: bool = False) -> Store:
+def store(
+    name: str, path: str | None = None, *, id: str | None = None, default: bool = False, local: bool = False
+) -> Store:
     """Another store of the project: `lab = xin.store("lab", "/data/shared/xin/lab",
     id="<store_id>")`. Builds, pinned fetches and ingests look there for what the project store
     doesn't have and use it instead of building, downloading or copying; `build(store=lab)`
     puts outputs there. `path` is absolute or relative to the project root; `id` (recommended,
     as `xin store init` prints it) makes another store at `path` an error. `default=True`:
     builds that name no store put their outputs here. The lookup order is the order of
-    declaration. Declaring it again with the same values (e.g. in a library) is fine."""
-    s = STATE.declare_store(Store(name, path, id, default, user_stack()))
+    declaration. Declaring it again with the same values (e.g. in a library) is fine.
+
+    `local=True` (no path): the name stands for the project store. A library's jobs that put
+    their outputs into `store="shared"` put them into this project's own store after
+    `xin.store("shared", local=True)`."""
+    stack = user_stack()
+    if local:
+        if path is not None or id is not None or default:
+            raise XinError(f"xin.store({name!r}, local=True): the project store: no path, id or default\n{where(stack, 'declared')}")
+        s = STATE.declare_store(Store(name, "", None, False, stack, local=True))
+        assert isinstance(s, Store)
+        return s
+    if path is None:
+        raise XinError(f"xin.store({name!r}): give its path, or local=True for the project store\n{where(stack, 'declared')}")
+    s = STATE.declare_store(Store(name, path, id, default, stack))
     assert isinstance(s, Store)
     return s
 

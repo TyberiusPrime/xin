@@ -477,7 +477,14 @@ segment), unless `name` is given. Editors find these modules through `.xin/py/`.
 ### `xin.store` {#store}
 
 ```python
-def store(name: str, path: str, *, id: str | None = None, default: bool = False) -> Store
+def store(
+    name: str,
+    path: str | None = None,
+    *,
+    id: str | None = None,
+    default: bool = False,
+    local: bool = False,
+) -> Store
 ```
 
 Another store of the project: `lab = xin.store("lab", "/data/shared/xin/lab",
@@ -487,6 +494,10 @@ puts outputs there. `path` is absolute or relative to the project root; `id` (re
 as `xin store init` prints it) makes another store at `path` an error. `default=True`:
 builds that name no store put their outputs here. The lookup order is the order of
 declaration. Declaring it again with the same values (e.g. in a library) is fine.
+
+`local=True` (no path): the name stands for the project store. A library's jobs that put
+their outputs into `store="shared"` put them into this project's own store after
+`xin.store("shared", local=True)`.
 
 ### `xin.remote` {#remote}
 
@@ -1088,9 +1099,10 @@ One of the project's other stores, from `xin.store(name, path)`: lookup for
 builds, fetches and ingests, and a place for outputs (`build(store=lab)`).
 
 - `name: str`
-- `path: str`: Absolute, or relative to the project root.
+- `path: str`: Absolute, or relative to the project root; `""` for a local one.
 - `id: str | None`: Its `store_id`: another store at `path` is an error instead of a silent switch.
 - `default: bool`: Builds that name no store put their outputs here.
+- `local: bool`: The name stands for the project store (D-129): a library's store is this project's own.
 
 ```python
 def Store.emit() -> dict[str, Any]

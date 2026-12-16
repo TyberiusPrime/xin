@@ -3807,6 +3807,19 @@ is parsed, hashed and stored again.
 - A job's recipe changes when its script crosses the threshold: it builds again once.
 - **Not yet:** scripts with a prelude (D-91, `meta.fork`) keep their text.
 
+**D-129. A store name may stand for the project store** (implemented: `xin.store(name,
+local=True)`, `emit` in `xin-py/py/xin/_core.py`, the test `local_store_names`; refines D-42,
+D-69). A library names the store its outputs go to (`ensembl.py`: `store="shared"`, a lab's
+reference store). A project without that store had to declare one: there was no way to say
+"here, that's my own store".
+- **`xin.store("shared", local=True)`**: no path, id or default. Jobs naming the store (by name
+  or by the returned `Store`) are emitted without `meta.store`, as if they named none: their
+  outputs go to the project store (or the project's default store, D-69).
+- The graph doesn't know the name: no `stores` entry, nothing in the recipe (placement never
+  was), so a project can switch between a real store and `local=True` without rebuilding.
+- Declaring the name otherwise too (a library's `xin.store("shared", "/data/…")`) is an error,
+  as for any store declared twice differently.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
