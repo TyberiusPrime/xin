@@ -967,3 +967,20 @@ Format per entry:
     `xin.store("shared", local=True)` (D-129).
 - **Refs:** D-42, D-129, D-130; `xin-graph/src/format.rs` (`parse_stores`, `parse_store_name`),
   `xin-store/src/shared.rs` (`open_attached`), `xin-py/py/xin/_core.py` (`declare_store`).
+
+## Profiling a graph program
+
+- **Q:** How can a user profile their `xinfile.py`? Isn't there a new sampling profiler in Python
+  (3.15 only)?
+- **A (current behaviour):** xin has no profiling switch. What works today:
+  - **py-spy from outside:** `py-spy record --subprocesses --idle -- xin build` samples the
+    program's child (`xin py-child`, inside bwrap) along with xin; `--format raw` or `speedscope`
+    for a flame graph. Frames of code from `xin.use(node)` show the store path's hash as the file.
+    This is how `dev/larger` was profiled (`State.check`, `user_stack`, the graph's send).
+  - **Python 3.15's sampling profiler** (`python3 -m profiling.sampling`, PEP 799: `run`,
+    `attach`, `dump`, `--live`) exists (3.15.2 is in nixpkgs), but the program runs on xin's
+    embedded 3.14: `attach` to the child fails ("Failed to find the PyRuntime section"), and a
+    3.15 sampler would also need a 3.15 target.
+  - **cProfile inside the program** isn't possible either: its extension (`_lsprof`) isn't among
+    the modules the program's sandbox binds (D-76).
+- **Refs:** D-75, D-76; `xin-py/src/lib.rs` (the allowed `lib-dynload` modules).
