@@ -469,9 +469,20 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
             run::add_root(p, &link)?;
         }
     }
+    // A path's closure never changes: once imported, it and its closure have their records
+    // (import records are never collected), and Nix needn't be asked again.
+    let mut new = Vec::new();
+    for p in paths {
+        if store.nix_import(p).pass()?.is_none() {
+            new.push(p);
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
     let mut cmd = run::nix_cmd();
     cmd.args(["path-info", "--json", "--recursive"])
-        .args(paths.iter().map(NixPath::as_str));
+        .args(new.iter().map(|p| p.as_str()));
     let infos = run::path_info(&mut cmd)?;
     for rec in infos {
         // An existing copied import stays copied.
