@@ -1093,6 +1093,36 @@ pub fn parse(text: &str) -> Result<Graph> {
 }
 
 /// `retention` (D-116): `{days, last, last_per_target, prune_pins}`, each optional.
+/// Check one node alone, as the Python program declares it (D-59), so that a mistake is raised
+/// at the call that made it: what [`parse`] checks of a node, but nothing that needs the rest of
+/// the graph. References may dangle, store names aren't known here (the program checks them
+/// against the graph's stores), and a build's `base` may come later (a `xin.CALLER` builder's
+/// job takes it from `under(base=)`, D-65). Places are as `parse` names them: `<id>.drv.…`.
+pub fn check_node(id: &str, node: &str) -> Result<()> {
+    if !valid_job_id(id) {
+        return invalid(
+            id,
+            "invalid job id (`/`-separated segments of [A-Za-z0-9._+-])",
+        );
+    }
+    let mut n: J = serde_json::from_str(node)?;
+    let build = matches!(
+        n.get("kind").and_then(J::as_str),
+        Some("build" | "netbuild")
+    );
+    if let Some(meta) = n.get_mut("meta").and_then(J::as_object_mut) {
+        meta.remove("store");
+    }
+    if build
+        && let Some(drv) = n.get_mut("drv").and_then(J::as_object_mut)
+        && !drv.contains_key("base")
+    {
+        drv.insert("base".into(), J::from("base"));
+    }
+    let raw: RawNode = decode(id, n)?;
+    parse_node(id, raw, &Defaults::default(), &[], &[]).map(drop)
+}
+
 fn parse_retention(r: RawRetention) -> Result<RetentionDecl> {
     let count = |k: &str, n: Option<u64>, min: u64| match n {
         Some(n) if n < min => invalid(
@@ -1394,10 +1424,17 @@ fn parse_nix_inputs(id: &str, raw: BTreeMap<String, String>) -> Result<BTreeMap<
     let mut inputs = BTreeMap::new();
     for (name, r) in raw {
         let at = format!("{id}.drv.inputs.{name}");
-        if !name_ok(&name) || name == "system" {
+        if name == "system" {
             return invalid(
                 at,
-                "input names are [A-Za-z0-9_]+, and not `system` (the expression gets that too)",
+                "no input can be named `system`: the expression gets the system under that name",
+            );
+        }
+        if !name_ok(&name) {
+            let like = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            return invalid(
+                at,
+                format!("input names are letters, digits and _ only (e.g. {like:?})"),
             );
         }
         inputs.insert(name, parse_ref(&at, &r)?);
@@ -1956,6 +1993,47 @@ fn a_cycle<'a>(needs: &Needs<'a>) -> Option<Vec<&'a str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_node_alone() {
+        let ok = |id: &str, n: &str| check_node(id, n).map_err(|e| e.to_string());
+        // What the rest of the graph would say isn't checked: a dangling base, an undeclared
+        // store, a base still to come.
+        ok(
+            "a/b",
+            r#"{"kind":"build","drv":{"base":"t","script":"x"},"meta":{"store":"lab"}}"#,
+        )
+        .unwrap();
+        ok("a", r#"{"kind":"build","drv":{"script":"x"}}"#).unwrap();
+        ok(
+            "t",
+            r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":null}}"#,
+        )
+        .unwrap();
+        let errors = [
+            ok("a//b", r#"{"kind":"build","drv":{"script":"x"}}"#),
+            ok("a", r#"{"kind":"build","drv":{"scirpt":"x"}}"#),
+            ok(
+                "a",
+                r#"{"kind":"build","drv":{"script":"x","inputs":{"i":{"a/b":"x"}}}}"#,
+            ),
+            ok("f", r#"{"kind":"fetch","drv":{}}"#),
+            ok(
+                "t",
+                r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":"e"}}"#,
+            ),
+            ok("k", r#"{"kind":"nope","drv":{}}"#),
+        ];
+        let errors: Vec<String> = errors.into_iter().map(|e| e.unwrap_err()).collect();
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        a//b: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
+        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
+        a.drv.inputs.i: invalid label "a/b" ([A-Za-z0-9._-]+)
+        f.drv: needs exactly one of `url` and `git`
+        t: `attr` and `expr` are mutually exclusive
+        k.kind: unknown kind "nope" (build, fetch, ingest, literal, netbuild, nix, reference)
+        "#);
+    }
 
     #[test]
     fn field_tables() {

@@ -57,7 +57,10 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
     ),
     (
         "bad-label",
-        Some(&[r#"label "bad/label": use [A-Za-z0-9._-]"#, "xinfile.py:4"]),
+        Some(&[
+            r#"a: drv.inputs.x: invalid label "bad/label""#,
+            "xinfile.py:4",
+        ]),
     ),
     (
         "builder-language",
@@ -452,11 +455,11 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
         ),
         (
             r#"xin.nix("t", expr="{ a-b }: 1", inputs={"a-b": xin.ingest("ws")})"#,
-            "letters, digits and _ only (e.g. \"a_b\")",
+            "input names are letters, digits and _ only (e.g. \"a_b\")",
         ),
         (
             r#"xin.nix("t", flake="github:a/b", attr="x", inputs={"ws": xin.ingest("ws")})"#,
-            "`inputs` go with an `expr`",
+            "only with an `expr` (it gets them as `inputs`), not an `attr`",
         ),
         (r#"xin.nix("t")"#, "give flake="),
     ] {

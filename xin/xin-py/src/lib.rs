@@ -17,7 +17,6 @@
 //!
 //! The `xin` package (`py/xin/`) is embedded in the binary, compiled at build time (build.rs).
 
-mod check;
 pub mod editor;
 mod elf;
 pub mod init;
@@ -1081,11 +1080,23 @@ mod _xin {
         super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
     }
 
-    /// Validate one node of the graph format (`docs/content/reference/graph-format.md`). Raises ValueError with
-    /// a message naming the field.
+    /// Validate one node of the graph format (`docs/content/reference/graph-format.md`), as
+    /// the graph's parser does, without the rest of the graph (`xin_graph::format::check_node`).
+    /// Raises ValueError with a message naming the field.
     #[pyfunction]
     fn check_node(id: &str, node: &str) -> PyResult<()> {
-        crate::check::node(id, &parse(node)?).map_err(PyValueError::new_err)
+        use xin_graph::format::{FormatError, check_node};
+        check_node(id, node).map_err(|e| {
+            PyValueError::new_err(match e {
+                // The program puts the id in front: `<id>: drv.inputs.x: …`.
+                FormatError::Invalid { at, why } => match at.strip_prefix(id) {
+                    Some("") => why,
+                    Some(rest) => format!("{}: {why}", rest.trim_start_matches('.')),
+                    None => format!("{at}: {why}"),
+                },
+                e => e.to_string(),
+            })
+        })
     }
 
     /// The fields of each kind of node, as the graph format reads them (JSON):
