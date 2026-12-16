@@ -200,18 +200,33 @@ def retention(
     STATE.declare_retention(policy, user_stack())
 
 
-def configure_fetch(host: str, *, concurrent: int) -> None:
-    """How many fetches may download from `host` (`"example.org"`, as in its URLs) at once:
-    `xin.configure_fetch("example.org", concurrent=2)`. Without it, one: servers that limit
-    requests per client refuse a burst of them. A host is matched exactly (`files.example.org`
-    is another one); a fetch with mirrors counts against each of their hosts. All fetches
-    together are limited to four at once, whatever the hosts allow."""
-    what = f"xin.configure_fetch({host!r}, concurrent={concurrent!r})"
+def configure_fetch(host: str, *, concurrent: int = 1, delay: int | str | None = None) -> None:
+    """How fetches download from `host` (`"example.org"`, as in its URLs), and netbuilds that
+    name it (`hosts=`): `xin.configure_fetch("example.org", concurrent=2)`.
+
+    - `concurrent`: how many at once. Without it, one: servers that limit requests per client
+      refuse a burst of them. All fetches together are limited to four at once, whatever the
+      hosts allow.
+    - `delay`: quiet between them, in seconds or as `"2s"`, `"1m"`: each starts this long after
+      the last one to the server started and after the last one ended. For a server that still
+      refuses one download right after another. Default none.
+
+    A host is matched exactly (`files.example.org` is another one); a fetch with mirrors counts
+    against each of their hosts."""
+    what = f"xin.configure_fetch({host!r}, concurrent={concurrent!r}, delay={delay!r})"
     if not isinstance(host, str) or not host or not re.fullmatch(r"[A-Za-z0-9._~%!$&'()*+,;=:-]+", host) or "://" in host:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"{what}: give the host alone, as in the URL https://<host>/…: \"example.org\"")
     if isinstance(concurrent, bool) or not isinstance(concurrent, int) or concurrent < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise XinError(f"{what}: concurrent is a whole number of at least 1")
-    STATE.configure_fetch(host.lower(), concurrent, user_stack())
+    settings: dict[str, Any] = {"concurrent": concurrent}
+    if isinstance(delay, int) and not isinstance(delay, bool) and delay >= 0:
+        if delay:
+            settings["delay"] = f"{delay}s"
+    elif isinstance(delay, str) and re.fullmatch(r"[1-9][0-9]*[smhd]", delay.strip()):
+        settings["delay"] = delay.strip()
+    elif delay is not None:
+        raise XinError(f"{what}: delay is a whole number of seconds, or a duration: \"2s\", \"1m\"")
+    STATE.configure_fetch(host.lower(), settings, user_stack())
 
 
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:

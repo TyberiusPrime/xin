@@ -66,6 +66,14 @@ more:
 xin.configure_fetch("data.example.org", concurrent=3)
 ```
 
+A server that still refuses one download right after another wants a pause between them:
+
+```python
+xin.configure_fetch("data.example.org", delay="2s")
+```
+
+Each download from it then starts two seconds after the last one ended.
+
 The host is the one in the URLs, and is matched exactly: `files.example.org` is another one.
 At most four fetches run in all. A [netbuild](../network-jobs/#name-the-server-it-downloads-from)
 that downloads from the same server can take its turn with them (`hosts=`).

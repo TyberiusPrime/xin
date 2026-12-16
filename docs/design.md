@@ -3687,8 +3687,14 @@ once got 403s or no answer, where one at a time would have worked.
   those servers with the fetches: a queued netbuild whose server is busy is passed over, and
   the queue goes on in priority order behind it. It holds the servers while it runs, as it holds
   its CPUs. The 4 fetch slots stay the fetches' own.
-- **Not yet:** a delay between requests to one server; the limit for downloads from xin
-  servers (D-50).
+- **A delay, not by default:** `xin.configure_fetch(host, delay="2s")` (`fetch.hosts.<host>.delay`,
+  a duration as `walltime` takes it). A fetch or netbuild to the server starts that long after
+  the last one to it started and after the last one ended: with one at a time, a pause between
+  downloads (wget's `--wait`); with more, starts spaced too. Not by default: most servers
+  don't need it, and it would slow every project with many small fetches. The loop wakes when a
+  delay is over (nothing else would wake it).
+- **Not yet:** the limit for downloads from xin servers (D-50); a retry after a refusal (curl
+  retries timeouts, 429 and 5xx, not a 403).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

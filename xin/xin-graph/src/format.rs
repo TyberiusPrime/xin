@@ -41,6 +41,25 @@ fn invalid<T>(at: impl Into<String>, why: impl Into<String>) -> Result<T> {
 /// limit requests from one client turn away a burst.
 pub const FETCHES_PER_HOST: usize = 1;
 
+/// How fetches and netbuilds ask one server (D-121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostLimit {
+    /// At most this many at once.
+    pub concurrent: usize,
+    /// Quiet between them: one starts this long after the last one to the server started
+    /// and after the last one ended.
+    pub delay: Duration,
+}
+
+impl Default for HostLimit {
+    fn default() -> Self {
+        HostLimit {
+            concurrent: FETCHES_PER_HOST,
+            delay: Duration::ZERO,
+        }
+    }
+}
+
 /// The program's `xin.retention` (D-116).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionDecl {
@@ -64,9 +83,9 @@ pub struct Graph {
     pub sources: Vec<String>,
     /// `retention` (D-116): which snapshots GC keeps; `None`: the defaults.
     pub retention: Option<RetentionDecl>,
-    /// `fetch.hosts` (D-121): fetches a server may get at once, by host, where it isn't
-    /// [`FETCHES_PER_HOST`].
-    pub fetch_hosts: BTreeMap<String, usize>,
+    /// `fetch.hosts` (D-121): how fetches and netbuilds ask a server, by host, where it
+    /// isn't [`HostLimit::default`].
+    pub fetch_hosts: BTreeMap<String, HostLimit>,
     /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
     /// not part of any recipe.
     pub locations: BTreeMap<String, Vec<String>>,
@@ -704,7 +723,8 @@ struct RawFetch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFetchHost {
-    concurrent: u64,
+    concurrent: Option<u64>,
+    delay: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1174,19 +1194,28 @@ fn host_ok(host: &str) -> bool {
     plain || v6
 }
 
-/// `fetch` (D-121): `{hosts: {<host>: {concurrent: n}}}`. A host as a URL names it: lowercase,
-/// no scheme, user, port or path.
-fn parse_fetch_hosts(f: Option<RawFetch>) -> Result<BTreeMap<String, usize>> {
+/// `fetch` (D-121): `{hosts: {<host>: {concurrent: n, delay: "2s"}}}`, each optional. A host
+/// as a URL names it: lowercase, no scheme, user, port or path.
+fn parse_fetch_hosts(f: Option<RawFetch>) -> Result<BTreeMap<String, HostLimit>> {
     let mut out = BTreeMap::new();
     for (host, h) in f.map(|f| f.hosts).unwrap_or_default() {
         let at = format!("fetch.hosts.{host}");
         if !host_ok(&host) {
             return invalid(at, HOST_EXPECTED);
         }
-        if h.concurrent == 0 {
-            return invalid(format!("{at}.concurrent"), "expected at least 1");
+        let mut limit = HostLimit::default();
+        match h.concurrent {
+            Some(0) => return invalid(format!("{at}.concurrent"), "expected at least 1"),
+            Some(n) => limit.concurrent = n as usize,
+            None => {}
         }
-        out.insert(host, h.concurrent as usize);
+        if let Some(d) = h.delay {
+            limit.delay = parse_duration(&d).ok_or_else(|| FormatError::Invalid {
+                at: format!("{at}.delay"),
+                why: "expected a duration: \"2s\", \"1m\"".into(),
+            })?;
+        }
+        out.insert(host, limit);
     }
     Ok(out)
 }
@@ -2701,13 +2730,20 @@ mod tests {
                 .is_empty()
         );
         let h = parse(&g(
-            r#"{"hosts":{"example.org":{"concurrent":2},"::1":{"concurrent":3}}}"#,
+            r#"{"hosts":{"example.org":{"concurrent":2},"::1":{"delay":"3s"}}}"#,
         ))
         .unwrap()
         .fetch_hosts;
+        let limit = |concurrent, delay| HostLimit {
+            concurrent,
+            delay: Duration::from_secs(delay),
+        };
         assert_eq!(
             h,
-            BTreeMap::from([("::1".into(), 3), ("example.org".into(), 2)])
+            BTreeMap::from([
+                ("::1".into(), limit(1, 3)),
+                ("example.org".into(), limit(2, 0))
+            ])
         );
         let errors = [
             r#"{"hosts":{"Example.org":{"concurrent":2}}}"#,
@@ -2715,15 +2751,17 @@ mod tests {
             r#"{"hosts":{"https://example.org":{"concurrent":2}}}"#,
             r#"{"hosts":{"example.org":{"concurrent":0}}}"#,
             r#"{"hosts":{"example.org":{"at_once":2}}}"#,
+            r#"{"hosts":{"example.org":{"delay":"2 seconds"}}}"#,
         ]
         .map(|f| err(&g(f)));
-        insta::assert_snapshot!(errors.join("\n"), @"
+        insta::assert_snapshot!(errors.join("\n"), @r#"
         fetch.hosts.Example.org: expected a host name, lowercase, without scheme, port or path (example.org)
         fetch.hosts.example.org:80: expected a host name, lowercase, without scheme, port or path (example.org)
         fetch.hosts.https://example.org: expected a host name, lowercase, without scheme, port or path (example.org)
         fetch.hosts.example.org.concurrent: expected at least 1
-        fetch.hosts.example.org: unknown field `at_once`, expected `concurrent`
-        ");
+        fetch.hosts.example.org: unknown field `at_once`, expected `concurrent` or `delay`
+        fetch.hosts.example.org.delay: expected a duration: "2s", "1m"
+        "#);
     }
 
     #[test]

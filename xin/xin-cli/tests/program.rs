@@ -516,7 +516,11 @@ xin.fetch("f", url="https://example.org/f", user_agent="Mozilla/5.0", headers={h
 }
 
 /// A server that answers each request after a while, and counts the most it had open at once.
-fn slow_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+fn slow_server() -> (
+    u16,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+) {
     use std::io::{BufRead, BufReader, Write};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -524,9 +528,12 @@ fn slow_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let port = listener.local_addr().unwrap().port();
     let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let most2 = most.clone();
+    let times: Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Arc::default();
+    let times2 = times.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let conn = conn.unwrap();
+            times2.lock().unwrap().push(std::time::Instant::now());
             let (open, most) = (open.clone(), most2.clone());
             std::thread::spawn(move || {
                 let now = open.fetch_add(1, Ordering::SeqCst) + 1;
@@ -553,7 +560,7 @@ fn slow_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
             });
         }
     });
-    (port, most)
+    (port, most, times)
 }
 
 /// Fetches from one server run one at a time, unless `xin.configure_fetch` allows more (D-121).
@@ -566,7 +573,7 @@ fn fetches_per_host() {
         ("", 1),
         ("xin.configure_fetch(\"127.0.0.1\", concurrent=2)", 2),
     ] {
-        let (port, most) = slow_server();
+        let (port, most, _) = slow_server();
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::write(
@@ -624,6 +631,37 @@ fn netbuild_hosts() {
         "{}",
         text(&o)
     );
+}
+
+/// `delay`: each fetch from the server starts that long after the last one ended (D-121).
+#[test]
+fn fetch_delay() {
+    if !sandbox_tests() {
+        return;
+    }
+    let (port, _, times) = slow_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+xin.configure_fetch("127.0.0.1", delay=1)
+for i in range(3):
+    xin.fetch(f"f{{i}}", url=f"http://127.0.0.1:{port}/{{i}}", export=True)
+"#
+        ),
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let times = times.lock().unwrap();
+    assert_eq!(times.len(), 3);
+    // Each one answered after 300 ms, then a second of quiet.
+    for w in times.windows(2) {
+        let gap = w[1] - w[0];
+        assert!(gap >= std::time::Duration::from_millis(1300), "{gap:?}");
+    }
 }
 
 /// `xin.configure_fetch` again with another value names both places (D-121).

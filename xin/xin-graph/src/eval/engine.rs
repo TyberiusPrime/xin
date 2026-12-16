@@ -25,7 +25,7 @@ use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Version,
     Watch, failed_status,
 };
-use crate::format::{Cpus, FETCHES_PER_HOST, Node};
+use crate::format::{Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
 
@@ -103,6 +103,8 @@ pub(super) struct Engine<'a, 'f> {
     /// Running fetches and netbuilds by server (D-121), and the servers each task holds.
     busy_hosts: HashMap<String, usize>,
     held_hosts: HashMap<u64, BTreeSet<String>>,
+    /// When each server was last asked: a task to it started or ended (D-121's `delay`).
+    host_touched: HashMap<String, Instant>,
     /// Build and leaf tasks running, of any version (fetches included).
     in_flight: usize,
     /// When each running task started (any version).
@@ -186,6 +188,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             fetches_running: 0,
             busy_hosts: HashMap::new(),
             held_hosts: HashMap::new(),
+            host_touched: HashMap::new(),
             in_flight: 0,
             task_started: HashMap::new(),
             next_task: 0,
@@ -328,13 +331,32 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
     }
 
-    /// Every one of `hosts` is below its limit (D-121).
+    /// Every one of `hosts` is below its limit, and its delay is over (D-121).
     fn hosts_free(&self, hosts: &BTreeSet<String>) -> bool {
         let limits = &self.run.graph().fetch_hosts;
         hosts.iter().all(|h| {
-            let limit = limits.get(h).copied().unwrap_or(FETCHES_PER_HOST);
-            self.busy_hosts.get(h).copied().unwrap_or(0) < limit
+            let limit = limits.get(h).copied().unwrap_or_default();
+            self.busy_hosts.get(h).copied().unwrap_or(0) < limit.concurrent
+                && self
+                    .host_touched
+                    .get(h)
+                    .is_none_or(|t| t.elapsed() >= limit.delay)
         })
+    }
+
+    /// When the next server's delay is over, if work waits for one (D-121): the loop wakes
+    /// then, as nothing else may.
+    fn delay_over(&self) -> Option<Instant> {
+        if self.fetches.is_empty() && self.queue.is_empty() {
+            return None;
+        }
+        let limits = &self.run.graph().fetch_hosts;
+        let now = Instant::now();
+        self.host_touched
+            .iter()
+            .filter_map(|(h, t)| Some(*t + limits.get(h)?.delay))
+            .filter(|due| *due > now)
+            .min()
     }
 
     /// `task` asks `hosts` until it ends.
@@ -342,8 +364,10 @@ impl<'a, 'f> Engine<'a, 'f> {
         if hosts.is_empty() {
             return;
         }
+        let now = Instant::now();
         for h in &hosts {
             *self.busy_hosts.entry(h.clone()).or_default() += 1;
+            self.host_touched.insert(h.clone(), now);
         }
         self.held_hosts.insert(task, hosts);
     }
@@ -352,6 +376,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.in_flight -= 1;
         self.task_started.remove(&task);
         for h in self.held_hosts.remove(&task).unwrap_or_default() {
+            self.host_touched.insert(h.clone(), Instant::now());
             if let Some(n) = self.busy_hosts.get_mut(&h) {
                 *n -= 1;
                 if *n == 0 {
@@ -745,8 +770,12 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// Hosts are looked at now and then (their preludes finish, they idle), and so is the
     /// interrupt.
     fn wait(&self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
-        if self.hosts.any() || self.cx.interrupt.is_some() {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+        let poll = (self.hosts.any() || self.cx.interrupt.is_some()).then_some(250);
+        let delay = self
+            .delay_over()
+            .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);
+        if let Some(ms) = [poll, delay].into_iter().flatten().min() {
+            match rx.recv_timeout(Duration::from_millis(ms)) {
                 Ok(m) => Some(Some(m)),
                 Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
                 Err(mpsc::RecvTimeoutError::Disconnected) => None,

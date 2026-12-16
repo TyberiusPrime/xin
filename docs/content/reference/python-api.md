@@ -1126,14 +1126,26 @@ For annotations in libraries.
 ### `xin.configure_fetch` {#configure_fetch}
 
 ```python
-def configure_fetch(host: str, *, concurrent: int) -> None
+def configure_fetch(
+    host: str,
+    *,
+    concurrent: int = 1,
+    delay: int | str | None = None,
+) -> None
 ```
 
-How many fetches may download from `host` (`"example.org"`, as in its URLs) at once:
-`xin.configure_fetch("example.org", concurrent=2)`. Without it, one: servers that limit
-requests per client refuse a burst of them. A host is matched exactly (`files.example.org`
-is another one); a fetch with mirrors counts against each of their hosts. All fetches
-together are limited to four at once, whatever the hosts allow.
+How fetches download from `host` (`"example.org"`, as in its URLs), and netbuilds that
+name it (`hosts=`): `xin.configure_fetch("example.org", concurrent=2)`.
+
+- `concurrent`: how many at once. Without it, one: servers that limit requests per client
+  refuse a burst of them. All fetches together are limited to four at once, whatever the
+  hosts allow.
+- `delay`: quiet between them, in seconds or as `"2s"`, `"1m"`: each starts this long after
+  the last one to the server started and after the last one ended. For a server that still
+  refuses one download right after another. Default none.
+
+A host is matched exactly (`files.example.org` is another one); a fetch with mirrors counts
+against each of their hosts.
 
 ### `xin.editor` {#editor}
 
