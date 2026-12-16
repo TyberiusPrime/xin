@@ -1563,6 +1563,33 @@ sh.build("short", script=t"echo short > out.txt", export=True)
     );
 }
 
+/// `xin.use` of an ingest is served from the project, as `xin.use("lib/x.py")` is: no IFD round.
+#[test]
+fn use_of_an_ingest_needs_no_round() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/helper.py"), "VALUE = 42\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.use(xin.ingest(\"lib/helper.py\", \"lib/helper.py\"), name=\"helper\")\n\
+         import helper\nprint(\"got\", helper.VALUE)\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("got 42") && !out.contains("IFD round"),
+        "{out}"
+    );
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains(r#""lib/helper.py""#), "{graph}");
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

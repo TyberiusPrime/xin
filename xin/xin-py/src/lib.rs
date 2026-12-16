@@ -505,6 +505,22 @@ impl Parent<'_> {
         let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
         let wanted = [(job.to_owned(), out.to_owned())];
         self.sources(field(msg, "graph")?);
+        // An ingest or reference is the project's file: served from there, as `xin.use("lib/x.py")`
+        // is, without an IFD round (its content is what the build then ingests).
+        if let Some(p) = self.leaf(field(msg, "graph")?, job) {
+            let p = fs::canonicalize(&p).unwrap_or(p);
+            return Ok(match code_at(&p) {
+                Ok((Value::Object(mut reply), files)) => {
+                    for (f, fp) in files {
+                        self.served.entry(f).or_insert(fp);
+                    }
+                    reply.insert("path".into(), Value::str(p.to_string_lossy()));
+                    Value::Object(reply)
+                }
+                Ok(_) => unreachable!("code_at answers with an object"),
+                Err(why) => err(why),
+            });
+        }
         Ok(match self.build(field(msg, "graph")?, &wanted) {
             Ok(()) => {
                 let p = ifd_path(self.root, &wanted, job, out);
