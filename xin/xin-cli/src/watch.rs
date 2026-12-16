@@ -88,6 +88,8 @@ pub struct FileWatch<'a> {
     lock_jobs: BTreeSet<String>,
     /// Why `xin.lock` didn't load, as last reported.
     lock_error: Option<String>,
+    /// To evaluate the program's IFD rounds in this process (D-126).
+    rounds: Option<&'a crate::build::Rounds<'a>>,
 }
 
 /// A lock file's pins: key → pin and the jobs that use it.
@@ -141,6 +143,7 @@ impl<'a> FileWatch<'a> {
             pins,
             lock_jobs: BTreeSet::new(),
             lock_error: None,
+            rounds: None,
         };
         w.watch(graph)?;
         Ok(w)
@@ -149,6 +152,12 @@ impl<'a> FileWatch<'a> {
     /// Tell `status` what the watcher does, and ask it whether jobs run.
     pub fn reporting_to(mut self, status: Status) -> Self {
         self.status = status;
+        self
+    }
+
+    /// Evaluate the program's IFD rounds in this process, with `rounds` (D-126).
+    pub fn with_rounds(mut self, rounds: &'a crate::build::Rounds<'a>) -> Self {
+        self.rounds = Some(rounds);
         self
     }
 
@@ -431,8 +440,14 @@ impl FileWatch<'_> {
             let stopper = Arc::new(Stopper::default());
             let (r, loaded, why) = std::thread::scope(|scope| {
                 let s = stopper.clone();
-                let run = scope
-                    .spawn(|| crate::program::run_program_loaded(&path, store.as_deref(), Some(s)));
+                let run = scope.spawn(|| {
+                    crate::program::run_program_loaded(
+                        &path,
+                        store.as_deref(),
+                        Some(s),
+                        self.rounds,
+                    )
+                });
                 let mut why: Option<Option<String>> = None;
                 while !run.is_finished() {
                     if why.is_none() && crate::interrupt::interrupted() {
@@ -533,7 +548,7 @@ enum Rerun {
 
 /// Stops a run of the graph program (D-110): its child processes register here, with the
 /// signal that stops each (the program's bwrap: SIGKILL; an IFD round's `xin build`: SIGTERM,
-/// its clean stop).
+/// its clean stop). A round evaluated in this process (D-126) stops on [`Stopper::flag`].
 #[derive(Default)]
 pub struct Stopper {
     asked: AtomicBool,
@@ -541,6 +556,11 @@ pub struct Stopper {
 }
 
 impl Stopper {
+    /// Set when the run is stopped: an IFD round evaluated in this process stops with it.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.asked
+    }
+
     /// Stop the run: signal its children, and those that start from now on.
     pub fn stop(&self) {
         let children = self.children.lock().expect("not poisoned");

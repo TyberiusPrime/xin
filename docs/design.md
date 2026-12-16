@@ -2276,7 +2276,7 @@ error cases become `xin-cli/tests/programs/`, its examples `examples/05-py-*` to
   (what the program reads is still built). For checking a program, and for the tests
   (`xin-cli/tests/program.rs`: every mistake in `tests/programs/` and its message).
 - **IFD rounds** (D-59's `await xin.read`) are, for now, a child `xin build -f .xin/ifd.json
-  xin-ifd`, as in the spike, in the same cgroup scope (job cgroups are named by nonce). Its
+  xin-ifd` (under `xin build` and `xin watch` evaluated in xin's own process since D-126), as in the spike, in the same cgroup scope (job cgroups are named by nonce). Its
   view is `xin-results-xin-ifd/`. Under `xin watch` its jobs don't count against the
   parent's budget. Moving reads into the evaluator's waves stays open (D-59).
 - **The interpreter and the library.** `xin-py` links the Python 3.14 named by `PYO3_PYTHON`
@@ -3750,6 +3750,31 @@ and builder, so `env.adjust(add=…, remove=…, name=…)` can make a variant.
   keeps only the job id, so the graph is the same as for a plain node.
 - Rejected: a wrapper holding the node (every use site changes: `env.node`); a free-form `meta`
   dict on every `Node` (untyped, and a reference becomes a bag).
+
+**D-126. IFD rounds are evaluated in xin's process and write no snapshot** (implemented:
+`Rounds` in `xin-cli/src/build.rs`, the test `rounds_write_no_snapshot`; refines D-74, D-110).
+Each round was a child `xin build`: a process, the store opened again, the graph checked
+again, a snapshot written and HEAD advanced. 60–250 ms for a round whose jobs were all cached,
+and a program with 8 rounds left 8 `xin-ifd` snapshots per run (per save under `xin watch`)
+before its own, in `xin snapshot list`, `xin job history` and `HEAD~n`.
+- **`xin build` and `xin watch` open the project store before the program runs** and evaluate
+  each round with it and their supervisor: `evaluate_versions` on the round's graph, the
+  export `xin-ifd`, quiet (D-78), into its view (D-112). The editors' build (D-102) too.
+- **No snapshot for a round.** The final graph holds every job a round built (a round's graph
+  is the graph so far), so the build's snapshot records them. Their execution records name no
+  snapshot. The snapshot's lock before is read before the program runs, so the pins its rounds
+  made show as its changes.
+- **GC:** what a round made stays protected by the build's temp roots until the process ends
+  (it used to be the round's snapshot). After a program that failed, nothing keeps it; it is
+  found again as cached unless a GC ran in between.
+- **Stopping** (D-110): the round's evaluation stops on the run's stop flag (`Stopper`), or on
+  Ctrl-C, as the first Ctrl-C stops a build: running jobs are cancelled.
+- **`xin eval`** has no supervisor (it doesn't build): its rounds stay child `xin build`s, with
+  their snapshots.
+- **With it:** importing a Nix path asks Nix for its closure (`nix path-info --recursive`,
+  ~90 ms) only when the store has no import record for it: a path's closure never changes.
+  Every evaluation (each round, and the build) asked again.
+- Under `xin watch` a round's jobs still don't count against the build's budget.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

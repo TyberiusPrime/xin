@@ -1,5 +1,5 @@
-//! The graph program (D-74) as the CLI runs it: its IFD rounds are `xin build`s of ours, its
-//! output and messages go to the terminal; and [`load`], the graph of `xin build` and
+//! The graph program (D-74) as the CLI runs it: its IFD rounds are evaluated in this process
+//! (D-126; `xin eval`: `xin build`s of ours), its output and messages go to the terminal; and [`load`], the graph of `xin build` and
 //! `xin watch`, from the program or the graph file.
 
 use std::os::unix::process::CommandExt;
@@ -11,26 +11,36 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use xin_store::{Pass, Report, passed};
 
-use crate::{err, error, style, watch};
+use crate::{build, err, error, interrupt, style, watch};
 
-/// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, each a
-/// `xin build -f <graph> xin-ifd`, a child of ours, in our cgroup scope; its output, marked;
-/// xin's messages about it, coloured.
-struct ProgramHost {
+/// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, evaluated here
+/// (D-126) or, without `rounds`, each a `xin build -f <graph> xin-ifd`, a child of ours, in
+/// our cgroup scope; its output, marked; xin's messages about it, coloured.
+struct ProgramHost<'a> {
     store: Option<PathBuf>,
     /// The files the program read, as it said when it ended.
     loaded: xin_py::MadeFrom,
     /// Stops this run (`xin watch`, D-110): its children are registered there.
     stopper: Option<Arc<watch::Stopper>>,
+    /// The build's setup, to evaluate IFD rounds in this process (D-126).
+    rounds: Option<&'a build::Rounds<'a>>,
     /// Its IFD rounds so far, and how long they took together.
-    rounds: usize,
+    n_rounds: usize,
     in_rounds: Duration,
 }
 
-impl ProgramHost {
+impl ProgramHost<'_> {
+    /// Build `export` of the graph file `graph`: in this process with `rounds` (D-126), else
     /// `xin build -f <graph> <export>`, a child of ours. Quiet (D-78): a round whose jobs are
     /// all cached is its header alone.
     fn build_export(&self, graph: &Path, export: &str) -> Result<(), String> {
+        if let Some(r) = self.rounds {
+            let stop = match &self.stopper {
+                Some(s) => s.flag(),
+                None => &interrupt::INTERRUPTED,
+            };
+            return r.build(graph, export, stop);
+        }
         let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
         let mut cmd = Command::new(exe);
         if let Some(s) = &self.store {
@@ -79,7 +89,7 @@ impl ProgramHost {
     }
 }
 
-impl xin_py::Host for ProgramHost {
+impl xin_py::Host for ProgramHost<'_> {
     fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
         println!(
             "{}",
@@ -91,7 +101,7 @@ impl xin_py::Host for ProgramHost {
         let start = Instant::now();
         let r = self.build_export(graph, xin_py::IFD_EXPORT);
         let took = start.elapsed();
-        self.rounds += 1;
+        self.n_rounds += 1;
         self.in_rounds += took;
         println!(
             "{}",
@@ -143,16 +153,17 @@ pub(crate) fn run_program(
     program: &Path,
     store: Option<&Path>,
 ) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
-    run_program_loaded(program, store, None).0
+    run_program_loaded(program, store, None, None).0
 }
 
 /// [`run_program`], and the files it read (also when it failed; at least the program), with
 /// their fingerprints from before they were read (D-109).
-/// `stopper` can stop it (D-110).
+/// `stopper` can stop it (D-110). With `rounds`, its IFD rounds are evaluated in this process.
 pub(crate) fn run_program_loaded(
     program: &Path,
     store: Option<&Path>,
     stopper: Option<Arc<watch::Stopper>>,
+    rounds: Option<&build::Rounds>,
 ) -> (
     Result<xin_py::Evaluation, Report<xin_py::PyError>>,
     xin_py::MadeFrom,
@@ -162,21 +173,22 @@ pub(crate) fn run_program_loaded(
         store: store.map(Path::to_owned),
         loaded: xin_py::MadeFrom::new(),
         stopper,
-        rounds: 0,
+        rounds,
+        n_rounds: 0,
         in_rounds: Duration::ZERO,
     };
     let start = Instant::now();
     let r = std::env::current_exe()
         .pass()
         .and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
-    if host.rounds > 0 {
+    if host.n_rounds > 0 {
         let total = start.elapsed();
         println!(
             "{}",
             style::quiet(&format!(
                 "    {} IFD round{}: {:.2}s, of {:.2}s for the program",
-                host.rounds,
-                if host.rounds == 1 { "" } else { "s" },
+                host.n_rounds,
+                if host.n_rounds == 1 { "" } else { "s" },
                 host.in_rounds.as_secs_f64(),
                 total.as_secs_f64()
             ))
@@ -254,6 +266,7 @@ pub(crate) fn load(
     file: &Path,
     store: Option<&Path>,
     targets: &[String],
+    rounds: Option<&build::Rounds>,
 ) -> Result<Loaded, NotLoaded> {
     let fail =
         |error: xin_store::Report<crate::error::CliError>, watch: &xin_py::MadeFrom| NotLoaded {
@@ -262,7 +275,7 @@ pub(crate) fn load(
         };
     let (file, text, made_from) = match program {
         Some(p) => {
-            let (r, loaded) = run_program_loaded(p, store, None);
+            let (r, loaded) = run_program_loaded(p, store, None, rounds);
             let ev = r.map_err(|e| fail(passed(e), &loaded))?;
             let file = fs::canonicalize(p)
                 .map_err(|e| fail(passed(e), &loaded))?

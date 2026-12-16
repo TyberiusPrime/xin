@@ -1417,6 +1417,53 @@ async def main() -> None:
     }
 }
 
+/// IFD rounds are evaluated in the build's process and write no snapshot: a build is one
+/// snapshot, whose lock before is the lock from before the program ran, so the pins its rounds
+/// made are its changes.
+#[test]
+fn rounds_write_no_snapshot() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let served = tmp.path().join("served.txt");
+    fs::write(&served, "hello").unwrap();
+    fs::create_dir(dir.join("p")).unwrap();
+    let dir = dir.join("p");
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+f = xin.fetch("f", url="file://{}")
+
+
+async def main() -> None:
+    print("got", await xin.read_text(f))
+"#,
+            served.display()
+        ),
+    )
+    .unwrap();
+    let o = xin(&dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("IFD round 1: building f") && out.contains("got hello"),
+        "{out}"
+    );
+    assert!(dir.join("xin.lock").exists(), "{out}");
+    let store = xin_store::Store::open(&dir.join(".xin/store"), None).unwrap();
+    let history = store.history().unwrap();
+    assert_eq!(history.len(), 1, "{out}");
+    let rec = store.snapshot_record(&history[0].snap).unwrap();
+    let xin_store::Value::Object(m) = rec else {
+        panic!("a snapshot is an object")
+    };
+    assert_eq!(m.get("config_before"), Some(&xin_store::Value::Null));
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

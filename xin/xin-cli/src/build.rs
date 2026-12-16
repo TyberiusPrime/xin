@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
@@ -19,6 +20,7 @@ use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
 use crate::util::{human, parse_memory, supervisor};
 use crate::{Res, complete, interrupt, job, keys, log, snapshot, statusbar, style, watch};
+use xin_sandbox::cgroup::Supervisor;
 
 /// How many lines of a failed run's stderr its FAILED line shows.
 const STDERR_TAIL: usize = 10;
@@ -132,6 +134,96 @@ struct How {
     show_status: bool,
 }
 
+/// What the graph program's IFD rounds need, set up once by `xin build` and `xin watch`: the
+/// rounds are evaluated in this process (D-126), with its supervisor and project store, and
+/// write no snapshot.
+pub(crate) struct Rounds<'a> {
+    sup: &'a Supervisor,
+    store: &'a Store,
+    root: PathBuf,
+    budget: xin_graph::Budget,
+}
+
+impl Rounds<'_> {
+    /// Build the export `export` of the graph file `graph` into its view, quietly (D-78).
+    /// `stop` stops it. `Err` is a message for the program.
+    pub(crate) fn build(
+        &self,
+        graph: &Path,
+        export: &str,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let text = fs::read_to_string(graph).map_err(|e| e.to_string())?;
+        let g = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", graph.display()))?;
+        let targets = [export.to_owned()];
+        let target = g.target(&targets).map_err(|e| e.to_string())?;
+        let (store, root) = (self.store, self.root.as_path());
+        let attached = g
+            .open_stores(root, store)
+            .map_err(|e| format!("{}: {e}", graph.display()))?;
+        let remotes = g.open_remotes(&xin_remote::default_marks_dir());
+        let lock = root.join(LOCK);
+        let ecx = xin_graph::Context {
+            store,
+            sup: self.sup,
+            root,
+            lock: &lock,
+            attached: &attached,
+            remotes: &remotes,
+            hosts: Some(&host_line),
+            check: None,
+            load: None,
+            interrupt: Some(stop),
+            drain: None,
+        };
+        let first = Version {
+            graph: Arc::new(g.clone()),
+            snapshot: None,
+            changed: Default::default(),
+            targets: Some(target.jobs.clone()),
+            linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+        };
+        // A status of its own: the build's line keeps counting the build's jobs.
+        let status = statusbar::Status::default();
+        let report = Progress {
+            store,
+            root,
+            attached: &attached,
+            targets: &targets,
+            how: How {
+                watching: false,
+                quiet: true,
+                show_status: false,
+            },
+            status: &status,
+            remotes: g.remotes.iter().map(|r| r.name.clone()).collect(),
+            failed_nodes: Cell::new(0),
+            drained: Cell::new(false),
+            live: RefCell::new(None),
+            current: RefCell::new(first.graph.clone()),
+            before: RefCell::new(snapshot::Before::new(store)),
+        };
+        let r = xin_graph::eval::evaluate_versions(
+            &ecx,
+            first,
+            self.budget.clone(),
+            None,
+            &mut |id, st| report.settled(id, st),
+            &mut |version, carried| report.started(version, carried),
+            &mut |version, eval| report.done(version, eval),
+        );
+        refresh_roots(store, &attached, root, &g);
+        r.map_err(|e| e.to_string())?;
+        if stop.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        match report.failed_nodes.get() {
+            0 => Ok(()),
+            n => Err(format!("{n} node(s) failed (see above)")),
+        }
+    }
+}
+
 fn run(
     cx: &Ctx,
     file: Option<&Path>,
@@ -183,7 +275,26 @@ fn run(
     };
     let mut header_shown = false;
     let store_arg = cx.given.as_deref();
-    let loaded = match load(program.as_deref(), &file, store_arg, targets) {
+    // The project store, before the program runs: its IFD rounds use it (D-126), and the
+    // objects they make stay protected by this process's temp roots until it ends.
+    let dir = match file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let root = fs::canonicalize(dir).pass()?;
+    let store = cx.project_store(&root)?;
+    // A clone records where it is, so GC finds its result links (D-68).
+    store.refresh_worktree_root(&root).pass()?;
+    // Before the program: the pins its IFD rounds make are this snapshot's changes.
+    let lock_path = root.join(LOCK);
+    let lock_before = fs::read(&lock_path).ok();
+    let rounds = Rounds {
+        sup: &sup,
+        store: &store,
+        root: root.clone(),
+        budget: budget.clone(),
+    };
+    let loaded = match load(program.as_deref(), &file, store_arg, targets, Some(&rounds)) {
         Ok(l) => l,
         // `xin watch` starts with a broken program or graph file too: it waits for a fix.
         Err(e) if watching => {
@@ -191,7 +302,7 @@ fn run(
             watch_header();
             header_shown = true;
             match watch::until_loaded(e.watch, &status, &mut || {
-                load(program.as_deref(), &file, store_arg, targets)
+                load(program.as_deref(), &file, store_arg, targets, Some(&rounds))
             })
             .pass()?
             {
@@ -209,14 +320,6 @@ fn run(
         target,
     } = loaded;
     let file = file.as_path();
-    let root = fs::canonicalize(file)
-        .pass()?
-        .parent()
-        .expect("file has a parent")
-        .to_owned();
-    let store = cx.project_store(&root)?;
-    // A clone records where it is, so GC finds its result links (D-68).
-    store.refresh_worktree_root(&root).pass()?;
     let attached = graph
         .open_stores(&root, &store)
         .wrap(|e| format!("{}: {e}", file.display()))?;
@@ -228,7 +331,6 @@ fn run(
         }
     }
     let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
-    let lock_path = root.join(LOCK);
     let ecx = xin_graph::Context {
         store: &store,
         sup: &sup,
@@ -247,7 +349,7 @@ fn run(
         &store,
         &xin_graph::snapshot::SnapshotInput {
             graph: text.as_bytes(),
-            lock_before: fs::read(&lock_path).ok().as_deref(),
+            lock_before: lock_before.as_deref(),
             targets,
             root: &root,
             sources: &graph.sources,
@@ -272,7 +374,8 @@ fn run(
                     program,
                 )
                 .pass()?
-                .reporting_to(status.clone()),
+                .reporting_to(status.clone())
+                .with_rounds(&rounds),
             )
         }
         false => None,
@@ -388,20 +491,22 @@ impl Progress<'_> {
         }
     }
 
-    /// A version is done (or interrupted, or superseded): finish its snapshot, summarize.
+    /// A version is done (or interrupted, or superseded): finish its snapshot (an IFD round
+    /// has none), summarize.
     fn done(&self, version: &Version, eval: Evaluation) -> Result<(), Report<EvalError>> {
-        let snap = version.snapshot.expect("the CLI writes snapshots");
+        let snap = version.snapshot;
         let lock_after = fs::read(self.root.join(LOCK)).ok();
         let store = self.store;
         self.drained.set(eval.drained);
-        if eval.interrupted {
-            xin_graph::snapshot::finish(store, &snap, lock_after.as_deref(), &eval).pass()?;
-            self.interrupted(&snap, &eval);
-            return Ok(());
-        }
-        if eval.superseded {
-            xin_graph::snapshot::finish(store, &snap, lock_after.as_deref(), &eval).pass()?;
-            superseded(&snap, &eval);
+        if eval.interrupted || eval.superseded {
+            if let Some(snap) = &snap {
+                xin_graph::snapshot::finish(store, snap, lock_after.as_deref(), &eval).pass()?;
+            }
+            if eval.interrupted {
+                self.interrupted(snap.as_ref(), &eval);
+            } else {
+                superseded(snap.as_ref(), &eval);
+            }
             return Ok(());
         }
         refresh_roots(store, self.attached, self.root, &version.graph);
@@ -413,14 +518,16 @@ impl Progress<'_> {
             ),
             None => None,
         };
-        xin_graph::snapshot::finish_with_view(
-            store,
-            &snap,
-            lock_after.as_deref(),
-            &eval,
-            view.as_ref(),
-        )
-        .pass()?;
+        if let Some(snap) = &snap {
+            xin_graph::snapshot::finish_with_view(
+                store,
+                snap,
+                lock_after.as_deref(),
+                &eval,
+                view.as_ref(),
+            )
+            .pass()?;
+        }
         for (name, t) in &eval.transfers {
             let resumed = if t.resumed > 0 {
                 format!(", {} resumed", t.resumed)
@@ -455,10 +562,10 @@ impl Progress<'_> {
             return Ok(());
         }
         println!(
-            "{} {} node(s), {failed}; snapshot {}",
+            "{} {} node(s), {failed}{}",
             style::header("--- graph done:"),
             eval.nodes.len(),
-            snapshot::snap8(&snap)
+            snap_suffix(snap.as_ref())
         );
         if let Some(v) = &view {
             view_summary(v);
@@ -470,7 +577,7 @@ impl Progress<'_> {
     }
 
     /// An interrupted version: how far it got, and what it left undone.
-    fn interrupted(&self, snap: &Id, eval: &Evaluation) {
+    fn interrupted(&self, snap: Option<&Id>, eval: &Evaluation) {
         let open: Vec<&str> = eval
             .nodes
             .iter()
@@ -491,11 +598,11 @@ impl Progress<'_> {
         println!(
             "{}",
             style::header(&format!(
-                "--- {what}: {} of {} node(s) done, {failed_nodes} failed, {} not done; snapshot {}",
+                "--- {what}: {} of {} node(s) done, {failed_nodes} failed, {} not done{}",
                 eval.nodes.len() - open.len(),
                 eval.nodes.len(),
                 open.len(),
-                snapshot::snap8(snap)
+                snap_suffix(snap)
             ))
         );
         // What it interrupted: the running jobs it cancelled first, then what hadn't started.
@@ -514,9 +621,12 @@ impl Progress<'_> {
         }
         if lines.len() > SHOWN {
             println!(
-                "    … and {} more (xin snapshot show {})",
+                "    … and {} more{}",
                 lines.len() - SHOWN,
-                snapshot::snap8(snap)
+                snap.map_or_else(String::new, |s| format!(
+                    " (xin snapshot show {})",
+                    snapshot::snap8(s)
+                ))
             );
         }
         if eval.drained && self.how.watching {
@@ -757,8 +867,15 @@ impl Progress<'_> {
     }
 }
 
+/// `; snapshot <id>`, or nothing for an IFD round.
+fn snap_suffix(snap: Option<&Id>) -> String {
+    snap.map_or_else(String::new, |s| {
+        format!("; snapshot {}", snapshot::snap8(s))
+    })
+}
+
 /// A superseded version (`xin watch`): what it carried over.
-fn superseded(snap: &Id, eval: &Evaluation) {
+fn superseded(snap: Option<&Id>, eval: &Evaluation) {
     let kept = eval
         .nodes
         .iter()
@@ -772,8 +889,11 @@ fn superseded(snap: &Id, eval: &Evaluation) {
     println!(
         "{}",
         style::header(&format!(
-            "--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})",
-            snapshot::snap8(snap)
+            "--- {} superseded ({kept} unfinished job(s) carried over{cancelled})",
+            snap.map_or_else(
+                || "version".to_owned(),
+                |s| format!("snapshot {}", snapshot::snap8(s))
+            )
         ))
     );
 }
