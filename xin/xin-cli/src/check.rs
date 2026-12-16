@@ -9,16 +9,146 @@ use crate::error::{Context, Wrap};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
 use xin_store::{ClaimOutcome, HashKind, Id, Pass, Store, Value, passed};
 
-use crate::Res;
-use crate::snapshot::{jobs, latest_job, parse_id, snap8};
+use clap::Subcommand;
+use clap_complete::engine::ArgValueCompleter;
+
+use crate::context::{Ctx, project_of};
+use crate::snapshot::{jobs, latest_job, parse_id, resolve_given, snap8};
 use crate::style;
+use crate::util::{parse_duration, parse_memory, supervisor};
+use crate::{Res, complete};
+
+#[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(crate) struct CheckArgs {
+    #[command(subcommand)]
+    cmd: Option<CheckCmd>,
+    /// Exports, job ids or globs (quoted: `'align/*'`), with the jobs they need, as for `build`
+    /// (default: every job of the build checked).
+    #[arg(add = ArgValueCompleter::new(complete::jobs))]
+    targets: Vec<String>,
+    /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
+    /// latest].
+    #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+    snap: Option<String>,
+    /// How many times each result must have been reproduced.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    times: u64,
+    /// Run with another CPU count than the run compared with (half, or 2 instead of 1): a
+    /// result that depends on it differs.
+    #[arg(long)]
+    vary_cores: bool,
+    /// Run jobs with a prelude without their fork host.
+    #[arg(long)]
+    cold: bool,
+    /// Check at most this many jobs of each group (the least checked, the cheapest).
+    #[arg(long, value_name = "K")]
+    per_group: Option<usize>,
+    /// Start no job after this long, e.g. `90m`, `2h` (or `500ms`); what isn't started stays
+    /// unchecked.
+    #[arg(long, value_parser = parse_duration)]
+    budget: Option<std::time::Duration>,
+    /// Leave out the jobs this glob or job id matches (repeatable). It is written into the
+    /// check's record.
+    #[arg(add = ArgValueCompleter::new(complete::jobs), long, value_name = "GLOB")]
+    skip: Vec<String>,
+    #[command(flatten)]
+    kinds: KindArgs,
+    /// Use at most this many CPUs for builds (default: all this process may use).
+    #[arg(short = 'j', long)]
+    cores: Option<usize>,
+    /// Reserve at most this much memory for builds, e.g. `16G`.
+    #[arg(long, value_parser = parse_memory)]
+    memory: Option<u64>,
+}
+
+/// Which kinds of job a check (or its report) is about.
+#[derive(clap::Args, Clone)]
+pub(crate) struct KindArgs {
+    /// Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
+    /// gave), `builds`, `placed` (jobs whose outputs are in another store). Repeatable or
+    /// comma-separated. Default: builds and placed.
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    include: Vec<Kind>,
+    /// Leave these kinds of job out (as for --include).
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    exclude: Vec<Kind>,
+}
+
+impl KindArgs {
+    fn kinds(&self) -> Kinds {
+        Kinds::new(&self.include, &self.exclude)
+    }
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CheckCmd {
+    /// How far the jobs are checked: per group, reproduced, unchecked, differing.
+    Report {
+        /// Exports, job ids or globs, as for `xin check` (default: every job of the build).
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        targets: Vec<String>,
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the latest].
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        kinds: KindArgs,
+    },
+    /// Which files differ between a job's result and the other outputs its runs gave.
+    Diff {
+        /// A job id.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// Look it up in this snapshot instead of the latest one that has it.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+    },
+}
+
+/// `xin check …`.
+pub(crate) fn cmd(cx: &Ctx, a: CheckArgs) -> Res<ExitCode> {
+    match &a.cmd {
+        Some(CheckCmd::Report {
+            targets,
+            snap,
+            json,
+            kinds,
+        }) => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            report(
+                &s,
+                &cx.store_path,
+                snap.as_ref(),
+                targets,
+                &kinds.kinds(),
+                *json,
+            )
+        }
+        Some(CheckCmd::Diff { job, snap }) => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            diff(&s, &cx.store_path, job, snap.as_ref())
+        }
+        None => {
+            // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
+            let sup = supervisor()?;
+            let s = cx.open()?;
+            let snap = resolve_given(&s, a.snap.as_deref())?;
+            run(&s, &cx.store_path, &sup, &a, snap.as_ref())
+        }
+    }
+}
 
 fn short(oh: &Id) -> String {
     oh.digest.to_hex()[..12].to_owned()
@@ -356,7 +486,7 @@ fn scope(
         return Err(err!("{what}: no job to check ({why})"));
     }
     ids.sort();
-    let attached = match crate::project_of(store_path) {
+    let attached = match project_of(store_path) {
         Some(root)
             if ids
                 .iter()
@@ -409,21 +539,6 @@ fn upstream_of(needs: &Needs, id: &str, bad: &BTreeSet<String>) -> Option<String
         .skip(1)
         .find(|d| bad.contains(*d))
         .map(str::to_owned)
-}
-
-/// What `xin check` was asked.
-pub struct RunArgs {
-    pub targets: Vec<String>,
-    pub snap: Option<Id>,
-    pub cold: bool,
-    pub vary_cores: bool,
-    pub times: usize,
-    pub per_group: Option<usize>,
-    pub budget: Option<Duration>,
-    pub skip: Vec<String>,
-    pub kinds: Kinds,
-    pub cores: Option<usize>,
-    pub memory: Option<u64>,
 }
 
 /// A job to run again.
@@ -483,15 +598,17 @@ fn varied(ran: usize) -> usize {
 }
 
 /// `xin check [targets…]`: see the module.
-pub fn run(
+fn run(
     store: &Store,
     store_path: &Path,
     sup: &xin_sandbox::Supervisor,
-    a: &RunArgs,
+    a: &CheckArgs,
+    snap: Option<&Id>,
 ) -> Res<ExitCode> {
-    let root = crate::project_of(store_path)
+    let root = project_of(store_path)
         .context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
-    let sc = scope(store, store_path, a.snap.as_ref(), &a.targets, &a.kinds)?;
+    let kinds = a.kinds.kinds();
+    let sc = scope(store, store_path, snap, &a.targets, &kinds)?;
     let skip: Vec<xin_graph::glob::Glob> = a
         .skip
         .iter()
@@ -533,7 +650,7 @@ pub fn run(
             ));
             continue;
         }
-        let need = (a.times + 1).saturating_sub(ev.agree);
+        let need = (a.times as usize + 1).saturating_sub(ev.agree);
         if need == 0 {
             done += 1;
             continue;
@@ -648,7 +765,7 @@ pub fn run(
             ("vary_cores", Value::Bool(a.vary_cores)),
             (
                 "kinds",
-                Value::Array(a.kinds.0.iter().map(|k| Value::str(k.flag())).collect()),
+                Value::Array(kinds.0.iter().map(|k| Value::str(k.flag())).collect()),
             ),
             (
                 "skip",
@@ -734,7 +851,7 @@ pub fn run(
         if let Some(oh) = &sc.lock {
             fs::write(&lock.0, fs::read(store.object_path(oh)).pass()?).pass()?;
         }
-        let host_line = crate::host_line;
+        let host_line = crate::build::host_line;
         let deadline = a.budget.map(|d| Instant::now() + d);
         let by_id: HashMap<&str, &Todo> = order
             .iter()
@@ -1300,7 +1417,7 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
     let ih = parse_id(HashKind::Ih, str_of(&entry, "ih"))
         .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
     // A placed job (D-43) is claimed in the store it is placed in.
-    let attached = match (str_of(&entry, "store"), crate::project_of(store_path)) {
+    let attached = match (str_of(&entry, "store"), project_of(store_path)) {
         ("", _) | (_, None) => vec![],
         (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?
             .open_stores(&root, store)

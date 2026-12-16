@@ -8,8 +8,10 @@ use std::path::Path;
 use fs_err as fs;
 use xin_store::{HashKind, Id, Pass, Store, Value};
 
+use crate::Res;
+use crate::context::project_of;
 use crate::snapshot::{jobs, snap8};
-use crate::{Res, human, project_of};
+use crate::util::human;
 
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
 /// build builds) needs in snapshot `given` (default: the latest build).

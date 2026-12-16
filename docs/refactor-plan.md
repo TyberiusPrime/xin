@@ -128,6 +128,19 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 - `xin-cli/src/main.rs` (2.6k lines; `run` and `build` about 400 lines each): one module per
   subcommand group; one shared "open the store, find the project, open the lock file" context
   instead of the repeated preamble.
+- **Status (done):** `main.rs` (3480 → 220 lines) is `Cli`, `Cmd` and a dispatch of one line
+  per command. Each group is a module with its clap types and handlers: `build.rs` (`build`,
+  `watch`, `eval`, `init`), `program.rs` (the graph program and `load`), `job.rs`, `check.rs`,
+  `snapshot.rs`, `lock.rs`, `nix.rs`, `failed.rs`, `remote.rs` (`serve`, `key`, `push`), and
+  `store/` (`mod.rs` and the small commands; `gc.rs`, `prune.rs`, `pruned_clone.rs`,
+  `forget.rs`, `locations.rs`, `nix.rs`). `context.rs` is the shared start: `Ctx` (`--store`,
+  `open`, `root`, `lock`, `project`, and `project_store` for build and watch, which creates
+  it), `Project` (root, graph, `open_stores`, `refresh_roots`). Argument structs replace the
+  copies of clap fields (`GcArgs`, `PruneArgs`; `check::run` takes `CheckArgs`).
+  `build` is a dozen steps: the version callbacks are methods of `Progress` (`settled`,
+  `started`, `done`, `line`, `interrupted`), no longer ~450 lines of closures. The generated
+  CLI reference is unchanged, so every command, flag and help text is. Lines: +320 (module
+  headers and imports); the gain is structure.
 
 ## Phase 1g: Nix in one place
 

@@ -1,0 +1,264 @@
+//! The graph program (D-74) as the CLI runs it: its IFD rounds are `xin build`s of ours, its
+//! output and messages go to the terminal; and [`load`], the graph of `xin build` and
+//! `xin watch`, from the program or the graph file.
+
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use fs_err as fs;
+use xin_store::{Pass, Report, passed};
+
+use crate::{err, error, style, watch};
+
+/// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, each a
+/// `xin build -f <graph> xin-ifd`, a child of ours, in our cgroup scope; its output, marked;
+/// xin's messages about it, coloured.
+struct ProgramHost {
+    store: Option<PathBuf>,
+    /// The files the program read, as it said when it ended.
+    loaded: xin_py::MadeFrom,
+    /// Stops this run (`xin watch`, D-110): its children are registered there.
+    stopper: Option<Arc<watch::Stopper>>,
+}
+
+impl ProgramHost {
+    /// `xin build -f <graph> <export>`, a child of ours. Quiet (D-78): a round whose jobs are
+    /// all cached is its header alone.
+    fn build_export(&self, graph: &Path, export: &str) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
+        let mut cmd = Command::new(exe);
+        if let Some(s) = &self.store {
+            cmd.arg("--store").arg(s);
+        }
+        // Our status line stays ours: the child's output scrolls above it.
+        cmd.args([
+            "--color",
+            style::child_arg(),
+            "--no-status",
+            "build",
+            "--quiet",
+            "-f",
+        ])
+        .arg(graph)
+        .arg(export);
+        // It ends with us: as a stop does, a SIGTERM (D-110). (The signal comes when the thread
+        // that started it ends: this one, which waits for it.)
+        // SAFETY: prctl(2) is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("can't run xin build: {e}"))?;
+        if let Some(s) = &self.stopper {
+            s.started(child.id(), libc::SIGTERM);
+        }
+        let st = child.wait();
+        if let Some(s) = &self.stopper {
+            s.ended(child.id());
+            if s.asked() {
+                return Err("stopped".into());
+            }
+        }
+        match st {
+            Ok(st) if st.success() => Ok(()),
+            Ok(_) => Err("xin build failed (see above)".into()),
+            Err(e) => Err(format!("can't wait for xin build: {e}")),
+        }
+    }
+}
+
+impl xin_py::Host for ProgramHost {
+    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
+        println!(
+            "{}",
+            style::header(&format!(
+                "--- IFD round {round}: building {}",
+                jobs.join(", ")
+            ))
+        );
+        self.build_export(graph, xin_py::IFD_EXPORT)
+    }
+
+    fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String> {
+        println!(
+            "{}",
+            style::header(&format!("--- for editors: building {}", jobs.join(", ")))
+        );
+        self.build_export(graph, xin_py::editor::EDITOR_EXPORT)
+    }
+
+    fn note(&mut self, text: &str) {
+        println!("{text}");
+    }
+
+    fn output(&mut self, line: &str, _stderr: bool) {
+        eprintln!("{}", style::program_line(line));
+    }
+
+    fn message(&mut self, level: xin_py::Level, text: &str) {
+        eprintln!("{}", style::message(level, text));
+    }
+
+    fn loaded(&mut self, files: &xin_py::MadeFrom) {
+        self.loaded = files.clone();
+    }
+
+    fn child(&mut self, pid: u32, running: bool) {
+        if let Some(s) = &self.stopper {
+            if running {
+                s.started(pid, libc::SIGKILL)
+            } else {
+                s.ended(pid)
+            }
+        }
+    }
+}
+
+/// Run the graph program at `program`, writing its graph next to it (D-74).
+pub(crate) fn run_program(
+    program: &Path,
+    store: Option<&Path>,
+) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
+    run_program_loaded(program, store, None).0
+}
+
+/// [`run_program`], and the files it read (also when it failed; at least the program), with
+/// their fingerprints from before they were read (D-109).
+/// `stopper` can stop it (D-110).
+pub(crate) fn run_program_loaded(
+    program: &Path,
+    store: Option<&Path>,
+    stopper: Option<Arc<watch::Stopper>>,
+) -> (
+    Result<xin_py::Evaluation, Report<xin_py::PyError>>,
+    xin_py::MadeFrom,
+) {
+    let fp = xin_py::fingerprint(program);
+    let mut host = ProgramHost {
+        store: store.map(Path::to_owned),
+        loaded: xin_py::MadeFrom::new(),
+        stopper,
+    };
+    let r = std::env::current_exe()
+        .pass()
+        .and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
+    let mut loaded = host.loaded;
+    if loaded.is_empty() {
+        loaded.insert(
+            fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()),
+            fp,
+        );
+    }
+    if let Some(root) = program.parent() {
+        remove_old_own_views(if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            root
+        });
+    }
+    (r, loaded)
+}
+
+/// The views of xin's own exports from before D-112, in the project root: their links go, and
+/// the directories that leaves empty.
+fn remove_old_own_views(root: &Path) {
+    for export in xin_graph::format::OWN_EXPORTS {
+        for suffix in ["", "-live", "-partial"] {
+            let dir = root.join(format!(
+                "{}-{export}{suffix}",
+                xin_graph::results::RESULTS_DIR
+            ));
+            if dir.is_dir()
+                && let Err(e) = xin_graph::results::remove_view(&dir)
+            {
+                eprintln!("xin: can't remove the old view {}: {e}", dir.display());
+            }
+        }
+    }
+}
+
+/// A graph read for `xin build` and `xin watch`: from the program, or the graph file.
+pub(crate) struct Loaded {
+    /// The graph file.
+    pub file: PathBuf,
+    pub text: String,
+    /// The files the program was made from (none for a graph file).
+    pub made_from: xin_py::MadeFrom,
+    pub graph: xin_graph::Graph,
+    pub target: xin_graph::Target,
+}
+
+/// Why a graph couldn't be read, and the files to watch for a fix.
+pub(crate) struct NotLoaded {
+    pub error: xin_store::Report<crate::error::CliError>,
+    /// With their fingerprints from before they were read (D-109).
+    pub watch: xin_py::MadeFrom,
+}
+
+impl NotLoaded {
+    /// Say why (unless the graph program's error was shown already).
+    pub fn report(&self) {
+        if !matches!(
+            self.error.downcast_ref::<xin_py::PyError>(),
+            Some(xin_py::PyError::Reported(_))
+        ) {
+            eprintln!("{} {}", style::xin_error(), self.error);
+            error::print_trace(&self.error);
+        }
+    }
+}
+
+/// Run the program (if `program`), read the graph file `file` and find `targets` in it.
+pub(crate) fn load(
+    program: Option<&Path>,
+    file: &Path,
+    store: Option<&Path>,
+    targets: &[String],
+) -> Result<Loaded, NotLoaded> {
+    let fail =
+        |error: xin_store::Report<crate::error::CliError>, watch: &xin_py::MadeFrom| NotLoaded {
+            error,
+            watch: watch.clone(),
+        };
+    let (file, text, made_from) = match program {
+        Some(p) => {
+            let (r, loaded) = run_program_loaded(p, store, None);
+            let ev = r.map_err(|e| fail(passed(e), &loaded))?;
+            let file = fs::canonicalize(p)
+                .map_err(|e| fail(passed(e), &loaded))?
+                .with_file_name("xin.json");
+            (file, ev.text, ev.made_from)
+        }
+        None => {
+            let read = xin_py::MadeFrom::from([(file.to_owned(), xin_py::fingerprint(file))]);
+            let text = fs::read_to_string(file).map_err(|e| fail(passed(e), &read))?;
+            (file.to_owned(), text, xin_py::MadeFrom::new())
+        }
+    };
+    let watch = if made_from.is_empty() {
+        xin_py::MadeFrom::from([(file.clone(), xin_py::fingerprint(&file))])
+    } else {
+        made_from.clone()
+    };
+    let graph =
+        xin_graph::parse(&text).map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
+    // What this build targets (D-61): checked before anything runs.
+    let target = graph
+        .target(targets)
+        .map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
+    Ok(Loaded {
+        file,
+        text,
+        made_from,
+        graph,
+        target,
+    })
+}

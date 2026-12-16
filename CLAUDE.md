@@ -87,3 +87,4 @@ generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xi
   need `curl`, `git` and `tar` on the host!
 - Store objects are read-only by design (D-26): remove stores with `xin store rm`, or
   `chmod -R u+w` first.
+- just commit using jj, ignore missing author warnings

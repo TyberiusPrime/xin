@@ -384,7 +384,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
             let cpu = cpu_rate
                 .map(|r| format!("cpu {r:.1}/{cpus} · "))
                 .unwrap_or_default();
-            usage = Some(format!("{cpu}mem {}", crate::human(mem)));
+            usage = Some(format!("{cpu}mem {}", crate::util::human(mem)));
         }
         let text = fit(
             &status.parts(spin, usage.as_deref()),

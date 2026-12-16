@@ -34,7 +34,7 @@ Format per entry:
   - The `FAILED` line itself shows the end of the run's stderr (up to 10 lines, under
     `stderr:` or `stderr, last 10 lines:`), so the common case needs no second command.
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,
-  §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/main.rs` (FAILED line).
+  §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/build.rs` (FAILED line).
 
 ## Naming a file inside a tool's output (`perl = tools.path("bin/perl")`)
 
@@ -139,7 +139,7 @@ Format per entry:
   - An empty or unrecorded stream is only named: `(empty)` / `(none recorded)`.
   - The two streams are separate files, so how stdout and stderr lines interleaved during the
     run is lost. Keeping that would mean capturing both into one combined log as well.
-- **Refs:** §7.5 (`xin job log`), D-37; `xin-cli/src/log.rs`, `xin-cli/src/main.rs` (`Cmd::Log`).
+- **Refs:** §7.5 (`xin job log`), D-37; `xin-cli/src/log.rs`, `xin-cli/src/job.rs` (`JobCmd::Log`).
 
 ## A fuzzy job finder (fzf/skim) that shows logs and knows about snapshots
 
@@ -232,7 +232,7 @@ Format per entry:
     scripts can repeat it.
   - Moving it with `-f` rewrites its view `xin-results@<name>/` as before.
   - `-f` and `-d` together are rejected.
-- **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/main.rs` (`Cmd::Bookmark`).
+- **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/snapshot.rs` (`bookmark`).
 
 ## `xin snapshot bookmark` (list) as a table, with when it was made
 
@@ -247,7 +247,7 @@ Format per entry:
   - SET is when the bookmark was set or last moved (`-f`), taken from its ref file's mtime
     (`Store::bookmark_time_ms`). Re-setting a bookmark to the snapshot it already has leaves
     the file alone, so the time stays. BUILT is when that snapshot's build started.
-- **Refs:** D-38; `xin-cli/src/main.rs` (`Cmd::Bookmark`), `xin-store/src/history.rs`,
+- **Refs:** D-38; `xin-cli/src/snapshot.rs` (`bookmark`), `xin-store/src/history.rs`,
   `history::table`.
 
 ## Spec references in `xin --help`
@@ -256,7 +256,7 @@ Format per entry:
 - **A:** Done. The `--help` texts no longer mention D-n. Each reference moved to a plain `//`
   comment above the command's doc comment, so the code still points to the spec (as the
   CLAUDE.md asks) but users don't see it.
-- **Refs:** `xin-cli/src/main.rs` (the `Cmd`, `*Cmd` enums).
+- **Refs:** `xin-cli/src/main.rs` (`Cmd`) and each group's module (its `*Cmd` enum).
 
 ## `xin snapshot link` help: "only symlinks are ever removed", as opposed to what?
 

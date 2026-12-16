@@ -287,7 +287,7 @@ fn usage_short(rec: &BTreeMap<String, Value>) -> String {
         used(rec, "memory_peak_bytes"),
     ) {
         (Some(u), Some(s), Some(m)) => {
-            format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::human(m))
+            format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::util::human(m))
         }
         _ => " ".repeat(4 + 8 + 7 + 10),
     }
@@ -314,15 +314,15 @@ pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
             _ => None,
         };
         let of = requested
-            .map(|q| format!(" of {} reserved", crate::human(q)))
+            .map(|q| format!(" of {} reserved", crate::util::human(q)))
             .unwrap_or_default();
-        parts.push(format!("peak memory {}{of}", crate::human(m)));
+        parts.push(format!("peak memory {}{of}", crate::util::human(m)));
     }
     if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used(rec, "write_bytes")) {
         parts.push(format!(
             "read {}, wrote {}",
-            crate::human(r),
-            crate::human(w)
+            crate::util::human(r),
+            crate::util::human(w)
         ));
     }
     if let Some(p) = used(rec, "pids_peak") {

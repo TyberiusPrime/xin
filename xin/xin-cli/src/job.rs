@@ -1,17 +1,180 @@
-//! `xin job show` and `xin job enter`: what a job is and what happened to it, and a shell in its
-//! sandbox. (`xin job log`, `accessed` and `history` are in `log.rs`, `accessed.rs` and
+//! `xin job …`. Here: `show` and `enter`, what a job is and what happened to it, and a shell in
+//! its sandbox. (`xin job log`, `accessed` and `history` are in `log.rs`, `accessed.rs` and
 //! `snapshot.rs`.)
 
 use crate::err;
 use crate::error::Wrap;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 
+use clap::Subcommand;
+use clap_complete::engine::ArgValueCompleter;
 use xin_sandbox::{BuildJob, Input, Ref};
 use xin_store::{HashKind, Id, Pass, Store, Value};
 
-use crate::Res;
-use crate::snapshot::{jobs, latest_job, parse_id, snap8};
+use crate::context::Ctx;
+use crate::snapshot::{jobs, latest_job, parse_id, resolve_given, snap8};
+use crate::util::supervisor;
+use crate::{Res, accessed, complete, log, snapshot};
+
+#[derive(Subcommand)]
+pub(crate) enum JobCmd {
+    /// What a job is and what happened to it, and its script.
+    ///
+    /// State, outputs, base, inputs (by job), env, its latest run, and its script.
+    Show {
+        /// A job id.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// Look it up in this snapshot instead of the latest one that has it.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+        /// Print only the script (or command), e.g. to pipe it somewhere.
+        #[arg(long)]
+        script: bool,
+    },
+    /// The runs behind an object or job, and their logs.
+    ///
+    /// The run list and headers go to stderr, the log itself to stdout.
+    Log {
+        /// `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result
+        /// view, e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`,
+        /// `ih_…`, or bare hex).
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        what: String,
+        /// Show only stdout, without a header (default: stdout, then stderr, each under a
+        /// header).
+        #[arg(long, conflicts_with = "stderr")]
+        stdout: bool,
+        /// Show only stderr, without a header.
+        #[arg(long)]
+        stderr: bool,
+        /// Only list the runs (omit stdout / stderr).
+        #[arg(long, short)]
+        list: bool,
+        /// Look the job id up in this snapshot instead of the latest one that has it:
+        /// `HEAD~n`, a bookmark or a snapshot hash prefix (see `xin job history <job>`).
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+        /// Show the log of every run, not just the latest.
+        #[arg(long, short)]
+        all: bool,
+        /// Show the log of run N (the N of `run N/M` in the list) instead of the latest's,
+        /// with everything it used.
+        #[arg(long, short, value_name = "N", conflicts_with_all = ["all", "list"])]
+        run: Option<usize>,
+        /// The runs of every version the job id had (each ih over the snapshots), not only
+        /// of its current one: its literal last run, whatever its inputs were then.
+        #[arg(long, conflicts_with = "snap")]
+        history: bool,
+    },
+    // D-57
+    /// What the latest traced run of a job used, per input.
+    ///
+    /// Paths opened or executed, and paths only looked up (stat, or missing). Unused inputs may be
+    /// unneeded. Tracing is enabled with `"trace": true` in a job's `meta`.
+    Accessed {
+        /// `<job id>`, `<job id>:<output>`, or a hash prefix of an object or job.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        what: String,
+        /// List the paths, too.
+        #[arg(long, short)]
+        paths: bool,
+    },
+    /// A shell in a job's sandbox, its command in /etc/xin/rerun.
+    ///
+    /// A failed job: its kept attempt, outputs writable. A built one: writable copies of its
+    /// outputs, removed on exit; nothing done there changes its result.
+    Enter {
+        /// A job id, or what `xin failed list` prints (`failed/<ih-prefix>/<attempt>`), the path a build prints for it, or an ih prefix.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// Look the job up in this snapshot instead of the latest one that has it.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
+        snap: Option<String>,
+    },
+    /// A job's states and outputs over the snapshots.
+    ///
+    /// With a glob (quoted: `'align/*'`), every matching job's.
+    History {
+        /// A job id, a glob, or a path into the store (in `xin-results/` or any other result
+        /// view): the job that has it as an output.
+        #[arg(add = ArgValueCompleter::new(complete::jobs))]
+        job: String,
+        /// How many snapshots to look at.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+/// `xin job …`.
+pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
+    // The result view `xin job log` and others take paths in.
+    let results = Path::new(xin_graph::results::RESULTS_DIR);
+    let found = match cmd {
+        JobCmd::Show { job, snap, script } => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            show(&s, &job, snap.as_ref(), script)?;
+            true
+        }
+        JobCmd::Log {
+            what,
+            stdout,
+            stderr,
+            list,
+            snap,
+            all,
+            history,
+            run,
+        } => {
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            let streams: &[&str] = match (stdout, stderr) {
+                (true, _) => &["stdout"],
+                (_, true) => &["stderr"],
+                _ => &["stdout", "stderr"],
+            };
+            log::log(
+                &s,
+                results,
+                &what,
+                snap.as_ref(),
+                streams,
+                list,
+                all,
+                history,
+                run,
+            )?
+        }
+        JobCmd::Accessed { what, paths } => accessed::accessed(&cx.open()?, results, &what, paths)?,
+        JobCmd::Enter { job, snap } => {
+            // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
+            let sup = supervisor()?;
+            let s = cx.open()?;
+            let snap = resolve_given(&s, snap.as_deref())?;
+            return enter(&s, &sup, &job, snap.as_ref());
+        }
+        JobCmd::History { job, limit } => {
+            let s = cx.open()?;
+            let job = match log::job_of_path(&s, results, &job)? {
+                Some((id, output)) => {
+                    eprintln!("{job}: output {output} of job {id}");
+                    id
+                }
+                None => job,
+            };
+            snapshot::history(&s, Some(&job), limit)?;
+            true
+        }
+    };
+    Ok(if found {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
 
 type Entry = BTreeMap<String, Value>;
 
@@ -374,7 +537,7 @@ pub fn enter(
             let (ih, _) = the_recipe(store, &j, what)?;
             let outs = outputs(&j);
             if s(&j, "state") == "failed" || outs.is_empty() {
-                let attempt = crate::resolve_attempt(store, &ih.digest.to_hex()).map_err(|_| {
+                let attempt = crate::failed::resolve_attempt(store, &ih.digest.to_hex()).map_err(|_| {
                     err!(
                         "{what}: {} without outputs and without a kept attempt: nothing to enter",
                         s(&j, "state")
@@ -386,7 +549,7 @@ pub fn enter(
             }
         }
         None => {
-            let attempt = crate::resolve_attempt(store, what)
+            let attempt = crate::failed::resolve_attempt(store, what)
                 .wrap(|e| format!("{what}: not a job of any snapshot, and {e}"))?;
             xin_sandbox::enter_failed(store, sup, &attempt, None).pass()?
         }

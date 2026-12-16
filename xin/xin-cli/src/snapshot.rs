@@ -3,15 +3,244 @@
 use crate::err;
 use crate::error::{Context, Wrap};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
+use clap::Subcommand;
+use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
 use xin_store::{HashKind, HistoryEntry, Id, Pass, Store, Value};
 
-use crate::Res;
+use crate::context::Ctx;
 use crate::log::utc;
+use crate::{Res, complete};
 
 type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
+
+#[derive(Subcommand)]
+pub(crate) enum SnapshotCmd {
+    // D-37
+    /// The dated history of builds (snapshots), newest last.
+    ///
+    /// A job's history: `xin job history <job>`.
+    List {
+        /// How many snapshots to look at.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show a snapshot: its jobs, their states and outputs, and the files it keeps.
+    ///
+    /// The files are the graph and the sources it was made from: print them with `--graph`
+    /// and `--source`.
+    Show {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
+        snapshot: String,
+        /// Print this source file as it was (e.g. `main.py`).
+        #[arg(long, value_name = "PATH", conflicts_with = "graph")]
+        source: Option<String>,
+        /// Print the graph.
+        #[arg(long)]
+        graph: bool,
+    },
+    // D-68
+    /// Make a new working directory from a snapshot, to rebuild or branch off from it.
+    ///
+    /// It gets the snapshot's sources, `xin.json` and `xin.lock`, its ingested data and its results
+    /// (links), over the same project store, so everything it built is there. It has its own
+    /// history, starting at the snapshot; bookmarks are shared. `dir` must not exist; it may be
+    /// inside the project. Delete it with `rm -rf`.
+    Clone {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
+        snapshot: String,
+        dir: PathBuf,
+    },
+    // D-55, D-60
+    /// Link a snapshot's results into a directory, laid out like that build's view.
+    ///
+    /// Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root;
+    /// those keep their outputs alive in `xin store gc`. Entries no longer in the store are listed. Run
+    /// again to update it: stale links are replaced, while files and directories you added there
+    /// are left alone.
+    Link {
+        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix.
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
+        snapshot: String,
+        dir: Option<PathBuf>,
+        /// Every job's outputs at `<job id>/<output>` instead.
+        #[arg(long)]
+        jobs: bool,
+    },
+    /// Compare two snapshots by job id.
+    ///
+    /// The header says when each was built and what names it has (HEAD, `HEAD~n`, bookmarks).
+    Diff {
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
+        from: String,
+        #[arg(add = ArgValueCompleter::new(complete::snapshots), default_value = "HEAD")]
+        to: String,
+    },
+    // D-55
+    /// Name a snapshot (default: HEAD); without arguments, list bookmarks.
+    ///
+    /// An existing name is only moved with `--force`. In a project, the bookmark's outputs are
+    /// linked in `xin-results@<name>/`; deleting the bookmark removes that view.
+    Bookmark {
+        name: Option<String>,
+        #[arg(add = ArgValueCompleter::new(complete::snapshots))]
+        snapshot: Option<String>,
+        /// Delete the bookmark instead.
+        #[arg(short, long)]
+        delete: bool,
+        /// Move an existing bookmark to this snapshot (otherwise that is an error).
+        #[arg(short, long, conflicts_with = "delete")]
+        force: bool,
+    },
+}
+
+/// `xin snapshot …`.
+pub(crate) fn run(cx: &Ctx, cmd: SnapshotCmd) -> Res<ExitCode> {
+    let s = cx.open()?;
+    match cmd {
+        SnapshotCmd::List { limit } => history(&s, None, limit)?,
+        SnapshotCmd::Show {
+            snapshot,
+            source,
+            graph,
+        } => {
+            let snap = resolve_snap(&s, &snapshot)?;
+            if graph || source.is_some() {
+                show_file(&s, &snap, source.as_deref())?;
+            } else {
+                show(&s, &snap)?;
+            }
+        }
+        SnapshotCmd::Clone { snapshot, dir } => {
+            let snap = resolve_snap(&s, &snapshot)?;
+            if cx.root().is_none() || s.header().shared {
+                return Err(err!(
+                    "not a project store (<project>/.xin/store): `xin snapshot clone` clones a project"
+                ));
+            }
+            clone(&s, &snap, &dir)?;
+        }
+        SnapshotCmd::Link {
+            snapshot,
+            dir,
+            jobs,
+        } => {
+            let snap = resolve_snap(&s, &snapshot)?;
+            let project = cx.root();
+            let dir = match (dir, &project) {
+                (Some(d), _) => d,
+                (None, Some(root)) => {
+                    let name = match s.bookmark(&snapshot) {
+                        Ok(Some(_)) => snapshot.clone(),
+                        _ => snap8(&snap),
+                    };
+                    root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
+                }
+                (None, None) => {
+                    return Err(err!(
+                        "not a project store (<project>/.xin/store): name the directory"
+                    ));
+                }
+            };
+            view(&s, &snap, &dir, project.as_deref(), jobs)?;
+        }
+        SnapshotCmd::Diff { from, to } => diff(
+            &s,
+            (&resolve_snap(&s, &from)?, &from),
+            (&resolve_snap(&s, &to)?, &to),
+        )?,
+        SnapshotCmd::Bookmark {
+            name,
+            snapshot,
+            delete,
+            force,
+        } => bookmark(cx, &s, name, snapshot, delete, force)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `xin snapshot bookmark` (D-55): list them, delete one, or set one.
+fn bookmark(
+    cx: &Ctx,
+    s: &Store,
+    name: Option<String>,
+    snapshot: Option<String>,
+    delete: bool,
+    force: bool,
+) -> Res<()> {
+    match (name, delete) {
+        (None, _) => {
+            let b = s.bookmarks().pass()?;
+            if b.is_empty() {
+                println!("no bookmarks");
+                return Ok(());
+            }
+            // The first time it appeared in any working directory (D-68).
+            let mut built = std::collections::HashMap::new();
+            for e in s.all_history().pass()? {
+                built.entry(e.snap).or_insert(e.time_ms);
+            }
+            let when = |ms: Option<i64>| ms.map_or_else(|| "?".to_owned(), utc);
+            let mut rows = Vec::new();
+            for (n, id) in b {
+                rows.push(vec![
+                    n.clone(),
+                    when(s.bookmark_time_ms(&n).pass()?),
+                    snap8(&id),
+                    when(built.get(&id).copied()),
+                ]);
+            }
+            table(&["NAME", "SET (UTC)", "SNAPSHOT", "BUILT (UTC)"], &rows);
+        }
+        (Some(n), true) => {
+            if !s.delete_bookmark(&n).pass()? {
+                return Err(err!("no bookmark {n:?}"));
+            }
+            println!("deleted bookmark {n}");
+            if let Some(root) = cx.root() {
+                let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
+                if dir.exists() {
+                    xin_graph::results::remove_view(&dir).pass()?;
+                    println!("removed its view {}", dir.display());
+                }
+            }
+        }
+        (Some(n), false) => {
+            let id = resolve_snap(s, snapshot.as_deref().unwrap_or("HEAD"))?;
+            // Setting it to where it already points is a no-op, not a clash.
+            let old = s.bookmark(&n).pass()?;
+            if let Some(old) = old
+                && old != id
+                && !force
+            {
+                return Err(err!(
+                    "bookmark {n} already exists (→ {}); use -f/--force to move it",
+                    snap8(&old)
+                ));
+            }
+            // Left alone when unchanged, so its time stays when it was set.
+            if old != Some(id) {
+                s.set_bookmark(&n, &id).pass()?;
+            }
+            println!("{n} → {}", snap8(&id));
+            if let Some(root) = cx.root() {
+                let dir = root.join(format!("{}{n}", xin_graph::results::VIEW_PREFIX));
+                view(s, &id, &dir, Some(&root), false)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A snapshot given on the command line (`--snap`), resolved.
+pub fn resolve_given(store: &Store, given: Option<&str>) -> Res<Option<Id>> {
+    given.map(|r| resolve_snap(store, r)).transpose()
+}
 
 /// `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a snapshot hash
 /// prefix (`snap_…` or bare hex).

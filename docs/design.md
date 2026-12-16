@@ -3135,7 +3135,7 @@ a mismatch it simply breaks. When it matters, a `requires=` on `xin.use` is the 
 
 **D-100. A pruned clone: a new store with what one build of some targets needs**
 (`xin store pruned-clone <dir> [targets…] [--snap S] [--ingest-references]`; the first piece of making a store
-publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-cli/src/prune.rs`). The targets
+publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-cli/src/store/pruned_clone.rs`). The targets
 are what `xin build` takes (exports, job ids, globs; none: what a plain build builds), resolved
 in the latest build's graph (or `--snap`), and closed over what they need. Every one of those
 jobs must have a result in that snapshot; a failed, blocked or skipped one (or one the build
@@ -3175,7 +3175,7 @@ graph object stays whole (the program that wrote it, `xinfile.py`, can't be cut 
 and ingest records keep the paths data came from (provenance).
 
 **D-101. A `built` line says when the outputs came out as before** (refines D-78; implemented:
-`xin-cli/src/snapshot.rs` `Before`, `xin-cli/src/main.rs`). Early cutoff was visible only
+`xin-cli/src/snapshot.rs` `Before`, `xin-cli/src/build.rs`). Early cutoff was visible only
 afterwards (`xin snapshot diff`: "recipe changed, same outputs"). Now the build's own line says
 it: `built  means  e9c52915563a  0.0s  (same output as before)`; with several outputs, `(same
 outputs as before)` or `(same as before: pdf)` for some. "Before" is the job id's outputs in
@@ -3239,7 +3239,7 @@ done to a store, like `pruned-clone`, `forget` and `rm`, so it lives with them. 
 options, `--sweep` included. The old name is gone, without an alias (as in D-70, D-72).
 
 **D-105. `xin store prune` forgets old snapshots** (implemented: `xin-store/src/history_prune.rs`,
-`xin-cli/src/main.rs` `prune_history`, `xin-cli/src/snapshot.rs` `prune_notes`; refines D-21,
+`xin-cli/src/store/prune.rs`, `xin-cli/src/snapshot.rs` `prune_notes`; refines D-21,
 D-41). GC never shrinks the history: snapshots, recipes, execution records and logs stay
 forever, and `xin watch` makes a snapshot per change. A pruned clone (D-100) drops history,
 but only as a new store.
@@ -3475,7 +3475,7 @@ running the program came before that and couldn't be stopped: an edit saved whil
   (D-59's child `xin build`); a slow IFD round is the program's to avoid.
 
 **D-111. A git fetch without a commit says what it was pinned to** (implemented: the
-`fetched` line in `xin-cli/src/main.rs`; refines D-23, D-39). A git
+`fetched` line in `xin-cli/src/build.rs`; refines D-23, D-39). A git
 fetch without `rev`, or with a branch or tag, is pinned on first use like any fetch without a
 hash: the build line said `(downloaded, pinned in xin.lock; fa5eb1d67ae3)`, which doesn't say
 that a moving name was frozen, nor how to move on.
@@ -3502,7 +3502,7 @@ IFD results through them. They cluttered the project and its completions.
   leaves empty, as `remove_view` does), so existing projects are cleaned up too.
 
 **D-113. `xin store prune` forgets the pins only pruned snapshots used** (implemented:
-`pins_to_prune` in `xin-cli/src/main.rs`, `PinsUsed` in `xin-store/src/keep.rs`; refines D-23, D-100, D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
+`pins_to_prune` in `xin-cli/src/store/prune.rs`, `PinsUsed` in `xin-store/src/keep.rs`; refines D-23, D-100, D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
 can't be told from the graph alone, and a pin dropped by mistake is silently pinned again to
 whatever the source serves then. So it only grew: every URL, branch and netbuild recipe ever
 tried stayed. Prune knows better than the graph: snapshot results name the lock keys each job
@@ -3570,7 +3570,7 @@ not anything needs it, so the next `xin build` would run the job again.
 
 **D-116. The project declares how long its history keeps results: `xin.retention`**
 (implemented: `Retention` in `xin-store/src/keep.rs`, `declared_retention` in
-`xin-cli/src/main.rs`; refines
+`xin-cli/src/store/gc.rs`; refines
 D-41, D-105, D-113, D-114). GC's activity window (D-41) suits a project worked on now and then;
 one built by a cron job every hour, or a test project, wants "the last 10". The policy belongs
 to the project, like its stores (D-69), not to each `xin store gc` command line: it is
@@ -3628,6 +3628,9 @@ where a maintained crate does the same.
   `store prune`, `forget` and pruned clones; a scheduling core in `eval.rs` with checks and
   transfers as hooks; Nix code in one place; the node kinds' fields defined once for Rust and
   Python.
+- **The CLI's commands in one module per group** (`build.rs`, `job.rs`, `check.rs`,
+  `snapshot.rs`, `store/`, …), each with its clap types; what they start from (the store,
+  the project, its graph, other stores and lock file) in one place, `context.rs`.
 - **Kept ours:** hashing, sealing and the content stream (they are the format), cgroup v2,
   bubblewrap, the deadlock watchdog, fetching through the real tools (D-29).
 

@@ -1,0 +1,1985 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ /clear                                                                        
+
+❯ ok ,next step in our refactoring:                                             
+  Phase 1f: CLI structure                                                       
+                                                                                
+  - xin-cli/src/main.rs (2.6k lines; run and build about 400 lines each): one   
+  module per                                                                    
+    subcommand group; one shared "open the store, find the project, open the    
+  lock file" context                                                            
+    instead of the repeated preamble                                            
+
+  Read 1 file, ran 3 shell commands (ctrl+o to expand)
+
+● Reading main.rs to plan the split (3.5k lines: the CLI definitions, run ~660
+  lines, build ~640, plus store/gc/prune helpers).
+
+  Searched for 1 pattern, read 1 file, ran 3 shell commands (ctrl+o to expand)
+
+● I'll split main.rs so it keeps only the CLI types and dispatch, move each
+  subcommand group into its own module, and add a context.rs for the shared
+  store and lock setup. I'll do the slicing mechanically first, then rewrite the
+  dispatch. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(xin/xin-cli/src/context.rs)
+  ⎿  Wrote 116 lines to xin/xin-cli/src/context.rs
+       1 //! What the commands start from: the store (`--store`, or `.xin
+         /store` here), the project it is
+       2 //! the store of, that project's graph and other stores (D-42), 
+         and its lock file (D-23).
+       3 
+       4 use std::path::{Path, PathBuf};
+       5 
+       6 use fs_err as fs;
+       7 use xin_store::{InitOptions, Pass, Store};
+       8 
+     … +108 lines (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && cat
+      $S/refresh_roots >> context.rs && cat $S/refresh_roots | head -5; grep -n
+      "Ok(.*pass()?)" *.rs…)
+  ⎿  /// Rewrite this project's root in each of its stores (D-42): its stub
+     s there, plus the
+     /// outputs of jobs the graph places there (D-43). Failures are report
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/context.rs +25
+      114      xin_graph::results::project_root(store)
+      115  }
+      116 
+      117 +/// Rewrite this project's root in each of its stores (D-42): 
+          +its stubs there, plus the                                     
+      118 +/// outputs of jobs the graph places there (D-43). Failures ar
+          +e reported, not fatal: the                                    
+      119 +/// next build or gc tries again. Returns (store, objects root
+          +ed) for the stores done.                                      
+      120 +fn refresh_roots(                                             
+      121 +    project: &Store,                                          
+      122 +    attached: &[(String, Store)],                             
+      123 +    root: &std::path::Path,                                   
+      124 +    graph: &xin_graph::Graph,                                 
+      125 +) -> Vec<(String, usize)> {                                   
+      126 +    let mut done = Vec::new();                                
+      127 +    for (name, s) in attached.iter().filter(|(_, s)| s.writabl
+          +e()) {                                                        
+      128 +        let r = xin_graph::locations::wanted_in(project, graph
+          +, name)                                                       
+      129 +            .map_err(|e| e.to_string())                       
+      130 +            .and_then(|wanted| {                              
+      131 +                project                                       
+      132 +                    .refresh_root_in(s, root, &wanted)        
+      133 +                    .map_err(|e| e.to_string())               
+      134 +            });                                               
+      135 +        match r {                                             
+      136 +            Ok(n) => done.push((name.clone(), n)),            
+      137 +            Err(e) => eprintln!("xin: could not register this 
+          +project's root in store {name}: {e}"),                        
+      138 +        }                                                     
+      139 +    }                                                         
+      140 +    done                                                      
+      141 +}                                                             
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  31:        Store::open(&self.store_path, None).pass()
+     53:        let text = fs::read_to_string(&file).pass()?;
+     62:            return Store::open(p, None).pass();
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/context.rs +7 -7
+      28 
+      29      /// Open the store.
+      30      pub fn open(&self) -> Res<Store> {
+      31 -        Ok(Store::open(&self.store_path, None).pass()?)        
+      31 +        Store::open(&self.store_path, None).pass()             
+      32      }
+      33 
+      34      /// A command's own store argument (`xin store init|upgrade
+          |rm [PATH]`), else the store.
+     ...
+      59      /// `.xin/store`, created if there is none.
+      60      pub fn project_store(&self, root: &Path) -> Res<Store> {
+      61          if let Some(p) = &self.given {
+      62 -            return Ok(Store::open(p, None).pass()?);           
+      62 +            return Store::open(p, None).pass();                
+      63          }
+      64          let p = root.join(".xin/store");
+      65          if p.join(xin_store::store::HEADER).exists() {
+      66 -            Ok(Store::open(&p, None).pass()?)                  
+      66 +            Store::open(&p, None).pass()                       
+      67          } else if let Ok(to) = fs::read_link(&p) {
+      68              // A clone (D-68) whose link no longer leads to its
+           project's store.
+      69              Err(err!(
+     ...
+      76              eprintln!("xin: creating the project store {}", p.d
+          isplay());
+      77              fs::create_dir_all(&p).pass()?;
+      78              xin_py::ignore_xin_dir(root).pass()?;
+      79 -            Ok(Store::init(&p, InitOptions::default()).pass()?)
+      79 +            Store::init(&p, InitOptions::default()).pass()     
+      80          }
+      81      }
+      82  }
+     ...
+       95 
+       96      /// The stores the graph declares (D-42), with `project` t
+           he project's own store.
+       97      pub fn open_stores(&self, project: &Store) -> Res<Vec<(Str
+           ing, Store)>> {
+       98 -        Ok(self.graph.open_stores(&self.root, project).pass()?
+          -)                                                             
+       98 +        self.graph.open_stores(&self.root, project).pass()    
+       99      }
+      100 
+      101      /// [`refresh_roots`] for this project.
+     ...
+      117  /// Rewrite this project's root in each of its stores (D-42): 
+           its stubs there, plus the
+      118  /// outputs of jobs the graph places there (D-43). Failures ar
+           e reported, not fatal: the
+      119  /// next build or gc tries again. Returns (store, objects root
+           ed) for the stores done.
+     … +9 lines (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && {
+      cat <<'EOF'…)
+  ⎿  17:pub(crate) fn supervisor() -> Res<Supervisor> {
+     36:pub(crate) fn confirm(question: &str) -> Res<bool> {
+     49:pub(crate) fn human(bytes: u64) -> String {
+     … +3 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/util.rs +97
+       1 +//! Small helpers the commands share: the delegated cgroup scop
+         +e, confirmation, sizes and                                     
+       2 +//! durations on the command line.                             
+       3 +                                                               
+       4 +use std::ffi::OsString;                                        
+       5 +use std::io::{BufRead, IsTerminal, Write};                     
+       6 +use std::os::unix::process::CommandExt;                        
+       7 +use std::process::Command;                                     
+       8 +                                                               
+       9 +use xin_sandbox::Supervisor;                                   
+      10 +use xin_sandbox::cgroup::CgroupError;                          
+      11 +use xin_store::{Pass, passed};                                 
+      12 +                                                               
+      13 +use crate::{Res, err};                                         
+      14 +                                                               
+      15 +/// Take over our delegated cgroup scope, re-executing via syst
+         +emd-run if we're not in                                        
+      16 +/// one yet (D-32).                                            
+      17 +pub(crate) fn supervisor() -> Res<Supervisor> {                
+      18 +    match Supervisor::enter() {                                
+      19 +        Ok(sup) => Ok(sup),                                    
+      20 +        Err(e)                                                 
+      21 +            if matches!(e.current_context(), CgroupError::NotDe
+         +legated(_))                                                    
+      22 +                && std::env::var_os("XIN_SCOPED").is_none() => 
+      23 +        {                                                      
+      24 +            let err = Command::new("systemd-run")              
+      25 +                .args(["--user", "--scope", "-p", "Delegate=yes
+         +", "-q"])                                                      
+      26 +                .arg(std::env::current_exe().pass()?)          
+      27 +                .args(std::env::args_os().skip(1).collect::<Vec
+         +<OsString>>())                                                 
+      28 +                .env("XIN_SCOPED", "1")                        
+      29 +                .exec();                                       
+      30 +            Err(err!("could not re-execute via systemd-run: {er
+         +r}"))                                                          
+      31 +        }                                                      
+      32 +        Err(e) => Err(passed(e)),                              
+      33 +    }                                                          
+      34 +}                                                              
+      35 +                                                               
+      36 +pub(crate) fn confirm(question: &str) -> Res<bool> {           
+      37 +    if !std::io::stdin().is_terminal() {                       
+      38 +        return Err(err!(                                       
+      39 +            "refusing without confirmation on a non-terminal; p
+         +ass --yes"                                                     
+      40 +        ));                                                    
+     … +57 lines (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && {
+      cat <<'EOF'…)
+  ⎿  13:use crate::{err, error, style, watch};
+     201:    pub error: xin_store::Report<crate::error::CliError>,
+     227:        |error: xin_store::Report<crate::error::CliError>, watch:
+     &xin_py::MadeFrom| NotLoaded {
+  ⎿  Created xin/xin-cli/src/program.rs +264
+        1 +//! The graph program (D-74) as the CLI runs it: its IFD round
+          +s are `xin build`s of ours, its                               
+        2 +//! output and messages go to the terminal; and [`load`], the 
+          +graph of `xin build` and                                      
+        3 +//! `xin watch`, from the program or the graph file.          
+        4 +                                                              
+        5 +use std::os::unix::process::CommandExt;                       
+        6 +use std::path::{Path, PathBuf};                               
+        7 +use std::process::Command;                                    
+        8 +use std::sync::Arc;                                           
+        9 +                                                              
+       10 +use fs_err as fs;                                             
+       11 +use xin_store::{Pass, Report, passed};                        
+       12 +                                                              
+       13 +use crate::{err, error, style, watch};                        
+       14 +                                                              
+       15 +/// What the graph program needs from the CLI (D-74, D-77): it
+          +s IFD rounds, each a                                          
+       16 +/// `xin build -f <graph> xin-ifd`, a child of ours, in our cg
+          +roup scope; its output, marked;                               
+       17 +/// xin's messages about it, coloured.                        
+       18 +struct ProgramHost {                                          
+       19 +    store: Option<PathBuf>,                                   
+       20 +    /// The files the program read, as it said when it ended. 
+       21 +    loaded: xin_py::MadeFrom,                                 
+       22 +    /// Stops this run (`xin watch`, D-110): its children are 
+          +registered there.                                             
+       23 +    stopper: Option<Arc<watch::Stopper>>,                     
+       24 +}                                                             
+       25 +                                                              
+       26 +impl ProgramHost {                                            
+       27 +    /// `xin build -f <graph> <export>`, a child of ours. Quie
+          +t (D-78): a round whose jobs are                              
+       28 +    /// all cached is its header alone.                       
+       29 +    fn build_export(&self, graph: &Path, export: &str) -> Resu
+          +lt<(), String> {                                              
+       30 +        let exe = std::env::current_exe().map_err(|e| format!(
+          +"can't find xin itself: {e}"))?;                              
+       31 +        let mut cmd = Command::new(exe);                      
+       32 +        if let Some(s) = &self.store {                        
+       33 +            cmd.arg("--store").arg(s);                        
+       34 +        }                                                     
+       35 +        // Our status line stays ours: the child's output scro
+          +lls above it.                                                 
+       36 +        cmd.args([                                            
+       37 +            "--color",                                        
+       38 +            style::child_arg(),                               
+       39 +            "--no-status",                                    
+       40 +            "build",                                          
+     … +224 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Moved the shared helpers into context.rs, util.rs and program.rs. Next is
+  build.rs, where I'm splitting the 640-line build into named steps.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Write(xin/xin-cli/src/build.rs)
+  ⎿  Wrote 814 lines to xin/xin-cli/src/build.rs
+       1 //! `xin build`, `xin watch` (D-36, D-53, D-60, D-61), `xin eval
+         ` and `xin init` (D-74): run the
+       2 //! graph program, evaluate its graph, and say what each job did
+         .
+       3 
+       4 use std::cell::{Cell, RefCell};
+       5 use std::collections::BTreeMap;
+       6 use std::path::{Path, PathBuf};
+       7 use std::process::ExitCode;
+       8 use std::sync::Arc;
+     … +806 lines (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin-cli/src &&
+      S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && sed -i
+      's/#\[allow(non_camel_case_types)\]\n//; s/Report_/Progress/g…)
+  ⎿  817:    use xin_graph::Status;
+  ⎿  Updated xin/xin-cli/src/build.rs +77 -4
+      286          targets: Some(target.jobs.clone()),
+      287          linked: target.leaves.iter().map(|l| l.job.clone()).co
+           llect(),
+      288      };
+      289 -    let report = Report_ {                                    
+      289 +    let report = Progress {                                   
+      290          store: &store,
+      291          root: &root,
+      292          attached: &attached,
+     ...
+      327 
+      328  /// What a build says as its versions are evaluated: a line pe
+           r job as it settles, the result
+      329  /// view kept up to date (D-60), and a summary per version.
+      330 -#[allow(non_camel_case_types)]                                
+      331 -struct Report_<'a> {                                          
+      330 +struct Progress<'a> {                                         
+      331      store: &'a Store,
+      332      root: &'a Path,
+      333      attached: &'a [(String, Store)],
+     ...
+      346      before: RefCell<snapshot::Before<'a>>,
+      347  }
+      348 
+      350 -impl Report_<'_> {                                            
+      349 +impl Progress<'_> {                                           
+      350      /// A job settled.
+      351      fn settled(&self, id: &str, st: &Status) {
+      352          let Some(line) = self.line(id, st) else {
+     ...
+      811      }
+      812  }
+      813 
+      814 +/// A job state `xin build -q` leaves out (D-78): a cache hit,
+          + or a leaf that was already                                   
+      815 +/// there (unchanged, pinned, in the store).                  
+      816 +fn unremarkable(st: &xin_graph::Status) -> bool {             
+      817 +    use xin_graph::Status;                                    
+      818 +    match st {                                                
+      819 +        Status::Cached { from, .. } => from.is_none(),        
+      820 +        Status::Ingested { how, .. } => matches!(how, xin_stor
+          +e::Ingested::Cached),                                         
+      821 +        Status::Written { new, .. } => !new,                  
+      822 +        Status::Referenced { how, .. } => matches!(how, xin_st
+          +ore::Referenced::Unchanged),                                  
+      823 +        Status::Resolved { how, .. } => matches!(             
+      824 +            how,                                              
+      825 +            xin_sandbox::nix::How::Pinned | xin_sandbox::nix::
+          +How::Unchanged                                                
+     … +62 lines (ctrl+o to expand)
+
+● Bash(sed -i '817d' build.rs && sed -n 812,822p build.rs)
+  ⎿  }
+
+     /// A job state `xin build -q` leaves out (D-78): a cache hit, or a le
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs -1
+      814  /// A job state `xin build -q` leaves out (D-78): a cache hit,
+            or a leaf that was already
+      815  /// there (unchanged, pinned, in the store).
+      816  fn unremarkable(st: &xin_graph::Status) -> bool {
+      817 -    use xin_graph::Status;                                    
+      817      match st {
+      818          Status::Cached { from, .. } => from.is_none(),
+      819          Status::Ingested { how, .. } => matches!(how, xin_stor
+           e::Ingested::Cached),
+
+● Bash(mkdir -p store && git mv prune.rs store/pruned_clone.rs && git mv
+      forget.rs store/forget.rs &&
+      S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && grep…)
+  ⎿  45:        dry_run: bool,
+     46:        /// Resolve exports and globs in this snapshot instead of t
+     he latest build.
+     … +65 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-cli/src/prune.rs -130
+        1 -//! `xin store pruned-clone` (D-100): a new store with what a 
+          -build of some targets needs.                                  
+        2 -                                                              
+        3 -use crate::err;                                               
+        4 -use crate::error::{Context, Wrap};                            
+        5 -use std::collections::BTreeSet;                               
+        6 -use std::path::Path;                                          
+        7 -                                                              
+        8 -use fs_err as fs;                                             
+        9 -use xin_store::{HashKind, Id, Pass, Store, Value};            
+       10 -                                                              
+       11 -use crate::snapshot::{jobs, snap8};                           
+       12 -use crate::{Res, human, project_of};                          
+       13 -                                                              
+       14 -/// Clone into `dest` what building `targets` (as `xin build` 
+          -takes them; none: what a plain                                
+       15 -/// build builds) needs in snapshot `given` (default: the late
+          -st build).                                                    
+       16 -pub fn pruned_clone(                                          
+       17 -    store: &Store,                                            
+       18 -    store_path: &Path,                                        
+       19 -    dest: &Path,                                              
+       20 -    targets: &[String],                                       
+       21 -    given: Option<&Id>,                                       
+       22 -    ingest_references: bool,                                  
+       23 -) -> Res<()> {                                                
+       24 -    let snap = match given {                                  
+       25 -        Some(s) => *s,                                        
+       26 -        None => store                                         
+       27 -            .history()                                        
+       28 -            .pass()?                                          
+       29 -            .last()                                           
+       30 -            .map(|e| e.snap)                                  
+       31 -            .context("no build yet: nothing to clone")?,      
+       32 -    };                                                        
+       33 -    let (m, _) = jobs(store, &snap)?;                         
+       34 -    let graph = match m.get("graph") {                        
+       35 -        Some(Value::Str(g)) => {                              
+       36 -            let text =                                        
+       37 -                fs::read_to_string(store.object_path(&Id::pars
+          -e_as(HashKind::Oh, g).pass()?))                               
+       38 -                    .pass()?;                                 
+       39 -            xin_graph::parse(&text).wrap(|e| {                
+       40 -                format!(                                      
+     … +90 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-cli/src/forget.rs -150
+        1 -//! `xin store forget` (D-92): remove jobs' outputs from the s
+          -tore, so that the next build runs                             
+        2 -//! them again.                                               
+        3 -                                                              
+        4 -use crate::err;                                               
+        5 -use std::collections::{BTreeMap, BTreeSet};                   
+        6 -use std::path::Path;                                          
+        7 -use std::process::ExitCode;                                   
+        8 -                                                              
+        9 -use fs_err as fs;                                             
+       10 -use xin_graph::Node;                                          
+       11 -use xin_store::{HashKind, Id, Pass, Store, Value};            
+       12 -                                                              
+       13 -use crate::Res;                                               
+       14 -use crate::log::{Target, find};                               
+       15 -use crate::snapshot::{jobs, parse_id, snap8};                 
+       16 -                                                              
+       17 -fn short(oh: &Id) -> String {                                 
+       18 -    oh.digest.to_hex()[..12].to_owned()                       
+       19 -}                                                             
+       20 -                                                              
+       21 -/// Each of `what`: an export (its jobs), a glob over job ids 
+          -(`'align/*'`, `qc/**`): build jobs                            
+       22 -/// only, in snapshot `snap` (default: the latest build). Othe
+          -rwise what `xin job log` takes: a                             
+       23 -/// job id (all its outputs), `job:output`, a path in the resu
+          -lt view, a hash prefix.                                       
+       24 -pub fn forget(store: &Store, what: &[String], given: Option<&I
+          -d>, dry_run: bool) -> Res<ExitCode> {                         
+       25 -    let snap = match given {                                  
+       26 -        Some(s) => Some(*s),                                  
+       27 -        None => store.history().pass()?.last().map(|e| e.snap)
+          -,                                                             
+       28 -    };                                                        
+       29 -    // The snapshot's graph and job entries, for exports and g
+          -lobs.                                                         
+       30 -    let (graph, entries) = match &snap {                      
+       31 -        Some(s) => {                                          
+       32 -            let (m, entries) = jobs(store, s)?;               
+       33 -            let graph = match m.get("graph") {                
+       34 -                Some(Value::Str(g)) => {                      
+       35 -                    let oh = Id::parse_as(HashKind::Oh, g).pas
+          -s()?;                                                         
+       36 -                    fs::read_to_string(store.object_path(&oh))
+       37 -                        .ok()                                 
+       38 -                        .and_then(|t| xin_graph::parse(&t).ok(
+          -))                                                            
+       39 -                }                                             
+       40 -                _ => None,                                    
+     … +110 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/store/pruned_clone.rs +130
+        1 +//! `xin store pruned-clone` (D-100): a new store with what a 
+          +build of some targets needs.                                  
+        2 +                                                              
+        3 +use crate::err;                                               
+        4 +use crate::error::{Context, Wrap};                            
+        5 +use std::collections::BTreeSet;                               
+        6 +use std::path::Path;                                          
+        7 +                                                              
+        8 +use fs_err as fs;                                             
+        9 +use xin_store::{HashKind, Id, Pass, Store, Value};            
+       10 +                                                              
+       11 +use crate::snapshot::{jobs, snap8};                           
+       12 +use crate::{Res, human, project_of};                          
+       13 +                                                              
+       14 +/// Clone into `dest` what building `targets` (as `xin build` 
+          +takes them; none: what a plain                                
+       15 +/// build builds) needs in snapshot `given` (default: the late
+          +st build).                                                    
+       16 +pub fn pruned_clone(                                          
+       17 +    store: &Store,                                            
+       18 +    store_path: &Path,                                        
+       19 +    dest: &Path,                                              
+       20 +    targets: &[String],                                       
+       21 +    given: Option<&Id>,                                       
+       22 +    ingest_references: bool,                                  
+       23 +) -> Res<()> {                                                
+       24 +    let snap = match given {                                  
+       25 +        Some(s) => *s,                                        
+       26 +        None => store                                         
+       27 +            .history()                                        
+       28 +            .pass()?                                          
+       29 +            .last()                                           
+       30 +            .map(|e| e.snap)                                  
+       31 +            .context("no build yet: nothing to clone")?,      
+       32 +    };                                                        
+       33 +    let (m, _) = jobs(store, &snap)?;                         
+       34 +    let graph = match m.get("graph") {                        
+       35 +        Some(Value::Str(g)) => {                              
+       36 +            let text =                                        
+       37 +                fs::read_to_string(store.object_path(&Id::pars
+          +e_as(HashKind::Oh, g).pass()?))                               
+       38 +                    .pass()?;                                 
+       39 +            xin_graph::parse(&text).wrap(|e| {                
+       40 +                format!(                                      
+     … +90 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/store/forget.rs +150
+        1 +//! `xin store forget` (D-92): remove jobs' outputs from the s
+          +tore, so that the next build runs                             
+        2 +//! them again.                                               
+        3 +                                                              
+        4 +use crate::err;                                               
+        5 +use std::collections::{BTreeMap, BTreeSet};                   
+        6 +use std::path::Path;                                          
+        7 +use std::process::ExitCode;                                   
+        8 +                                                              
+        9 +use fs_err as fs;                                             
+       10 +use xin_graph::Node;                                          
+       11 +use xin_store::{HashKind, Id, Pass, Store, Value};            
+       12 +                                                              
+       13 +use crate::Res;                                               
+       14 +use crate::log::{Target, find};                               
+       15 +use crate::snapshot::{jobs, parse_id, snap8};                 
+       16 +                                                              
+       17 +fn short(oh: &Id) -> String {                                 
+       18 +    oh.digest.to_hex()[..12].to_owned()                       
+       19 +}                                                             
+       20 +                                                              
+       21 +/// Each of `what`: an export (its jobs), a glob over job ids 
+          +(`'align/*'`, `qc/**`): build jobs                            
+       22 +/// only, in snapshot `snap` (default: the latest build). Othe
+          +rwise what `xin job log` takes: a                             
+       23 +/// job id (all its outputs), `job:output`, a path in the resu
+          +lt view, a hash prefix.                                       
+       24 +pub fn forget(store: &Store, what: &[String], given: Option<&I
+          +d>, dry_run: bool) -> Res<ExitCode> {                         
+       25 +    let snap = match given {                                  
+       26 +        Some(s) => Some(*s),                                  
+       27 +        None => store.history().pass()?.last().map(|e| e.snap)
+          +,                                                             
+       28 +    };                                                        
+       29 +    // The snapshot's graph and job entries, for exports and g
+          +lobs.                                                         
+       30 +    let (graph, entries) = match &snap {                      
+       31 +        Some(s) => {                                          
+       32 +            let (m, entries) = jobs(store, s)?;               
+       33 +            let graph = match m.get("graph") {                
+       34 +                Some(Value::Str(g)) => {                      
+       35 +                    let oh = Id::parse_as(HashKind::Oh, g).pas
+          +s()?;                                                         
+       36 +                    fs::read_to_string(store.object_path(&oh))
+       37 +                        .ok()                                 
+       38 +                        .and_then(|t| xin_graph::parse(&t).ok(
+          +))                                                            
+       39 +                }                                             
+       40 +                _ => None,                                    
+     … +110 lines (ctrl+o to expand)
+
+● build.rs is done; now the xin store group becomes a store/ directory (gc,
+  prune, pruned clone, forget, locations, nix archive).
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 2 new diagnostic issues in 1 file (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && python3 -
+      <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/parts/'…)
+  ⎿  14:/// `xin store gc`'s options.
+     16:pub(crate) struct GcArgs {
+     40:/// `xin store gc` (D-41, D-104).
+     … +15 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/store/gc.rs +309
+        1 +//! `xin store gc` (D-41, D-104), and the retention rules (D-1
+          +16) it shares with `xin store                                 
+        2 +//! prune`.                                                   
+        3 +                                                              
+        4 +use std::process::ExitCode;                                   
+        5 +                                                              
+        6 +use fs_err as fs;                                             
+        7 +use xin_store::{Id, Pass, Store, Value};                      
+        8 +                                                              
+        9 +use crate::Res;                                               
+       10 +use crate::context::Ctx;                                      
+       11 +use crate::log;                                               
+       12 +use crate::util::human;                                       
+       13 +                                                              
+       14 +/// `xin store gc`'s options.                                 
+       15 +#[derive(clap::Args)]                                         
+       16 +pub(crate) struct GcArgs {                                    
+       17 +    /// Only show what would be deleted.                      
+       18 +    #[arg(short = 'n', long)]                                 
+       19 +    dry_run: bool,                                            
+       20 +    /// Also delete unused objects that were copied in by `ing
+          +est`. Their source may                                        
+       21 +    /// have changed since, so they can be irreplaceable.     
+       22 +    #[arg(long)]                                              
+       23 +    remove_ingested: bool,                                    
+       24 +    /// How many earlier days with changes keep their earliest
+          + and median build (default:                                   
+       25 +    /// the program's `xin.retention`, else 30).              
+       26 +    #[arg(long)]                                              
+       27 +    days: Option<usize>,                                      
+       28 +    /// List every kept snapshot.                             
+       29 +    #[arg(short, long)]                                       
+       30 +    verbose: bool,                                            
+       31 +    /// Report project roots (of a shared store) not refreshed
+          + for this many days.                                          
+       32 +    #[arg(long, default_value_t = 90)]                        
+       33 +    stale_days: i64,                                          
+       34 +    /// Don't collect: only delete the trash of earlier collec
+          +tions, whoever owns it.                                       
+       35 +    /// Other users' trash needs root (e.g. a cron job for a s
+          +hared store).                                                 
+       36 +    #[arg(long, conflicts_with_all = ["dry_run", "remove_inges
+          +ted"])]                                                       
+       37 +    sweep: bool,                                              
+       38 +}                                                             
+       39 +                                                              
+       40 +/// `xin store gc` (D-41, D-104).                             
+     … +269 lines (ctrl+o to expand)
+
+● Bash(sed -i 's/^pub(super) fn keep_word(/fn keep_word(/; s/^pub(super) fn
+      retention_words(/fn retention_words(/' store/gc.rs &&
+      S=/tmp/claude/claude-1001/s/256438077…)
+  ⎿  12:use crate::context::{Ctx, LOCK, project_of};
+     18:pub(crate) struct PruneArgs {
+     42:fn local_time_ms(s: &str) -> Res<i64> {
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/store/gc.rs +2 -2
+      263  }
+      264 
+      265  /// `last 10, the days with changes of the last 30`, for a rep
+           ort.
+      266 -pub(super) fn retention_words(r: &xin_store::Retention) -> Str
+          -ing {                                                         
+      266 +fn retention_words(r: &xin_store::Retention) -> String {      
+      267      let mut w = vec![];
+      268      match r.days {
+      269          Some(d) => w.push(format!(
+     ...
+      294          .join(", ")
+      295  }
+      296 
+      297 -pub(super) fn keep_word(k: xin_store::Keep) -> &'static str { 
+      297 +fn keep_word(k: xin_store::Keep) -> &'static str {            
+      298      match k {
+      299          xin_store::Keep::Head => "HEAD",
+      300          xin_store::Keep::Bookmark => "bookmark",
+  ⎿  Created xin/xin-cli/src/store/prune.rs +285
+        1 +//! `xin store prune` (D-105): forget old snapshots, the recor
+          +ds and logs only they needed, and                             
+        2 +//! the pins only they used (D-113).                          
+        3 +                                                              
+        4 +use std::collections::{BTreeMap, BTreeSet};                   
+        5 +use std::path::{Path, PathBuf};                               
+        6 +use std::process::ExitCode;                                   
+        7 +                                                              
+        8 +use fs_err as fs;                                             
+        9 +use xin_store::{Id, LockFile, Pass, Store};                   
+       10 +                                                              
+       11 +use super::gc::{declared_retention, keep_words, retention_with
+          +};                                                            
+       12 +use crate::context::{Ctx, LOCK, project_of};                  
+       13 +use crate::util::{confirm, human};                            
+       14 +use crate::{Res, err, log};                                   
+       15 +                                                              
+       16 +/// `xin store prune`'s options.                              
+       17 +#[derive(clap::Args)]                                         
+       18 +pub(crate) struct PruneArgs {                                 
+       19 +    /// Only show what would be pruned.                       
+       20 +    #[arg(short = 'n', long)]                                 
+       21 +    dry_run: bool,                                            
+       22 +    /// Don't ask for confirmation.                           
+       23 +    #[arg(short, long)]                                       
+       24 +    yes: bool,                                                
+       25 +    /// How many earlier days with changes keep their earliest
+          + and median build (as in                                      
+       26 +    /// `xin store gc`; default: the program's `xin.retention`
+          +, else 30).                                                   
+       27 +    #[arg(long, conflicts_with = "before")]                   
+       28 +    days: Option<usize>,                                      
+       29 +    /// Instead: prune every snapshot made before this local d
+          +ate or time                                                   
+       30 +    /// (`2026-11-30`, `2026-11-30 14:00`).                   
+       31 +    #[arg(long, value_name = "DATE")]                         
+       32 +    before: Option<String>,                                   
+       33 +    /// List every kept snapshot.                             
+       34 +    #[arg(short, long)]                                       
+       35 +    verbose: bool,                                            
+       36 +    /// Leave `xin.lock` as it is (else the pins only pruned s
+          +napshots used go too).                                        
+       37 +    #[arg(long)]                                              
+       38 +    keep_pins: bool,                                          
+       39 +}                                                             
+       40 +                                                              
+     … +245 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='store/prune.rs'; s=open(p).read()…)
+  ⎿  fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<E
+     xitCode> {
+         use xin_graph::locations as loc;
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/store/prune.rs +4 -4
+       9  use xin_store::{Id, LockFile, Pass, Store};
+      10 
+      11  use super::gc::{declared_retention, keep_words, retention_with}
+          ;
+      12 -use crate::context::{Ctx, LOCK, project_of};                   
+      12 +use crate::context::{Ctx, LOCK};                               
+      13  use crate::util::{confirm, human};
+      14  use crate::{Res, err, log};
+      15 
+     ...
+      58 
+      59  /// The snapshots the result views of the project and its clone
+          s are named after
+      60  /// (`xin-results@<8 hex>/`; bookmarks are kept anyway).
+      61 -fn view_snapshots(s: &Store, store_path: &Path) -> Res<Vec<Id>>
+         - {                                                             
+      62 -    let mut roots: Vec<PathBuf> = project_of(store_path).into_i
+         -ter().collect();                                               
+      61 +fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Id>> {       
+      62 +    let mut roots: Vec<PathBuf> = cx.root().into_iter().collect
+         +();                                                            
+      63      roots.extend(s.worktrees().pass()?.into_iter().filter_map(|
+          w| w.root));
+      64      let all = s.all_history().pass()?;
+      65      let mut out = vec![];
+     ...
+      103          dry_run: true,
+      104          retention,
+      105          before_ms: before.map(local_time_ms).transpose()?,
+      106 -        keep: view_snapshots(s, &cx.store_path)?,             
+      106 +        keep: view_snapshots(cx, s)?,                         
+      107      };
+      108      // First what it would do; then, confirmed, do it.
+      109      let r = s.prune_history(&opts).pass()?;
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat > /tmp/claude/claude-1001/s/256438077598/scratchpad/loc.py <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/parts/'…)
+  ⎿  ['    let Project { root, graph } = cx.project()?;']
+  ⎿  Created xin/xin-cli/src/store/locations.rs +159
+        1 +//! `xin store locations verify|makeitso` (D-45): where jobs' 
+          +results are, compared with where                              
+        2 +//! the graph wants them (`meta.store`, D-43).                
+        3 +                                                              
+        4 +use std::process::ExitCode;                                   
+        5 +                                                              
+        6 +use clap::Subcommand;                                         
+        7 +use fs_err as fs;                                             
+        8 +use xin_graph::locations as loc;                              
+        9 +use xin_store::Pass;                                          
+       10 +                                                              
+       11 +use crate::context::{Ctx, LOCK, Project, refresh_roots};      
+       12 +use crate::util::human;                                       
+       13 +use crate::{Res, snapshot};                                   
+       14 +                                                              
+       15 +#[derive(Subcommand)]                                         
+       16 +pub(crate) enum LocationsCmd {                                
+       17 +    /// List the jobs whose result is not in the store the gra
+          +ph wants it in.                                               
+       18 +    ///                                                       
+       19 +    /// That is the store their `meta.store` names, or the pro
+          +ject store; shows where it is                                 
+       20 +    /// instead. Exit status 1 if there are any.              
+       21 +    Verify {                                                  
+       22 +        /// List every job, not only the misplaced ones.      
+       23 +        #[arg(short, long)]                                   
+       24 +        all: bool,                                            
+       25 +    },                                                        
+       26 +    /// Copy every misplaced job's result into the store the g
+          +raph wants it in.                                             
+       27 +    ///                                                       
+       28 +    /// Up into a shared store, down into the project store, o
+          +r across, and claims it there.                                
+       29 +    /// Logged like a build: execution records and a snapshot.
+       30 +    #[command(name = "makeitso")]                             
+       31 +    MakeItSo {                                                
+       32 +        /// Also drop the other copies: the project's own copy
+          + of a result placed elsewhere                                 
+       33 +        /// (needs the project store to ourselves), and in oth
+          +er stores whatever no other                                   
+       34 +        /// project and no running process needs.             
+       35 +        #[arg(long)]                                          
+       36 +        remove: bool,                                         
+       37 +    },                                                        
+       38 +}                                                             
+       39 +                                                              
+       40 +/// `xin store locations verify|makeitso` (D-45).             
+     … +119 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/store/nix.rs +116
+        1 +//! `xin store nix archive` (D-106): the `nix` nodes' paths in
+          +to the store, with what they were                             
+        2 +//! made from.                                                
+        3 +                                                              
+        4 +use std::process::ExitCode;                                   
+        5 +                                                              
+        6 +use clap::Subcommand;                                         
+        7 +use xin_sandbox::nix_archive as na;                           
+        8 +use xin_store::{LockFile, Pass};                              
+        9 +                                                              
+       10 +use crate::context::{Ctx, LOCK};                              
+       11 +use crate::error::Context;                                    
+       12 +use crate::util::human;                                       
+       13 +use crate::{Res, err};                                        
+       14 +                                                              
+       15 +#[derive(Subcommand)]                                         
+       16 +pub(crate) enum StoreNixCmd {                                 
+       17 +    /// Copy the `nix` nodes' paths into the store, with what 
+          +they were made from.                                          
+       18 +    ///                                                       
+       19 +    /// For each path pinned in `xin.lock`: the path and its r
+          +untime closure, its derivation                                
+       20 +    /// and every derivation it was built from, the plain sour
+          +ces, the downloads (the outputs                               
+       21 +    /// of fixed-output derivations) and the flake's sources, 
+          +nixpkgs included. The store then                              
+       22 +    /// no longer needs the host's Nix store for them, and has
+          + what it takes to rebuild them                                
+       23 +    /// without network. Paths already archived are skipped.  
+       24 +    Archive {                                                 
+       25 +        /// Only the `nix` nodes these jobs use (job ids, as i
+          +n `xin.lock`).                                                
+       26 +        jobs: Vec<String>,                                    
+       27 +        /// Only list what would be archived.                 
+       28 +        #[arg(short = 'n', long)]                             
+       29 +        dry_run: bool,                                        
+       30 +    },                                                        
+       31 +}                                                             
+       32 +                                                              
+       33 +/// `xin store nix archive` (D-106).                          
+       34 +pub(super) fn run(cx: &Ctx, cmd: StoreNixCmd) -> Res<ExitCode>
+          + {                                                            
+       35 +    let StoreNixCmd::Archive { jobs, dry_run } = cmd;         
+       36 +    let root = cx                                             
+       37 +        .root()                                               
+       38 +        .context("`xin store nix archive` works on a project's
+          + store: run it in the project")?;                             
+       39 +    let lock = LockFile::load(&root.join(LOCK)).pass()?;      
+       40 +    let nodes = na::pinned_nodes(&lock, &root, &jobs).pass()?;
+     … +76 lines (ctrl+o to expand)
+
+● Locations and nix archive are moved; now writing store/mod.rs, the xin store
+  dispatch with its small handlers.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && {
+      cat <<'EOF'…)
+  ⎿  /// `xin store attach` (D-42, D-73): after the project or an attached
+     store moved, re-register the Nix
+     /// GC roots of every store we can write, point broken glue stubs at t
+     … +24 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/store/mod.rs +338
+        1 +//! `xin store …`: create, list, remove and repair stores, col
+          +lect garbage (`gc.rs`), prune the                             
+        2 +//! history (`prune.rs`), make pruned clones (`pruned_clone.rs
+          +`), forget results (`forget.rs`),                             
+        3 +//! check where results are (`locations.rs`), archive Nix path
+          +s (`nix.rs`).                                                 
+        4 +                                                              
+        5 +mod forget;                                                   
+        6 +mod gc;                                                       
+        7 +pub(crate) mod locations;                                     
+        8 +mod nix;                                                      
+        9 +mod prune;                                                    
+       10 +mod pruned_clone;                                             
+       11 +                                                              
+       12 +use std::path::PathBuf;                                       
+       13 +use std::process::ExitCode;                                   
+       14 +                                                              
+       15 +use clap::Subcommand;                                         
+       16 +use clap_complete::engine::ArgValueCompleter;                 
+       17 +use fs_err as fs;                                             
+       18 +use xin_store::{InitOptions, Pass, Store, Value};             
+       19 +                                                              
+       20 +use crate::context::{Ctx, Project};                           
+       21 +use crate::util::{confirm, human};                            
+       22 +use crate::{Res, complete, err, log, snapshot};               
+       23 +use gc::GcArgs;                                               
+       24 +use prune::PruneArgs;                                         
+       25 +                                                              
+       26 +#[derive(Subcommand)]                                         
+       27 +pub(crate) enum StoreCmd {                                    
+       28 +    // D-52                                                   
+       29 +    /// Receive a push on stdin, answering on stdout (`xin pus
+          +h` runs this over ssh).                                       
+       30 +    Receive,                                                  
+       31 +    /// Create a store (at PATH, or at --store).              
+       32 +    Init {                                                    
+       33 +        path: Option<PathBuf>,                                
+       34 +        /// A store for several users (one group): its directo
+          +ries are group-writable and                                   
+       35 +        /// setgid, and its GC honours other processes instead
+          + of needing the store alone.                                  
+       36 +        #[arg(long)]                                          
+       37 +        shared: bool,                                         
+       38 +        /// Objects readable by everyone, not just the group. 
+       39 +        #[arg(long)]                                          
+       40 +        world: bool,                                          
+     … +298 lines (ctrl+o to expand)
+
+● Bash(cat >> store/mod.rs <<'EOF'
+      /// `xin store attach` (D-42, D-73): after the project or an attached
+      store moved, re-register the Nix…)
+  ⎿  store/pruned_clone.rs:18:pub fn pruned_clone(
+     store/forget.rs:24:pub fn forget(store: &Store, what: &[String], given
+     : Option<&Id>, dry_run: bool) -> Res<ExitCode> {
+  ⎿  Updated xin/xin-cli/src/store/mod.rs +27
+      336      Ok(ExitCode::SUCCESS)
+      337  }
+      338 
+      339 +/// `xin store attach` (D-42, D-73): after the project or an a
+          +ttached store moved, re-register the Nix                      
+      340 +/// GC roots of every store we can write, point broken glue st
+          +ubs at the attached stores                                    
+      341 +/// that have their objects, and refresh the project's roots. 
+      342 +fn attach(cx: &Ctx) -> Res<()> {                              
+      343 +    let store = cx.open()?;                                   
+      344 +    let project = cx.project()?;                              
+      345 +    let attached = project.open_stores(&store)?;              
+      346 +    let stores = std::iter::once(("(project)", &store))       
+      347 +        .chain(attached.iter().map(|(n, s)| (n.as_str(), s)));
+      348 +    for (name, s) in stores {                                 
+      349 +        if !s.writable() {                                    
+      350 +            continue;                                         
+      351 +        }                                                     
+      352 +        let done = xin_sandbox::nix::reregister_roots(s).pass(
+          +)?;                                                           
+      353 +        if !done.is_empty() {                                 
+      354 +            println!("{name}: re-registered {} Nix GC root(s)"
+          +, done.len());                                                
+      355 +        }                                                     
+      356 +    }                                                         
+      357 +    for (name, s) in &attached {                              
+      358 +        let n = store.repoint_glue(s).pass()?;                
+      359 +        if n > 0 {                                            
+      360 +            println!("{name}: repointed {n} glue stub(s)");   
+      361 +        }                                                     
+      362 +    }                                                         
+      363 +    project.refresh_roots(&store, &attached);                 
+      364 +    Ok(())                                                    
+      365 +}                                                             
+  ⎿  Updated xin/xin-cli/src/store/pruned_clone.rs +3 -1
+       8  use fs_err as fs;
+       9  use xin_store::{HashKind, Id, Pass, Store, Value};
+      10 
+      11 +use crate::context::project_of;                                
+      12  use crate::snapshot::{jobs, snap8};
+      12 -use crate::{Res, human, project_of};                           
+      13 +use crate::util::human;                                        
+      14 +use crate::Res;                                                
+      15 
+      16  /// Clone into `dest` what building `targets` (as `xin build` t
+          akes them; none: what a plain
+      17  /// build builds) needs in snapshot `given` (default: the lates
+          t build).
+
+● Store group done. Now the snapshot, job and check groups get their enums and
+  dispatch in their existing modules.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && python3 -
+      <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/parts/'…)
+  ⎿  95:pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
+     116:pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_on
+     ly: bool) -> Res<()> {
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +231 -2
+        3  use crate::err;
+        4  use crate::error::{Context, Wrap};
+        5  use std::collections::BTreeMap;
+        6 -use std::path::Path;                                          
+        6 +use std::path::{Path, PathBuf};                               
+        7 +use std::process::ExitCode;                                   
+        8 
+        9 +use clap::Subcommand;                                         
+       10 +use clap_complete::engine::ArgValueCompleter;                 
+       11  use fs_err as fs;
+       12  use xin_store::{HashKind, HistoryEntry, Id, Pass, Store, Value
+           };
+       13 
+       11 -use crate::Res;                                               
+       14 +use crate::context::Ctx;                                      
+       15  use crate::log::utc;
+       16 +use crate::{Res, complete};                                   
+       17 
+       18  type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
+       19 
+       20 +#[derive(Subcommand)]                                         
+       21 +pub(crate) enum SnapshotCmd {                                 
+       22 +    // D-37                                                   
+       23 +    /// The dated history of builds (snapshots), newest last. 
+       24 +    ///                                                       
+       25 +    /// A job's history: `xin job history <job>`.             
+       26 +    List {                                                    
+       27 +        /// How many snapshots to look at.                    
+       28 +        #[arg(short = 'n', long, default_value_t = 20)]       
+       29 +        limit: usize,                                         
+       30 +    },                                                        
+       31 +    /// Show a snapshot: its jobs, their states and outputs, a
+          +nd the files it keeps.                                        
+       32 +    ///                                                       
+       33 +    /// The files are the graph and the sources it was made fr
+          +om: print them with `--graph`                                 
+       34 +    /// and `--source`.                                       
+       35 +    Show {                                                    
+       36 +        /// `HEAD`, `HEAD~n`, a bookmark or a snapshot hash pr
+          +efix.                                                         
+       37 +        #[arg(add = ArgValueCompleter::new(complete::snapshots
+          +), default_value = "HEAD")]                                   
+       38 +        snapshot: String,                                     
+       39 +        /// Print this source file as it was (e.g. `main.py`).
+       40 +        #[arg(long, value_name = "PATH", conflicts_with = "gra
+          +ph")]                                                         
+     … +207 lines (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && python3 -
+      <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/parts/'…)
+  ⎿  //! `xin check` (D-93): run jobs again and compare their outputs with
+     their result. A
+     //! difference is a conflict (D-4, D-22): the jobs that use it wait un
+     … +38 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/job.rs +172 -6
+        1 -//! `xin job show` and `xin job enter`: what a job is and what
+          - happened to it, and a shell in its                           
+        2 -//! sandbox. (`xin job log`, `accessed` and `history` are in `
+          -log.rs`, `accessed.rs` and                                    
+        1 +//! `xin job …`. Here: `show` and `enter`, what a job is and w
+          +hat happened to it, and a shell in                            
+        2 +//! its sandbox. (`xin job log`, `accessed` and `history` are 
+          +in `log.rs`, `accessed.rs` and                                
+        3  //! `snapshot.rs`.)
+        4 
+        5  use crate::err;
+        6  use crate::error::Wrap;
+        7  use std::collections::BTreeMap;
+        8 +use std::path::Path;                                          
+        9  use std::process::ExitCode;
+       10 
+       11 +use clap::Subcommand;                                         
+       12 +use clap_complete::engine::ArgValueCompleter;                 
+       13  use xin_sandbox::{BuildJob, Input, Ref};
+       14  use xin_store::{HashKind, Id, Pass, Store, Value};
+       15 
+       13 -use crate::Res;                                               
+       14 -use crate::snapshot::{jobs, latest_job, parse_id, snap8};     
+       16 +use crate::context::Ctx;                                      
+       17 +use crate::snapshot::{jobs, latest_job, parse_id, resolve_give
+          +n, snap8};                                                    
+       18 +use crate::util::supervisor;                                  
+       19 +use crate::{Res, accessed, complete, log, snapshot};          
+       20 
+       21 +#[derive(Subcommand)]                                         
+       22 +pub(crate) enum JobCmd {                                      
+       23 +    /// What a job is and what happened to it, and its script.
+       24 +    ///                                                       
+       25 +    /// State, outputs, base, inputs (by job), env, its latest
+          + run, and its script.                                         
+       26 +    Show {                                                    
+       27 +        /// A job id.                                         
+       28 +        #[arg(add = ArgValueCompleter::new(complete::jobs))]  
+       29 +        job: String,                                          
+       30 +        /// Look it up in this snapshot instead of the latest 
+          +one that has it.                                              
+       31 +        #[arg(add = ArgValueCompleter::new(complete::snapshots
+          +), long, visible_alias = "snapshot")]                         
+       32 +        snap: Option<String>,                                 
+       33 +        /// Print only the script (or command), e.g. to pipe i
+          +t somewhere.                                                  
+       34 +        #[arg(long)]                                          
+       35 +        script: bool,                                         
+       36 +    },                                                        
+     … +164 lines (ctrl+o to expand)
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(grep -n "agree:" check.rs | head -3;
+      S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && python3 -
+      <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/sc…)
+  ⎿  48:    pub agree: usize,
+     219:pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Opt
+     ion<Evidence>> {
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/check.rs +144 -26
+       16  use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
+       17  use xin_store::{ClaimOutcome, HashKind, Id, Pass, Store, Value
+           , passed};
+       18 
+       19 -use crate::Res;                                               
+       20 -use crate::snapshot::{jobs, latest_job, parse_id, snap8};     
+       19 +use clap::Subcommand;                                         
+       20 +use clap_complete::engine::ArgValueCompleter;                 
+       21 +                                                              
+       22 +use crate::context::{Ctx, project_of};                        
+       23 +use crate::snapshot::{jobs, latest_job, parse_id, resolve_give
+          +n, snap8};                                                    
+       24 +use crate::util::{parse_duration, parse_memory, supervisor};  
+       25 +use crate::{Res, complete};                                   
+       26  use crate::style;
+       27 
+       28 +#[derive(clap::Args)]                                         
+       29 +#[command(args_conflicts_with_subcommands = true)]            
+       30 +pub(crate) struct CheckArgs {                                 
+       31 +    #[command(subcommand)]                                    
+       32 +    cmd: Option<CheckCmd>,                                    
+       33 +    /// Exports, job ids or globs (quoted: `'align/*'`), with 
+          +the jobs they need, as for `build`                            
+       34 +    /// (default: every job of the build checked).            
+       35 +    #[arg(add = ArgValueCompleter::new(complete::jobs))]      
+       36 +    targets: Vec<String>,                                     
+       37 +    /// Check this build: `HEAD`, `HEAD~n`, a bookmark or a sn
+          +apshot hash prefix [default: the                              
+       38 +    /// latest].                                              
+       39 +    #[arg(add = ArgValueCompleter::new(complete::snapshots), l
+          +ong, visible_alias = "snapshot")]                             
+       40 +    snap: Option<String>,                                     
+       41 +    /// How many times each result must have been reproduced. 
+       42 +    #[arg(long, default_value_t = 1, value_parser = clap::valu
+          +e_parser!(u64).range(1..))]                                   
+       43 +    times: u64,                                               
+       44 +    /// Run with another CPU count than the run compared with 
+          +(half, or 2 instead of 1): a                                  
+       45 +    /// result that depends on it differs.                    
+       46 +    #[arg(long)]                                              
+       47 +    vary_cores: bool,                                         
+       48 +    /// Run jobs with a prelude without their fork host.      
+       49 +    #[arg(long)]                                              
+       50 +    cold: bool,                                               
+       51 +    /// Check at most this many jobs of each group (the least 
+          +checked, the cheapest).                                       
+       52 +    #[arg(long, value_name = "K")]                            
+       53 +    per_group: Option<usize>,                                 
+     … +185 lines (ctrl+o to expand)
+
+● Check group is wired; writing the last small groups (lock, nix, failed,
+  remote), then the new slim main.rs.
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && {
+      cat <<'EOF'…)
+  ⎿  /// `xin push` (D-52).
+     fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -
+     > Res<ExitCode> {
+     … +22 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/lock.rs +70
+       1 +//! `xin lock list|update` (D-23): the lock file's pins (TOFU).
+       2 +                                                               
+       3 +use std::process::ExitCode;                                    
+       4 +                                                               
+       5 +use clap::Subcommand;                                          
+       6 +use clap_complete::engine::ArgValueCompleter;                  
+       7 +use std::path::PathBuf;                                        
+       8 +use xin_store::{LockFile, Pass, Value};                        
+       9 +                                                               
+      10 +use crate::{Res, complete, log};                               
+      11 +                                                               
+      12 +#[derive(Subcommand)]                                          
+      13 +pub(crate) enum LockCmd {                                      
+      14 +    /// List the pins.                                         
+      15 +    List {                                                     
+      16 +        #[arg(long, default_value = "xin.lock")]               
+      17 +        lock: PathBuf,                                         
+      18 +    },                                                         
+      19 +    /// Forget the pins used by these jobs (or `--all`), to ref
+         +resh them.                                                     
+      20 +    ///                                                        
+      21 +    /// The next build fetches or evaluates and pins again.    
+      22 +    #[command(group(clap::ArgGroup::new("which").required(true)
+         +.args(["jobs", "all"])))]                                      
+      23 +    Update {                                                   
+      24 +        /// Job ids whose pins to forget.                      
+      25 +        #[arg(add = ArgValueCompleter::new(complete::jobs))]   
+      26 +        jobs: Vec<String>,                                     
+      27 +        /// Forget every pin instead.                          
+      28 +        #[arg(long)]                                           
+      29 +        all: bool,                                             
+      30 +        #[arg(long, default_value = "xin.lock")]               
+      31 +        lock: PathBuf,                                         
+      32 +    },                                                         
+      33 +}                                                              
+      34 +                                                               
+      35 +/// `xin lock …`.                                              
+      36 +pub(crate) fn run(cmd: LockCmd) -> Res<ExitCode> {             
+      37 +    match cmd {                                                
+      38 +        LockCmd::List { lock } => {                            
+      39 +            let l = LockFile::load(&lock).pass()?;             
+      40 +            for (_, e) in l.entries() {                        
+     … +30 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/nix.rs +56
+       1 +//! `xin nix resolve` (D-35): a flake attribute or an expressio
+         +n to Nix store paths.                                          
+       2 +                                                               
+       3 +use std::path::PathBuf;                                        
+       4 +use std::process::ExitCode;                                    
+       5 +                                                               
+       6 +use clap::Subcommand;                                          
+       7 +use xin_sandbox::NixSpec;                                      
+       8 +use xin_store::{LockFile, Pass};                               
+       9 +                                                               
+      10 +use crate::Res;                                                
+      11 +use crate::context::Ctx;                                       
+      12 +                                                               
+      13 +#[derive(Subcommand)]                                          
+      14 +pub(crate) enum NixCmd {                                       
+      15 +    /// Resolve a flake attribute or an expression to Nix store
+         + paths.                                                        
+      16 +    ///                                                        
+      17 +    /// Answers from the lock file if possible, otherwise evalu
+         +ates, builds and pins. Imports the                             
+      18 +    /// result into the store (rooted).                        
+      19 +    Resolve {                                                  
+      20 +        /// Flake reference, e.g. `github:NixOS/nixpkgs/<rev>` 
+         +or `path:./tools/x`.                                           
+      21 +        flake: String,                                         
+      22 +        /// Attribute of the flake (default: its default packag
+         +e).                                                            
+      23 +        #[arg(long, conflicts_with = "expr")]                  
+      24 +        attr: Option<String>,                                  
+      25 +        /// A function applied to the flake's package set, e.g.
+      26 +        /// `pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ]
+         +)`.                                                            
+      27 +        #[arg(long)]                                           
+      28 +        expr: Option<String>,                                  
+      29 +        /// The lock file.                                     
+      30 +        #[arg(long, default_value = "xin.lock")]               
+      31 +        lock: PathBuf,                                         
+      32 +    },                                                         
+      33 +}                                                              
+      34 +                                                               
+      35 +/// `xin nix …`.                                               
+      36 +pub(crate) fn run(cx: &Ctx, cmd: NixCmd) -> Res<ExitCode> {    
+      37 +    let NixCmd::Resolve {                                      
+      38 +        flake,                                                 
+      39 +        attr,                                                  
+      40 +        expr,                                                  
+     … +16 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-cli/src/failed.rs +111
+        1 +//! `xin failed list|gc` (D-34): kept failed attempts; and fin
+          +ding one from what a person                                   
+        2 +//! gives `xin job enter` (D-79).                             
+        3 +                                                              
+        4 +use std::process::ExitCode;                                   
+        5 +                                                              
+        6 +use clap::Subcommand;                                         
+        7 +use fs_err as fs;                                             
+        8 +use xin_store::{Id, Pass, Store, Value};                      
+        9 +                                                              
+       10 +use crate::context::Ctx;                                      
+       11 +use crate::{Res, err};                                        
+       12 +                                                              
+       13 +#[derive(Subcommand)]                                         
+       14 +pub(crate) enum FailedCmd {                                   
+       15 +    /// List kept failed attempts with their reason.          
+       16 +    List,                                                     
+       17 +    /// Delete kept failures.                                 
+       18 +    Gc {                                                      
+       19 +        /// Keep the newest N attempts per job.               
+       20 +        #[arg(long, default_value_t = 0)]                     
+       21 +        keep: usize,                                          
+       22 +    },                                                        
+       23 +}                                                             
+       24 +                                                              
+       25 +/// `xin failed …`.                                           
+       26 +pub(crate) fn run(cx: &Ctx, cmd: FailedCmd) -> Res<ExitCode> {
+       27 +    let s = cx.open()?;                                       
+       28 +    match cmd {                                               
+       29 +        FailedCmd::List => {                                  
+       30 +            let all = s.list_failed().pass()?;                
+       31 +            if all.is_empty() {                               
+       32 +                println!("no kept failures");                 
+       33 +            }                                                 
+       34 +            for (ih, _attempt, rel) in all {                  
+       35 +                let why = failure_reason(&s, &ih, &rel).unwrap
+          +_or_else(|| "?".into());                                      
+       36 +                println!("{rel}  {why}");                     
+       37 +            }                                                 
+       38 +        }                                                     
+       39 +        FailedCmd::Gc { keep } => {                           
+       40 +            println!("removed {} failed attempt(s)", s.gc_fail
+          +ed(keep).pass()?);                                            
+     … +71 lines (ctrl+o to expand)
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad/parts && python3 -
+      <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/parts/'…)
+  ⎿  160:    let mut child = Command::new(program)
+     164:        .stdin(std::process::Stdio::piped())
+     165:        .stdout(std::process::Stdio::piped())
+  ⎿  Created xin/xin-cli/src/remote.rs +203
+        1 +//! Other machines: `xin serve` (D-48), `xin key` (signing key
+          +s), `xin push` (D-52).                                        
+        2 +                                                              
+        3 +use std::path::PathBuf;                                       
+        4 +use std::process::{Command, ExitCode};                        
+        5 +                                                              
+        6 +use clap::Subcommand;                                         
+        7 +use clap_complete::engine::ArgValueCompleter;                 
+        8 +use xin_store::{Pass, Store};                                 
+        9 +                                                              
+       10 +use crate::context::Ctx;                                      
+       11 +use crate::error::{Context, Wrap};                            
+       12 +use crate::util::human;                                       
+       13 +use crate::{Res, complete, err};                              
+       14 +                                                              
+       15 +/// `xin serve`'s arguments.                                  
+       16 +#[derive(clap::Args)]                                         
+       17 +pub(crate) struct ServeArgs {                                 
+       18 +    /// The store to serve.                                   
+       19 +    store: PathBuf,                                           
+       20 +    /// `host:port` to listen on.                             
+       21 +    #[arg(long, default_value = "127.0.0.1:8173")]            
+       22 +    listen: String,                                           
+       23 +    /// The secret key to sign claims with (`xin key generate`
+          +).                                                            
+       24 +    #[arg(long)]                                              
+       25 +    key: PathBuf,                                             
+       26 +    /// Worker threads.                                       
+       27 +    #[arg(long, default_value_t = 8)]                         
+       28 +    threads: usize,                                           
+       29 +}                                                             
+       30 +                                                              
+       31 +#[derive(Subcommand)]                                         
+       32 +pub(crate) enum KeyCmd {                                      
+       33 +    /// Make a new secret key and print its public key (what p
+          +rojects list as trusted).                                     
+       34 +    Generate {                                                
+       35 +        /// The key's name, e.g. `lab-server-1`.              
+       36 +        name: String,                                         
+       37 +        /// Where to write the secret key (never overwritten; 
+          +readable by you only).                                        
+       38 +        #[arg(long)]                                          
+       39 +        out: PathBuf,                                         
+       40 +    },                                                        
+     … +163 lines (ctrl+o to expand)
+  ⎿  Found 19 new diagnostic issues in 4 files (ctrl+o to expand)
+
+● Now the new main.rs.
+
+● Bash(S=/tmp/claude/claude-1001/s/256438077598/scratchpad && python3 - <<'EOF'
+      S='/tmp/claude/claude-1001/s/256438077598/scratchpad/'…)
+  ⎿  34:#[derive(Parser)]
+     41:struct Cli {
+     56:#[derive(Subcommand)]
+     … +3 lines (ctrl+o to expand)
+  ⎿  1 file changed (binary, mode only or too large to show)
+     xin/xin-cli/src/main.rs
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin-cli/src && sed -i
+      's/crate::human(/crate::util::human(/g' log.rs statusbar.rs && sed -i
+      's/crate::run_program_loaded(/crate::program::run_pr…)
+  ⎿  warning: method `lock` is never used
+       --> xin-cli/src/context.rs:92:12
+        |
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/log.rs +5 -5
+      287          used(rec, "memory_peak_bytes"),
+      288      ) {
+      289          (Some(u), Some(s), Some(m)) => {
+      290 -            format!("cpu {:>8}  peak {:>10}", secs(u + s), cra
+          -te::human(m))                                                 
+      290 +            format!("cpu {:>8}  peak {:>10}", secs(u + s), cra
+          +te::util::human(m))                                           
+      291          }
+      292          _ => " ".repeat(4 + 8 + 7 + 10),
+      293      }
+     ...
+      314              _ => None,
+      315          };
+      316          let of = requested
+      317 -            .map(|q| format!(" of {} reserved", crate::human(q
+          -)))                                                           
+      317 +            .map(|q| format!(" of {} reserved", crate::util::h
+          +uman(q)))                                                     
+      318              .unwrap_or_default();
+      319 -        parts.push(format!("peak memory {}{of}", crate::human(
+          -m)));                                                         
+      319 +        parts.push(format!("peak memory {}{of}", crate::util::
+          +human(m)));                                                   
+      320      }
+      321      if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used
+           (rec, "write_bytes")) {
+      322          parts.push(format!(
+      323              "read {}, wrote {}",
+      324 -            crate::human(r),                                  
+      325 -            crate::human(w)                                   
+      324 +            crate::util::human(r),                            
+      325 +            crate::util::human(w)                             
+      326          ));
+      327      }
+      328      if let Some(p) = used(rec, "pids_peak") {
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +1 -1
+      384              let cpu = cpu_rate
+      385                  .map(|r| format!("cpu {r:.1}/{cpus} · "))
+      386                  .unwrap_or_default();
+      387 -            usage = Some(format!("{cpu}mem {}", crate::human(m
+          -em)));                                                        
+      387 +            usage = Some(format!("{cpu}mem {}", crate::util::h
+          +uman(mem)));                                                  
+      388          }
+      389          let text = fit(
+      390              &status.parts(spin, usage.as_deref()),
+  ⎿  Updated xin/xin-cli/src/watch.rs +3 -3
+      432              let (r, loaded, why) = std::thread::scope(|scope|
+           {
+      433                  let s = stopper.clone();
+      434                  let run =
+      435 -                    scope.spawn(|| crate::run_program_loaded(&
+          -path, store.as_deref(), Some(s)));                            
+      435 +                    scope.spawn(|| crate::program::run_program
+          +_loaded(&path, store.as_deref(), Some(s)));                   
+      436                  let mut why: Option<Option<String>> = None;
+      437                  while !run.is_finished() {
+      438                      if why.is_none() && crate::interrupt::inte
+           rrupted() {
+     ...
+      602  pub fn until_loaded(
+      603      mut files: xin_py::MadeFrom,
+      604      status: &Status,
+      605 -    attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::
+          -NotLoaded>,                                                   
+      606 -) -> io::Result<Option<crate::Loaded>> {                      
+      605 +    attempt: &mut dyn FnMut() -> Result<crate::program::Loaded
+          +, crate::program::NotLoaded>,                                 
+      606 +) -> io::Result<Option<crate::program::Loaded>> {             
+      607      let name = |f: &Path| {
+      608          let cwd = std::env::current_dir().unwrap_or_default();
+      609          f.strip_prefix(&cwd).unwrap_or(f).display().to_string(
+           )
+  ⎿  Updated xin/xin-cli/src/check.rs +1 -1
+       9  use std::collections::{BTreeMap, BTreeSet, HashMap};
+      10  use std::path::{Path, PathBuf};
+      11  use std::process::ExitCode;
+      12 -use std::time::{Duration, Instant};                            
+      12 +use std::time::Instant;                                        
+      13 
+      14  use fs_err as fs;
+      15  use petgraph::visit::{Dfs, Walker};
+  ⎿  Updated xin/xin-cli/src/store/mod.rs +1 -1
+      18  use xin_store::{InitOptions, Pass, Store, Value};
+      19 
+      20  use crate::context::{Ctx, Project};
+      21 -use crate::util::{confirm, human};                             
+      21 +use crate::util::confirm;                                      
+      22  use crate::{Res, complete, err, log, snapshot};
+      23  use gc::GcArgs;
+      24  use prune::PruneArgs;
+  ⎿  Found 2 new diagnostic issues in 1 file (ctrl+o to expand)
+
+● Compiles. Small cleanup: use the lock-path helpers where they apply.
+
+● Bash(cd /project/xin/xin-cli/src && python3 - <<'EOF'
+      p='store/locations.rs'; s=open(p).read()…)
+  ⎿  2://! the graph wants them (`meta.store`, D-43).
+     8:use xin_graph::locations as loc;
+     17:    /// List the jobs whose result is not in the store the graph wa
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/store/locations.rs +5 -4
+       8  use xin_graph::locations as loc;
+       9  use xin_store::Pass;
+      10 
+      11 -use crate::context::{Ctx, LOCK, Project, refresh_roots};       
+      11 +use crate::context::{Ctx, Project, refresh_roots};             
+      12  use crate::util::human;
+      13  use crate::{Res, snapshot};
+      14 
+     ...
+      40  /// `xin store locations verify|makeitso` (D-45).
+      41  pub(super) fn run(cx: &Ctx, cmd: LocationsCmd) -> Res<ExitCode>
+           {
+      42      let store = cx.open()?;
+      43 -    let Project { root, graph } = cx.project()?;               
+      44 -    let stores = graph.open_stores(&root, &store).pass()?;     
+      43 +    let project = cx.project()?;                               
+      44 +    let stores = project.open_stores(&store)?;                 
+      45 +    let Project { root, graph } = &project;                    
+      46      match cmd {
+      47          LocationsCmd::Verify { all } => {
+      48              let mut misplaced = 0;
+     ...
+      120              if !done.placed.is_empty() {
+      121                  // Logged like a build: a snapshot of the move
+           d jobs.
+      122                  let text = fs::read(root.join("xin.json")).pas
+           s()?;
+      122 -                let lock = fs::read(root.join(LOCK)).ok();    
+      123 +                let lock = fs::read(project.lock()).ok();     
+      124                  let targets: Vec<String> = done.placed.iter().
+           map(|(j, _)| j.clone()).collect();
+      125                  let eval = xin_graph::Evaluation {
+      126                      nodes: done.placed,
+  ⎿  Updated xin/xin-cli/src/context.rs +5
+      41          project_of(&self.store_path)
+      42      }
+      43 
+      44 +    /// The project's lock file, if the store is a project's.  
+      45 +    pub fn lock(&self) -> Option<PathBuf> {                    
+      46 +        self.root().map(|root| root.join(LOCK))                
+      47 +    }                                                          
+      48 +                                                               
+      49      /// The project of the store, with its graph (`xin.json`), 
+          which declares its other stores.
+      50      pub fn project(&self) -> Res<Project> {
+      51          let root = self.root().with_context(|| {
+  ⎿  Updated xin/xin-cli/src/store/prune.rs +2 -5
+       9  use xin_store::{Id, LockFile, Pass, Store};
+      10 
+      11  use super::gc::{declared_retention, keep_words, retention_with}
+          ;
+      12 -use crate::context::{Ctx, LOCK};                               
+      12 +use crate::context::Ctx;                                       
+      13  use crate::util::{confirm, human};
+      14  use crate::{Res, err, log};
+      15 
+     ...
+      147          println!("failed:    {} kept attempt(s) {would}removed
+           ", r.attempts);
+      148      }
+      149      // D-113: the pins only pruned snapshots used.
+      150 -    let pins = match cx                                       
+      151 -        .root()                                               
+      152 -        .map(|root| root.join(LOCK))                          
+      153 -        .filter(|l| l.exists())                               
+      150 +    let pins = match cx.lock().filter(|l| l.exists())         
+      151      {
+      152          Some(_) if keep_pins => {
+      153              println!("pins:      kept (--keep-pins)");
+
+● Bash(sed -i 's/loc::locations(&store, &stores, &graph)/loc::locations(\&store,
+      \&stores, graph)/; s/loc::make_it_so(&store, &stores, &graph,
+      remove)/loc::make_it_so(…)
+  ⎿  Updated xin/xin-cli/src/store/locations.rs +5 -5
+       8  use xin_graph::locations as loc;
+       9  use xin_store::Pass;
+      10 
+      11 -use crate::context::{Ctx, Project, refresh_roots};             
+      11 +use crate::context::{Ctx, Project};                            
+      12  use crate::util::human;
+      13  use crate::{Res, snapshot};
+      14 
+     ...
+      46      match cmd {
+      47          LocationsCmd::Verify { all } => {
+      48              let mut misplaced = 0;
+      49 -            for l in loc::locations(&store, &stores, &graph).pa
+         -ss()? {                                                        
+      49 +            for l in loc::locations(&store, &stores, graph).pas
+         +s()? {                                                         
+      50                  let ok = l.placed() && !l.missing;
+      51                  misplaced += usize::from(!ok);
+      52                  if ok && !all {
+     ...
+      86              })
+      87          }
+      88          LocationsCmd::MakeItSo { remove } => {
+      89 -            let done = loc::make_it_so(&store, &stores, &graph,
+         - remove).pass()?;                                              
+      89 +            let done = loc::make_it_so(&store, &stores, graph, 
+         +remove).pass()?;                                               
+      90              for (job, st) in &done.placed {
+      91                  if let xin_graph::Status::Placed { from, into,
+          .. } = st {
+      92                      println!(
+     ...
+      116                      Err(e) => eprintln!("xin: can't remove fro
+           m {}: {e}", store_label(name)),
+      117                  }
+      118              }
+      119 -            refresh_roots(&store, &stores, &root, &graph);    
+      119 +            project.refresh_roots(&store, &stores);           
+      120              if !done.placed.is_empty() {
+      121                  // Logged like a build: a snapshot of the move
+           d jobs.
+      122                  let text = fs::read(root.join("xin.json")).pas
+           s()?;
+     ...
+      132                          graph: &text,
+      133                          lock_before: lock.as_deref(),
+      134                          targets: &targets,
+      135 -                        root: &root,                          
+      135 +                        root,                                 
+      136                          sources: &graph.sources,
+      137                          leaves: None,
+      138                          ephemeral: &graph.ephemeral_jobs(),
+  ⎿  Updated xin/xin-cli/src/build.rs +2 -1
+      555                  // to move on.
+      556                  let frozen = match self.current.borrow().nodes
+           .get(id) {
+      557                      Some(xin_graph::Node::Fetch(xin_sandbox::f
+           etch::FetchSpec::Git {
+      558 -                        rev, ..                               
+      558 +                        rev,                                  
+      559 +                        ..                                    
+      560                      })) if pinned_now => {
+      561                          let what = rev.as_ref().map_or_else(
+      562                              || "the default branch's head now"
+           .to_owned(),
+  ⎿  Updated xin/xin-cli/src/check.rs +1 -2
+      21 
+      22  use crate::context::{Ctx, project_of};
+      23  use crate::snapshot::{jobs, latest_job, parse_id, resolve_given
+          , snap8};
+      24 +use crate::style;                                              
+      25  use crate::util::{parse_duration, parse_memory, supervisor};
+      26  use crate::{Res, complete};
+      26 -use crate::style;                                              
+      27 
+      28  #[derive(clap::Args)]
+      29  #[command(args_conflicts_with_subcommands = true)]
+     ...
+      115      },
+      116  }
+      117 
+      118 -                                                              
+      118  /// `xin check …`.
+      119  pub(crate) fn cmd(cx: &Ctx, a: CheckArgs) -> Res<ExitCode> {
+      120      match &a.cmd {
+  ⎿  Updated xin/xin-cli/src/job.rs +1 -4
+      108      },
+      109  }
+      110 
+      111 -                                                              
+      111  /// `xin job …`.
+      112  pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
+      113      // The result view `xin job log` and others take paths in.
+     ...
+      148                  run,
+      149              )?
+      150          }
+      152 -        JobCmd::Accessed { what, paths } => {                 
+      153 -            accessed::accessed(&cx.open()?, results, &what, pa
+          -ths)?                                                         
+      154 -        }                                                     
+      151 +        JobCmd::Accessed { what, paths } => accessed::accessed
+          +(&cx.open()?, results, &what, paths)?,                        
+      152          JobCmd::Enter { job, snap } => {
+      153              // First: it may re-execute us in a delegated scop
+           e, which would lose an open store's lease.
+      154              let sup = supervisor()?;
+  ⎿  Updated xin/xin-cli/src/remote.rs -1
+      42      Public { key: PathBuf },
+      43  }
+      44 
+      45 -                                                               
+      45  /// `xin push`'s arguments.
+      46  #[derive(clap::Args)]
+      47  pub(crate) struct PushArgs {
+  ⎿  … +5 files changed
+     xin/xin-cli/src/store/gc.rs
+     xin/xin-cli/src/store/mod.rs
+     xin/xin-cli/src/store/prune.rs
+     +2 more
+
+● Clippy is clean. Next I'm checking that the CLI surface is unchanged: I'll
+  regenerate the reference docs and diff them against the committed ones.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Bash(cd /project && ls -la target_claude/debug/xin
+      xin/target_claude/debug/xin; python3 docs/gen_reference.py
+      xin/target_claude/debug/xin && git status --short docs/…)
+  ⎿  -rwxr-xr-x 2 finkernagel zti 199014832 Dec 16 10:05 target_claude/debu
+     g/xin
+     -rwxr-xr-x 2 finkernagel zti 199572592 Dec 16 10:07 xin/target_claude/
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +1 -2
+      554            Check at most this many jobs of each group (the leas
+           t checked, the cheapest)
+      555 
+      556        --budget <BUDGET>
+      557 -          Start no job after this long, e.g. `90m`, `2h` (or `
+          -500ms`); what isn't started stays                             
+      558 -          unchecked                                           
+      557 +          Start no job after this long, e.g. `90m`, `2h`; what
+          + isn't started stays unchecked                                
+      558 
+      559        --skip <GLOB>
+      560            Leave out the jobs this glob or job id matches (repe
+           atable). It is written into the
+  Ran 1 shell command (ctrl+o to expand)
+
+● The binary I used is stale (10:07, older than the last commit). Finding the
+  one cargo actually built:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cargo build -p xin-cli 2>&1 | tail -2; ls -la target_claude/debug/xin; cd
+      /project && git checkout docs/content/reference/cli.md && python3
+      docs/gen_reference.p…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin-cli)
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.26
+     s
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +2 -1
+  ⎿  (a git step in this command can move the working tree, so these may be
+     its changes, not edits) (ctrl+o to expand)
+
+● The generated CLI reference is byte-identical, so every command, flag and help
+  text is unchanged. Running the full test suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 261 pass (2 skipped, as before). Now I'm updating the docs that point at
+  the old locations.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿   docs/api_questions.md                 |   10 +-
+      docs/design.md                        |   15 +-
+      docs/refactor-plan.md                 |   13 +
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +9 -6
+      3135 
+      3136  **D-100. A pruned clone: a new store with what one build of s
+            ome targets needs**
+      3137  (`xin store pruned-clone <dir> [targets…] [--snap S] [--inges
+            t-references]`; the first piece of making a store
+      3138 -publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-
+           -cli/src/prune.rs`). The targets                              
+      3138 +publishable, §9; implemented: `xin-store/src/prune.rs`, `xin-
+           +cli/src/store/pruned_clone.rs`). The targets                 
+      3139  are what `xin build` takes (exports, job ids, globs; none: wh
+            at a plain build builds), resolved
+      3140  in the latest build's graph (or `--snap`), and closed over wh
+            at they need. Every one of those
+      3141  jobs must have a result in that snapshot; a failed, blocked o
+            r skipped one (or one the build
+     ...
+      3175  and ingest records keep the paths data came from (provenance)
+            .
+      3176 
+      3177  **D-101. A `built` line says when the outputs came out as bef
+            ore** (refines D-78; implemented:
+      3178 -`xin-cli/src/snapshot.rs` `Before`, `xin-cli/src/main.rs`). E
+           -arly cutoff was visible only                                 
+      3178 +`xin-cli/src/snapshot.rs` `Before`, `xin-cli/src/build.rs`). 
+           +Early cutoff was visible only                                
+      3179  afterwards (`xin snapshot diff`: "recipe changed, same output
+            s"). Now the build's own line says
+      3180  it: `built  means  e9c52915563a  0.0s  (same output as before
+            )`; with several outputs, `(same
+      3181  outputs as before)` or `(same as before: pdf)` for some. "Bef
+            ore" is the job id's outputs in
+     ...
+      3239  options, `--sweep` included. The old name is gone, without an
+             alias (as in D-70, D-72).
+      3240 
+      3241  **D-105. `xin store prune` forgets old snapshots** (implement
+            ed: `xin-store/src/history_prune.rs`,
+      3242 -`xin-cli/src/main.rs` `prune_history`, `xin-cli/src/snapshot.
+           -rs` `prune_notes`; refines D-21,                             
+      3242 +`xin-cli/src/store/prune.rs`, `xin-cli/src/snapshot.rs` `prun
+           +e_notes`; refines D-21,                                      
+      3243  D-41). GC never shrinks the history: snapshots, recipes, exec
+            ution records and logs stay
+      3244  forever, and `xin watch` makes a snapshot per change. A prune
+            d clone (D-100) drops history,
+      3245  but only as a new store.
+     ...
+      3475    (D-59's child `xin build`); a slow IFD round is the program
+            's to avoid.
+      3476 
+      3477  **D-111. A git fetch without a commit says what it was pinned
+             to** (implemented: the
+      3478 -`fetched` line in `xin-cli/src/main.rs`; refines D-23, D-39).
+           - A git                                                       
+      3478 +`fetched` line in `xin-cli/src/build.rs`; refines D-23, D-39)
+           +. A git                                                      
+      3479  fetch without `rev`, or with a branch or tag, is pinned on fi
+            rst use like any fetch without a
+      3480  hash: the build line said `(downloaded, pinned in xin.lock; f
+            a5eb1d67ae3)`, which doesn't say
+      3481  that a moving name was frozen, nor how to move on.
+     ...
+      3502    leaves empty, as `remove_view` does), so existing projects
+            are cleaned up too.
+      3503 
+      3504  **D-113. `xin store prune` forgets the pins only pruned snaps
+            hots used** (implemented:
+      3505 -`pins_to_prune` in `xin-cli/src/main.rs`, `PinsUsed` in `xin-
+           -store/src/keep.rs`; refines D-23, D-100, D-105). The project'
+           -s `xin.lock` was never pruned (D-23): which entries the graph
+           - still uses                                                  
+      3505 +`pins_to_prune` in `xin-cli/src/store/prune.rs`, `PinsUsed` i
+           +n `xin-store/src/keep.rs`; refines D-23, D-100, D-105). The p
+           +roject's `xin.lock` was never pruned (D-23): which entries th
+           +e graph still uses                                           
+      3506  can't be told from the graph alone, and a pin dropped by mist
+            ake is silently pinned again to
+      3507  whatever the source serves then. So it only grew: every URL,
+            branch and netbuild recipe ever
+      3508  tried stayed. Prune knows better than the graph: snapshot res
+            ults name the lock keys each job
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +5 -5
+      34    - The `FAILED` line itself shows the end of the run's stderr
+          (up to 10 lines, under
+      35      `stderr:` or `stderr, last 10 lines:`), so the common case
+          needs no second command.
+      36  - **Refs:** D-34 (failed builds), D-38 (snapshots record failed
+           jobs), §7.2 Logs,
+      37 -  §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `x
+         -in-cli/src/main.rs` (FAILED line).                             
+      37 +  §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `x
+         +in-cli/src/build.rs` (FAILED line).                            
+      38 
+      39  ## Naming a file inside a tool's output (`perl = tools.path("bi
+          n/perl")`)
+      40 
+     ...
+      139    - An empty or unrecorded stream is only named: `(empty)` / `
+           (none recorded)`.
+      140    - The two streams are separate files, so how stdout and stde
+           rr lines interleaved during the
+      141      run is lost. Keeping that would mean capturing both into o
+           ne combined log as well.
+      142 -- **Refs:** §7.5 (`xin job log`), D-37; `xin-cli/src/log.rs`, 
+          -`xin-cli/src/main.rs` (`Cmd::Log`).                           
+      142 +- **Refs:** §7.5 (`xin job log`), D-37; `xin-cli/src/log.rs`, 
+          +`xin-cli/src/job.rs` (`JobCmd::Log`).                         
+      143 
+      144  ## A fuzzy job finder (fzf/skim) that shows logs and knows abo
+           ut snapshots
+      145 
+     ...
+      232      scripts can repeat it.
+      233    - Moving it with `-f` rewrites its view `xin-results@<name>/
+           ` as before.
+      234    - `-f` and `-d` together are rejected.
+      235 -- **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/main.rs`
+          - (`Cmd::Bookmark`).                                           
+      235 +- **Refs:** D-38, D-55 (bookmark views); `xin-cli/src/snapshot
+          +.rs` (`bookmark`).                                            
+      236 
+      237  ## `xin snapshot bookmark` (list) as a table, with when it was
+            made
+      238 
+     ...
+      247    - SET is when the bookmark was set or last moved (`-f`), tak
+           en from its ref file's mtime
+      248      (`Store::bookmark_time_ms`). Re-setting a bookmark to the
+           snapshot it already has leaves
+      249      the file alone, so the time stays. BUILT is when that snap
+           shot's build started.
+      250 -- **Refs:** D-38; `xin-cli/src/main.rs` (`Cmd::Bookmark`), `xi
+          -n-store/src/history.rs`,                                      
+      250 +- **Refs:** D-38; `xin-cli/src/snapshot.rs` (`bookmark`), `xin
+          +-store/src/history.rs`,                                       
+      251    `history::table`.
+      252 
+      253  ## Spec references in `xin --help`
+     ...
+      256  - **A:** Done. The `--help` texts no longer mention D-n. Each
+           reference moved to a plain `//`
+      257    comment above the command's doc comment, so the code still p
+           oints to the spec (as the
+      258    CLAUDE.md asks) but users don't see it.
+      259 -- **Refs:** `xin-cli/src/main.rs` (the `Cmd`, `*Cmd` enums).  
+      259 +- **Refs:** `xin-cli/src/main.rs` (`Cmd`) and each group's mod
+          +ule (its `*Cmd` enum).                                        
+      260 
+      261  ## `xin snapshot link` help: "only symlinks are ever removed",
+            as opposed to what?
+      262 
+  ⎿  Updated docs/refactor-plan.md +13
+      128  - `xin-cli/src/main.rs` (2.6k lines; `run` and `build` about 4
+           00 lines each): one module per
+      129    subcommand group; one shared "open the store, find the proje
+           ct, open the lock file" context
+      130    instead of the repeated preamble.
+      131 +- **Status (done):** `main.rs` (3480 → 220 lines) is `Cli`, `C
+          +md` and a dispatch of one line                                
+      132 +  per command. Each group is a module with its clap types and 
+          +handlers: `build.rs` (`build`,                                
+      133 +  `watch`, `eval`, `init`), `program.rs` (the graph program an
+          +d `load`), `job.rs`, `check.rs`,                              
+      134 +  `snapshot.rs`, `lock.rs`, `nix.rs`, `failed.rs`, `remote.rs`
+          + (`serve`, `key`, `push`), and                                
+      135 +  `store/` (`mod.rs` and the small commands; `gc.rs`, `prune.r
+          +s`, `pruned_clone.rs`,                                        
+      136 +  `forget.rs`, `locations.rs`, `nix.rs`). `context.rs` is the 
+          +shared start: `Ctx` (`--store`,                               
+      137 +  `open`, `root`, `lock`, `project`, and `project_store` for b
+          +uild and watch, which creates                                 
+      138 +  it), `Project` (root, graph, `open_stores`, `refresh_roots`)
+          +. Argument structs replace the                                
+      139 +  copies of clap fields (`GcArgs`, `PruneArgs`, `check::RunArg
+          +s` is `CheckArgs`).                                           
+      140 +  `build` is a dozen steps: the version callbacks are methods 
+          +of `Progress` (`settled`,                                     
+      141 +  `started`, `done`, `line`, `interrupted`), no longer ~450 li
+          +nes of closures. The generated                                
+      142 +  CLI reference is unchanged, so every command, flag and help 
+          +text is. Lines: +320 (module                                  
+      143 +  headers and imports); the gain is structure.                
+      144 
+      145  ## Phase 1g: Nix in one place
+      146 
+
+● Bash(sed -i 's/copies of clap fields (`GcArgs`, `PruneArgs`, `check::RunArgs`
+      is `CheckArgs`)./copies of clap fields (`GcArgs`, `PruneArgs`;
+      `check::run` takes `Chec…)
+  ⎿  139:  copies of clap fields (`GcArgs`, `PruneArgs`; `check::run` takes
+      `CheckArgs`).
+     //! `xin` command line: the commands (`Cmd`), each group in a module o
+     … +114 lines (ctrl+o to expand)
+  ⎿  Updated docs/refactor-plan.md +1 -1
+      136    `forget.rs`, `locations.rs`, `nix.rs`). `context.rs` is the
+           shared start: `Ctx` (`--store`,
+      137    `open`, `root`, `lock`, `project`, and `project_store` for b
+           uild and watch, which creates
+      138    it), `Project` (root, graph, `open_stores`, `refresh_roots`)
+           . Argument structs replace the
+      139 -  copies of clap fields (`GcArgs`, `PruneArgs`, `check::RunArg
+          -s` is `CheckArgs`).                                           
+      139 +  copies of clap fields (`GcArgs`, `PruneArgs`; `check::run` t
+          +akes `CheckArgs`).                                            
+      140    `build` is a dozen steps: the version callbacks are methods
+           of `Progress` (`settled`,
+      141    `started`, `done`, `line`, `interrupted`), no longer ~450 li
+           nes of closures. The generated
+      142    CLI reference is unchanged, so every command, flag and help
+           text is. Lines: +320 (module
+
+● All green, and the docs now point at the new locations. Committing as one
+  step, as the plan asks:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Phase 1f is finished and all checks pass, but I couldn't commit it: git has no
+  author identity set up in this sandbox. Everything is staged. You can commit
+  it with ! git commit and your identity, or tell me which name and email to use
+  and I'll commit it with the message I wrote.
+
+  What changed
+  - main.rs went from 3,480 to 220 lines. It now holds only the top-level
+    command list, main, and a dispatch with one line per command.
+  - One module per command group. Each module holds that group's argument
+    definitions and its handlers:
+    - build.rs: build, watch, eval, init
+    - program.rs: running the graph program and loading its graph
+    - job.rs, check.rs, snapshot.rs, lock.rs, nix.rs, failed.rs
+    - remote.rs: serve, key, push
+    - store/: gc, prune, pruned_clone, forget, locations, nix archive, plus the
+      small commands in mod.rs. The old prune.rs and forget.rs moved into this
+      folder.
+  - Shared context (context.rs) replaces the preamble that was repeated
+    everywhere:
+    - Ctx covers opening the store, finding the project root, its lock file and
+      its graph. Build and watch use it to create the project store when there
+      isn't one.
+    - Project covers the project's other stores and refreshing its roots in
+      them.
+    - The repeated --snap handling is now one helper, snapshot::resolve_given.
+  - No more duplicated argument structs. gc and prune read their own argument
+    structs directly instead of hand-copied fields, and check uses its parsed
+    arguments instead of a copy.
+  - build is smaller. About 450 lines of inline closures became named methods
+    (settled, started, done, line, interrupted), so the function now reads as a
+    series of steps.
+
+  Checks
+  - I regenerated the CLI reference and it is byte-identical, so every command,
+    flag and help text is unchanged.
+  - cargo nextest run: 261 passed, 2 skipped. cargo clippy --all-targets has no
+    warnings, and cargo fmt is applied.
+  - The file pointers in docs/design.md and docs/api_questions.md now name the
+    new files. docs/refactor-plan.md has a status note for 1f, and D-118 has a
+    line on the CLI layout.
+
+  The crate grew by about 320 lines (10,079 → 10,397), mostly module headers and
+  imports. As in 1b and 1d, the gain is structure rather than size. The longest
+  functions left are build.rs's run (about 200 lines) and Progress::line (about
+  230). line is one match with an arm per job state, so I left it as it is.
+
+✻ Brewed for 8m 31s · done 11:46 AM

@@ -431,8 +431,8 @@ impl FileWatch<'_> {
             let stopper = Arc::new(Stopper::default());
             let (r, loaded, why) = std::thread::scope(|scope| {
                 let s = stopper.clone();
-                let run =
-                    scope.spawn(|| crate::run_program_loaded(&path, store.as_deref(), Some(s)));
+                let run = scope
+                    .spawn(|| crate::program::run_program_loaded(&path, store.as_deref(), Some(s)));
                 let mut why: Option<Option<String>> = None;
                 while !run.is_finished() {
                     if why.is_none() && crate::interrupt::interrupted() {
@@ -602,8 +602,8 @@ impl Watch for FileWatch<'_> {
 pub fn until_loaded(
     mut files: xin_py::MadeFrom,
     status: &Status,
-    attempt: &mut dyn FnMut() -> Result<crate::Loaded, crate::NotLoaded>,
-) -> io::Result<Option<crate::Loaded>> {
+    attempt: &mut dyn FnMut() -> Result<crate::program::Loaded, crate::program::NotLoaded>,
+) -> io::Result<Option<crate::program::Loaded>> {
     let name = |f: &Path| {
         let cwd = std::env::current_dir().unwrap_or_default();
         f.strip_prefix(&cwd).unwrap_or(f).display().to_string()

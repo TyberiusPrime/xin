@@ -1,0 +1,887 @@
+//! `xin build`, `xin watch` (D-36, D-53, D-60, D-61), `xin eval` and `xin init` (D-74): run the
+//! graph program, evaluate its graph, and say what each job did.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap_complete::engine::ArgValueCompleter;
+use fs_err as fs;
+use xin_graph::eval::{Carried, EvalError, Version};
+use xin_graph::results::Live;
+use xin_graph::{Evaluation, Graph, Status};
+use xin_store::{Id, Pass, Report, Store};
+
+use crate::context::{Ctx, LOCK, refresh_roots};
+use crate::error::Wrap;
+use crate::program::{Loaded, load, run_program};
+use crate::util::{human, parse_memory, supervisor};
+use crate::{Res, complete, interrupt, job, keys, log, snapshot, statusbar, style, watch};
+
+/// How many lines of a failed run's stderr its FAILED line shows.
+const STDERR_TAIL: usize = 10;
+
+/// `xin build`'s arguments.
+#[derive(clap::Args)]
+pub(crate) struct BuildArgs {
+    /// The graph program (`.py`) or graph file (`.json`); its directory is the project
+    /// root [default: `xinfile.py` if there is one, else `xin.json`]. A program's graph is
+    /// written to `xin.json` next to it.
+    #[arg(short, long)]
+    file: Option<PathBuf>,
+    /// Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to
+    /// build, with what they need. Default: the `default` export (without one, every node
+    /// nothing uses), in `xin-results/`. One export: `xin-results-<name>/`; else their
+    /// union, in `xin-results-adhoc/`.
+    #[arg(add = ArgValueCompleter::new(complete::jobs))]
+    targets: Vec<String>,
+    /// Use at most this many CPUs for builds (default: all this process may use).
+    #[arg(short = 'j', long)]
+    cores: Option<usize>,
+    /// Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what
+    /// is available now).
+    #[arg(long, value_parser = parse_memory)]
+    memory: Option<u64>,
+    /// Show only the jobs that did something or went wrong: no cache hits, no leaves
+    /// that were already there, and no summary unless something failed.
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+/// `xin watch`'s arguments.
+#[derive(clap::Args)]
+pub(crate) struct WatchArgs {
+    /// The graph program or graph file, as for `build`.
+    #[arg(short, long)]
+    file: Option<PathBuf>,
+    /// Exports or job ids to build (with what they need), as for `build`.
+    #[arg(add = ArgValueCompleter::new(complete::jobs))]
+    targets: Vec<String>,
+    /// Use at most this many CPUs for builds (default: all this process may use).
+    #[arg(short = 'j', long)]
+    cores: Option<usize>,
+    /// Reserve at most this much memory for builds, e.g. `16G` (default: 90% of what
+    /// is available now).
+    #[arg(long, value_parser = parse_memory)]
+    memory: Option<u64>,
+}
+
+/// `xin build`.
+pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> {
+    let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    let how = How {
+        watching: false,
+        quiet: a.quiet,
+        show_status,
+    };
+    run(cx, a.file.as_deref(), &a.targets, budget, how)
+}
+
+/// `xin watch`.
+pub(crate) fn watch(cx: &Ctx, a: WatchArgs, show_status: bool) -> Res<ExitCode> {
+    let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    let how = How {
+        watching: true,
+        quiet: false,
+        show_status,
+    };
+    run(cx, a.file.as_deref(), &a.targets, budget, how)
+}
+
+/// `xin eval`: run the program, write its graph.
+pub(crate) fn eval(cx: &Ctx, file: &Path) -> Res<ExitCode> {
+    let ev = run_program(file, cx.given.as_deref()).pass()?;
+    let graph = xin_graph::parse(&ev.text)
+        .wrap(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
+    println!(
+        "{}: {} node(s)",
+        file.with_file_name("xin.json").display(),
+        graph.nodes.len()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `xin init`.
+pub(crate) fn init(dir: &Path) -> Res<ExitCode> {
+    let r = xin_py::init::init(dir).pass()?;
+    for l in &r.done {
+        println!("{l}");
+    }
+    for w in &r.warnings {
+        eprintln!("xin: {} {w}", style::warning());
+    }
+    let cd = if dir == Path::new(".") {
+        String::new()
+    } else {
+        format!("cd {} && ", dir.display())
+    };
+    println!("next: {cd}xin build");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// How a build runs and reports.
+#[derive(Clone, Copy)]
+struct How {
+    /// `xin watch`: one version after another.
+    watching: bool,
+    /// `xin build -q` (D-78).
+    quiet: bool,
+    /// The status line (D-107).
+    show_status: bool,
+}
+
+fn run(
+    cx: &Ctx,
+    file: Option<&Path>,
+    targets: &[String],
+    budget: xin_graph::Budget,
+    how: How,
+) -> Res<ExitCode> {
+    let watching = how.watching;
+    // D-74: the program if there is one, else the graph file.
+    let file = match file {
+        Some(f) => f.to_owned(),
+        None if Path::new(xin_py::PROGRAM).exists() => PathBuf::from(xin_py::PROGRAM),
+        None => PathBuf::from("xin.json"),
+    };
+    let program = file
+        .extension()
+        .is_some_and(|e| e == "py")
+        .then(|| file.clone());
+    // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
+    let sup = supervisor()?;
+    // Ctrl-C stops cleanly from here on; a second one kills.
+    interrupt::install();
+    // What goes on now, on the terminal's last row (D-107).
+    let status = statusbar::Status::new(watching);
+    let bar = statusbar::Bar::start(
+        &status,
+        how.show_status,
+        Some(sup.scope().to_owned()),
+        budget.cpus.len(),
+    );
+    // Keys go with the status line: both need the terminal (Enter: what runs now).
+    let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
+    let stop_hint = if keys.is_some() {
+        "Enter: what runs now, ?: more keys, Ctrl-C to stop"
+    } else {
+        "Ctrl-C to stop"
+    };
+    let what = match &program {
+        Some(p) => format!("{}, the files it loaded", p.display()),
+        None => file.display().to_string(),
+    };
+    let watch_header = || {
+        println!(
+            "{}",
+            style::header(&format!(
+                "--- watching {what} and the sources of its ingest nodes ({stop_hint})"
+            ))
+        )
+    };
+    let mut header_shown = false;
+    let store_arg = cx.given.as_deref();
+    let loaded = match load(program.as_deref(), &file, store_arg, targets) {
+        Ok(l) => l,
+        // `xin watch` starts with a broken program or graph file too: it waits for a fix.
+        Err(e) if watching => {
+            e.report();
+            watch_header();
+            header_shown = true;
+            match watch::until_loaded(e.watch, &status, &mut || {
+                load(program.as_deref(), &file, store_arg, targets)
+            })
+            .pass()?
+            {
+                Some(l) => l,
+                None => return Ok(ExitCode::from(130)),
+            }
+        }
+        Err(e) => return Err(e.error),
+    };
+    let Loaded {
+        file,
+        text,
+        made_from,
+        graph,
+        target,
+    } = loaded;
+    let file = file.as_path();
+    let root = fs::canonicalize(file)
+        .pass()?
+        .parent()
+        .expect("file has a parent")
+        .to_owned();
+    let store = cx.project_store(&root)?;
+    // A clone records where it is, so GC finds its result links (D-68).
+    store.refresh_worktree_root(&root).pass()?;
+    let attached = graph
+        .open_stores(&root, &store)
+        .wrap(|e| format!("{}: {e}", file.display()))?;
+    for (name, s) in &attached {
+        if !s.writable() {
+            eprintln!(
+                "xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC"
+            );
+        }
+    }
+    let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
+    let lock_path = root.join(LOCK);
+    let ecx = xin_graph::Context {
+        store: &store,
+        sup: &sup,
+        root: &root,
+        lock: &lock_path,
+        attached: &attached,
+        remotes: &remotes,
+        hosts: Some(&host_line),
+        check: None,
+        load: Some(&|l| status.load(l)),
+        interrupt: Some(&interrupt::INTERRUPTED),
+    };
+    // The snapshot first: every job then started knows where it comes from (D-53).
+    let (snap, _) = xin_graph::snapshot::begin(
+        &store,
+        &xin_graph::snapshot::SnapshotInput {
+            graph: text.as_bytes(),
+            lock_before: fs::read(&lock_path).ok().as_deref(),
+            targets,
+            root: &root,
+            sources: &graph.sources,
+            leaves: Some(&target.leaves),
+            ephemeral: &graph.ephemeral_jobs(),
+        },
+    )
+    .pass()?;
+    let mut watcher = match watching {
+        true => {
+            let program = program
+                .as_ref()
+                .map(|p| watch::Program::new(p.clone(), cx.given.clone(), &made_from));
+            Some(
+                watch::FileWatch::new(
+                    file.to_owned(),
+                    root.clone(),
+                    &store,
+                    targets.to_vec(),
+                    text.clone(),
+                    &graph,
+                    program,
+                )
+                .pass()?
+                .reporting_to(status.clone()),
+            )
+        }
+        false => None,
+    };
+    if watching && !header_shown {
+        watch_header();
+    }
+    let first = Version {
+        graph: Arc::new(graph.clone()),
+        snapshot: Some(snap),
+        changed: Default::default(),
+        targets: Some(target.jobs.clone()),
+        linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+    };
+    let report = Progress {
+        store: &store,
+        root: &root,
+        attached: &attached,
+        targets,
+        how,
+        status: &status,
+        remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
+        failed_nodes: Cell::new(0),
+        live: RefCell::new(None),
+        current: RefCell::new(first.graph.clone()),
+        before: RefCell::new(snapshot::Before::new(&store)),
+    };
+    let result = xin_graph::eval::evaluate_versions(
+        &ecx,
+        first,
+        budget,
+        watcher
+            .as_mut()
+            .map(|w| w as &mut dyn xin_graph::eval::Watch),
+        &mut |id, st| report.settled(id, st),
+        &mut |version, carried| report.started(version, carried),
+        &mut |version, eval| report.done(version, eval),
+    );
+    // Register what we glued, also after an error: our temp roots end with this process.
+    refresh_roots(&store, &attached, &root, &graph);
+    drop(keys);
+    drop(bar);
+    result.pass()?;
+    if interrupt::interrupted() {
+        return Ok(ExitCode::from(130));
+    }
+    Ok(if report.failed_nodes.get() == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// What a build says as its versions are evaluated: a line per job as it settles, the result
+/// view kept up to date (D-60), and a summary per version.
+struct Progress<'a> {
+    store: &'a Store,
+    root: &'a Path,
+    attached: &'a [(String, Store)],
+    targets: &'a [String],
+    how: How,
+    status: &'a statusbar::Status,
+    /// The graph's remotes (D-48), for cache hits there.
+    remotes: Vec<String>,
+    /// Of the last version done.
+    failed_nodes: Cell<usize>,
+    /// The view of the version being evaluated, assembled as its jobs settle (D-60).
+    live: RefCell<Option<Live>>,
+    /// The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
+    current: RefCell<Arc<Graph>>,
+    /// What each job gave before, to say when a job that ran gave the same outputs again.
+    before: RefCell<snapshot::Before<'a>>,
+}
+
+impl Progress<'_> {
+    /// A job settled.
+    fn settled(&self, id: &str, st: &Status) {
+        let Some(line) = self.line(id, st) else {
+            return;
+        };
+        self.status.settled(id, st);
+        if !(self.how.quiet && unremarkable(st)) {
+            println!("{}", style::status(&line));
+        }
+        // Its results can be looked at now, not only when the whole graph is done.
+        if let Some(l) = self.live.borrow().as_ref()
+            && let Err(e) = l.settled(self.store, id, st)
+        {
+            eprintln!("xin: {id}: can't update {}/: {e}", l.dir().display());
+        }
+    }
+
+    /// A version started: a new result view.
+    fn started(&self, version: &Version, carried: &[Carried]) {
+        self.status.version_started();
+        self.current.replace(version.graph.clone());
+        self.before.borrow_mut().refresh();
+        let mut live = self.live.borrow_mut();
+        *live = None;
+        let t = match version.graph.target(self.targets) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("xin: no result view: {e}");
+                return;
+            }
+        };
+        match Live::start(self.root, self.store, &t, carried) {
+            Ok(l) => *live = Some(l),
+            Err(e) => eprintln!("xin: can't start {}-live/: {e}", t.view),
+        }
+    }
+
+    /// A version is done (or interrupted, or superseded): finish its snapshot, summarize.
+    fn done(&self, version: &Version, eval: Evaluation) -> Result<(), Report<EvalError>> {
+        let snap = version.snapshot.expect("the CLI writes snapshots");
+        let lock_after = fs::read(self.root.join(LOCK)).ok();
+        let store = self.store;
+        if eval.interrupted {
+            xin_graph::snapshot::finish(store, &snap, lock_after.as_deref(), &eval).pass()?;
+            self.interrupted(&snap, &eval);
+            return Ok(());
+        }
+        if eval.superseded {
+            xin_graph::snapshot::finish(store, &snap, lock_after.as_deref(), &eval).pass()?;
+            superseded(&snap, &eval);
+            return Ok(());
+        }
+        refresh_roots(store, self.attached, self.root, &version.graph);
+        let view = match self.live.borrow_mut().take() {
+            Some(l) => Some(
+                l.finish(store, &eval)
+                    .pass::<xin_store::StoreError>()
+                    .pass()?,
+            ),
+            None => None,
+        };
+        xin_graph::snapshot::finish_with_view(
+            store,
+            &snap,
+            lock_after.as_deref(),
+            &eval,
+            view.as_ref(),
+        )
+        .pass()?;
+        for (name, t) in &eval.transfers {
+            let resumed = if t.resumed > 0 {
+                format!(", {} resumed", t.resumed)
+            } else {
+                String::new()
+            };
+            println!(
+                "downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}",
+                t.objects,
+                human(t.bytes),
+                human(t.received)
+            );
+        }
+        for (name, m) in &eval.soft_misses {
+            eprintln!("xin: remote {name} was down: {}", m.why);
+            if !m.jobs.is_empty() {
+                eprintln!(
+                    "xin: decided without it (it may have had them): {}",
+                    m.jobs.join(" ")
+                );
+            }
+        }
+        let failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
+        self.failed_nodes.set(failed_nodes);
+        let failed = format!("{failed_nodes} failed");
+        let failed = if failed_nodes > 0 {
+            style::paint(style::Stream::Out, style::RED, &failed)
+        } else {
+            failed
+        };
+        if self.how.quiet && failed_nodes == 0 {
+            return Ok(());
+        }
+        println!(
+            "{} {} node(s), {failed}; snapshot {}",
+            style::header("--- graph done:"),
+            eval.nodes.len(),
+            snapshot::snap8(&snap)
+        );
+        if let Some(v) = &view {
+            view_summary(v);
+        }
+        if self.how.watching {
+            println!("{}", style::quiet("watching for changes"));
+        }
+        Ok(())
+    }
+
+    /// An interrupted version: how far it got, and what it left undone.
+    fn interrupted(&self, snap: &Id, eval: &Evaluation) {
+        let open: Vec<&str> = eval
+            .nodes
+            .iter()
+            .filter(|(_, s)| matches!(s, Status::Superseded { .. }))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let failed_nodes = eval
+            .nodes
+            .iter()
+            .filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. }))
+            .count();
+        self.failed_nodes.set(failed_nodes);
+        println!(
+            "{}",
+            style::header(&format!(
+                "--- interrupted: {} of {} node(s) done, {failed_nodes} failed, {} not done; snapshot {}",
+                eval.nodes.len() - open.len(),
+                eval.nodes.len(),
+                open.len(),
+                snapshot::snap8(snap)
+            ))
+        );
+        // What it interrupted: the running jobs it cancelled first, then what hadn't started.
+        const SHOWN: usize = 20;
+        let running = eval
+            .cancelled
+            .iter()
+            .map(|id| format!("    {id}  (was running: cancelled)"));
+        let waiting = open
+            .iter()
+            .filter(|id| !eval.cancelled.iter().any(|c| c == *id))
+            .map(|id| format!("    {id}  (not started)"));
+        let lines: Vec<String> = running.chain(waiting).collect();
+        for l in lines.iter().take(SHOWN) {
+            println!("{l}");
+        }
+        if lines.len() > SHOWN {
+            println!(
+                "    … and {} more (xin snapshot show {})",
+                lines.len() - SHOWN,
+                snapshot::snap8(snap)
+            );
+        }
+    }
+
+    /// A job's line (D-78); `None` for a superseded one, which has none.
+    fn line(&self, id: &str, st: &Status) -> Option<String> {
+        let store = self.store;
+        Some(match st {
+            Status::Ingested { oh, how } => format!(
+                "ingested  {id}  {}{}",
+                short(oh),
+                match how {
+                    xin_store::Ingested::Cached => " (unchanged)".to_owned(),
+                    xin_store::Ingested::Copied => String::new(),
+                    xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
+                }
+            ),
+            Status::Written { oh, new } => format!(
+                "written   {id}  {}{}",
+                short(oh),
+                if *new { "" } else { " (unchanged)" }
+            ),
+            Status::Referenced { oh, how } => format!(
+                "referenced {id}  {}{}",
+                short(oh),
+                match how {
+                    xin_store::Referenced::Unchanged => " (unchanged)",
+                    xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
+                    xin_store::Referenced::Pinned => " (pinned in xin.lock)",
+                }
+            ),
+            Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
+            Status::Fetched {
+                oh, how, pin, from, ..
+            } => {
+                let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
+                let how = match (how, from) {
+                    (_, Some(s)) => format!("from store {s}"),
+                    (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
+                    (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
+                    (xin_sandbox::fetch::How::Pinned, None) => {
+                        "downloaded, pinned in xin.lock".to_owned()
+                    }
+                };
+                // D-111: a git fetch without a commit was just frozen at one: say which, and how
+                // to move on.
+                let frozen = match self.current.borrow().nodes.get(id) {
+                    Some(xin_graph::Node::Fetch(xin_sandbox::fetch::FetchSpec::Git {
+                        rev,
+                        ..
+                    })) if pinned_now => {
+                        let what = rev.as_ref().map_or_else(
+                            || "the default branch's head now".to_owned(),
+                            |r| format!("what {r} names now"),
+                        );
+                        format!(
+                            "\n          git without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
+                            &pin[..pin.len().min(12)],
+                            xin_graph::shell_word(id)
+                        )
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "fetched   {id}  {}  ({how}; {}){frozen}",
+                    short(oh),
+                    &pin[..pin.len().min(12)]
+                )
+            }
+            Status::Placed { into, .. } => {
+                format!(
+                    "placed    {id}  (into store {})",
+                    crate::store::locations::store_label(into)
+                )
+            }
+            Status::Cached {
+                from: None,
+                outputs,
+                ..
+            } => format!("cached    {id}  {}", outs(outputs)),
+            Status::Cached {
+                from: Some(s),
+                outputs,
+                ..
+            } if self.remotes.contains(s) => {
+                let here = outputs.values().all(|oh| store.available(oh));
+                format!(
+                    "cached    {id}  {}  (on remote {s}{})",
+                    outs(outputs),
+                    if here { ", downloaded" } else { "" }
+                )
+            }
+            Status::Cached {
+                from: Some(s),
+                outputs,
+                ..
+            } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
+            Status::Built {
+                wall,
+                claim,
+                ih,
+                into,
+                outputs,
+                again_for,
+                ..
+            } => {
+                let conflict = match claim {
+                    xin_store::ClaimOutcome::Conflict { .. } => format!(
+                        "  CONFLICT: differs from an earlier build of ih {}",
+                        short(ih)
+                    ),
+                    _ => String::new(),
+                };
+                let into = into
+                    .as_ref()
+                    .map(|s| format!("  (into store {s})"))
+                    .unwrap_or_default();
+                // An early cutoff as it happens: the job ran (its recipe is new) and gave what
+                // it gave the last time, so what uses it stays cached.
+                let same = match self.before.borrow_mut().outputs(id) {
+                    // D-115: why an ephemeral job that counted as cached ran after all.
+                    _ if again_for.is_some() && conflict.is_empty() => {
+                        format!(
+                            "  (ephemeral, its outputs were collected: {} needs them)",
+                            again_for.as_deref().unwrap_or_default()
+                        )
+                    }
+                    Some(prev) if conflict.is_empty() => {
+                        let same: Vec<&str> = outputs
+                            .iter()
+                            .filter(|(n, oh)| prev.get(*n).is_some_and(|p| *p == oh.to_string()))
+                            .map(|(n, _)| n.as_str())
+                            .collect();
+                        match (same.len(), outputs.len()) {
+                            (0, _) => String::new(),
+                            (k, n) if k == n && n == 1 => "  (same output as before)".to_owned(),
+                            (k, n) if k == n => "  (same outputs as before)".to_owned(),
+                            _ => format!("  (same as before: {})", same.join(", ")),
+                        }
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "built     {id}  {}  {:.1}s{into}{same}{conflict}",
+                    outs(outputs),
+                    wall.as_secs_f64()
+                )
+            }
+            Status::Failed {
+                why,
+                ih,
+                kept,
+                record,
+            } => {
+                // The job and where it was declared, then the error on lines of its own, under
+                // the job id (a command xin ran first, on one line), then where to look.
+                let why = why
+                    .trim_end()
+                    .lines()
+                    .map(|l| {
+                        if l.is_empty() {
+                            String::new()
+                        } else {
+                            format!("          {l}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // D-78: each command in double quotes, the job id shell-quoted in it.
+                let q = xin_graph::shell_word(id);
+                let enter = if kept.is_some() {
+                    format!("    inspect: \"xin job enter {q}\"")
+                } else {
+                    String::new()
+                };
+                // D-79: where its outputs are.
+                let outputs = match kept {
+                    Some(rel) => format!("\n          outputs: {}", job::kept_dir(store, rel)),
+                    None => String::new(),
+                };
+                // Without an ih nothing ran (a nix node, an input that failed to resolve): no
+                // log or script to point to, the error above is all there is.
+                let hints = if ih.is_some() {
+                    format!(
+                        "\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}"
+                    )
+                } else {
+                    String::new()
+                };
+                let declared = self.declared(id);
+                // The end of its stderr, which usually says what went wrong.
+                let tail = match record
+                    .as_deref()
+                    .and_then(|r| log::stderr_tail(store, r, STDERR_TAIL))
+                {
+                    Some((lines, more)) => format!(
+                        "\n          stderr{}:\n{}",
+                        if more {
+                            format!(", last {} lines", lines.len())
+                        } else {
+                            String::new()
+                        },
+                        lines
+                            .iter()
+                            .map(|l| format!("          │ {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                    None => String::new(),
+                };
+                format!("FAILED    {id}{declared}\n{why}{tail}{outputs}{hints}")
+            }
+            Status::Blocked { ih } => format!(
+                "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
+                short(ih)
+            ),
+            Status::Skipped { because } => {
+                format!("skipped   {id}{}: {because}", self.declared(id))
+            }
+            // Only a check (`xin check`) runs a pinned netbuild or fetch again to compare.
+            Status::Differs { .. } => {
+                format!("DIFFERS   {id}: the network gave other content than its pin")
+            }
+            Status::Superseded { .. } => return None,
+        })
+    }
+
+    /// ` (<where>)`: where the graph program declared a job, innermost call first.
+    fn declared(&self, id: &str) -> String {
+        self.current
+            .borrow()
+            .declared(id)
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default()
+    }
+}
+
+/// A superseded version (`xin watch`): what it carried over.
+fn superseded(snap: &Id, eval: &Evaluation) {
+    let kept = eval
+        .nodes
+        .iter()
+        .filter(|(_, s)| matches!(s, Status::Superseded { .. }))
+        .count()
+        - eval.cancelled.len();
+    let cancelled = match eval.cancelled.as_slice() {
+        [] => String::new(),
+        c => format!("; cancelled: {}", c.join(" ")),
+    };
+    println!(
+        "{}",
+        style::header(&format!(
+            "--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})",
+            snapshot::snap8(snap)
+        ))
+    );
+}
+
+/// The result view of a finished version: how many entries, and what it left out.
+fn view_summary(v: &xin_graph::results::ViewOutcome) {
+    let name = v
+        .dir
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if v.complete() {
+        println!(
+            "    {name}/: {} entr{}",
+            v.linked,
+            if v.linked == 1 { "y" } else { "ies" }
+        );
+    } else {
+        println!(
+            "    {name}/: {} of {} entries; left out:",
+            v.linked,
+            v.linked + v.missing.len()
+        );
+        const SHOWN: usize = 20;
+        for (at, why) in v.missing.iter().take(SHOWN) {
+            println!("      {at}: {why}");
+        }
+        if v.missing.len() > SHOWN {
+            println!(
+                "      … and {} more (xin snapshot show)",
+                v.missing.len() - SHOWN
+            );
+        }
+    }
+}
+
+fn short(id: &Id) -> String {
+    id.digest.to_hex()[..12].to_owned()
+}
+
+/// A job's outputs: the hash for a single `out`, else `name=hash` each.
+fn outs(o: &BTreeMap<String, Id>) -> String {
+    match o.iter().collect::<Vec<_>>()[..] {
+        [(name, oh)] if name == "out" => short(oh),
+        ref all => all
+            .iter()
+            .map(|(n, oh)| format!("{n}={}", short(oh)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// A job state `xin build -q` leaves out (D-78): a cache hit, or a leaf that was already
+/// there (unchanged, pinned, in the store).
+fn unremarkable(st: &xin_graph::Status) -> bool {
+    match st {
+        Status::Cached { from, .. } => from.is_none(),
+        Status::Ingested { how, .. } => matches!(how, xin_store::Ingested::Cached),
+        Status::Written { new, .. } => !new,
+        Status::Referenced { how, .. } => matches!(how, xin_store::Referenced::Unchanged),
+        Status::Resolved { how, .. } => matches!(
+            how,
+            xin_sandbox::nix::How::Pinned | xin_sandbox::nix::How::Unchanged
+        ),
+        Status::Fetched { how, from, .. } => {
+            from.is_none() && matches!(how, xin_sandbox::fetch::How::Cached)
+        }
+        _ => false,
+    }
+}
+
+/// A line per fork host (D-91): when its prelude has run, or why its jobs run cold.
+pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
+    let cpus = if e.cpus > 1 {
+        format!(" ({} cpus)", e.cpus)
+    } else {
+        String::new()
+    };
+    let line = match &e.what {
+        xin_graph::hosts::HostWhat::Started(after) => format!(
+            "host      {}{cpus}  started in {:.1}s",
+            e.id,
+            after.as_secs_f64()
+        ),
+        xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
+            let log = stderr
+                .lines()
+                .map(|l| format!("\n          {l}"))
+                .collect::<String>();
+            format!(
+                "host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}",
+                e.id
+            )
+        }
+    };
+    println!("{}", style::status(&line));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `xin build -q` leaves out what was already there, never what did something (D-78).
+    #[test]
+    fn quiet_leaves_out() {
+        let ih = xin_store::Id::new(xin_store::HashKind::Ih, xin_store::Digest::of(b"x"));
+        let cached = |from: Option<&str>| Status::Cached {
+            ih,
+            outputs: Default::default(),
+            from: from.map(str::to_owned),
+        };
+        assert!(unremarkable(&cached(None)));
+        assert!(!unremarkable(&cached(Some("shared"))));
+        assert!(!unremarkable(&Status::Failed {
+            why: "x".into(),
+            ih: None,
+            record: None,
+            kept: None
+        }));
+        assert!(!unremarkable(&Status::Skipped {
+            because: "x".into()
+        }));
+        assert!(!unremarkable(&Status::Blocked { ih }));
+    }
+}
