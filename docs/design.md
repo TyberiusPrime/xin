@@ -2090,10 +2090,13 @@ time, so the program behind an old snapshot was usually lost.
   (planned; it replaces the short-lived `xin view sources`).
 - **No sources outside the project:** the program runs in bwrap with only the project,
   `/nix/store` and xin's own Python visible (D-59), so it can't read anything else. Data from
-  elsewhere comes in as nodes (`xin.reference`, `xin.ingest`), which the graph pins. So does
-  code: `xin.use("../kit")` is refused with the call that works,
-  `xin.use(xin.ingest("kit", "../kit"))` (the ingest's id names the module; served from where
-  it is, without an IFD round, as an ingest of the project is).
+  elsewhere comes in as nodes (`xin.reference`, `xin.ingest`), which the graph pins. Code
+  too: `xin.use("../kit")` is refused, since a snapshot keeps only the project's sources and
+  `xin snapshot clone` restores only those (D-68). A symlink in the project to the code
+  (`kit -> ../kit`) works: it's served through the link, recorded as `kit/…` in `sources`, and
+  a clone gets a copy of the snapshot's version. Not an ingest of `../kit`: it is never built
+  (nothing depends on it), and a clone leaves an outside ingest where it was. A library with
+  a repository of its own: a pinned `xin.fetch(git=…, rev=…)` node.
 - **jj:** in a jj repository (colocated with git, too), `project_vcs` is
   `{"jj": {"change", "commit", "op"}}`, not git's `{git, dirty}`. In a colocated repo, git's
   `HEAD` is the parent of the working-copy commit and "dirty" is nearly always true, so git

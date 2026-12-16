@@ -607,20 +607,22 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         import qc
 
     `source` is a `.py` file or a package directory of the project, or a node (or output) whose
-    output is one; a node is built first. Code from outside the project comes as an ingest
-    named after the module: `xin.use(xin.ingest("kit", "../kit"))` (no build needed). The module's name is the file's (or the job's last
+    output is one; a node is built first. Code from outside the project comes in through a
+    symlink in the project (snapshots keep it, and `xin snapshot clone` restores it), or as a
+    pinned node: `xin.use(xin.fetch("kit", git=..., rev=...))`. The module's name is the file's (or the job's last
     segment), unless `name` is given. Editors find these modules through `.xin/py/`.
     """
     stack = user_stack()
     if isinstance(source, str):
         loc = os.path.normpath(os.path.join(_core.PROJECT, source))
         if os.path.commonpath([loc, _core.PROJECT]) != _core.PROJECT:
-            # Code comes from the project or from nodes (D-75): an ingest is a node, and its
-            # id names the module.
-            mod = name or os.path.basename(loc).removesuffix(".py")
+            # D-75: a snapshot keeps the project's code (`sources`), and `xin snapshot clone`
+            # restores only that. A link into the project is the project's code.
+            link = os.path.basename(loc)
             raise XinError(
-                f"xin.use: {source!r} is outside the project ({loc}): code comes from the project or from nodes.\n"
-                f"  Ingest it, under the module's name: xin.use(xin.ingest({json.dumps(mod)}, {json.dumps(source)}))\n"
+                f"xin.use: {source!r} is outside the project ({loc}): snapshots keep only the project's code.\n"
+                f"  Link it into the project (`ln -s {source.rstrip('/')} {link}`, then xin.use({json.dumps(link)})),\n"
+                f"  or use a pinned node, e.g. xin.use(xin.fetch({json.dumps(link.removesuffix('.py'))}, git=..., rev=...))\n"
                 f"{where(stack, 'used')}"
             )
         try:

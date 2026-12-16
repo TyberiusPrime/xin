@@ -1920,15 +1920,16 @@ except PermissionError as e:
     assert!(
         text(&o).contains("is outside the project (")
             && text(&o).contains(
-                r#"Ingest it, under the module's name: xin.use(xin.ingest("elsewhere", "../elsewhere.py"))"#
+                r#"Link it into the project (`ln -s ../elsewhere.py elsewhere.py`, then xin.use("elsewhere.py"))"#
             ),
         "{}",
         text(&o)
     );
 }
 
-/// Code from outside the project, as the error for `xin.use("../kit")` suggests: an ingest
-/// named after the module, a package or a file, served without an IFD round; edits to it count.
+/// Code from outside the project, as the error for `xin.use("../kit")` suggests: a symlink in
+/// the project. Its files are served through the link and recorded as the project's sources (so
+/// snapshots keep them, and a clone gets the snapshot's version); edits to them count.
 #[test]
 fn use_of_code_outside_the_project() {
     if !sandbox_tests() {
@@ -1938,34 +1939,32 @@ fn use_of_code_outside_the_project() {
     let dir = tmp.path().join("proj");
     fs::create_dir_all(tmp.path().join("kit/mykit")).unwrap();
     fs::create_dir(&dir).unwrap();
-    fs::write(
-        tmp.path().join("kit/mykit/__init__.py"),
-        "def hi():\n    return 'hi'\n",
-    )
-    .unwrap();
-    fs::write(tmp.path().join("kit/one.py"), "N = 1\n").unwrap();
+    fs::write(tmp.path().join("kit/mykit/__init__.py"), "N = 1\n").unwrap();
+    fs_err::os::unix::fs::symlink("../kit/mykit", dir.join("mykit")).unwrap();
     fs::write(
         dir.join("xinfile.py"),
-        r#"import xin
-
-xin.use(xin.ingest("mykit", "../kit/mykit"))
-xin.use(xin.ingest("one", "../kit/one.py"))
-import mykit, one
-
-print(mykit.hi(), one.N)
-xin.literal("n.txt", "n", export=True)
-"#,
+        "import xin\n\nxin.use(\"mykit\")\nimport mykit\n\nprint('N', mykit.N)\nxin.literal(\"n.txt\", \"n\", export=True)\n",
     )
     .unwrap();
     let o = xin(&dir, &["build"]);
     let out = text(&o);
-    assert!(
-        o.status.success() && out.contains("hi 1") && !out.contains("IFD round"),
-        "{out}"
-    );
-    fs::write(tmp.path().join("kit/one.py"), "N = 2\n").unwrap();
+    assert!(o.status.success() && out.contains("N 1"), "{out}");
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(graph.contains("\"mykit/__init__.py\""), "{graph}");
+    fs::write(tmp.path().join("kit/mykit/__init__.py"), "N = 2\n").unwrap();
     let o = xin(&dir, &["build"]);
-    assert!(text(&o).contains("hi 2"), "{}", text(&o));
+    assert!(text(&o).contains("N 2"), "{}", text(&o));
+    // The clone has the snapshot's version, a file of its own.
+    let o = xin(&dir, &["snapshot", "clone", "HEAD", "../clone"]);
+    assert!(o.status.success(), "{}", text(&o));
+    fs::write(tmp.path().join("kit/mykit/__init__.py"), "N = 3\n").unwrap();
+    let cloned = tmp.path().join("clone/mykit/__init__.py");
+    assert!(
+        !fs::symlink_metadata(tmp.path().join("clone/mykit"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(cloned).unwrap(), "N = 2\n");
 }
 
 /// What the program prints is marked (`│ `), xin's messages are not, and they come in the
