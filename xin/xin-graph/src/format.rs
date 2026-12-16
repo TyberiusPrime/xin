@@ -742,9 +742,9 @@ enum UrlRaw {
 struct FetchDrv {
     url: Option<UrlRaw>,
     git: Option<String>,
+    sha256: Option<String>,
     unpack: Option<String>,
     strip: Option<u64>,
-    sha256: Option<String>,
     rev: Option<String>,
     submodules: Option<bool>,
 }
@@ -765,22 +765,23 @@ enum InputRaw {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuildDrv {
-    base: String,
     script: Option<String>,
     argv: Option<Vec<String>>,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
+    base: String,
     #[serde(default)]
     inputs: BTreeMap<String, InputRaw>,
     #[serde(default)]
     path: Vec<String>,
     /// Absent: `["out"]`; a netbuild has none.
     outputs: Option<Vec<String>>,
+    /// Only a netbuild's: the pinned output (D-83).
+    oh: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     #[serde(default)]
     salt: String,
     #[serde(default = "yes")]
     list_env: bool,
-    oh: Option<String>,
 }
 
 /// The `meta` of the kinds that have no hints.
@@ -796,9 +797,11 @@ struct BuildMeta {
     group: Option<String>,
     #[serde(default)]
     trace: bool,
+    /// Only a build's (D-91).
+    fork: Option<ForkMeta>,
+    /// Only a build's (D-115).
     #[serde(default)]
     ephemeral: bool,
-    fork: Option<ForkMeta>,
 }
 
 #[derive(Deserialize)]
@@ -828,8 +831,8 @@ struct PartRaw {
 #[serde(deny_unknown_fields)]
 struct ResourcesRaw {
     cpus: Option<CpusRaw>,
-    pids: Option<u64>,
     memory: Option<MemoryRaw>,
+    pids: Option<u64>,
     walltime: Option<WalltimeRaw>,
 }
 
@@ -2097,7 +2100,7 @@ mod tests {
             r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
         errors.push(err(twice));
         insta::assert_snapshot!(errors.join("\n"), @r#"
-        a.drv: unknown field `inptus`, expected one of `base`, `script`, `argv`, `env`, `inputs`, `path`, `outputs`, `salt`, `list_env`, `oh`
+        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         l.drv.files."../x": a relative path without empty, `.` or `..` segments
@@ -2107,8 +2110,8 @@ mod tests {
         l.drv.files: "a" is a file, so "a/b" can't be below it
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
-        a.drv: unknown field `resources`, expected one of `base`, `script`, `argv`, `env`, `inputs`, `path`, `outputs`, `salt`, `list_env`, `oh`
-        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `ephemeral`, `fork`
+        a.drv: unknown field `resources`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
+        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a: missing field `drv`
         a.drv.inputs.i: no node "nope"
