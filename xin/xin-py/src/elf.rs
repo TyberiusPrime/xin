@@ -98,7 +98,7 @@ fn read_object(path: &Path) -> io::Result<Object> {
     };
     let d = read_at(&f, path, offset, size as usize)?;
     let (mut strtab, mut needed, mut runpath, mut rpath) = (None, Vec::new(), None, None);
-    for e in d.chunks_exact(16) {
+    for e in d.as_chunks::<16>().0 {
         let (tag, val) = (u64_at(e, 0), u64_at(e, 8));
         match tag {
             DT_NULL => break,

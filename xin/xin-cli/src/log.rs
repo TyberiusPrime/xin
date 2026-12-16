@@ -695,7 +695,7 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
         &buf
     };
 
-    let text = String::from_utf8_lossy(&tail);
+    let text = String::from_utf8_lossy(tail);
     // A progress bar's line is what its last carriage return left.
     let mut lines: Vec<&str> = text
         .lines()

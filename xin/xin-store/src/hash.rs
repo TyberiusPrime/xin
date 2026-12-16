@@ -104,8 +104,8 @@ impl Digest {
             _ => None,
         };
         let mut out = [0u8; 32];
-        for (i, pair) in b.chunks_exact(2).enumerate() {
-            match (nib(pair[0]), nib(pair[1])) {
+        for (i, [hi, lo]) in b.as_chunks::<2>().0.iter().enumerate() {
+            match (nib(*hi), nib(*lo)) {
                 (Some(h), Some(l)) => out[i] = (h << 4) | l,
                 _ => return Err(IdError::BadHex(s.to_owned())),
             }
