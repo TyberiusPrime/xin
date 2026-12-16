@@ -423,7 +423,7 @@ impl Parent<'_> {
                 (None, Ok(())) => ifd_path(self.root, &wanted, job, out),
             };
             let p = if path.is_empty() {
-                base
+                base.clone()
             } else {
                 base.join(path)
             };
@@ -445,12 +445,18 @@ impl Parent<'_> {
                         names.sort();
                         ok(Value::Array(names.into_iter().map(Value::Str).collect()))
                     }
-                    Err(e) => err(format!("xin.ls {job}:{out} {path:?}: {e}")),
+                    Err(e) => err(format!(
+                        "xin.ls {job}:{out} {path:?}: {}",
+                        why_not(&base, path, &e)
+                    )),
                 }
             } else {
                 match fs::read_to_string(&p) {
                     Ok(s) => ok(Value::Str(s)),
-                    Err(e) => err(format!("xin.read {job}:{out} {path:?}: {e}")),
+                    Err(e) => err(format!(
+                        "xin.read {job}:{out} {path:?}: {}",
+                        why_not(&base, path, &e)
+                    )),
                 }
             });
         }
@@ -705,6 +711,59 @@ fn ifd_export(wanted: &[(String, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
         export.entry(j).or_default().insert(o);
     }
     export
+}
+
+/// Why `path` in the output at `base` couldn't be read: for a missing file, what is there
+/// instead, so an output the job never wrote shows as such.
+fn why_not(base: &Path, path: &str, e: &io::Error) -> String {
+    if path.is_empty() {
+        return e.to_string();
+    }
+    if base.is_file() {
+        return "not there: the output is a single file, not a directory (read it without a path)"
+            .into();
+    }
+    if e.kind() != io::ErrorKind::NotFound {
+        return e.to_string();
+    }
+    // The deepest directory of `path` that exists.
+    let mut at = Path::new(path).parent().map(Path::to_owned);
+    while let Some(a) = &at {
+        if base.join(a).is_dir() {
+            break;
+        }
+        at = a.parent().map(Path::to_owned);
+    }
+    let rel = at.unwrap_or_default();
+    let dir = base.join(&rel);
+    let in_ = if rel.as_os_str().is_empty() {
+        "the output".to_owned()
+    } else {
+        format!("{:?}", rel.to_string_lossy())
+    };
+    let mut names: Vec<String> = match fs::read_dir(&dir) {
+        Ok(it) => it
+            .flatten()
+            .map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() { n + "/" } else { n }
+            })
+            .collect(),
+        Err(e) => return e.to_string(),
+    };
+    if names.is_empty() {
+        return format!("not there: {in_} is empty (did the job write {path:?}?)");
+    }
+    names.sort();
+    const SHOWN: usize = 10;
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    let more = if more > 0 {
+        format!(", … ({more} more)")
+    } else {
+        String::new()
+    };
+    format!("not there: {in_} has {}{more}", names.join(", "))
 }
 
 /// Where `job:out` is in the IFD view: at the job id if the job exports only `out` (D-61).

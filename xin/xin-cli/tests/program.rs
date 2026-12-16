@@ -1367,6 +1367,56 @@ async def main() -> None:
     );
 }
 
+/// A read of a file the job didn't write says what its output has instead: nothing, or its
+/// entries (of the deepest directory of the path that exists).
+#[test]
+fn reads_of_missing_files() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "touch", "mkdir", "true"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+empty = sh.build("empty", script=t"true")
+some = sh.build("some", script=t"touch a.txt; mkdir sub; touch sub/b.txt")
+
+
+async def main() -> None:
+    for n, p in [(empty, "x.txt"), (some, "x.txt"), (some, "sub/c.txt"), (some, "no/c.txt")]:
+        try:
+            await xin.read_text(n, p)
+        except xin.XinError as e:
+            print("ERR", e)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for want in [
+        r#"xin.read empty:out "x.txt": not there: the output is empty (did the job write "x.txt"?)"#,
+        r#"xin.read some:out "x.txt": not there: the output has a.txt, sub/"#,
+        r#"xin.read some:out "sub/c.txt": not there: "sub" has b.txt"#,
+        r#"xin.read some:out "no/c.txt": not there: the output has a.txt, sub/"#,
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.
