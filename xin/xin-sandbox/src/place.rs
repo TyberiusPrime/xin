@@ -68,10 +68,7 @@ pub fn copy_result(
     for oh in project.closure(outs.iter().copied()).pass()? {
         nix.extend(project.nix_refs(&oh).pass()?);
     }
-    let unrooted: Vec<NixPath> = nix
-        .into_iter()
-        .filter(|p| !to.root().join("roots/nix").join(p.basename()).exists())
-        .collect();
+    let unrooted: Vec<NixPath> = nix.into_iter().filter(|p| !to.has_nix_root(p)).collect();
     if !unrooted.is_empty() {
         crate::nix::import_rooted(to, &unrooted).map_err(|e| {
             let nix = PlaceError::Nix {

@@ -101,7 +101,7 @@ def all_names(init: ast.Module) -> list[str]:
 
 
 def find(mods: dict[str, ast.Module], name: str) -> ast.AST | None:
-    for mod in ("__init__", "_core", "_io"):
+    for mod in ("__init__", "_core", "_nix", "_io"):
         for node in mods[mod].body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
                 return node

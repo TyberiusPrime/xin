@@ -147,6 +147,17 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 - `xin-store/src/nix.rs`, `xin-sandbox/src/nix.rs`, `xin-sandbox/src/nix_archive.rs`, and `Flake`
   / `Packages` in `_core.py`: one module with one clear boundary (store paths and import records
   in `xin-store`, everything that runs `nix` in `xin-sandbox`).
+- **Status (done):** `xin-store/src/nix.rs` is all of Nix in the store: `NixPath`, the records,
+  and the `Store` methods that were spread over `store.rs` and `shared.rs` (records of `n/`,
+  copies, `roots/nix/`), with one reader and writer for both record kinds and the root links
+  behind `nix_roots_dir`, `has_nix_root`, `remove_nix_root` (no more `roots/nix` paths built
+  in other crates). `xin-sandbox/src/nix/` is everything that runs Nix: `mod.rs` (specs, lock
+  keys and pins, resolve, import, roots), `run.rs` (the commands, their errors, reading their
+  output), `archive.rs` (D-106; was `nix_archive.rs`). Both spec kinds have one
+  `command`/`build` pair, used by resolve and archive alike, where each assembled the same Nix
+  calls. Python: `Flake`, `Packages`, `nix_value`, `render_nix` and the version of a nix node
+  are `xin/_nix.py`. No behaviour change: the generated references are unchanged. Lines: about
+  the same (Rust +28, Python +33: module headers and imports).
 
 ## Phase 1h: Python `xin` package
 

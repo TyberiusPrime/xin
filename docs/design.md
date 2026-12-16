@@ -3273,7 +3273,7 @@ but only as a new store.
   its earliest and median keeps both on the next run, so pruning twice prunes nothing more
   (until days age out of the window).
 
-**D-106. Copied Nix imports and `xin store nix archive`** (implemented: `xin-sandbox/src/nix_archive.rs`,
+**D-106. Copied Nix imports and `xin store nix archive`** (implemented: `xin-sandbox/src/nix/archive.rs`,
 `xin-cli/tests/nix_archive.rs`; refines D-14, D-35; prior art:
 the-nix-archivist). A `rooted` import keeps a path alive in the host's `/nix/store` only, so a
 store that moves to another machine, or a pruned clone (D-100), depends on that host. And even

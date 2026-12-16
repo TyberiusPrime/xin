@@ -8,17 +8,10 @@ use std::convert::Infallible;
 use std::path::Path;
 use std::process::Command;
 
-use fs_err as fs;
-
 use serde::Deserialize;
-use xin_store::{
-    LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value, passed,
-};
+use xin_store::{LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value};
 
-use crate::nix::{
-    self, ExprInput, ExprSpec, NixError, NixSpec, Select, copied, installable, json, nix_cmd,
-    path_info,
-};
+use super::{ExprInput, ExprSpec, NixError, NixSpec, Select, parse_paths, parse_pin, run};
 
 type Result<T, E = Report<NixError>> = std::result::Result<T, E>;
 
@@ -37,6 +30,24 @@ pub enum PinnedNode {
     Flake { spec: NixSpec, locked: String },
     /// A plain expression (D-84).
     Expr(ExprSpec),
+}
+
+impl PinnedNode {
+    /// A Nix command over the node, as pinned: `args`, then the installable or expression.
+    fn command(&self, store: &Store, args: &[&str]) -> Result<Command> {
+        match self {
+            PinnedNode::Flake { spec, locked } => spec.command(store, locked, args),
+            PinnedNode::Expr(spec) => spec.command(store, args),
+        }
+    }
+
+    /// Evaluate and build the node, as pinned; the output paths.
+    fn build(&self, store: &Store) -> Result<Vec<NixPath>> {
+        match self {
+            PinnedNode::Flake { spec, locked } => spec.build(store, locked),
+            PinnedNode::Expr(spec) => spec.build(store),
+        }
+    }
 }
 
 impl Pinned {
@@ -94,7 +105,7 @@ pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<
                     (_, Some(e)) => Select::Expr(e),
                     (a, None) => Select::Attr(a),
                 };
-                let pin = nix::parse_pin(&e.pin)?;
+                let pin = parse_pin(&e.pin)?;
                 PinnedNode::Flake {
                     spec: NixSpec {
                         flake,
@@ -113,7 +124,7 @@ pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<
         out.push(Pinned {
             used_by: e.used_by.clone(),
             node,
-            paths: nix::parse_paths(&e.pin)?,
+            paths: parse_paths(&e.pin)?,
         });
     }
     Ok(out)
@@ -147,61 +158,21 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     }
     // The pinned paths themselves must exist on the host to be copied (and, for paths a
     // derivation makes, to be checked against it): Nix builds or downloads them again.
-    let input_attrs = |spec_inputs| nix::input_attrs(store, spec_inputs);
-    let (dir, mut eval): (Option<&Path>, Command) = match &node.node {
-        PinnedNode::Flake { spec, locked } => {
-            if !todo.iter().all(|p| p.as_path().exists()) {
-                let got = nix::build(
-                    spec.dir.as_deref(),
-                    locked,
-                    &spec.select,
-                    &input_attrs(&spec.inputs)?,
-                )?;
-                check_pin(&node.describe(), &node.paths, &got)?;
-            }
-            let mut cmd = nix_cmd();
-            if let Some(d) = spec.dir.as_deref() {
-                cmd.current_dir(d);
-            }
-            cmd.args(["path-info", "--derivation", "--no-update-lock-file"]);
-            installable(&mut cmd, locked, &spec.select, &input_attrs(&spec.inputs)?);
-            (spec.dir.as_deref(), cmd)
-        }
-        PinnedNode::Expr(spec) => {
-            if !todo.iter().all(|p| p.as_path().exists()) {
-                let mut cmd = nix_cmd();
-                cmd.args([
-                    "build",
-                    "--no-link",
-                    "--json",
-                    "--pure-eval",
-                    "--expr",
-                    &spec.wrapped(store)?,
-                ]);
-                let got = nix::build_json(&mut cmd)?;
-                check_pin(&node.describe(), &node.paths, &got)?;
-            }
-            let mut cmd = nix_cmd();
-            cmd.args([
-                "path-info",
-                "--derivation",
-                "--pure-eval",
-                "--expr",
-                &spec.wrapped(store)?,
-            ]);
-            (None, cmd)
-        }
-    };
+    if !todo.iter().all(|p| p.as_path().exists()) {
+        let got = node.node.build(store)?;
+        check_pin(&node.describe(), &node.paths, &got)?;
+    }
     // 1. The derivations (re-created if Nix collected them or never had them).
-    let drvs: Vec<NixPath> = lines(&nix::nix(&mut eval)?, &eval)?
+    let mut eval = node.node.command(store, &["path-info", "--derivation"])?;
+    let drvs: Vec<NixPath> = run::paths(&mut eval)?
         .into_iter()
-        .filter(|p| p.name().ends_with(".drv"))
+        .filter(NixPath::is_drv)
         .collect();
     let mut drv_of: BTreeMap<NixPath, NixPath> = BTreeMap::new();
     for d in &drvs {
         let mut cmd = Command::new("nix-store");
         cmd.args(["--query", "--outputs", d.as_str()]);
-        for out in lines(&nix::nix(&mut cmd)?, &cmd)? {
+        for out in run::paths(&mut cmd)? {
             drv_of.insert(out, d.clone());
         }
     }
@@ -221,13 +192,9 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         let mut cmd = Command::new("nix-store");
         cmd.args(["--query", "--requisites"])
             .args(drvs.iter().map(NixPath::as_str));
-        graph.extend(lines(&nix::nix(&mut cmd)?, &cmd)?);
+        graph.extend(run::paths(&mut cmd)?);
     }
-    let all_drvs: Vec<NixPath> = graph
-        .iter()
-        .filter(|p| p.name().ends_with(".drv"))
-        .cloned()
-        .collect();
+    let all_drvs: Vec<NixPath> = graph.iter().filter(|p| p.is_drv()).cloned().collect();
 
     // 3. The fixed-output derivations, and their outputs (Nix downloads what it hasn't got).
     let fods = fixed_output(&all_drvs)?;
@@ -235,15 +202,15 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     if !fods.is_empty() {
         let mut cmd = Command::new("nix-store");
         cmd.arg("--realise").args(fods.iter().map(NixPath::as_str));
-        nix::nix(&mut cmd)?;
+        run::run(&mut cmd)?;
         // A fixed-output derivation has exactly one output; Nix answers in argument order.
         let mut cmd = Command::new("nix-store");
         cmd.args(["--query", "--outputs"])
             .args(fods.iter().map(NixPath::as_str));
-        let outs = lines(&nix::nix(&mut cmd)?, &cmd)?;
+        let outs = run::paths(&mut cmd)?;
         if outs.len() != fods.len() {
             return Err(Report::new(NixError::Parse {
-                cmd: nix::describe(&cmd),
+                cmd: run::describe(&cmd),
                 why: format!(
                     "{} outputs for {} fixed-output derivations",
                     outs.len(),
@@ -258,8 +225,8 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     let mut sources: BTreeMap<String, NixPath> = BTreeMap::new();
     let inputs = match &node.node {
         PinnedNode::Flake { spec, locked } => {
-            let mut cmd = nix_cmd();
-            if let Some(d) = dir {
+            let mut cmd = run::nix_cmd();
+            if let Some(d) = &spec.dir {
                 cmd.current_dir(d);
             }
             cmd.args([
@@ -269,9 +236,11 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
                 "--no-update-lock-file",
                 locked,
             ]);
-            flake_sources(&json(&mut cmd)?, "", &mut sources).map_err(|why| NixError::Parse {
-                cmd: nix::describe(&cmd),
-                why,
+            flake_sources(&run::json(&mut cmd)?, "", &mut sources).map_err(|why| {
+                NixError::Parse {
+                    cmd: run::describe(&cmd),
+                    why,
+                }
             })?;
             &spec.inputs
         }
@@ -296,10 +265,10 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         .cloned()
         .collect();
     store.protect_nix(wanted.iter()).pass()?;
-    let mut cmd = nix_cmd();
+    let mut cmd = run::nix_cmd();
     cmd.args(["path-info", "--json", "--recursive"])
         .args(wanted.iter().map(NixPath::as_str));
-    let infos: BTreeMap<NixPath, NixImport> = path_info(&mut cmd)?
+    let infos: BTreeMap<NixPath, NixImport> = run::path_info(&mut cmd)?
         .into_iter()
         .map(|r| (r.path.clone(), r))
         .collect();
@@ -308,17 +277,15 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
 
     // Records, and the copies replace the roots.
     let at_ms = jiff::Timestamp::now().as_millisecond();
+    // The paths of `infos` that `roots` reach.
+    let known = |ps: &mut dyn Iterator<Item = &NixPath>| -> Vec<NixPath> {
+        ps.filter(|p| infos.contains_key(*p)).cloned().collect()
+    };
     let closure = |roots: &mut dyn Iterator<Item = &NixPath>| -> BTreeSet<NixPath> {
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<NixPath> = roots.cloned().collect();
-        while let Some(p) = stack.pop() {
-            if let Some(r) = infos.get(&p)
-                && seen.insert(p)
-            {
-                stack.extend(r.refs.iter().cloned());
-            }
-        }
-        seen
+        xin_store::walk::reach(known(roots), |p| {
+            Ok::<_, Infallible>(known(&mut infos[p].refs.iter()))
+        })
+        .unwrap_or_else(|e| match e {})
     };
     let mut done = Vec::new();
     for p in todo {
@@ -327,7 +294,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
             Some(d) => {
                 // This path's own build graph (a node with several outputs shares one).
                 let mine = closure(&mut std::iter::once(d));
-                let n = mine.iter().filter(|x| x.name().ends_with(".drv")).count();
+                let n = mine.iter().filter(|x| x.is_drv()).count();
                 let outs: Vec<NixPath> = mine
                     .iter()
                     .filter_map(|d| fod_out.get(d))
@@ -353,12 +320,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
                 at_ms,
             })
             .pass()?;
-        let link = store.root().join("roots/nix").join(p.basename());
-        match fs::remove_file(&link) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(passed(passed::<_, xin_store::StoreError>(e))),
-        }
+        store.remove_nix_root(p).pass()?;
         done.push(Archived {
             path: p.clone(),
             drv,
@@ -388,7 +350,7 @@ fn copy_closure(store: &Store, infos: &BTreeMap<NixPath, NixImport>) -> Result<(
     })
     .unwrap_or_else(|e| match e {});
     for rec in order.into_iter().filter_map(|p| infos.get(p)) {
-        if copied(store, &rec.path) {
+        if store.nix_copy(&rec.path).is_some() {
             continue;
         }
         store.copy_nix_import(rec).pass()?;
@@ -404,12 +366,12 @@ fn fixed_output(drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
     let mut out = BTreeSet::new();
     // In chunks: a big build graph has thousands of derivations.
     for chunk in drvs.chunks(500) {
-        let mut cmd = nix_cmd();
+        let mut cmd = run::nix_cmd();
         cmd.args(["derivation", "show"])
             .args(chunk.iter().map(NixPath::as_str));
-        let v = json(&mut cmd)?;
+        let v = run::json(&mut cmd)?;
         let bad = |why: &str| NixError::Parse {
-            cmd: nix::describe(&cmd),
+            cmd: run::describe(&cmd),
             why: why.to_owned(),
         };
         let all = match &v {
@@ -421,11 +383,11 @@ fn fixed_output(drvs: &[NixPath]) -> Result<BTreeSet<NixPath>> {
         };
         for (k, d) in all {
             let p = if k.starts_with('/') {
-                k.clone()
+                NixPath::new(k)
             } else {
-                format!("/nix/store/{k}")
+                NixPath::from_basename(k)
             };
-            let p = NixPath::new(&p).map_err(|e| bad(&e.to_string()))?;
+            let p = p.map_err(|e| bad(&e.to_string()))?;
             let Value::Object(d) = d else {
                 return Err(Report::new(bad("derivation is not an object")));
             };
@@ -479,20 +441,4 @@ fn check_pin(node: &str, pinned: &[NixPath], got: &[NixPath]) -> Result<()> {
         }));
     }
     Ok(())
-}
-
-/// Store paths, one per line.
-fn lines(out: &[u8], cmd: &Command) -> Result<Vec<NixPath>> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            NixPath::new(l.trim()).map_err(|e| {
-                Report::new(NixError::Parse {
-                    cmd: nix::describe(cmd),
-                    why: e.to_string(),
-                })
-            })
-        })
-        .collect()
 }

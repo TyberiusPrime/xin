@@ -1,14 +1,23 @@
-//! Nix store paths and import records (D-14, D-35).
+//! Nix in the store (D-14, D-35, D-106): Nix store paths, the records of imported and
+//! archived paths (`n/`), copies of Nix paths as objects, and the indirect GC roots
+//! (`roots/nix/`). Nothing here runs Nix: that is `xin_sandbox::nix`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use crate::canon::Value;
+use fs_err as fs;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 
-use crate::hash::{Id, Oh};
+use crate::canon::Value;
+use crate::codec::{from_slice, to_value};
+use crate::hash::{Id, Oh, SHARD_CHARS};
+use crate::report::{Pass, Report, passed};
+use crate::seal::ScanSpec;
+use crate::store::{Result, Store, StoreError, write_file};
 
 /// `/nix/store` is fixed: it's what makes absolute Nix paths acceptable (D-9.3).
 pub const NIX_STORE: &str = "/nix/store";
@@ -29,7 +38,7 @@ pub struct BadNixPath(pub String);
 pub struct NixPath(String);
 
 impl NixPath {
-    pub fn new(s: &str) -> Result<Self, BadNixPath> {
+    pub fn new(s: &str) -> std::result::Result<Self, BadNixPath> {
         let bad = || BadNixPath(s.to_owned());
         let base = s
             .strip_prefix(NIX_STORE)
@@ -48,6 +57,11 @@ impl NixPath {
         Ok(NixPath(s.to_owned()))
     }
 
+    /// The path of `<hash>-<name>` in `/nix/store`.
+    pub fn from_basename(b: &str) -> std::result::Result<Self, BadNixPath> {
+        Self::new(&format!("{NIX_STORE}/{b}"))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -64,6 +78,11 @@ impl NixPath {
     /// `<name>`: the part after the hash, e.g. `perl-5.40.0-man`.
     pub fn name(&self) -> &str {
         &self.basename()[NIX_HASH_LEN + 1..]
+    }
+
+    /// A derivation (`….drv`)?
+    pub fn is_drv(&self) -> bool {
+        self.0.ends_with(".drv")
     }
 
     /// The 32-character hash part, which is what references are scanned for.
@@ -156,7 +175,7 @@ impl From<NixImport> for NixImportRec {
 impl TryFrom<NixImportRec> for NixImport {
     type Error = String;
 
-    fn try_from(r: NixImportRec) -> Result<Self, String> {
+    fn try_from(r: NixImportRec) -> std::result::Result<Self, String> {
         let mode = match (r.mode, r.oh) {
             (ModeRec::Rooted, _) => ImportMode::Rooted,
             (ModeRec::Copied, Some(oh)) => ImportMode::Copied(oh),
@@ -179,7 +198,7 @@ impl NixImport {
         crate::to_value(self).expect("NAR size within 2^53")
     }
 
-    pub fn from_value(v: &Value) -> Result<Self, String> {
+    pub fn from_value(v: &Value) -> std::result::Result<Self, String> {
         crate::from_value(v).map_err(|e| e.to_string())
     }
 }
@@ -237,6 +256,202 @@ impl From<NixArchiveRec> for NixArchive {
             paths: r.paths,
             at_ms: r.at_ms,
         }
+    }
+}
+
+/// Where the indirect Nix GC roots live (D-14).
+const NIX_ROOTS: &str = "roots/nix";
+
+impl Store {
+    /// `n/<sh>/<basename><suffix>`, sharded by the first characters of the Nix hash.
+    fn nix_rec_path(&self, p: &NixPath, suffix: &str) -> PathBuf {
+        let b = p.basename();
+        self.root()
+            .join("n")
+            .join(&b[..SHARD_CHARS])
+            .join(format!("{b}{suffix}"))
+    }
+
+    /// `n/<sh>/<basename>.json`: the import record of `p`.
+    pub fn nix_record_path(&self, p: &NixPath) -> PathBuf {
+        self.nix_rec_path(p, ".json")
+    }
+
+    /// `n/<sh>/<basename>.archive.json`: how an archived Nix path was made (D-106).
+    pub fn nix_archive_path(&self, p: &NixPath) -> PathBuf {
+        self.nix_rec_path(p, ".archive.json")
+    }
+
+    /// Write a record of `n/`, replacing what is there.
+    fn put_nix_rec(&self, dst: &Path, rec: &impl Serialize) -> Result<()> {
+        let tmp = self.lease()?.tmp_path("nix");
+        self.ensure_dir(dst.parent().expect("sharded path"))?;
+        write_file(
+            &tmp,
+            &to_value(rec).pass()?.pretty(),
+            self.header().read.file_mode(),
+        )?;
+        fs::rename(&tmp, dst).pass()?;
+        Ok(())
+    }
+
+    /// Read a record of `n/`; `None` if there is none.
+    fn nix_rec<T: DeserializeOwned>(&self, path: PathBuf) -> Result<Option<T>> {
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(passed(e)),
+        };
+        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt {
+            path,
+            why: e.to_string(),
+        })?;
+        Ok(Some(rec))
+    }
+
+    /// Record an imported Nix path (D-14). Replaces an existing record, so a path can
+    /// move from `rooted` to `copied`.
+    pub fn put_nix_import(&self, rec: &NixImport) -> Result<()> {
+        self.put_nix_rec(&self.nix_record_path(&rec.path), rec)
+    }
+
+    pub fn nix_import(&self, p: &NixPath) -> Result<Option<NixImport>> {
+        self.nix_rec(self.nix_record_path(p))
+    }
+
+    pub fn put_nix_archive(&self, rec: &NixArchive) -> Result<()> {
+        self.put_nix_rec(&self.nix_archive_path(&rec.path), rec)
+    }
+
+    pub fn nix_archive(&self, p: &NixPath) -> Result<Option<NixArchive>> {
+        self.nix_rec(self.nix_archive_path(p))
+    }
+
+    /// Copy the Nix path of `rec` into this store as an object and record it as `copied`
+    /// (D-106). The copy's NAR hash must be the one Nix reported. Its references must be
+    /// imported already (a copied path's closure is copied with it, references first).
+    /// Returns the object; a path that is already copied is left as it is.
+    pub fn copy_nix_import(&self, rec: &NixImport) -> Result<Id> {
+        if let Some(NixImport {
+            mode: ImportMode::Copied(oh),
+            ..
+        }) = self.nix_import(&rec.path)?
+            && self.available(&oh)
+        {
+            return Ok(oh);
+        }
+        let st = self.stage()?;
+        crate::ingest::copy_tree(rec.path.as_path(), &st.payload())?;
+        let oh = self.commit(&st, &ScanSpec::default())?.oh;
+        let got = self.object_nar_hash(&oh)?;
+        if got != rec.nar_hash {
+            return Err(Report::new(StoreError::NixCopyMismatch {
+                path: rec.path.clone(),
+                expected: rec.nar_hash.clone(),
+                got,
+            }));
+        }
+        self.put_nix_import(&NixImport {
+            mode: ImportMode::Copied(oh),
+            ..rec.clone()
+        })?;
+        Ok(oh)
+    }
+
+    /// The object `p` is copied to (D-106), if it is and the object is here: then it needs
+    /// neither the host's Nix nor a root.
+    pub fn nix_copy(&self, p: &NixPath) -> Option<Id> {
+        match self.nix_import(p) {
+            Ok(Some(NixImport {
+                mode: ImportMode::Copied(oh),
+                ..
+            })) if self.available(&oh) => Some(oh),
+            _ => None,
+        }
+    }
+
+    /// Imported, and its content is where the import mode says.
+    pub fn nix_available(&self, p: &NixPath) -> bool {
+        match self.nix_import(p) {
+            Ok(Some(NixImport {
+                mode: ImportMode::Rooted,
+                ..
+            })) => p.as_path().exists(),
+            Ok(Some(NixImport {
+                mode: ImportMode::Copied(oh),
+                ..
+            })) => self.available(&oh),
+            _ => false,
+        }
+    }
+
+    /// The host directory to bind-mount at `p` in the sandbox.
+    pub fn nix_mount_source(&self, p: &NixPath) -> Result<PathBuf> {
+        match self.nix_import(p)? {
+            Some(NixImport {
+                mode: ImportMode::Copied(oh),
+                ..
+            }) => self.mount_source(&oh),
+            Some(_) => Ok(p.as_path().to_owned()),
+            None => Err(Report::new(StoreError::NixNotImported(p.clone()))),
+        }
+    }
+
+    /// The Nix closure of `roots`, from the import records.
+    pub fn nix_closure(
+        &self,
+        roots: impl IntoIterator<Item = NixPath>,
+    ) -> Result<BTreeSet<NixPath>> {
+        crate::walk::reach(roots, |p| {
+            Ok(self
+                .nix_import(p)?
+                .ok_or_else(|| StoreError::NixNotImported(p.clone()))?
+                .refs)
+        })
+    }
+
+    /// `roots/nix/`, where the indirect Nix GC roots of this store live (D-14).
+    pub fn nix_roots_dir(&self) -> PathBuf {
+        self.root().join(NIX_ROOTS)
+    }
+
+    /// Where the indirect Nix GC root for `p` lives: `roots/nix/<basename>` (D-14).
+    /// Creates `roots/nix/` if needed.
+    pub fn nix_root_link(&self, p: &NixPath) -> Result<PathBuf> {
+        let dir = self.nix_roots_dir();
+        self.ensure_dir(&dir)?;
+        Ok(dir.join(p.basename()))
+    }
+
+    /// Does this store hold a Nix GC root for `p`?
+    pub fn has_nix_root(&self, p: &NixPath) -> bool {
+        self.nix_roots_dir().join(p.basename()).exists()
+    }
+
+    /// Remove the Nix GC root for `p`, if there is one (a copy replaces it, D-106).
+    pub fn remove_nix_root(&self, p: &NixPath) -> Result<()> {
+        match fs::remove_file(self.nix_roots_dir().join(p.basename())) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(passed(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The indirect Nix GC roots of this store (`roots/nix/<basename>`, D-14): link and path.
+    pub fn nix_root_links(&self) -> Result<Vec<(PathBuf, NixPath)>> {
+        let mut out = Vec::new();
+        let it = match fs::read_dir(self.nix_roots_dir()) {
+            Ok(it) => it,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(passed(e)),
+        };
+        for e in it {
+            let e = e.pass()?;
+            if let Ok(p) = NixPath::from_basename(&e.file_name().to_string_lossy()) {
+                out.push((e.path(), p));
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 }
 

@@ -495,25 +495,6 @@ impl Store {
         Ok(n)
     }
 
-    /// The indirect Nix GC roots of this store (`roots/nix/<basename>`, D-14): link and path.
-    pub fn nix_root_links(&self) -> Result<Vec<(PathBuf, NixPath)>> {
-        let mut out = Vec::new();
-        let it = match fs::read_dir(self.root().join("roots/nix")) {
-            Ok(it) => it,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(passed(e)),
-        };
-        for e in it {
-            let e = e.pass()?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            if let Ok(p) = NixPath::new(&format!("/nix/store/{name}")) {
-                out.push((e.path(), p));
-            }
-        }
-        out.sort();
-        Ok(out)
-    }
-
     /// Rewrite this project store's root in `shared`: the stubs that point into it, plus
     /// `wanted`, what the project wants kept there although it has its own copy (outputs
     /// of jobs placed there, D-43), as far as `shared` has them (D-42). With nothing to

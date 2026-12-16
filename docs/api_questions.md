@@ -314,7 +314,7 @@ Format per entry:
 - **Possible improvement:** when pinned paths are missing, xin re-evaluates the flake. It could
   first try to fetch the pinned path itself from a binary cache (`nix-store --realise`),
   which is faster and keeps the exact path even across Nix versions.
-- **Refs:** D-35 (nix nodes, TOFU resolution), D-23; `xin-sandbox/src/nix.rs` (`resolve`).
+- **Refs:** D-35 (nix nodes, TOFU resolution), D-23; `xin-sandbox/src/nix/mod.rs` (`resolve`).
 
 ## Are ingested nodes re-hashed on every build?
 
@@ -720,7 +720,7 @@ Format per entry:
   - **A plain set** (`packages.<system> = { a = …; b = …; }`) can't be configured or
     overlaid. `with_` on it fails with an error that names the flake; `pkg` and `expr`
     still work.
-- **Refs:** D-89; `Packages` in `xin/xin-py/py/xin/_core.py`; test `package_sets` in `xin/xin-cli/tests/program.rs`.
+- **Refs:** D-89; `Packages` in `xin/xin-py/py/xin/_nix.py`; test `package_sets` in `xin/xin-cli/tests/program.rs`.
 
 ## How do I say which jobs are alike (job groups) from `xinfile.py`?
 
@@ -946,6 +946,6 @@ Format per entry:
     their roots, and also copies what they were made from: derivations, plain sources,
     downloads (fixed-output derivations) and the flake's sources. `xin store pruned-clone`
     warns about paths that are still only rooted.
-- **Refs:** D-14, D-35, D-42, D-106; `xin-sandbox/src/nix.rs` (`import_rooted`, `reregister_roots`),
-  `xin-sandbox/src/nix_archive.rs`,
+- **Refs:** D-14, D-35, D-42, D-106; `xin-sandbox/src/nix/mod.rs` (`import_rooted`, `reregister_roots`),
+  `xin-sandbox/src/nix/archive.rs`,
   `xin-store/src/gc.rs`.

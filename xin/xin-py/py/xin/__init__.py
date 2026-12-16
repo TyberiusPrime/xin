@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 
 import _xin
 
-from . import _code, _core
+from . import _code, _core, _nix
 from ._core import (
     CALLER,
     STATE,
@@ -59,12 +59,9 @@ from ._core import (
     ExportMap,
     ExportRef,
     Exports,
-    Flake,
     InputValue,
-    NixValue,
     Node,
     Output,
-    Packages,
     Read,
     Ref,
     Remote,
@@ -83,6 +80,7 @@ from ._core import (
     where,
 )
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
+from ._nix import Flake, NixValue, Packages
 
 __all__ = [
     "CALLER",
@@ -250,7 +248,7 @@ def nix(
     if isinstance(flake, Packages):
         raise XinError(f"xin.nix({id!r}, flake=…): that's a package set; use its own .pkg(attr) or .expr(id, expr)")
     if isinstance(expr, Template):
-        expr = _core.render_nix(expr)
+        expr = _nix.render_nix(expr)
     if flake is None and expr is None:
         raise XinError(f"xin.nix({id!r}): give flake= (with attr= or expr=), or expr= over inputs=")
     conv = _core.convert_fields({"inputs": inputs}, f"{id}: ") if inputs is not None else {}

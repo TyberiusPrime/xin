@@ -541,7 +541,7 @@ fn record_value(
 
 /// Run a host command, appending its stderr to `log`.
 fn run(cmd: &mut Command, log: &mut Vec<u8>) -> Result<Vec<u8>> {
-    let desc = crate::nix::describe(cmd);
+    let desc = crate::nix::run::describe(cmd);
     log.extend(format!("$ {desc}\n").as_bytes());
     let out = cmd.output().map_err(|e| FetchError::Failed {
         cmd: desc.clone(),

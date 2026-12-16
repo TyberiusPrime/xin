@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use xin_sandbox::nix_archive as na;
+use xin_sandbox::nix::archive as na;
 use xin_store::{LockFile, Pass};
 
 use crate::context::{Ctx, LOCK};
