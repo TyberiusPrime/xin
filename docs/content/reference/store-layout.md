@@ -223,7 +223,7 @@ the build's result view links, by job id: what GC keeps of an older snapshot. `e
 after jj snapshotted it. Then `refs/history/<ms, 15 digits>-<snap hex>` (empty; the name is the entry) and
 `refs/HEAD` (`snap_…\n`, written to a temporary file and renamed) are written. Build execution
 records name the snapshot they were started for. When that version is done, superseded or
-stopped (Ctrl-C: its unfinished jobs are `interrupted`),
+stopped (Ctrl-C or `x`: its unfinished jobs are `interrupted`),
 its **result** `s/<sh>/<hex>.result.json` (pretty JSON, written once) says what happened:
 ```json
 {"v":1,"end_ms":…,"config_after":"oh_…",

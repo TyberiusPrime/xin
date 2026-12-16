@@ -196,6 +196,8 @@ pub struct Evaluation {
     /// The evaluation was interrupted ([`Context::interrupt`]): what had no status yet is
     /// `superseded`, and recorded as `interrupted`.
     pub interrupted: bool,
+    /// …by [`Context::drain`] (`x`, D-122): nothing was cancelled, what ran finished.
+    pub drained: bool,
     /// The running builds that were cancelled then (superseded or interrupted).
     pub cancelled: Vec<String>,
     /// The lock keys each job used (D-100): recorded in the snapshot result, so a pruned
@@ -238,6 +240,10 @@ pub struct Context<'a> {
     /// Once set (Ctrl-C), stop: running builds are cancelled, nothing new starts, no new
     /// version is taken, and the current version is reported to `done` as interrupted.
     pub interrupt: Option<&'a AtomicBool>,
+    /// Once set (`x`, D-122), start nothing new: what runs finishes and settles, then the
+    /// current version is reported to `done` as interrupted and `drained`. With a watcher,
+    /// the evaluation then waits for the next version, which clears it; else it ends.
+    pub drain: Option<&'a AtomicBool>,
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
@@ -260,6 +266,8 @@ pub struct Load {
     pub downloading: usize,
     /// Running tasks of a superseded version that weren't carried over: cancelled, ending.
     pub stopping: usize,
+    /// Nothing new starts ([`Context::drain`]): `running` jobs finish, the rest waits.
+    pub draining: bool,
     /// The `running` jobs, and when each started (longest-running first).
     pub jobs: Vec<(String, std::time::Instant)>,
 }

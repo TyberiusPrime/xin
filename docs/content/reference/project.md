@@ -130,7 +130,7 @@ How a job ended, in a build's output, in snapshots and in `xin job history`:
 | `blocked` | its result has conflicting outputs from different runs: jobs that use it wait |
 | `differs` | a check downloaded again or reran a netbuild, and got something other than the pin |
 | `superseded` | `xin watch` took a newer version of the graph before it finished |
-| `interrupted` | the build was stopped (Ctrl-C) before it finished |
+| `interrupted` | the build was stopped (Ctrl-C, or `x`) before it finished |
 
 ## Environment variables
 

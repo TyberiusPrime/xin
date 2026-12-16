@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Set by the first Ctrl-C (or SIGTERM); the evaluator stops when it sees it.
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Set by `x` (D-122): running jobs finish, nothing new starts. Cleared by the evaluator when
+/// `xin watch` takes the next version.
+pub static DRAIN: AtomicBool = AtomicBool::new(false);
+
 const STOPPING: &[u8] = b"\nxin: stopping (Ctrl-C again to kill)\n";
 
 /// Handle the signals from now on.

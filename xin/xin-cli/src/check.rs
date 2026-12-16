@@ -910,6 +910,7 @@ fn run(
                 check: Some(&plan),
                 load: None,
                 interrupt: None,
+                drain: None,
             };
             let version = xin_graph::eval::Version {
                 graph: std::sync::Arc::new(sc.graph.clone()),

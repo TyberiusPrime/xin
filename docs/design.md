@@ -3386,7 +3386,7 @@ started on a program that didn't run yet.
     skipped for it. Collected by the CLI from the jobs' statuses, anew for each version.
   - **`?`:** the keys. Another key says it does nothing; escape sequences (arrow keys) are
     ignored.
-  - **No key to quit:** Ctrl-C is it.
+  - **No key to quit:** Ctrl-C is it. (`x` finishes what runs, D-122.)
 - **Ctrl-C stops cleanly** (`xin-cli/src/interrupt.rs`, `Context::interrupt`): the first one
   (or SIGTERM) says `xin: stopping (Ctrl-C again to kill)`; the
   evaluator then does what a new version that keeps nothing would (D-53): running builds are
@@ -3695,6 +3695,26 @@ once got 403s or no answer, where one at a time would have worked.
   delay is over (nothing else would wake it).
 - **Not yet:** the limit for downloads from xin servers (D-50); a retry after a refusal (curl
   retries timeouts, 429 and 5xx, not a 403).
+
+**D-122. `x`: finish what runs, start nothing new** (implemented: `Context::drain` in
+`xin-graph/src/eval/mod.rs`, the engine's `draining`/`report_drained`, `DRAIN` in
+`xin-cli/src/interrupt.rs`, `keys.rs`; refines D-107). Ctrl-C cancels the running jobs: an
+hour-long job nearly done is lost. Wanted: stop handing out work, but let what runs end.
+- **The key `x`** (in `xin build` and `xin watch`, with the other keys) sets the flag; xin says
+  `--- x: finishing the jobs running now, starting no new ones; then stopping` (`then waiting
+  for the next change` in `xin watch`).
+- **The evaluator starts nothing** while it is set: no leaves queued, no fetches, no lookups, no
+  downloads, no admissions. Running jobs, fetches and downloads finish and settle as usual
+  (a failure is a failure, not a cancellation). Once nothing runs, the version is reported as
+  interrupted, `drained`, nothing cancelled: snapshot as for Ctrl-C (unfinished jobs
+  `interrupted`), `--- stopped (x): <k> of <n> node(s) done, …`, the jobs that hadn't started.
+- **`xin build` then ends**, exit code 130 as for Ctrl-C (stopped by you, not done). **`xin
+  watch` waits** for the next change: `watching for changes`; the next version clears the flag
+  and runs as usual. A change while jobs are still finishing is a new version at once (D-53).
+- **The status line** says `finishing, starting nothing (x)` while jobs end, then `stopped
+  (x): <k>/<n> done · watching for changes`. `Load::draining`; the watcher's `busy` counts only
+  what runs.
+- Ctrl-C after `x` still cancels what runs.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

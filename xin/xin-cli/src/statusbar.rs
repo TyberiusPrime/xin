@@ -157,6 +157,11 @@ impl Status {
     }
 
     /// Whether jobs of an earlier version are still running or about to.
+    /// `xin watch`.
+    pub fn watching(&self) -> bool {
+        self.read(|st| st.watching)
+    }
+
     pub fn busy(&self) -> bool {
         self.read(|st| st.load.as_ref().is_some_and(busy))
     }
@@ -190,6 +195,9 @@ impl Status {
                 )];
             }
             let mut also = vec![format!("{}/{} done", l.done, l.total)];
+            if l.draining {
+                also.push("starting nothing (x)".to_owned());
+            }
             for (n, what) in [
                 (l.queued, "waiting for CPUs/memory"),
                 (l.deciding, "looking up"),
@@ -241,6 +249,12 @@ impl Status {
             }
             match &st.load {
                 Some(l) if running => {
+                    if l.draining {
+                        out.push((
+                            " finishing, starting nothing (x) ·".to_owned(),
+                            Some(style::YELLOW),
+                        ));
+                    }
                     let mut counts = vec![format!("{}/{} done", l.done, l.total)];
                     for (n, what) in [
                         (l.running, "running"),
@@ -269,7 +283,14 @@ impl Status {
                     } else {
                         String::new()
                     };
-                    out.push((format!(" done: {} node(s){failed}", l.total), None));
+                    if l.draining {
+                        out.push((
+                            format!(" stopped (x): {}/{} done{failed}", l.done, l.total),
+                            None,
+                        ));
+                    } else {
+                        out.push((format!(" done: {} node(s){failed}", l.total), None));
+                    }
                     if st.watching && st.phase.is_none() {
                         out.push((" · watching for changes".to_owned(), Some(style::DIM)));
                     }
@@ -290,8 +311,11 @@ impl Status {
     }
 }
 
-/// Something is running, queued or still to do.
+/// Something is running, queued or still to do (but for `x`, D-122: running only).
 fn busy(l: &Load) -> bool {
+    if l.draining {
+        return l.running + l.stopping > 0;
+    }
     l.done < l.total || l.running + l.queued + l.deciding + l.downloading + l.stopping > 0
 }
 
@@ -500,6 +524,7 @@ mod tests {
             deciding: 0,
             downloading: 0,
             stopping: 1,
+            draining: false,
             jobs,
         };
         s.load(&l);
@@ -524,7 +549,7 @@ mod tests {
             queued: 0,
             stopping: 0,
             jobs: vec![],
-            ..l
+            ..l.clone()
         });
         assert!(!s.busy());
         assert!(
@@ -565,6 +590,41 @@ mod tests {
             line(&s, None),
             "· done: 10 node(s), 1 failed · watching for changes"
         );
+        // `x` (D-122): what runs finishes, what waits counts as nothing to do.
+        s.load(&Load {
+            done: 4,
+            running: 1,
+            jobs: vec![("b".to_owned(), now)],
+            draining: true,
+            ..l.clone()
+        });
+        assert!(s.busy());
+        assert_eq!(
+            line(&s, None),
+            "⠋ finishing, starting nothing (x) · 4/10 done · 1 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping  0:00 · 1 failed"
+        );
+        s.load(&Load {
+            done: 4,
+            running: 0,
+            queued: 0,
+            stopping: 0,
+            jobs: vec![],
+            draining: true,
+            ..l.clone()
+        });
+        assert!(!s.busy());
+        assert_eq!(
+            line(&s, None),
+            "· stopped (x): 4/10 done, 1 failed · watching for changes"
+        );
+        s.load(&Load {
+            done: 10,
+            running: 0,
+            queued: 0,
+            stopping: 0,
+            jobs: vec![],
+            ..l.clone()
+        });
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(
             line(&s, None),

@@ -227,7 +227,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.run.start(self.on.progress);
             loop {
                 self.interrupt(&stop);
-                if self.fatal.is_none() && self.interrupted.is_none() {
+                if self.fatal.is_none() && self.interrupted.is_none() && !self.draining() {
                     self.queue_leaves();
                     self.spawn_fetches(scope);
                     self.transfers.spawn(scope, self.cx, &self.tx);
@@ -246,11 +246,14 @@ impl<'a, 'f> Engine<'a, 'f> {
                 if idle && self.report_interrupted() {
                     break;
                 }
+                if idle {
+                    self.report_drained();
+                }
                 // Interrupted after the version was reported (`xin watch` waiting): nothing
                 // to say.
                 if idle
                     && (self.fatal.is_some()
-                        || (!self.more && self.nothing_left())
+                        || (!self.more && (self.nothing_left() || self.drained()))
                         || self.interrupted.is_some())
                 {
                     break;
@@ -287,6 +290,11 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     fn asked(&self) -> bool {
         self.cx.interrupt.is_some_and(|i| i.load(Ordering::Relaxed))
+    }
+
+    /// Nothing new starts (D-122): what runs finishes.
+    fn draining(&self) -> bool {
+        self.cx.drain.is_some_and(|d| d.load(Ordering::Relaxed))
     }
 
     /// Act on an interrupt once: like a new version that keeps nothing, what runs is
@@ -752,6 +760,26 @@ impl<'a, 'f> Engine<'a, 'f> {
         true
     }
 
+    /// Drained and reported (D-122).
+    fn drained(&self) -> bool {
+        self.draining() && self.run.reported
+    }
+
+    /// Drained (D-122), and nothing runs any more: report the current version as
+    /// interrupted, nothing cancelled. Once.
+    fn report_drained(&mut self) {
+        if self.fatal.is_some() || self.run.reported || !self.draining() {
+            return;
+        }
+        self.run.reported = true;
+        let mut e = self.run.evaluation(&mut self.transfers, false);
+        e.interrupted = true;
+        e.drained = true;
+        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+            self.fatal = Some(e);
+        }
+    }
+
     /// No task, fetch or download runs.
     fn idle(&self) -> bool {
         self.fetches_running == 0 && self.admission.idle() && !self.transfers.downloading()
@@ -770,7 +798,8 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// Hosts are looked at now and then (their preludes finish, they idle), and so is the
     /// interrupt.
     fn wait(&self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
-        let poll = (self.hosts.any() || self.cx.interrupt.is_some()).then_some(250);
+        let poll = (self.hosts.any() || self.cx.interrupt.is_some() || self.cx.drain.is_some())
+            .then_some(250);
         let delay = self
             .delay_over()
             .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);
@@ -1004,6 +1033,10 @@ impl<'a, 'f> Engine<'a, 'f> {
                 return;
             }
         };
+        // A new version starts again (D-122).
+        if let Some(d) = self.cx.drain {
+            d.store(false, Ordering::Relaxed);
+        }
         let cancelled = supersede(&mut self.run, &mut new, &self.cancels);
         let old = std::mem::replace(&mut self.run, new);
         // What waited for the old version's nodes is evaluated anew.
@@ -1056,6 +1089,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             deciding,
             downloading: self.transfers.waiting(),
             stopping: self.in_flight.saturating_sub(running),
+            draining: self.draining(),
             jobs,
         });
     }

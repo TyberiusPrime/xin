@@ -165,7 +165,7 @@ fn run(
     // Keys go with the status line: both need the terminal (Enter: what runs now).
     let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
     let stop_hint = if keys.is_some() {
-        "Enter: what runs now, ?: more keys, Ctrl-C to stop"
+        "Enter: what runs now, x: finish what runs, ?: more keys, Ctrl-C to stop"
     } else {
         "Ctrl-C to stop"
     };
@@ -240,6 +240,7 @@ fn run(
         check: None,
         load: Some(&|l| status.load(l)),
         interrupt: Some(&interrupt::INTERRUPTED),
+        drain: Some(&interrupt::DRAIN),
     };
     // The snapshot first: every job then started knows where it comes from (D-53).
     let (snap, _) = xin_graph::snapshot::begin(
@@ -295,6 +296,7 @@ fn run(
         status: &status,
         remotes: graph.remotes.iter().map(|r| r.name.clone()).collect(),
         failed_nodes: Cell::new(0),
+        drained: Cell::new(false),
         live: RefCell::new(None),
         current: RefCell::new(first.graph.clone()),
         before: RefCell::new(snapshot::Before::new(&store)),
@@ -315,7 +317,7 @@ fn run(
     drop(keys);
     drop(bar);
     result.pass()?;
-    if interrupt::interrupted() {
+    if interrupt::interrupted() || report.drained.get() {
         return Ok(ExitCode::from(130));
     }
     Ok(if report.failed_nodes.get() == 0 {
@@ -338,6 +340,8 @@ struct Progress<'a> {
     remotes: Vec<String>,
     /// Of the last version done.
     failed_nodes: Cell<usize>,
+    /// The last version done was stopped by `x` (D-122).
+    drained: Cell<bool>,
     /// The view of the version being evaluated, assembled as its jobs settle (D-60).
     live: RefCell<Option<Live>>,
     /// The graph of the version being evaluated: where it declared its nodes, for FAILED lines.
@@ -389,6 +393,7 @@ impl Progress<'_> {
         let snap = version.snapshot.expect("the CLI writes snapshots");
         let lock_after = fs::read(self.root.join(LOCK)).ok();
         let store = self.store;
+        self.drained.set(eval.drained);
         if eval.interrupted {
             xin_graph::snapshot::finish(store, &snap, lock_after.as_deref(), &eval).pass()?;
             self.interrupted(&snap, &eval);
@@ -478,10 +483,15 @@ impl Progress<'_> {
             .filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. }))
             .count();
         self.failed_nodes.set(failed_nodes);
+        let what = if eval.drained {
+            "stopped (x)"
+        } else {
+            "interrupted"
+        };
         println!(
             "{}",
             style::header(&format!(
-                "--- interrupted: {} of {} node(s) done, {failed_nodes} failed, {} not done; snapshot {}",
+                "--- {what}: {} of {} node(s) done, {failed_nodes} failed, {} not done; snapshot {}",
                 eval.nodes.len() - open.len(),
                 eval.nodes.len(),
                 open.len(),
@@ -508,6 +518,9 @@ impl Progress<'_> {
                 lines.len() - SHOWN,
                 snapshot::snap8(snap)
             );
+        }
+        if eval.drained && self.how.watching {
+            println!("{}", style::quiet("watching for changes"));
         }
     }
 

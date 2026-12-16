@@ -4,6 +4,8 @@
 //!
 //! - Enter: the jobs running now.
 //! - `f`: the jobs of the current version that went wrong.
+//! - `x`: finish the jobs running now, start no new ones (D-122); then `xin build` ends,
+//!   `xin watch` waits for the next change.
 //! - `?`: the keys.
 
 use std::io::{IsTerminal, Write};
@@ -90,6 +92,7 @@ fn read_keys(status: &Status) {
             let report = match k {
                 b'\n' | b'\r' => status.running_report(),
                 b'f' => status.failed_report(),
+                b'x' => drain(status),
                 b'?' | b'h' => help(),
                 k if k.is_ascii_graphic() || k == b' ' => {
                     vec![format!("--- key {:?}: nothing (? for the keys)", k as char)]
@@ -110,12 +113,27 @@ fn read_keys(status: &Status) {
     }
 }
 
+/// `x` (D-122): nothing new starts; what it says.
+fn drain(status: &Status) -> Vec<String> {
+    use std::sync::atomic::Ordering;
+    crate::interrupt::DRAIN.store(true, Ordering::SeqCst);
+    let then = if status.watching() {
+        "then waiting for the next change"
+    } else {
+        "then stopping"
+    };
+    vec![format!(
+        "--- x: finishing the jobs running now, starting no new ones; {then}"
+    )]
+}
+
 /// What `?` says.
 fn help() -> Vec<String> {
     [
         "--- keys",
         "    Enter   the jobs running now, and how long each has run",
         "    f       the jobs of this version that went wrong",
+        "    x       finish the jobs running now, start no new ones",
         "    ?       these keys",
         "    Ctrl-C  stop",
     ]
