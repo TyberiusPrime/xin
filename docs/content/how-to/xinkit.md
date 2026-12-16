@@ -95,3 +95,24 @@ Another Python: `UV2Nix(nixpkgs, python="python312", hash_seed=0)`.
 
 Each method returns a new builder, so a configured one can be shared between projects and
 refined. xinkit's own documentation (the docstrings of `UV2Nix` and `NixR`) has the rest.
+
+## A server that only answers wget
+
+Some servers refuse curl, and so `xin.fetch`, even with another `user_agent` (a 403, or no
+answer at all), but document wget and answer it. `fetch_wget` downloads with nixpkgs' wget, in a
+[netbuild](../network-jobs/):
+
+```python
+from xinkit import fetch_wget
+
+genome = fetch_wget(nixpkgs, "ref/genome", "https://example.org/files/genome.fa.gz")
+sh.build("index", script=t"bwa index -p idx {genome.path('genome.fa.gz')}")
+```
+
+The output is a directory holding the file, named after the URL (or `filename=`). It takes
+what `xin.fetch` takes for a URL: mirrors as a list, `unpack="tar"` and `strip=1`,
+`user_agent=` (default wget's own) and `headers=`, and also `wget_args=` (`["--timeout=600"]`).
+
+The first download is pinned in `xin.lock`, and later builds use the pin. Unlike a fetch, it
+is identified by its recipe until then: another URL or another nixpkgs downloads again (the
+same bytes keep the pin, and nothing downstream rebuilds). Use `xin.fetch` where it works.

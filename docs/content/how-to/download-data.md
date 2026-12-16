@@ -56,6 +56,9 @@ data = xin.fetch(
 Both work for `git=` too. They aren't part of the pin: changing them downloads nothing again.
 Don't put tokens in `headers`: they show up in the graph and in `xin job log`.
 
+A server that still refuses (some answer only wget): xinkit's
+[`fetch_wget`](../xinkit/#a-server-that-only-answers-wget) downloads with wget instead.
+
 ## A tarball, unpacked
 
 ```python
