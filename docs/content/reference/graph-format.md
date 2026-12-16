@@ -85,6 +85,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 | `stores` | optional | the project's other stores, in lookup order: `[{"name", "path", "id"}]` (D-42) |
 | `remotes` | optional | xin servers, in lookup order after `stores`: `[{"name", "url", "keys", "ssh"}]` (D-50, D-52) |
 | `sources` | optional | the files the graph was made from (relative to the project root, or absolute): each snapshot keeps them (`xin snapshot show --source <path>`). Not part of any recipe (D-66) |
+| `fetch` | optional | how fetches ask servers: `{"hosts": {"example.org": {"concurrent": 2}}}`, fetches one host may get at once (default 1; at most 4 run in all). A host as its URLs name it: lowercase, no port (D-121) |
 | `retention` | optional | which snapshots `xin store gc` keeps the results of and `xin store prune` keeps: `{"days": 30, "last": 10, "last_per_target": 3, "prune_pins": true}`, each optional; `days: null` turns the activity window off (D-116). Read from HEAD's graph |
 | `locations` | optional | job id → where the node was declared, `"<file>:<line>"` each, outermost call first: messages about the node name them. Not part of any recipe |
 | `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |

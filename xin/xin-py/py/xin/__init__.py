@@ -109,6 +109,7 @@ __all__ = [
     "Tree",
     "XinError",
     "build",
+    "configure_fetch",
     "editor",
     "export",
     "exports",
@@ -197,6 +198,20 @@ def retention(
     if last_per_target is not None:
         policy["last_per_target"] = last_per_target
     STATE.declare_retention(policy, user_stack())
+
+
+def configure_fetch(host: str, *, concurrent: int) -> None:
+    """How many fetches may download from `host` (`"example.org"`, as in its URLs) at once:
+    `xin.configure_fetch("example.org", concurrent=2)`. Without it, one: servers that limit
+    requests per client refuse a burst of them. A host is matched exactly (`files.example.org`
+    is another one); a fetch with mirrors counts against each of their hosts. All fetches
+    together are limited to four at once, whatever the hosts allow."""
+    what = f"xin.configure_fetch({host!r}, concurrent={concurrent!r})"
+    if not isinstance(host, str) or not host or not re.fullmatch(r"[A-Za-z0-9._~%!$&'()*+,;=:-]+", host) or "://" in host:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"{what}: give the host alone, as in the URL https://<host>/…: \"example.org\"")
+    if isinstance(concurrent, bool) or not isinstance(concurrent, int) or concurrent < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise XinError(f"{what}: concurrent is a whole number of at least 1")
+    STATE.configure_fetch(host.lower(), concurrent, user_stack())
 
 
 def remote(name: str, url: str, *, keys: Sequence[str], ssh: str | None = None) -> Remote:

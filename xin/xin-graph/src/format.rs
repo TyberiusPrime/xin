@@ -37,6 +37,10 @@ fn invalid<T>(at: impl Into<String>, why: impl Into<String>) -> Result<T> {
     })
 }
 
+/// Fetches from one server at once, unless the graph says otherwise (D-121): servers that
+/// limit requests from one client turn away a burst.
+pub const FETCHES_PER_HOST: usize = 1;
+
 /// The program's `xin.retention` (D-116).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionDecl {
@@ -60,6 +64,9 @@ pub struct Graph {
     pub sources: Vec<String>,
     /// `retention` (D-116): which snapshots GC keeps; `None`: the defaults.
     pub retention: Option<RetentionDecl>,
+    /// `fetch.hosts` (D-121): fetches a server may get at once, by host, where it isn't
+    /// [`FETCHES_PER_HOST`].
+    pub fetch_hosts: BTreeMap<String, usize>,
     /// Where each node was declared (`"<file>:<line>"`, outermost call first), for messages:
     /// not part of any recipe.
     pub locations: BTreeMap<String, Vec<String>>,
@@ -652,6 +659,7 @@ struct RawGraph {
     #[serde(default)]
     locations: BTreeMap<String, Vec<String>>,
     retention: Option<RawRetention>,
+    fetch: Option<RawFetch>,
 }
 
 #[derive(Deserialize)]
@@ -681,6 +689,19 @@ struct RawDefaults {
 #[serde(deny_unknown_fields)]
 struct DefaultsMeta {
     store: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFetch {
+    #[serde(default)]
+    hosts: BTreeMap<String, RawFetchHost>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFetchHost {
+    concurrent: u64,
 }
 
 #[derive(Deserialize)]
@@ -1054,6 +1075,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         }
     }
     let retention = raw.retention.map(parse_retention).transpose()?;
+    let fetch_hosts = parse_fetch_hosts(raw.fetch)?;
 
     let mut nodes = BTreeMap::new();
     for (id, n) in raw.nodes {
@@ -1089,6 +1111,7 @@ pub fn parse(text: &str) -> Result<Graph> {
         exports,
         sources: raw.sources,
         retention,
+        fetch_hosts,
         locations,
     };
     check_refs(&g)?;
@@ -1125,6 +1148,35 @@ pub fn check_node(id: &str, node: &str) -> Result<()> {
     }
     let raw: RawNode = decode(id, n)?;
     parse_node(id, raw, &Defaults::default(), &[], &[]).map(drop)
+}
+
+/// `fetch` (D-121): `{hosts: {<host>: {concurrent: n}}}`. A host as a URL names it: lowercase,
+/// no scheme, user, port or path.
+fn parse_fetch_hosts(f: Option<RawFetch>) -> Result<BTreeMap<String, usize>> {
+    let mut out = BTreeMap::new();
+    for (host, h) in f.map(|f| f.hosts).unwrap_or_default() {
+        let at = format!("fetch.hosts.{host}");
+        let plain = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_graphic() && !"/@?#[]".contains(c))
+            && xin_sandbox::url_host(&format!("http://{host}/")).as_deref() == Some(&host);
+        let v6 = host.contains(':')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_digit() || "abcdef:.".contains(c));
+        if !plain && !v6 {
+            return invalid(
+                at,
+                "expected a host name, lowercase, without scheme, port or path (example.org)",
+            );
+        }
+        if h.concurrent == 0 {
+            return invalid(format!("{at}.concurrent"), "expected at least 1");
+        }
+        out.insert(host, h.concurrent as usize);
+    }
+    Ok(out)
 }
 
 fn parse_retention(r: RawRetention) -> Result<RetentionDecl> {
@@ -2610,6 +2662,41 @@ mod tests {
         insta::assert_snapshot!(errors.join("\n"), @"
         retention.last: expected a whole number of at least 1, or null
         retention: unknown field `keep`, expected one of `days`, `last`, `last_per_target`, `prune_pins`
+        ");
+    }
+
+    #[test]
+    fn fetch_hosts_are_read_and_checked() {
+        let g = |f: &str| format!(r#"{{"xin":1,"fetch":{f},"nodes":{{}}}}"#);
+        assert!(
+            parse(r#"{"xin":1,"nodes":{}}"#)
+                .unwrap()
+                .fetch_hosts
+                .is_empty()
+        );
+        let h = parse(&g(
+            r#"{"hosts":{"example.org":{"concurrent":2},"::1":{"concurrent":3}}}"#,
+        ))
+        .unwrap()
+        .fetch_hosts;
+        assert_eq!(
+            h,
+            BTreeMap::from([("::1".into(), 3), ("example.org".into(), 2)])
+        );
+        let errors = [
+            r#"{"hosts":{"Example.org":{"concurrent":2}}}"#,
+            r#"{"hosts":{"example.org:80":{"concurrent":2}}}"#,
+            r#"{"hosts":{"https://example.org":{"concurrent":2}}}"#,
+            r#"{"hosts":{"example.org":{"concurrent":0}}}"#,
+            r#"{"hosts":{"example.org":{"at_once":2}}}"#,
+        ]
+        .map(|f| err(&g(f)));
+        insta::assert_snapshot!(errors.join("\n"), @"
+        fetch.hosts.Example.org: expected a host name, lowercase, without scheme, port or path (example.org)
+        fetch.hosts.example.org:80: expected a host name, lowercase, without scheme, port or path (example.org)
+        fetch.hosts.https://example.org: expected a host name, lowercase, without scheme, port or path (example.org)
+        fetch.hosts.example.org.concurrent: expected at least 1
+        fetch.hosts.example.org: unknown field `at_once`, expected `concurrent`
         ");
     }
 

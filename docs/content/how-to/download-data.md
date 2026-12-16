@@ -56,8 +56,18 @@ data = xin.fetch(
 Both work for `git=` too. They aren't part of the pin: changing them downloads nothing again.
 Don't put tokens in `headers`: they show up in the graph and in `xin job log`.
 
-A server that still refuses (some answer only wget): xinkit's
-[`fetch_wget`](../xinkit/#a-server-that-only-answers-wget) downloads with wget instead.
+## A server that refuses many requests at once
+
+xin downloads from one server one file at a time, so a server that limits requests per client
+isn't asked for many at once. Fetches from other servers run meanwhile. A server that allows
+more:
+
+```python
+xin.configure_fetch("data.example.org", concurrent=3)
+```
+
+The host is the one in the URLs, and is matched exactly: `files.example.org` is another one.
+At most four fetches run in all.
 
 ## A tarball, unpacked
 

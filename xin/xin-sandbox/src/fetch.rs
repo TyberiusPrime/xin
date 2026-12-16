@@ -11,7 +11,7 @@
 //! result: a mismatch is a hard error. Every fetch is realised like a job (IH → OH),
 //! so a second project asking for the same sha256 or commit gets a cache hit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::process::Command;
 use std::time::Instant;
@@ -168,7 +168,41 @@ pub struct Fetched {
     pub from: Option<String>,
 }
 
+/// The server a URL names (D-121): its host, lowercase, without user or port. git's
+/// `[user@]host:path` too. `None` for a local file or path (`file://`, `/srv/repo`, `~/repo`),
+/// which no server answers.
+pub fn url_host(url: &str) -> Option<String> {
+    let rest = match url.split_once("://") {
+        Some((scheme, rest)) if !scheme.eq_ignore_ascii_case("file") => rest,
+        Some(_) => return None,
+        // scp-like: a `:` before any `/`.
+        None => match url.split_once(':') {
+            Some((host, _)) if !host.is_empty() && !host.contains('/') => host,
+            _ => return None,
+        },
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        // An IPv6 address: `[::1]:8080`.
+        Some(v6) => v6.split_once(']').map_or(v6, |(h, _)| h),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
 impl FetchSpec {
+    /// The servers this fetch may ask (D-121): each URL's host, mirrors included.
+    pub fn hosts(&self) -> BTreeSet<String> {
+        match self {
+            FetchSpec::Url { url, mirrors, .. } => std::iter::once(url)
+                .chain(mirrors)
+                .filter_map(|u| url_host(u))
+                .collect(),
+            FetchSpec::Git { url, .. } => url_host(url).into_iter().collect(),
+        }
+    }
+
     /// The lock key: the unpinned spec, URL included (D-23).
     pub fn lock_key(&self) -> Value {
         #[derive(Serialize)]
@@ -881,6 +915,24 @@ fn sha256_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_hosts() {
+        for (url, host) in [
+            ("https://Example.org/files/a.gz", Some("example.org")),
+            ("http://user:pw@example.org:8080/a?b#c", Some("example.org")),
+            ("https://example.org", Some("example.org")),
+            ("http://[::1]:8765/a", Some("::1")),
+            ("ssh://git@github.com:22/o/r", Some("github.com")),
+            ("git@github.com:o/r.git", Some("github.com")),
+            ("file:///srv/a.tar.gz", None),
+            ("/srv/repo", None),
+            ("~/repo", None),
+            ("./repo:x", None),
+        ] {
+            assert_eq!(url_host(url).as_deref(), host, "{url}");
+        }
+    }
 
     #[test]
     fn sha256_forms() {

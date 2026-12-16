@@ -781,6 +781,7 @@ class State:
         self.follows: dict[str, tuple[str, Stack]] = {}  # D-64: name → (url, where)
         self.stores: dict[str, Store | Remote] = {}  # D-69: in declaration order
         self.retention: tuple[dict[str, Any], Stack] | None = None  # D-116
+        self.fetch_hosts: dict[str, tuple[int, Stack]] = {}  # D-121: host → (concurrent, where)
 
     # declaring
 
@@ -867,7 +868,20 @@ class State:
             out["defaults"] = {"meta": {"store": default}}
         if self.retention is not None:
             out["retention"] = self.retention[0]
+        if self.fetch_hosts:
+            out["fetch"] = {"hosts": {h: {"concurrent": n} for h, (n, _) in sorted(self.fetch_hosts.items())}}
         return out
+
+    def configure_fetch(self, host: str, concurrent: int, stack: Stack) -> None:
+        """`xin.configure_fetch` (D-121): again with the same value is fine (a library and the
+        project may both say it), another value is an error."""
+        old = self.fetch_hosts.get(host)
+        if old is not None and old[0] != concurrent:
+            raise XinError(
+                f"xin.configure_fetch({host!r}): concurrent={old[0]} and concurrent={concurrent}\n"
+                + f"{where(old[1], 'declared')}\n{where(stack, 'declared')}"
+            )
+        self.fetch_hosts.setdefault(host, (concurrent, stack))
 
     def declare_retention(self, policy: dict[str, Any], stack: Stack) -> None:
         """`xin.retention` (D-116): once per program."""

@@ -1115,6 +1115,18 @@ For annotations in libraries.
 
 ## Other names
 
+### `xin.configure_fetch` {#configure_fetch}
+
+```python
+def configure_fetch(host: str, *, concurrent: int) -> None
+```
+
+How many fetches may download from `host` (`"example.org"`, as in its URLs) at once:
+`xin.configure_fetch("example.org", concurrent=2)`. Without it, one: servers that limit
+requests per client refuse a burst of them. A host is matched exactly (`files.example.org`
+is another one); a fetch with mirrors counts against each of their hosts. All fetches
+together are limited to four at once, whatever the hosts allow.
+
 ### `xin.editor` {#editor}
 
 ```python

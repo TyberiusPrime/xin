@@ -1326,7 +1326,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   by thread affinity, which the `nix` processes they start inherit. Builds the Nix *daemon*
   runs for a resolve are outside our cgroups and budget: the daemon's own `cores`/`max-jobs`
   govern them. **Fetches** wait on the network, not on CPUs: they run in 4 slots of their
-  own. Each leaf task works on a copy of the lock file; its pins are merged when it finishes. Store errors stop new work;
+  own, at most one per server unless the program allows more (D-121). Each leaf task works on a copy of the lock file; its pins are merged when it finishes. Store errors stop new work;
   running jobs finish first. `progress` reports nodes as they finish; the evaluation lists
   them in graph order.
 - **The budget:** the CPUs this process may run on and 90% of `MemAvailable` at the start;
@@ -3666,6 +3666,23 @@ non-browser agent), or want a `Referer` or an `Accept`.
   are one line (no header smuggling); `User-Agent` in `headers` is refused, use `user_agent`.
 - **Not for secrets:** they are in the graph, the recipe's command line and the job log.
   Tokens wait for D-97.
+
+**D-121. Fetches from one server, one at a time** (refines D-46; follows D-120). A server
+that limits requests per client turns away a burst: four fetches from one host starting at
+once got 403s or no answer, where one at a time would have worked.
+- **Default 1 per host:** a fetch starts when a fetch slot is free (still 4 in all) and every
+  host it may ask is below its limit. A fetch with mirrors (D-88) counts against each of their
+  hosts, since any of them may be asked. Fetches from other servers run meanwhile: the queue is
+  in order, but one waiting for its server doesn't hold up the rest.
+- **The host:** what the URL names, lowercase, without user or port (`xin_sandbox::url_host`);
+  git's `user@host:path` too. `file://` and local paths have none and aren't limited.
+  Subdomains are other hosts.
+- **Override:** `xin.configure_fetch("example.org", concurrent=2)`, as the graph's top-level
+  `fetch: {hosts: {"example.org": {concurrent: 2}}}`. Like a store, a library and the project
+  may both say it; two values for one host are an error naming both places. Not part of any
+  recipe, IH or lock key: it says how to ask, not what. Read from the current graph version.
+- **Not yet:** a delay between requests to one server; the same limit for netbuilds (they are
+  builds, and may ask any server) and for downloads from xin servers (D-50).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

@@ -515,6 +515,107 @@ xin.fetch("f", url="https://example.org/f", user_agent="Mozilla/5.0", headers={h
     );
 }
 
+/// A server that answers each request after a while, and counts the most it had open at once.
+fn slow_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let most2 = most.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let conn = conn.unwrap();
+            let (open, most) = (open.clone(), most2.clone());
+            std::thread::spawn(move || {
+                let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let mut r = BufReader::new(&conn);
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                open.fetch_sub(1, Ordering::SeqCst);
+                let body = format!("{first}\n");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                (&conn).write_all(head.as_bytes()).unwrap();
+                (&conn).write_all(body.as_bytes()).unwrap();
+            });
+        }
+    });
+    (port, most)
+}
+
+/// Fetches from one server run one at a time, unless `xin.configure_fetch` allows more (D-121).
+#[test]
+fn fetches_per_host() {
+    if !sandbox_tests() {
+        return;
+    }
+    for (configure, want) in [
+        ("", 1),
+        ("xin.configure_fetch(\"127.0.0.1\", concurrent=2)", 2),
+    ] {
+        let (port, most) = slow_server();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                r#"import xin
+{configure}
+for i in range(4):
+    xin.fetch(f"f{{i}}", url=f"http://127.0.0.1:{port}/{{i}}", export=True)
+"#
+            ),
+        )
+        .unwrap();
+        let o = xin(dir, &["build"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            most.load(std::sync::atomic::Ordering::SeqCst),
+            want,
+            "{configure}"
+        );
+    }
+}
+
+/// `xin.configure_fetch` again with another value names both places (D-121).
+#[test]
+fn configure_fetch_twice() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.configure_fetch(\"Example.org\", concurrent=2)\n\
+         xin.configure_fetch(\"example.org\", concurrent=2)\n\
+         xin.configure_fetch(\"example.org\", concurrent=3)\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success());
+    let t = text(&o);
+    assert!(
+        t.contains("xin.configure_fetch('example.org'): concurrent=2 and concurrent=3")
+            && t.contains("xinfile.py:2")
+            && t.contains("xinfile.py:4"),
+        "{t}"
+    );
+}
+
 /// `export=` on every kind of node, and `node.export()` (D-90).
 #[test]
 fn export_from_any_node() {

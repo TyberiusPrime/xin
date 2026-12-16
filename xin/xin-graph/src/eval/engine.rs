@@ -100,6 +100,9 @@ pub(super) struct Engine<'a, 'f> {
     admission: Admission,
     fetches: VecDeque<String>,
     fetches_running: usize,
+    /// Running fetches by server (D-121), and the servers each fetch task holds.
+    fetch_hosts: HashMap<String, usize>,
+    fetch_held: HashMap<u64, BTreeSet<String>>,
     /// Build and leaf tasks running, of any version (fetches included).
     in_flight: usize,
     /// When each running task started (any version).
@@ -181,6 +184,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             admission: Admission::new(budget),
             fetches: VecDeque::new(),
             fetches_running: 0,
+            fetch_hosts: HashMap::new(),
+            fetch_held: HashMap::new(),
             in_flight: 0,
             task_started: HashMap::new(),
             next_task: 0,
@@ -314,6 +319,19 @@ impl<'a, 'f> Engine<'a, 'f> {
         task
     }
 
+    /// A fetch task ended: its slot and its servers' are free.
+    fn fetch_ended(&mut self, task: u64) {
+        self.fetches_running -= 1;
+        for h in self.fetch_held.remove(&task).unwrap_or_default() {
+            if let Some(n) = self.fetch_hosts.get_mut(&h) {
+                *n -= 1;
+                if *n == 0 {
+                    self.fetch_hosts.remove(&h);
+                }
+            }
+        }
+    }
+
     fn task_ended(&mut self, task: u64) {
         self.in_flight -= 1;
         self.task_started.remove(&task);
@@ -352,21 +370,38 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
     }
 
+    /// Start queued fetches, in order, while slots are free: each one whose servers are all
+    /// below their limit (D-121); the others wait for a fetch from the same server to end.
     fn spawn_fetches<'s>(&mut self, scope: &'s Scope<'s, '_>)
     where
         'a: 's,
     {
         let cx = self.cx;
-        while self.fetches_running < FETCH_SLOTS
-            && let Some(id) = self.fetches.pop_front()
-        {
-            let (node, mut lock, tx) = (
-                self.run.graph().nodes[&id].clone(),
-                self.lock.fork(),
-                self.tx.clone(),
-            );
+        let mut i = 0;
+        while self.fetches_running < FETCH_SLOTS && i < self.fetches.len() {
+            let graph = self.run.graph();
+            let node = graph.nodes[&self.fetches[i]].clone();
+            let hosts = match &node {
+                Node::Fetch(spec) => spec.hosts(),
+                _ => BTreeSet::new(),
+            };
+            let free = |h: &String| {
+                let limit = graph.fetch_hosts.get(h).copied();
+                self.fetch_hosts.get(h).copied().unwrap_or(0)
+                    < limit.unwrap_or(crate::format::FETCHES_PER_HOST)
+            };
+            if !hosts.iter().all(free) {
+                i += 1;
+                continue;
+            }
+            let id = self.fetches.remove(i).expect("i is in range");
+            let (mut lock, tx) = (self.lock.fork(), self.tx.clone());
             self.fetches_running += 1;
+            for h in &hosts {
+                *self.fetch_hosts.entry(h.clone()).or_default() += 1;
+            }
             let task = self.new_task();
+            self.fetch_held.insert(task, hosts);
             self.run.tasks.insert(task, id.clone());
             scope.spawn(move || {
                 let result = check::fetch(cx, &mut lock, &id, &node);
@@ -728,7 +763,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.task_ended(task);
                 match token {
                     Some(t) => self.admission.release(t),
-                    None => self.fetches_running -= 1,
+                    None => self.fetch_ended(task),
                 }
                 self.lock.merge(lock);
                 let Some(result) = self.ours(task, result) else {
