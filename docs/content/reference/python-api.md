@@ -297,6 +297,7 @@ def netbuild(
     group: str | None = None,
     trace: bool | None = None,
     oh: str | None = None,
+    hosts: str | Sequence[str] | None = None,
 ) -> Node
 ```
 
@@ -311,6 +312,10 @@ It is identified by its output, not by its recipe: the first run pins the output
 Changing the recipe (a new date) resolves again; the same answer rebuilds nothing
 downstream. A run whose output differs from the pin fails; `xin lock update <id>` accepts the
 new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
+
+`hosts`: the servers it downloads from (`"example.org"`, or a list), as a hint: it waits for
+their fetches and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows
+more. Changing it never runs it again.
 
 ### `xin.with_base` {#with_base}
 
@@ -643,6 +648,7 @@ def Builder.netbuild(
     group: str | None = None,
     trace: bool | None = None,
     oh: str | None = None,
+    hosts: str | Sequence[str] | None = None,
 ) -> Node
 ```
 
@@ -865,6 +871,7 @@ def Node.set(
     group: str | None = None,
     trace: bool | None = None,
     oh: str | None = None,
+    hosts: str | Sequence[str] | None = None,
 ) -> Node
 ```
 
@@ -1047,6 +1054,7 @@ def Selection.set(
     group: str | None = None,
     trace: bool | None = None,
     oh: str | None = None,
+    hosts: str | Sequence[str] | None = None,
 ) -> None
 ```
 

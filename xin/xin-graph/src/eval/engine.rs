@@ -25,7 +25,7 @@ use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Version,
     Watch, failed_status,
 };
-use crate::format::{Cpus, Node};
+use crate::format::{Cpus, FETCHES_PER_HOST, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
 use crate::sched::{Admission, Budget, pin_thread};
 
@@ -100,9 +100,9 @@ pub(super) struct Engine<'a, 'f> {
     admission: Admission,
     fetches: VecDeque<String>,
     fetches_running: usize,
-    /// Running fetches by server (D-121), and the servers each fetch task holds.
-    fetch_hosts: HashMap<String, usize>,
-    fetch_held: HashMap<u64, BTreeSet<String>>,
+    /// Running fetches and netbuilds by server (D-121), and the servers each task holds.
+    busy_hosts: HashMap<String, usize>,
+    held_hosts: HashMap<u64, BTreeSet<String>>,
     /// Build and leaf tasks running, of any version (fetches included).
     in_flight: usize,
     /// When each running task started (any version).
@@ -184,8 +184,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             admission: Admission::new(budget),
             fetches: VecDeque::new(),
             fetches_running: 0,
-            fetch_hosts: HashMap::new(),
-            fetch_held: HashMap::new(),
+            busy_hosts: HashMap::new(),
+            held_hosts: HashMap::new(),
             in_flight: 0,
             task_started: HashMap::new(),
             next_task: 0,
@@ -319,22 +319,46 @@ impl<'a, 'f> Engine<'a, 'f> {
         task
     }
 
-    /// A fetch task ended: its slot and its servers' are free.
-    fn fetch_ended(&mut self, task: u64) {
-        self.fetches_running -= 1;
-        for h in self.fetch_held.remove(&task).unwrap_or_default() {
-            if let Some(n) = self.fetch_hosts.get_mut(&h) {
-                *n -= 1;
-                if *n == 0 {
-                    self.fetch_hosts.remove(&h);
-                }
-            }
+    /// The servers a queued fetch or netbuild asks (D-121).
+    fn hosts_of(&self, id: &str) -> BTreeSet<String> {
+        match &self.run.graph().nodes[id] {
+            Node::Fetch(spec) => spec.hosts(),
+            Node::Build(b) => b.hosts.clone(),
+            _ => BTreeSet::new(),
         }
+    }
+
+    /// Every one of `hosts` is below its limit (D-121).
+    fn hosts_free(&self, hosts: &BTreeSet<String>) -> bool {
+        let limits = &self.run.graph().fetch_hosts;
+        hosts.iter().all(|h| {
+            let limit = limits.get(h).copied().unwrap_or(FETCHES_PER_HOST);
+            self.busy_hosts.get(h).copied().unwrap_or(0) < limit
+        })
+    }
+
+    /// `task` asks `hosts` until it ends.
+    fn hold_hosts(&mut self, task: u64, hosts: BTreeSet<String>) {
+        if hosts.is_empty() {
+            return;
+        }
+        for h in &hosts {
+            *self.busy_hosts.entry(h.clone()).or_default() += 1;
+        }
+        self.held_hosts.insert(task, hosts);
     }
 
     fn task_ended(&mut self, task: u64) {
         self.in_flight -= 1;
         self.task_started.remove(&task);
+        for h in self.held_hosts.remove(&task).unwrap_or_default() {
+            if let Some(n) = self.busy_hosts.get_mut(&h) {
+                *n -= 1;
+                if *n == 0 {
+                    self.busy_hosts.remove(&h);
+                }
+            }
+        }
     }
 
     fn finish(&mut self, id: String, s: Status, v: Option<BTreeMap<String, Ref>>) {
@@ -379,29 +403,17 @@ impl<'a, 'f> Engine<'a, 'f> {
         let cx = self.cx;
         let mut i = 0;
         while self.fetches_running < FETCH_SLOTS && i < self.fetches.len() {
-            let graph = self.run.graph();
-            let node = graph.nodes[&self.fetches[i]].clone();
-            let hosts = match &node {
-                Node::Fetch(spec) => spec.hosts(),
-                _ => BTreeSet::new(),
-            };
-            let free = |h: &String| {
-                let limit = graph.fetch_hosts.get(h).copied();
-                self.fetch_hosts.get(h).copied().unwrap_or(0)
-                    < limit.unwrap_or(crate::format::FETCHES_PER_HOST)
-            };
-            if !hosts.iter().all(free) {
+            let hosts = self.hosts_of(&self.fetches[i]);
+            if !self.hosts_free(&hosts) {
                 i += 1;
                 continue;
             }
             let id = self.fetches.remove(i).expect("i is in range");
+            let node = self.run.graph().nodes[&id].clone();
             let (mut lock, tx) = (self.lock.fork(), self.tx.clone());
             self.fetches_running += 1;
-            for h in &hosts {
-                *self.fetch_hosts.entry(h.clone()).or_default() += 1;
-            }
             let task = self.new_task();
-            self.fetch_held.insert(task, hosts);
+            self.hold_hosts(task, hosts);
             self.run.tasks.insert(task, id.clone());
             scope.spawn(move || {
                 let result = check::fetch(cx, &mut lock, &id, &node);
@@ -528,9 +540,19 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         self.queue.sort_by_key(|q| std::cmp::Reverse(q.priority));
-        while let Some(q) = self.queue.first() {
+        // A netbuild whose server is busy waits (D-121); the queue goes on past it.
+        let mut i = 0;
+        while let Some(q) = self.queue.get(i) {
+            let hosts = match &q.work {
+                Work::Build(r) => self.hosts_of(&r.id),
+                Work::Leaf(_) => BTreeSet::new(),
+            };
+            if !self.hosts_free(&hosts) {
+                i += 1;
+                continue;
+            }
             if !self.admission.possible(q.cpus) {
-                let q = self.queue.remove(0);
+                let q = self.queue.remove(i);
                 let (Cpus::Count(n), Work::Build(r)) = (q.cpus, q.work) else {
                     unreachable!("leaves take one CPU")
                 };
@@ -548,7 +570,8 @@ impl<'a, 'f> Engine<'a, 'f> {
                 break;
             };
             let task = self.new_task();
-            match self.queue.remove(0).work {
+            self.hold_hosts(task, hosts);
+            match self.queue.remove(i).work {
                 Work::Build(r) => self.start_build(scope, task, token, cpus, r),
                 Work::Leaf(id) => self.start_leaf(scope, task, token, cpus, id),
             }
@@ -763,7 +786,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.task_ended(task);
                 match token {
                     Some(t) => self.admission.release(t),
-                    None => self.fetch_ended(task),
+                    None => self.fetches_running -= 1,
                 }
                 self.lock.merge(lock);
                 let Some(result) = self.ours(task, result) else {

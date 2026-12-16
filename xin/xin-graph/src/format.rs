@@ -242,6 +242,9 @@ pub struct BuildNode {
     pub net: bool,
     /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
     pub expect: Option<Id>,
+    /// A netbuild's `meta.hosts` (D-121): the servers it asks, which it counts against as a
+    /// fetch does. Not hashed.
+    pub hosts: BTreeSet<String>,
     /// `meta.fork` (D-91): the parts of a job with a prelude, so that it can run in a fork
     /// host. Not hashed; it renders to exactly the job's script (checked when parsed).
     pub fork: Option<Fork>,
@@ -827,6 +830,9 @@ struct BuildMeta {
     /// Only a build's (D-115).
     #[serde(default)]
     ephemeral: bool,
+    /// Only a netbuild's (D-121).
+    #[serde(default)]
+    hosts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -908,7 +914,8 @@ pub const KINDS: [&str; 7] = [
 ];
 
 /// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`,
-/// a netbuild no `outputs`, `fork` or `ephemeral` (`parse_node` says why when it meets them).
+/// a netbuild no `outputs`, `fork` or `ephemeral`, a build no `hosts` (`parse_node` says why
+/// when it meets them).
 pub fn kind_fields(kind: &str) -> Option<KindFields> {
     let without = |fields: &'static [&'static str], drop: &[&str]| {
         fields
@@ -920,7 +927,7 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
     let (drv, meta) = match kind {
         "build" => (
             without(fields_of::<BuildDrv>(), &["oh"]),
-            without(fields_of::<BuildMeta>(), &[]),
+            without(fields_of::<BuildMeta>(), &["hosts"]),
         ),
         "netbuild" => (
             without(fields_of::<BuildDrv>(), &["outputs"]),
@@ -1150,26 +1157,31 @@ pub fn check_node(id: &str, node: &str) -> Result<()> {
     parse_node(id, raw, &Defaults::default(), &[], &[]).map(drop)
 }
 
+const HOST_EXPECTED: &str =
+    "expected a host name, lowercase, without scheme, port or path (example.org)";
+
+/// A server as [`xin_sandbox::url_host`] names it (D-121).
+fn host_ok(host: &str) -> bool {
+    let plain = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"/@?#[]".contains(c))
+        && xin_sandbox::url_host(&format!("http://{host}/")).as_deref() == Some(host);
+    let v6 = host.contains(':')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_digit() || "abcdef:.".contains(c));
+    plain || v6
+}
+
 /// `fetch` (D-121): `{hosts: {<host>: {concurrent: n}}}`. A host as a URL names it: lowercase,
 /// no scheme, user, port or path.
 fn parse_fetch_hosts(f: Option<RawFetch>) -> Result<BTreeMap<String, usize>> {
     let mut out = BTreeMap::new();
     for (host, h) in f.map(|f| f.hosts).unwrap_or_default() {
         let at = format!("fetch.hosts.{host}");
-        let plain = !host.is_empty()
-            && host
-                .chars()
-                .all(|c| c.is_ascii_graphic() && !"/@?#[]".contains(c))
-            && xin_sandbox::url_host(&format!("http://{host}/")).as_deref() == Some(&host);
-        let v6 = host.contains(':')
-            && host
-                .chars()
-                .all(|c| c.is_ascii_digit() || "abcdef:.".contains(c));
-        if !plain && !v6 {
-            return invalid(
-                at,
-                "expected a host name, lowercase, without scheme, port or path (example.org)",
-            );
+        if !host_ok(&host) {
+            return invalid(at, HOST_EXPECTED);
         }
         if h.concurrent == 0 {
             return invalid(format!("{at}.concurrent"), "expected at least 1");
@@ -1426,6 +1438,12 @@ fn parse_node(
             let (d, m): (BuildDrv, BuildMeta) = node_parts(id, drv, raw.meta)?;
             if d.oh.is_some() {
                 return invalid(at("oh"), "only for a netbuild");
+            }
+            if !m.hosts.is_empty() {
+                return invalid(
+                    format!("{id}.meta.hosts"),
+                    "only for a netbuild: a build has no network",
+                );
             }
             Node::Build(Box::new(parse_build(id, d, m, defaults, stores, remotes)?))
         }
@@ -1753,6 +1771,13 @@ fn parse_build(
         }
         g => g,
     };
+    let mut hosts = BTreeSet::new();
+    for h in m.hosts {
+        if !host_ok(&h) {
+            return invalid(meta_at("hosts"), format!("{h:?}: {HOST_EXPECTED}"));
+        }
+        hosts.insert(h);
+    }
     let fork = m
         .fork
         .map(|f| parse_fork(meta_at("fork"), f, &argv, &inputs, &env))
@@ -1773,6 +1798,7 @@ fn parse_build(
         ephemeral: m.ephemeral,
         net: false,
         expect: None,
+        hosts,
         fork,
     })
 }
@@ -2115,7 +2141,7 @@ mod tests {
         fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta 
         ingest: drv path | meta 
         literal: drv files executable | meta 
-        netbuild: drv script argv base inputs path oh env salt list_env | meta resources store group trace
+        netbuild: drv script argv base inputs path oh env salt list_env | meta resources store group trace hosts
         nix: drv flake attr expr inputs | meta 
         reference: drv path | meta 
         ");
@@ -2385,7 +2411,7 @@ mod tests {
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
         a.drv: unknown field `resources`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
-        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`
+        a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a: missing field `drv`
         a.drv.inputs.i: no node "nope"
@@ -2698,6 +2724,37 @@ mod tests {
         fetch.hosts.example.org.concurrent: expected at least 1
         fetch.hosts.example.org: unknown field `at_once`, expected `concurrent`
         ");
+    }
+
+    #[test]
+    fn netbuild_hosts_are_read_and_checked() {
+        let g = |kind: &str, hosts: &str| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"b"}}}},
+                "n":{{"kind":"{kind}","drv":{{"base":"b","script":"true"}},"meta":{{"hosts":{hosts}}}}}}}}}"#
+            )
+        };
+        let Node::Build(b) = &parse(&g("netbuild", r#"["example.org","::1"]"#))
+            .unwrap()
+            .nodes["n"]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            b.hosts,
+            BTreeSet::from(["::1".into(), "example.org".into()])
+        );
+        let errors = [
+            g("build", r#"["example.org"]"#),
+            g("netbuild", r#"["https://example.org"]"#),
+            g("netbuild", r#""example.org""#),
+        ]
+        .map(|g| err(&g));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        n.meta.hosts: only for a netbuild: a build has no network
+        n.meta.hosts: "https://example.org": expected a host name, lowercase, without scheme, port or path (example.org)
+        n.meta.hosts: invalid type: string "example.org", expected a sequence
+        "#);
     }
 
     #[test]

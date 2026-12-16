@@ -67,7 +67,8 @@ xin.configure_fetch("data.example.org", concurrent=3)
 ```
 
 The host is the one in the URLs, and is matched exactly: `files.example.org` is another one.
-At most four fetches run in all.
+At most four fetches run in all. A [netbuild](../network-jobs/#name-the-server-it-downloads-from)
+that downloads from the same server can take its turn with them (`hosts=`).
 
 ## A tarball, unpacked
 

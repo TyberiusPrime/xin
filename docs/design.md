@@ -3681,8 +3681,14 @@ once got 403s or no answer, where one at a time would have worked.
   `fetch: {hosts: {"example.org": {concurrent: 2}}}`. Like a store, a library and the project
   may both say it; two values for one host are an error naming both places. Not part of any
   recipe, IH or lock key: it says how to ask, not what. Read from the current graph version.
-- **Not yet:** a delay between requests to one server; the same limit for netbuilds (they are
-  builds, and may ask any server) and for downloads from xin servers (D-50).
+- **Netbuilds say their servers:** `meta.hosts` (`xin.netbuild(…, hosts="example.org")`), a hint
+  like `group`: not hashed. Only a netbuild's (a build has no network). xin can't know which
+  servers user code asks, so a netbuild without it isn't limited. One with it counts against
+  those servers with the fetches: a queued netbuild whose server is busy is passed over, and
+  the queue goes on in priority order behind it. It holds the servers while it runs, as it holds
+  its CPUs. The 4 fetch slots stay the fetches' own.
+- **Not yet:** a delay between requests to one server; the limit for downloads from xin
+  servers (D-50).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

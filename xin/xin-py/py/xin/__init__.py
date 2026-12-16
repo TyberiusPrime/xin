@@ -460,6 +460,10 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
     Changing the recipe (a new date) resolves again; the same answer rebuilds nothing
     downstream. A run whose output differs from the pin fails; `xin lock update <id>` accepts the
     new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
+
+    `hosts`: the servers it downloads from (`"example.org"`, or a list), as a hint: it waits for
+    their fetches and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows
+    more. Changing it never runs it again.
     """
     _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")

@@ -1756,6 +1756,75 @@ fn serve(body: std::sync::Arc<std::sync::Mutex<String>>) -> u16 {
     port
 }
 
+/// An HTTP server on the host's loopback that answers each request after a while, and counts
+/// the most requests it had open at once.
+fn serve_slowly() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let most2 = most.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let (open, most) = (open.clone(), most2.clone());
+            std::thread::spawn(move || {
+                most.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = c.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                open.fetch_sub(1, Ordering::SeqCst);
+                let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nhi\n");
+            });
+        }
+    });
+    (port, most)
+}
+
+/// A netbuild that names its server waits for that server's fetches and netbuilds, as a fetch
+/// does: one at a time, or as many as `fetch.hosts` allows (D-121).
+#[test]
+fn netbuilds_take_turns_at_their_server() {
+    if !scoped("netbuilds_take_turns_at_their_server") {
+        return;
+    }
+    for (fetch, want) in [
+        ("", 1),
+        (
+            r#""fetch": {"hosts": {"127.0.0.1": {"concurrent": 2}}},"#,
+            2,
+        ),
+    ] {
+        let p = project();
+        let (port, most) = serve_slowly();
+        let nodes: Vec<String> = (0..4)
+            .map(|i| {
+                format!(
+                    r#""get{i}": {{"kind": "netbuild", "drv": {{"base": "tools/base", "script": "wget -q -O got http://127.0.0.1:{port}/{i}"}}, "meta": {{"hosts": ["127.0.0.1"]}}}}"#
+                )
+            })
+            .collect();
+        let graph = format!(
+            r#"{{"xin": 1, {fetch} "nodes": {{
+              "tools/base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+              {}
+            }}}}"#,
+            nodes.join(",\n")
+        );
+        let e = p.eval(&graph, &[]);
+        for i in 0..4 {
+            assert_eq!(kind(status(&e, &format!("get{i}"))), "built");
+        }
+        assert_eq!(
+            most.load(std::sync::atomic::Ordering::SeqCst),
+            want,
+            "{fetch}"
+        );
+    }
+}
+
 #[test]
 fn netbuilds_are_pinned_by_their_output() {
     // D-83: user code with network, identified by its output; the lock pins it per recipe.

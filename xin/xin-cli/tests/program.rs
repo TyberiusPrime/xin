@@ -590,6 +590,42 @@ for i in range(4):
     }
 }
 
+/// A netbuild's `hosts=`: one as a str, lowercased, into `meta.hosts`; a build has none (D-121).
+#[test]
+fn netbuild_hosts() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let program = |kind: &str| {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                "import xin\nxin.{kind}(\"n\", base=xin.ingest(\"b\", \"xinfile.py\"), script=\"true\", \
+                 hosts=\"Example.org\", export=True)\n"
+            ),
+        )
+        .unwrap();
+    };
+    program("netbuild");
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph: String = fs::read_to_string(dir.join("xin.json"))
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(graph.contains(r#""hosts":["example.org"]"#), "{graph}");
+    program("build");
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("unexpected keyword argument 'hosts'"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// `xin.configure_fetch` again with another value names both places (D-121).
 #[test]
 fn configure_fetch_twice() {

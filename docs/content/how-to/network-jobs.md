@@ -22,6 +22,18 @@ lock = sh.netbuild(
 It takes what `build` takes, except `outputs`: it has one output. It runs in the sandbox, with
 the host's network, DNS, certificates and proxy variables.
 
+## Name the server it downloads from
+
+xin downloads from one server one file at a time (see [Download data](../download-data/)). A
+netbuild that downloads from a server can take its turn with the fetches there:
+
+```python
+genome = sh.netbuild("ref/genome", script=t"wget https://data.example.org/genome.fa.gz", hosts="data.example.org")
+```
+
+`hosts` is a server or a list of them. Changing it never runs the netbuild again. Without it, a
+netbuild runs whenever CPUs are free.
+
 ## How it's identified
 
 A netbuild is identified by its output, not by what it computes. The first run pins its

@@ -659,6 +659,7 @@ class NetbuildFields(_JobFields, total=False):
     """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
 
     oh: str
+    hosts: str | Sequence[str]
 
 
 class Fields(BuildFields, NetbuildFields, total=False):
@@ -1161,6 +1162,10 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
     if isinstance(meta.get("store"), (Store, Remote)):
         meta["store"] = meta["store"].name
+    if "hosts" in meta:  # D-121: one may be given as a str; matched as URLs name them
+        hosts = [meta["hosts"]] if isinstance(meta["hosts"], str) else meta["hosts"]
+        if isinstance(hosts, (list, tuple)):  # anything else: the format says what it expects
+            meta["hosts"] = sorted({h.lower() if isinstance(h, str) else h for h in hosts}, key=str)
     res = {k: vals[k] for k in RESOURCES if k in vals}
     if res:
         meta["resources"] = res
