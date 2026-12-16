@@ -72,6 +72,21 @@ async def main() -> None:
 
 `"cran"` or `"bioc_software"` instead of a list gives all of the repository.
 
+## A variant of an environment
+
+An environment remembers its date, its packages and the builder that made it
+(`env.date`, `env.packages`, `env.maker`). `adjust` makes another one from them, with packages
+added (one already there is replaced: `"scipy>=1.15"` changes its requirement) or removed (by
+name). Give the new one its own name:
+
+```python
+    plots = await py_env.adjust(add=["plotnine"], remove=["scipy"], name="py/plots")
+    lean = await r_env.adjust(remove=["DESeq2"], name="R/lean")
+```
+
+Both still use the same builder, with its overrides. To use another builder:
+`await py_env.maker.override({…}).env(py_env.date, list(py_env.packages), name=…)`.
+
 ## When a package needs help
 
 Each builder takes per-package changes, in one place:

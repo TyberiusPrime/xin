@@ -795,6 +795,10 @@ As an input (or in a script, `{node}`) it means the node's output `out`; `node.o
 picks another one. A node can't be turned into text: `f"{node}"` and `str(node)` are errors,
 use a t-string.
 
+A library may subclass it to return a node with more to it (xinkit's environments keep
+their date and packages): a subclass is a node everywhere one is taken. Give it `__slots__`
+and call `super().__init__(id)`.
+
 - `id: str`: The job id, e.g. `"align/s01"`: the node's name, and where it appears when exported.
 
 ```python

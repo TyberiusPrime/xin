@@ -3740,6 +3740,17 @@ tools, and GNU tar can't read them.
 - Identity: `unpack` is `{"zip": {"strip": n}}` in IH and the lock key, beside
   `{"tar": {"strip": n}}`, so the same download unpacked either way are different objects.
 
+**D-125. `Node` may be subclassed** (implemented: the `Node` docstring; the test program
+`xin-cli/tests/programs/node-subclass`; refines D-59). A library's helper returns a node that
+also carries what made it: xinkit's environments (`PyEnv`, `REnv`) keep their date, packages
+and builder, so `env.adjust(add=…, remove=…, name=…)` can make a variant.
+- A subclass is a node wherever one is taken (inputs, t-strings, `/`, `out`, `set`, `export`,
+  `match`): xin checks with `isinstance` / `case Node()`, never `type(x) is Node`. Keep it so.
+- Subclasses give `__slots__` and call `super().__init__(id)`. xin itself never makes one: it
+  keeps only the job id, so the graph is the same as for a plain node.
+- Rejected: a wrapper holding the node (every use site changes: `env.node`); a free-form `meta`
+  dict on every `Node` (untyped, and a reference becomes a bag).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

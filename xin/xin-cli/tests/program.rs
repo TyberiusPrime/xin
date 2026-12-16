@@ -170,6 +170,7 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         ]),
     ),
     ("no-base", Some(&["count: no base: give base="])),
+    ("node-subclass", None),
     (
         "open-data",
         Some(&["the program can't read samples.tsv: data comes in as a node"]),
