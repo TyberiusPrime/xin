@@ -19,7 +19,11 @@ fn str_of(v: Option<&Value>) -> Option<&str> {
 }
 
 fn seg_ok(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
 fn job_id_ok(s: &str) -> bool {
@@ -31,7 +35,9 @@ fn name_ok(s: &str) -> bool {
 }
 
 fn label_ok(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 fn check_ref(what: &str, v: &Value) -> Result<(), String> {
@@ -47,7 +53,10 @@ fn check_ref(what: &str, v: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        v => Err(format!("{what}: expected a reference, got {}", String::from_utf8_lossy(&v.encode()))),
+        v => Err(format!(
+            "{what}: expected a reference, got {}",
+            String::from_utf8_lossy(&v.encode())
+        )),
     }
 }
 
@@ -57,7 +66,10 @@ fn fields(what: &str, v: &Value, allowed: &[&str]) -> Result<(), String> {
     };
     for k in o.keys() {
         if !allowed.contains(&k.as_str()) {
-            return Err(format!("{what}: unknown field {k:?} (known: {})", allowed.join(", ")));
+            return Err(format!(
+                "{what}: unknown field {k:?} (known: {})",
+                allowed.join(", ")
+            ));
         }
     }
     Ok(())
@@ -66,24 +78,41 @@ fn fields(what: &str, v: &Value, allowed: &[&str]) -> Result<(), String> {
 /// Check node `id` (`{"kind", "drv", "meta"}`).
 pub fn node(id: &str, n: &Value) -> Result<(), String> {
     if !job_id_ok(id) {
-        return Err(format!("{id:?} is not a job id: `/`-separated segments of [A-Za-z0-9._+-]"));
+        return Err(format!(
+            "{id:?} is not a job id: `/`-separated segments of [A-Za-z0-9._+-]"
+        ));
     }
     let kind = str_of(get(n, "kind")).unwrap_or("");
     let empty = Value::object::<&str>([]);
     let drv = get(n, "drv").unwrap_or(&empty);
     let (d, m): (&[&str], &[&str]) = match kind {
         "build" => (
-            &["script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env"],
+            &[
+                "script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env",
+            ],
             &["resources", "store", "group", "trace", "fork", "ephemeral"],
         ),
         "netbuild" => (
-            &["script", "argv", "base", "inputs", "path", "oh", "env", "salt", "list_env"],
+            &[
+                "script", "argv", "base", "inputs", "path", "oh", "env", "salt", "list_env",
+            ],
             &["resources", "store", "group", "trace"],
         ),
         "ingest" | "reference" => (&["path"], &[]),
         "literal" => (&["files", "executable"], &[]),
         "nix" => (&["flake", "attr", "expr", "inputs"], &[]),
-        "fetch" => (&["url", "git", "sha256", "unpack", "strip", "rev", "submodules"], &[]),
+        "fetch" => (
+            &[
+                "url",
+                "git",
+                "sha256",
+                "unpack",
+                "strip",
+                "rev",
+                "submodules",
+            ],
+            &[],
+        ),
         _ => return Err(format!("unknown kind {kind:?}")),
     };
     fields("drv", drv, d)?;
@@ -103,7 +132,9 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
                         return Err(format!("input name {k:?}: use [A-Za-z0-9_]"));
                     }
                     match v {
-                        Value::Array(a) => a.iter().try_for_each(|x| check_ref(&format!("input {k}"), x))?,
+                        Value::Array(a) => a
+                            .iter()
+                            .try_for_each(|x| check_ref(&format!("input {k}"), x))?,
                         Value::Object(o) => o.iter().try_for_each(|(l, x)| {
                             if !label_ok(l) {
                                 return Err(format!("input {k}: label {l:?}: use [A-Za-z0-9._-]"));
@@ -118,7 +149,12 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
                 for o in outs {
                     match o {
                         Value::Str(s) if name_ok(s) => {}
-                        o => return Err(format!("output name {}: use [A-Za-z0-9_]", String::from_utf8_lossy(&o.encode()))),
+                        o => {
+                            return Err(format!(
+                                "output name {}: use [A-Za-z0-9_]",
+                                String::from_utf8_lossy(&o.encode())
+                            ));
+                        }
                     }
                 }
             }
@@ -147,8 +183,13 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
         "nix" if get(drv, "attr").is_some() && get(drv, "expr").is_some() => {
             return Err("nix: `attr` and `expr` exclude each other".into());
         }
-        "nix" if get(drv, "flake").is_none() && (get(drv, "attr").is_some() || get(drv, "expr").is_none()) => {
-            return Err("nix: without `flake`, `expr` (a function of the inputs) and no `attr`".into());
+        "nix"
+            if get(drv, "flake").is_none()
+                && (get(drv, "attr").is_some() || get(drv, "expr").is_none()) =>
+        {
+            return Err(
+                "nix: without `flake`, `expr` (a function of the inputs) and no `attr`".into(),
+            );
         }
         "nix" if get(drv, "attr").is_some() && get(drv, "inputs").is_some() => {
             return Err("nix: `inputs` go with an `expr` (which gets them), not an `attr`".into());
@@ -160,7 +201,10 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
                         return Err("nix: no input can be named `system`: the expression gets the system under that name".into());
                     }
                     if !name_ok(k) {
-                        return Err(format!("nix: input name {k:?}: letters, digits and _ only (e.g. {:?})", k.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
+                        return Err(format!(
+                            "nix: input name {k:?}: letters, digits and _ only (e.g. {:?})",
+                            k.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                        ));
                     }
                     match v {
                         Value::Str(_) => check_ref(&format!("input {k}"), v)?,
@@ -187,11 +231,21 @@ mod tests {
 
     #[test]
     fn checks() {
-        assert!(node("a/b", &n(r#"{"kind":"build","drv":{"base":"t","script":"x"}}"#)).is_ok());
+        assert!(
+            node(
+                "a/b",
+                &n(r#"{"kind":"build","drv":{"base":"t","script":"x"}}"#)
+            )
+            .is_ok()
+        );
         let errors = [
             node("a//b", &n(r#"{"kind":"build","drv":{"script":"x"}}"#)).unwrap_err(),
             node("a", &n(r#"{"kind":"build","drv":{"scirpt":"x"}}"#)).unwrap_err(),
-            node("a", &n(r#"{"kind":"build","drv":{"script":"x","inputs":{"i":{"a/b":"x"}}}}"#)).unwrap_err(),
+            node(
+                "a",
+                &n(r#"{"kind":"build","drv":{"script":"x","inputs":{"i":{"a/b":"x"}}}}"#),
+            )
+            .unwrap_err(),
             node("f", &n(r#"{"kind":"fetch","drv":{}}"#)).unwrap_err(),
         ];
         insta::assert_snapshot!(errors.join("\n"), @r#"
@@ -200,7 +254,19 @@ mod tests {
         input i: label "a/b": use [A-Za-z0-9._-]
         fetch: needs exactly one of `url` and `git`
         "#);
-        assert!(node("t", &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":"e"}}"#)).is_err());
-        assert!(node("t", &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":null}}"#)).is_ok());
+        assert!(
+            node(
+                "t",
+                &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":"e"}}"#)
+            )
+            .is_err()
+        );
+        assert!(
+            node(
+                "t",
+                &n(r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":null}}"#)
+            )
+            .is_ok()
+        );
     }
 }

@@ -45,24 +45,31 @@ fn corrupt(path: &Path, why: impl Into<String>) -> StoreError {
 pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String, Store)>> {
     let mut out: Vec<(String, Store)> = Vec::new();
     for a in list {
-        let s = Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e.current_context() {
-            StoreError::NotAStore(p) => {
-                let why = format!(
-                    "store {:?}: {} is not a xin store (moved or not mounted?); \
+        let s =
+            Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e.current_context() {
+                StoreError::NotAStore(p) => {
+                    let why = format!(
+                        "store {:?}: {} is not a xin store (moved or not mounted?); \
                      after a move, fix its path in the graph and run `xin store attach`",
-                    a.name,
-                    p.display()
-                );
-                e.change_context(StoreError::Invalid(why))
-            }
-            _ => e,
-        })?;
+                        a.name,
+                        p.display()
+                    );
+                    e.change_context(StoreError::Invalid(why))
+                }
+                _ => e,
+            })?;
         let id = &s.header().store_id;
         if *id == project.header().store_id {
-            return Err(Report::new(StoreError::Invalid(format!("store {:?} is the project store itself", a.name))));
+            return Err(Report::new(StoreError::Invalid(format!(
+                "store {:?} is the project store itself",
+                a.name
+            ))));
         }
         if let Some((other, _)) = out.iter().find(|(_, o)| o.header().store_id == *id) {
-            return Err(Report::new(StoreError::Invalid(format!("stores {other:?} and {:?} are the same store ({id})", a.name))));
+            return Err(Report::new(StoreError::Invalid(format!(
+                "stores {other:?} and {:?} are the same store ({id})",
+                a.name
+            ))));
         }
         out.push((a.name.clone(), s));
     }
@@ -73,7 +80,10 @@ pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String
 #[derive(Debug)]
 pub enum AttachedHit {
     /// Glued in from the attached store `from`.
-    Glued { from: String, outputs: BTreeMap<String, Id> },
+    Glued {
+        from: String,
+        outputs: BTreeMap<String, Id>,
+    },
     /// The first store with a realisation has conflicting claims for it.
     Blocked,
     Miss,
@@ -110,7 +120,9 @@ impl ProjectRoot {
 /// Project ids are store ids (UUIDs); refuse anything that could leave `roots/`.
 fn check_project_id(id: &str) -> Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return Err(Report::new(StoreError::Invalid(format!("bad project id {id:?}"))));
+        return Err(Report::new(StoreError::Invalid(format!(
+            "bad project id {id:?}"
+        ))));
     }
     Ok(())
 }
@@ -131,7 +143,8 @@ impl Store {
         for e in it {
             let e = e.pass()?;
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !name.ends_with(".json") || !e.file_type().pass()?.is_file() {
+            if name.starts_with('.') || !name.ends_with(".json") || !e.file_type().pass()?.is_file()
+            {
                 continue;
             }
             out.push(ProjectRoot::read(&e.path())?);
@@ -144,7 +157,11 @@ impl Store {
     pub fn set_project_root(&self, root: &ProjectRoot) -> Result<()> {
         check_project_id(&root.project)?;
         let tmp = self.lease().expect("No lease").tmp_path("root");
-        write_file(&tmp, &to_value(&V1 { v: 1, rec: root }).pass()?.pretty(), self.header().read.file_mode())?;
+        write_file(
+            &tmp,
+            &to_value(&V1 { v: 1, rec: root }).pass()?.pretty(),
+            self.header().read.file_mode(),
+        )?;
         fs::rename(&tmp, self.project_root_path(&root.project)).pass()?;
         Ok(())
     }
@@ -177,7 +194,9 @@ impl Store {
         if !self.header().shared {
             return Ok(());
         }
-        let Some(dir) = self.lease().map(|x| x.tmp()).ok() else { return Ok(()) };
+        let Some(dir) = self.lease().map(|x| x.tmp()).ok() else {
+            return Ok(());
+        };
         let mut done = self.protected.lock().expect("not poisoned");
         let mut lines = Vec::new();
         for r in roots {
@@ -194,7 +213,8 @@ impl Store {
             .append(true)
             .create(true)
             .mode(0o640)
-            .open(dir.join(TEMP_ROOTS)).pass()?;
+            .open(dir.join(TEMP_ROOTS))
+            .pass()?;
         f.write_all(&lines).pass()?;
         f.sync_data().pass()?;
         drop(f);
@@ -261,7 +281,9 @@ impl Store {
                 }
             }
             for p in shared.nix_closure(nix)? {
-                let Some(rec) = shared.nix_import(&p)? else { continue };
+                let Some(rec) = shared.nix_import(&p)? else {
+                    continue;
+                };
                 if let ImportMode::Copied(oh) = &rec.mode
                     && !seen.contains(oh)
                 {
@@ -294,14 +316,21 @@ impl Store {
             }
             let outs: Vec<Id> = r.outputs.values().copied().collect();
             if fit(&r.outputs) && self.glue_closure(other, &outs)? {
-                return Ok(AttachedHit::Glued { from: name.clone(), outputs: r.outputs });
+                return Ok(AttachedHit::Glued {
+                    from: name.clone(),
+                    outputs: r.outputs,
+                });
             }
         }
         Ok(AttachedHit::Miss)
     }
 
     /// Glue `oh` in from the first attached store that has it (D-42). Returns that store's name.
-    pub fn glue_from_attached(&self, attached: &[(String, Store)], oh: &Id) -> Result<Option<String>> {
+    pub fn glue_from_attached(
+        &self,
+        attached: &[(String, Store)],
+        oh: &Id,
+    ) -> Result<Option<String>> {
         for (name, other) in attached {
             if other.has_object(oh) && self.glue_closure(other, &[*oh])? {
                 return Ok(Some(name.clone()));
@@ -314,7 +343,11 @@ impl Store {
     /// (D-10, D-43): what a placed build's outputs reference must be here before they can be
     /// committed. Each copy is sealed here again and must hash the same. The Nix paths they
     /// reference must already be imported here. Returns how many objects were copied.
-    pub fn copy_closure_from(&self, from: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<usize> {
+    pub fn copy_closure_from(
+        &self,
+        from: &Store,
+        ohs: impl IntoIterator<Item = Id>,
+    ) -> Result<usize> {
         fn copy(to: &Store, from: &Store, oh: Id, done: &mut BTreeSet<Id>) -> Result<usize> {
             if !done.insert(oh) {
                 return Ok(0);
@@ -332,12 +365,19 @@ impl Store {
             crate::ingest::copy_tree(&from.mount_source(&oh)?, &st.payload())?;
             let scan = crate::seal::ScanSpec {
                 candidates: refs.iter().map(|r| r.digest).collect(),
-                nix: from.nix_refs(&oh)?.into_iter().map(|p| (p.hash_part(), p)).collect(),
+                nix: from
+                    .nix_refs(&oh)?
+                    .into_iter()
+                    .map(|p| (p.hash_part(), p))
+                    .collect(),
                 forbidden: Vec::new(),
             };
             let got = to.commit(&st, &scan)?.oh;
             if got != oh {
-                return Err(Report::new(StoreError::Invalid(format!("{oh} copied into {} hashes as {got}", to.root().display()))));
+                return Err(Report::new(StoreError::Invalid(format!(
+                    "{oh} copied into {} hashes as {got}",
+                    to.root().display()
+                ))));
             }
             Ok(n + 1)
         }
@@ -378,7 +418,10 @@ impl Store {
 
     /// The recipe of `ih` (`d/`), if this store has it.
     pub fn recipe(&self, ih: &Id) -> Result<Option<Value>> {
-        let path = self.root().join("d").join(format!("{}.json", ih.digest.sharded_path()));
+        let path = self
+            .root()
+            .join("d")
+            .join(format!("{}.json", ih.digest.sharded_path()));
         match fs::read(&path) {
             Ok(data) => Ok(Some(Value::decode_lenient(&data).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -401,7 +444,9 @@ impl Store {
                 if !e.file_type().pass()?.is_symlink() {
                     continue;
                 }
-                let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else { continue };
+                let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else {
+                    continue;
+                };
                 let oh = Id::new(HashKind::Oh, d);
                 if !self.is_reference(&oh) {
                     out.push(oh);
@@ -437,8 +482,10 @@ impl Store {
                 continue;
             }
             let link = self.object_path(&oh);
-            let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
-            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh)).pass()?, &tmp).pass()?;
+            let tmp =
+                link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
+            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh)).pass()?, &tmp)
+                .pass()?;
             fs::rename(&tmp, &link).pass()?;
             n += 1;
         }
@@ -468,7 +515,12 @@ impl Store {
     /// `wanted`, what the project wants kept there although it has its own copy (outputs
     /// of jobs placed there, D-43), as far as `shared` has them (D-42). With nothing to
     /// root, the root is removed. Returns the number of objects rooted.
-    pub fn refresh_root_in(&self, shared: &Store, project_root: &Path, wanted: &BTreeSet<Id>) -> Result<usize> {
+    pub fn refresh_root_in(
+        &self,
+        shared: &Store,
+        project_root: &Path,
+        wanted: &BTreeSet<Id>,
+    ) -> Result<usize> {
         let mut objects = self.stubs_into(shared)?;
         objects.extend(wanted.iter().filter(|oh| shared.has_object(oh)));
         // A clone registers on its own (D-68), so it doesn't replace the project's root.

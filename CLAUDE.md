@@ -69,8 +69,10 @@ generated reference pages: `python3 docs/gen_reference.py target_claude/debug/xi
   `decode_lenient`. No `serde_json::to_string*` and no hand-built JSON.
 - **Terminal colour goes through `xin-cli/src/style.rs`** (D-77): no escape codes elsewhere,
   and the text is the same with and without colour (tests see it without).
-- **Before finishing**: `cargo nextest run` and `cargo clippy --all-targets` in `xin/`, with
-  zero warnings. nextest runs all crates' tests in one pool (about 3x faster than
+- **Rust code is formatted with `cargo fmt`** (in `xin/`, default rustfmt settings): run it
+  after every change to a `.rs` file, including conflict resolutions and mechanical edits.
+- **Before finishing**: `cargo fmt`, then `cargo nextest run` and `cargo clippy --all-targets`
+  in `xin/`, with zero warnings. nextest runs all crates' tests in one pool (about 3x faster than
   `cargo test`, which runs one test binary after another) and kills a test that hangs
   (`xin/.config/nextest.toml`). `cargo test` still works. There are no doc-tests (nextest
   skips them): if you add some, run `cargo test --doc` too.

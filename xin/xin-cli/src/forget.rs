@@ -33,7 +33,9 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
             let graph = match m.get("graph") {
                 Some(Value::Str(g)) => {
                     let oh = Id::parse_as(HashKind::Oh, g).pass()?;
-                    fs::read_to_string(store.object_path(&oh)).ok().and_then(|t| xin_graph::parse(&t).ok())
+                    fs::read_to_string(store.object_path(&oh))
+                        .ok()
+                        .and_then(|t| xin_graph::parse(&t).ok())
                 }
                 _ => None,
             };
@@ -49,9 +51,19 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
             Some(g) if g.exports.contains_key(w) => Some(g.exports[w].keys().cloned().collect()),
             Some(g) if xin_graph::glob::is_glob(w) => {
                 let glob = xin_graph::glob::Glob::new(w).map_err(|e| err!("{e}"))?;
-                Some(g.nodes.keys().filter(|id| glob.matches(id)).cloned().collect())
+                Some(
+                    g.nodes
+                        .keys()
+                        .filter(|id| glob.matches(id))
+                        .cloned()
+                        .collect(),
+                )
             }
-            None if xin_graph::glob::is_glob(w) => return Err(err!("{w}: a glob needs a build to match against (none yet)")),
+            None if xin_graph::glob::is_glob(w) => {
+                return Err(err!(
+                    "{w}: a glob needs a build to match against (none yet)"
+                ));
+            }
             _ => None,
         };
         let Some(ids) = named else {
@@ -69,9 +81,14 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
             continue;
         };
         let g = graph.as_ref().expect("named from the graph");
-        let builds: Vec<&String> = ids.iter().filter(|id| matches!(g.nodes.get(*id), Some(Node::Build(_)))).collect();
+        let builds: Vec<&String> = ids
+            .iter()
+            .filter(|id| matches!(g.nodes.get(*id), Some(Node::Build(_))))
+            .collect();
         if builds.is_empty() {
-            return Err(err!("{w}: matches no build job (ingest, fetch and Nix nodes only by name)"));
+            return Err(err!(
+                "{w}: matches no build job (ingest, fetch and Nix nodes only by name)"
+            ));
         }
         for id in builds {
             let ih = entries.get(id).and_then(|e| match e.get("ih") {
@@ -87,7 +104,11 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
     for n in &notes {
         println!("{n}");
     }
-    let here: BTreeSet<Id> = wanted.keys().copied().filter(|oh| store.has_object(oh)).collect();
+    let here: BTreeSet<Id> = wanted
+        .keys()
+        .copied()
+        .filter(|oh| store.has_object(oh))
+        .collect();
     for (oh, w) in &wanted {
         if !here.contains(oh) {
             println!("{w}: {} is not here", short(oh));
@@ -103,12 +124,27 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
         } else {
             ok = false;
             let names: Vec<String> = by.iter().take(5).map(short).collect();
-            let more = if by.len() > 5 { format!(" and {} more", by.len() - 5) } else { String::new() };
-            println!("kept      {w}  {}: other objects that stay refer to it ({}{more})", short(oh), names.join(", "));
+            let more = if by.len() > 5 {
+                format!(" and {} more", by.len() - 5)
+            } else {
+                String::new()
+            };
+            println!(
+                "kept      {w}  {}: other objects that stay refer to it ({}{more})",
+                short(oh),
+                names.join(", ")
+            );
         }
     }
     if dry_run && let Some(s) = snap {
-        println!("(dry run: nothing removed; names and globs from snapshot {})", snap8(&s));
+        println!(
+            "(dry run: nothing removed; names and globs from snapshot {})",
+            snap8(&s)
+        );
     }
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }

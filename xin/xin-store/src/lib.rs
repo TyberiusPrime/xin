@@ -38,7 +38,9 @@ pub use nix::{ImportMode, NixArchive, NixImport, NixPath};
 pub use prune::Pruned;
 pub use reference::{RefChanged, Referenced};
 pub use report::{AsContext, Pass, Passed, Report, io_kind, passed, passed_as};
-pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
-pub use store::{ClaimOutcome, Producer, Committed, InitOptions, Partial, Realisation, Stage, Store, StoreError};
+pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};
+pub use store::{
+    ClaimOutcome, Committed, InitOptions, Partial, Producer, Realisation, Stage, Store, StoreError,
+};
 pub use tree::{Node, TreeError, hash_path};

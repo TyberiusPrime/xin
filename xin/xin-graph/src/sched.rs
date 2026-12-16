@@ -50,7 +50,9 @@ fn allowed_cpus() -> Vec<usize> {
         if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) != 0 {
             return (0..std::thread::available_parallelism().map_or(1, |n| n.get())).collect();
         }
-        (0..libc::CPU_SETSIZE as usize).filter(|&c| libc::CPU_ISSET(c, &set)).collect()
+        (0..libc::CPU_SETSIZE as usize)
+            .filter(|&c| libc::CPU_ISSET(c, &set))
+            .collect()
     }
 }
 
@@ -126,7 +128,8 @@ impl Admission {
         if self.running.values().any(|g| g.req == Cpus::Exclusive) {
             return None;
         }
-        let reserved: u64 = self.running.values().map(|g| g.memory).sum::<u64>() + self.held.values().sum::<u64>();
+        let reserved: u64 =
+            self.running.values().map(|g| g.memory).sum::<u64>() + self.held.values().sum::<u64>();
         if !self.running.is_empty() && reserved + memory > self.budget.memory_bytes {
             return None;
         }
@@ -134,7 +137,8 @@ impl Admission {
         let cpus = match req {
             Cpus::Exclusive => self.running.is_empty().then(|| all.clone())?,
             Cpus::All => {
-                let only_one_single = self.running.len() == 1 && self.running.values().all(|g| g.req == Cpus::Count(1));
+                let only_one_single = self.running.len() == 1
+                    && self.running.values().all(|g| g.req == Cpus::Count(1));
                 (self.running.is_empty() || only_one_single).then(|| all.clone())?
             }
             Cpus::Count(n) if all_running => {
@@ -142,7 +146,11 @@ impl Admission {
                 (n == 1 && self.running.len() == 1).then(|| vec![all[0]])?
             }
             Cpus::Count(n) => {
-                let used: BTreeSet<usize> = self.running.values().flat_map(|g| g.cpus.iter().copied()).collect();
+                let used: BTreeSet<usize> = self
+                    .running
+                    .values()
+                    .flat_map(|g| g.cpus.iter().copied())
+                    .collect();
                 let free: Vec<usize> = all.iter().copied().filter(|c| !used.contains(c)).collect();
                 (free.len() >= n).then(|| free[..n].to_vec())?
             }
@@ -212,9 +220,15 @@ mod tests {
         let (single, _) = a.try_admit(Cpus::Count(1), 1).unwrap();
         let (all, cpus) = a.try_admit(Cpus::All, 1).unwrap();
         assert_eq!(cpus, vec![0, 1, 2, 3]);
-        assert!(a.try_admit(Cpus::Count(1), 1).is_none(), "only one beside it");
+        assert!(
+            a.try_admit(Cpus::Count(1), 1).is_none(),
+            "only one beside it"
+        );
         a.release(single);
-        assert!(a.try_admit(Cpus::Count(2), 1).is_none(), "only single-CPU jobs beside it");
+        assert!(
+            a.try_admit(Cpus::Count(2), 1).is_none(),
+            "only single-CPU jobs beside it"
+        );
         assert!(a.try_admit(Cpus::Count(1), 1).is_some());
         a.release(all);
         // Two singles running: no room for `All`.
@@ -242,7 +256,10 @@ mod tests {
         assert!(a.try_admit(Cpus::Count(1), 50).is_none());
         assert!(a.try_admit(Cpus::Count(1), 40).is_some());
         let mut b = adm(8, 100);
-        assert!(b.try_admit(Cpus::Count(1), 500).is_some(), "alone, even if too big");
+        assert!(
+            b.try_admit(Cpus::Count(1), 500).is_some(),
+            "alone, even if too big"
+        );
         a.release(t);
     }
 
@@ -253,7 +270,10 @@ mod tests {
         a.set_held(h, 70);
         assert!(a.idle());
         let (t, _) = a.try_admit(Cpus::Count(1), 20).unwrap();
-        assert!(a.try_admit(Cpus::Count(1), 20).is_none(), "70 + 20 + 20 > 100");
+        assert!(
+            a.try_admit(Cpus::Count(1), 20).is_none(),
+            "70 + 20 + 20 > 100"
+        );
         a.release(h);
         assert!(a.try_admit(Cpus::Count(1), 20).is_some());
         a.release(t);
@@ -261,7 +281,17 @@ mod tests {
 
     #[test]
     fn limits() {
-        let b = Budget { cpus: vec![0, 1, 2, 3], memory_bytes: 100 }.limited(Some(2), Some(50));
-        assert_eq!(b, Budget { cpus: vec![0, 1], memory_bytes: 50 });
+        let b = Budget {
+            cpus: vec![0, 1, 2, 3],
+            memory_bytes: 100,
+        }
+        .limited(Some(2), Some(50));
+        assert_eq!(
+            b,
+            Budget {
+                cpus: vec![0, 1],
+                memory_bytes: 50
+            }
+        );
     }
 }

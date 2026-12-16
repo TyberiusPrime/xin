@@ -27,8 +27,8 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
-use crate::nix::{ImportMode, NixPath};
 use crate::history::HistoryEntry;
+use crate::nix::{ImportMode, NixPath};
 use crate::report::{Pass, Report, passed};
 use crate::store::{Producer, Result, Store, StoreError};
 
@@ -78,7 +78,11 @@ pub struct Retention {
 
 impl Default for Retention {
     fn default() -> Self {
-        Retention { days: Some(30), last: 0, last_per_target: 0 }
+        Retention {
+            days: Some(30),
+            last: 0,
+            last_per_target: 0,
+        }
     }
 }
 
@@ -184,8 +188,12 @@ pub fn select_window(
     for (_, es) in earlier_active.take(active_days) {
         let mut changed: Vec<&&WindowEntry> = es.iter().filter(|e| e.changed).collect();
         changed.sort_by_key(|e| (e.time_ms, e.snap));
-        keep.entry(changed[0].snap).or_default().insert(Keep::Earliest);
-        keep.entry(changed[changed.len() / 2].snap).or_default().insert(Keep::Median);
+        keep.entry(changed[0].snap)
+            .or_default()
+            .insert(Keep::Earliest);
+        keep.entry(changed[changed.len() / 2].snap)
+            .or_default()
+            .insert(Keep::Median);
     }
     keep
 }
@@ -218,7 +226,9 @@ pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a 
 /// A job's result, for change detection: did it work, and what did it produce.
 fn job_signature(j: &BTreeMap<String, Value>) -> String {
     let ok = !matches!(str_of(j, "state"), Some("failed" | "blocked" | "skipped"));
-    let outputs = j.get("outputs").map(|o| String::from_utf8_lossy(&o.encode()).into_owned());
+    let outputs = j
+        .get("outputs")
+        .map(|o| String::from_utf8_lossy(&o.encode()).into_owned());
     format!("{ok} {outputs:?} {:?}", str_of(j, "nix_path"))
 }
 
@@ -258,7 +268,9 @@ impl Store {
     pub(crate) fn window(&self, retention: &Retention, now_ms: i64) -> Result<Window> {
         // Every working directory: the project and its clones (D-68), each with its own
         // history and HEAD.
-        let wts: Vec<Option<String>> = std::iter::once(None).chain(self.worktrees()?.into_iter().map(|w| Some(w.id))).collect();
+        let wts: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.worktrees()?.into_iter().map(|w| Some(w.id)))
+            .collect();
         let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
         let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
         let mut histories = Vec::new();
@@ -308,7 +320,14 @@ impl Store {
             if retention.last_per_target > 0 {
                 let mut seen: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
                 for e in history.iter().rev() {
-                    let n = seen.entry(snaps[&e.snap].get("targets").map(Value::encode).unwrap_or_default()).or_default();
+                    let n = seen
+                        .entry(
+                            snaps[&e.snap]
+                                .get("targets")
+                                .map(Value::encode)
+                                .unwrap_or_default(),
+                        )
+                        .or_default();
                     if *n < retention.last_per_target {
                         *n += 1;
                         keep.entry(e.snap).or_default().insert(Keep::LastOfTarget);
@@ -324,7 +343,10 @@ impl Store {
             let mut latest: BTreeMap<Vec<u8>, Id> = BTreeMap::new();
             for e in &history {
                 let m = &snaps[&e.snap];
-                latest.insert(m.get("targets").map(Value::encode).unwrap_or_default(), e.snap);
+                latest.insert(
+                    m.get("targets").map(Value::encode).unwrap_or_default(),
+                    e.snap,
+                );
                 if !m.contains_key("target_outputs") {
                     full.insert(e.snap);
                 }
@@ -336,7 +358,12 @@ impl Store {
             keep.entry(b).or_default().insert(Keep::Bookmark);
             full.insert(b);
         }
-        Ok(Window { histories, snaps, keep, full })
+        Ok(Window {
+            histories,
+            snaps,
+            keep,
+            full,
+        })
     }
 }
 
@@ -359,7 +386,11 @@ impl Store {
             return Err(Report::new(StoreError::ReadOnly));
         }
         let shared = self.header().shared;
-        let _lock = if opts.dry_run { None } else { Some(self.take_gc_lock()?) };
+        let _lock = if opts.dry_run {
+            None
+        } else {
+            Some(self.take_gc_lock()?)
+        };
         // Take the lock first, then check the leases (or read their temp roots); `open`
         // (or `protect`) does it the other way round. So either they see our lock, or
         // we see their lease.
@@ -370,14 +401,23 @@ impl Store {
 
         let mut report = GcReport::default();
         let now = jiff::Timestamp::now();
-        let Window { histories, snaps, keep, full } = self.window(&opts.retention, now.as_millisecond())?;
+        let Window {
+            histories,
+            snaps,
+            keep,
+            full,
+        } = self.window(&opts.retention, now.as_millisecond())?;
         report.snapshots = snaps.len();
-        let all: Vec<(i64, Id)> = histories.iter().flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap))).collect();
+        let all: Vec<(i64, Id)> = histories
+            .iter()
+            .flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap)))
+            .collect();
 
         // Roots: the result view, the projects that use this store, running processes.
         let mut objects: BTreeSet<Id> = opts.extra_roots.iter().copied().collect();
         let mut nix: BTreeSet<NixPath> = BTreeSet::new();
-        let stale_before = (now - jiff::SignedDuration::from_hours(24 * opts.stale_days)).as_second();
+        let stale_before =
+            (now - jiff::SignedDuration::from_hours(24 * opts.stale_days)).as_second();
         for root in self.project_roots()? {
             objects.extend(root.objects.iter().copied());
             let stale = root.updated < stale_before;
@@ -394,7 +434,12 @@ impl Store {
                 }
             }
             // The files the graph was made from (D-66): kept like the graph.
-            for s in m.get("sources").and_then(obj).into_iter().flat_map(|s| s.values()) {
+            for s in m
+                .get("sources")
+                .and_then(obj)
+                .into_iter()
+                .flat_map(|s| s.values())
+            {
                 if let Value::Str(s) = s
                     && let Ok(id) = Id::parse_as(HashKind::Oh, s)
                 {
@@ -408,9 +453,20 @@ impl Store {
                 // Only the targets' outputs: their runtime closure follows from `refs`.
                 let jobs = m.get("jobs").and_then(obj);
                 for (id, outs) in m.get("target_outputs").and_then(obj).into_iter().flatten() {
-                    let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) else { continue };
+                    let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) else {
+                        continue;
+                    };
                     let names: BTreeSet<&str> = match outs {
-                        Value::Array(a) => a.iter().filter_map(|o| if let Value::Str(s) = o { Some(s.as_str()) } else { None }).collect(),
+                        Value::Array(a) => a
+                            .iter()
+                            .filter_map(|o| {
+                                if let Value::Str(s) = o {
+                                    Some(s.as_str())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
                         _ => BTreeSet::new(),
                     };
                     for (name, oh) in j.get("outputs").and_then(obj).into_iter().flatten() {
@@ -430,7 +486,13 @@ impl Store {
             let ephemeral: BTreeSet<&str> = match m.get("ephemeral") {
                 Some(Value::Array(a)) => a
                     .iter()
-                    .filter_map(|v| if let Value::Str(s) = v { Some(s.as_str()) } else { None })
+                    .filter_map(|v| {
+                        if let Value::Str(s) = v {
+                            Some(s.as_str())
+                        } else {
+                            None
+                        }
+                    })
                     .filter(|id| !linked.is_some_and(|l| l.contains_key(*id)))
                     .collect(),
                 _ => BTreeSet::new(),
@@ -466,7 +528,11 @@ impl Store {
                 }
             }
         }
-        report.full = full.iter().filter(|s| keep.contains_key(*s)).copied().collect();
+        report.full = full
+            .iter()
+            .filter(|s| keep.contains_key(*s))
+            .copied()
+            .collect();
         let mut all = all;
         all.sort();
         for (t, snap) in all {
@@ -486,7 +552,11 @@ impl Store {
         let mut live = BTreeSet::new();
         loop {
             // Objects not available (glue stubs) are live but have nothing to follow.
-            let roots: Vec<Id> = objects.iter().copied().filter(|o| !live.contains(o)).collect();
+            let roots: Vec<Id> = objects
+                .iter()
+                .copied()
+                .filter(|o| !live.contains(o))
+                .collect();
             live.extend(crate::walk::reach(roots, |oh| {
                 if !self.available(oh) {
                     return Ok(Vec::new());
@@ -516,7 +586,11 @@ impl Store {
             if live.contains(&oh) || opts.only.as_ref().is_some_and(|only| !only.contains(&oh)) {
                 continue;
             }
-            let bytes = if self.is_glue(&oh) { 0 } else { tree_size(&self.object_path(&oh)) };
+            let bytes = if self.is_glue(&oh) {
+                0
+            } else {
+                tree_size(&self.object_path(&oh))
+            };
             let producers = self.producers(&oh).unwrap_or_default();
             let sources: Vec<(Vec<u8>, i64)> = producers
                 .iter()
@@ -528,7 +602,9 @@ impl Store {
             // A glue stub is never the only copy.
             let only_ingested = !self.is_glue(&oh)
                 && !sources.is_empty()
-                && producers.iter().all(|p| matches!(p, Producer::Ingest { .. }));
+                && producers
+                    .iter()
+                    .all(|p| matches!(p, Producer::Ingest { .. }));
             if only_ingested {
                 report.dead_ingests.push(DeadIngest { oh, bytes, sources });
                 if !opts.remove_ingested {
@@ -540,7 +616,11 @@ impl Store {
 
         // Nix roots no live path depends on.
         let mut release = Vec::new();
-        for (link, p) in self.nix_root_links()?.into_iter().filter(|_| opts.only.is_none()) {
+        for (link, p) in self
+            .nix_root_links()?
+            .into_iter()
+            .filter(|_| opts.only.is_none())
+        {
             let name = p.basename().to_owned();
             if self.nix_closure_lenient(&[p].into()).is_disjoint(&nix) {
                 release.push((link, name));
@@ -555,7 +635,9 @@ impl Store {
             .list_failed()?
             .into_iter()
             .map(|(_, _, rel)| rel)
-            .filter(|rel| !shared || fs::symlink_metadata(self.root().join(rel)).is_ok_and(|m| m.uid() == uid))
+            .filter(|rel| {
+                !shared || fs::symlink_metadata(self.root().join(rel)).is_ok_and(|m| m.uid() == uid)
+            })
             .filter(|_| opts.only.is_none())
             .collect();
         report.failed_removed = failed.len();
@@ -587,7 +669,9 @@ impl Store {
     }
 
     fn recipe_path(&self, ih: &Id) -> PathBuf {
-        self.root().join("d").join(format!("{}.json", ih.digest.sharded_path()))
+        self.root()
+            .join("d")
+            .join(format!("{}.json", ih.digest.sharded_path()))
     }
 
     /// The Nix closure from the import records, and what archived paths were made from
@@ -642,10 +726,17 @@ impl Store {
             // Stale: left by a dead GC on this host.
             let _ = fs::remove_file(&path);
         }
-        let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut f = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(Report::new(StoreError::Invalid(format!("another garbage collection is running ({})", path.display()))));
+                return Err(Report::new(StoreError::Invalid(format!(
+                    "another garbage collection is running ({})",
+                    path.display()
+                ))));
             }
             Err(e) => return Err(passed(e)),
         };
@@ -685,9 +776,13 @@ impl Store {
     /// The logically deleted objects (`o/<sh>/.trash-*`, §6.2 phase 1).
     pub(crate) fn trash_entries(&self) -> Vec<(PathBuf, std::fs::Metadata)> {
         let mut out = Vec::new();
-        let Ok(shards) = fs::read_dir(self.root().join("o")) else { return out };
+        let Ok(shards) = fs::read_dir(self.root().join("o")) else {
+            return out;
+        };
         for shard in shards.flatten() {
-            let Ok(it) = fs::read_dir(shard.path()) else { continue };
+            let Ok(it) = fs::read_dir(shard.path()) else {
+                continue;
+            };
             for e in it.flatten() {
                 if e.file_name().as_encoded_bytes().starts_with(b".trash-")
                     && let Ok(m) = e.metadata()
@@ -721,7 +816,9 @@ impl Store {
 
 /// Bytes in a tree (files and symlinks, not following them).
 fn tree_size(p: &Path) -> u64 {
-    let Ok(m) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     if m.is_dir() {
         fs::read_dir(p)
             .map(|it| it.flatten().map(|e| tree_size(&e.path())).sum())
@@ -794,11 +891,24 @@ mod tests {
             ]
         );
         // A single change on a day is both its earliest and its median.
-        let k = select_window(&[e(1, 1, 1, true), e(2, 1, 2, true), e(3, 1, 3, true)], 3 * DAY, 5, utc);
+        let k = select_window(
+            &[e(1, 1, 1, true), e(2, 1, 2, true), e(3, 1, 3, true)],
+            3 * DAY,
+            5,
+            utc,
+        );
         assert_eq!(k[&id(1)], [Earliest, Median].into());
         // Idempotent: a day thinned to its earliest and median (`xin store prune`) keeps both.
-        let day3 = [e(3, 8, 2, true), e(3, 11, 4, true), e(10, 9, 11, true), e(20, 1, 13, true)];
+        let day3 = [
+            e(3, 8, 2, true),
+            e(3, 11, 4, true),
+            e(10, 9, 11, true),
+            e(20, 1, 13, true),
+        ];
         let k = select_window(&day3, 20 * DAY, 2, utc);
-        assert_eq!((k[&id(2)].clone(), k[&id(4)].clone()), ([Earliest].into(), [Median].into()));
+        assert_eq!(
+            (k[&id(2)].clone(), k[&id(4)].clone()),
+            ([Earliest].into(), [Median].into())
+        );
     }
 }

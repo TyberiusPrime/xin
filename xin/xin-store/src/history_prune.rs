@@ -119,7 +119,9 @@ impl Store {
             if !name.contains("-pruned-") || !name.ends_with(".json") {
                 continue;
             }
-            let Ok(rec) = from_slice::<V1<PruneMarker>>(&fs::read(e.path()).pass()?) else { continue };
+            let Ok(rec) = from_slice::<V1<PruneMarker>>(&fs::read(e.path()).pass()?) else {
+                continue;
+            };
             out.push(rec.rec);
         }
         out.sort_by_key(|m| (m.first_ms, m.last_ms, m.at_ms));
@@ -147,7 +149,9 @@ impl Store {
                 }
                 for e in fs::read_dir(sh.path()).pass()? {
                     let name = e.pass()?.file_name().to_string_lossy().into_owned();
-                    let Some(hex) = name.strip_suffix(suffix) else { continue };
+                    let Some(hex) = name.strip_suffix(suffix) else {
+                        continue;
+                    };
                     if let Ok(d) = Digest::from_hex(hex) {
                         out.insert(Id::new(HashKind::Ih, d));
                     }
@@ -172,7 +176,8 @@ impl Store {
             }
             for e in fs::read_dir(sh.path()).pass()? {
                 let e = e.pass()?;
-                if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst")) {
+                if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst"))
+                {
                     out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
                 }
             }
@@ -197,7 +202,9 @@ impl Store {
                 Ok(l) => Some(l),
                 Err(e) => match *e.current_context() {
                     StoreError::InUse(n) => {
-                        let why = format!("the store is in use by {n} other process(es): prune it when nothing else uses it");
+                        let why = format!(
+                            "the store is in use by {n} other process(es): prune it when nothing else uses it"
+                        );
                         return Err(e.change_context(StoreError::Invalid(why)));
                     }
                     _ => return Err(e),
@@ -205,7 +212,12 @@ impl Store {
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        let Window { histories, snaps, mut keep, .. } = self.window(&opts.retention, now_ms)?;
+        let Window {
+            histories,
+            snaps,
+            mut keep,
+            ..
+        } = self.window(&opts.retention, now_ms)?;
         if let Some(before) = opts.before_ms {
             keep.retain(|_, why| why.contains(&Keep::Head) || why.contains(&Keep::Bookmark));
             for (_, h) in &histories {
@@ -217,13 +229,24 @@ impl Store {
         for s in &opts.keep {
             keep.entry(*s).or_default().insert(Keep::View);
         }
-        let mut report = PruneReport { snapshots: snaps.len(), ..Default::default() };
+        let mut report = PruneReport {
+            snapshots: snaps.len(),
+            ..Default::default()
+        };
         let mut pruned: BTreeSet<(i64, Id)> = BTreeSet::new();
         for (_, h) in &histories {
-            pruned.extend(h.iter().filter(|e| !keep.contains_key(&e.snap)).map(|e| (e.time_ms, e.snap)));
+            pruned.extend(
+                h.iter()
+                    .filter(|e| !keep.contains_key(&e.snap))
+                    .map(|e| (e.time_ms, e.snap)),
+            );
         }
         report.pruned = pruned.into_iter().collect();
-        report.kept = keep.iter().filter(|(s, _)| snaps.contains_key(s)).map(|(s, w)| (*s, w.clone())).collect();
+        report.kept = keep
+            .iter()
+            .filter(|(s, _)| snaps.contains_key(s))
+            .map(|(s, w)| (*s, w.clone()))
+            .collect();
 
         // The IHs still needed: the jobs of every kept snapshot, and every job whose result is
         // still in the store (the cache, and what `xin job log <path>` finds), then whatever
@@ -239,7 +262,9 @@ impl Store {
             };
             if let Some(jobs) = obj(&v).and_then(|m| m.get("jobs")).and_then(obj) {
                 for j in jobs.values().filter_map(obj) {
-                    if let Some(ih) = str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok()) {
+                    if let Some(ih) =
+                        str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok())
+                    {
                         live.insert(ih);
                     }
                 }
@@ -258,8 +283,11 @@ impl Store {
         let mut records: BTreeMap<Id, Vec<Record>> = BTreeMap::new();
         let mut todo: Vec<Id> = live.iter().copied().collect();
         while let Some(ih) = todo.pop() {
-            let recs: Vec<Record> =
-                self.exec_records(&ih)?.into_iter().map(|(rel, v)| (rel, obj(&v).cloned().unwrap_or_default())).collect();
+            let recs: Vec<Record> = self
+                .exec_records(&ih)?
+                .into_iter()
+                .map(|(rel, v)| (rel, obj(&v).cloned().unwrap_or_default()))
+                .collect();
             let mut named = BTreeSet::new();
             for (_, r) in &recs {
                 ids_in(&Value::Object(r.clone()), HashKind::Ih, &mut named);
@@ -273,7 +301,9 @@ impl Store {
         }
 
         // Failed runs of a job that later succeeded (by job id; IH for records without one).
-        let key = |ih: &Id, r: &BTreeMap<String, Value>| str_of(r, "job_id").map_or_else(|| ih.to_string(), str::to_owned);
+        let key = |ih: &Id, r: &BTreeMap<String, Value>| {
+            str_of(r, "job_id").map_or_else(|| ih.to_string(), str::to_owned)
+        };
         let mut last_ok: BTreeMap<String, i64> = BTreeMap::new();
         for (ih, recs) in &records {
             for (_, r) in recs.iter().filter(|(_, r)| !failed(r)) {
@@ -285,7 +315,11 @@ impl Store {
         let mut kept_logs: BTreeSet<Id> = BTreeSet::new();
         for (ih, recs) in &records {
             for (rel, r) in recs {
-                if failed(r) && last_ok.get(&key(ih, r)).is_some_and(|t| *t > int(r, "start_ms")) {
+                if failed(r)
+                    && last_ok
+                        .get(&key(ih, r))
+                        .is_some_and(|t| *t > int(r, "start_ms"))
+                {
                     drop_records.push((rel.clone(), str_of(r, "failed").map(str::to_owned)));
                     report.failed_records += 1;
                 } else {
@@ -293,22 +327,35 @@ impl Store {
                 }
             }
         }
-        let dead: Vec<Id> = known.iter().filter(|ih| !live.contains(ih)).copied().collect();
+        let dead: Vec<Id> = known
+            .iter()
+            .filter(|ih| !live.contains(ih))
+            .copied()
+            .collect();
         let mut dead_dirs = vec![];
         for ih in &dead {
             let recs = self.exec_records(ih)?;
             for (rel, r) in &recs {
-                drop_records.push((rel.clone(), obj(r).and_then(|m| str_of(m, "failed")).map(str::to_owned)));
+                drop_records.push((
+                    rel.clone(),
+                    obj(r).and_then(|m| str_of(m, "failed")).map(str::to_owned),
+                ));
             }
             dead_dirs.push(format!("x/{}", ih.digest.sharded_path()));
-            if self.root().join("d").join(format!("{}.json", ih.digest.sharded_path())).exists() {
+            if self
+                .root()
+                .join("d")
+                .join(format!("{}.json", ih.digest.sharded_path()))
+                .exists()
+            {
                 report.recipes += 1;
             }
         }
         report.records = drop_records.len();
         // Kept failed attempts of the IHs that go, and of the records that go.
         let dead_set: BTreeSet<Id> = dead.iter().copied().collect();
-        let mut attempts: BTreeSet<String> = drop_records.iter().filter_map(|(_, f)| f.clone()).collect();
+        let mut attempts: BTreeSet<String> =
+            drop_records.iter().filter_map(|(_, f)| f.clone()).collect();
         for (ih, _, rel) in self.list_failed()? {
             if dead_set.contains(&ih) {
                 attempts.insert(rel);
@@ -316,7 +363,11 @@ impl Store {
         }
         attempts.retain(|rel| self.root().join(rel).exists());
         report.attempts = attempts.len();
-        let logs: Vec<(Id, u64)> = self.all_logs()?.into_iter().filter(|(l, _)| !kept_logs.contains(l)).collect();
+        let logs: Vec<(Id, u64)> = self
+            .all_logs()?
+            .into_iter()
+            .filter(|(l, _)| !kept_logs.contains(l))
+            .collect();
         report.logs = logs.len();
         report.log_bytes = logs.iter().map(|(_, b)| b).sum();
         if opts.dry_run {
@@ -330,7 +381,11 @@ impl Store {
         }
         let still: BTreeSet<Id> = histories
             .iter()
-            .flat_map(|(_, h)| h.iter().filter(|e| keep.contains_key(&e.snap)).map(|e| e.snap))
+            .flat_map(|(_, h)| {
+                h.iter()
+                    .filter(|e| keep.contains_key(&e.snap))
+                    .map(|e| e.snap)
+            })
             .chain(keep.keys().copied())
             .collect();
         for (wt, h) in &histories {
@@ -352,7 +407,12 @@ impl Store {
         }
         for (dir, ih) in dead_dirs.iter().zip(&dead) {
             let _ = fs::remove_dir(self.root().join(dir));
-            remove_file(&self.root().join("d").join(format!("{}.json", ih.digest.sharded_path())))?;
+            remove_file(
+                &self
+                    .root()
+                    .join("d")
+                    .join(format!("{}.json", ih.digest.sharded_path())),
+            )?;
         }
         for rel in &attempts {
             force_remove(&self.root().join(rel)).pass()?;
@@ -367,7 +427,13 @@ impl Store {
     }
 
     /// Write a marker for each run of pruned entries in one history.
-    fn mark_gaps(&self, wt: Option<&str>, h: &[HistoryEntry], keep: &BTreeMap<Id, BTreeSet<Keep>>, now_ms: i64) -> Result<()> {
+    fn mark_gaps(
+        &self,
+        wt: Option<&str>,
+        h: &[HistoryEntry],
+        keep: &BTreeMap<Id, BTreeSet<Keep>>,
+        now_ms: i64,
+    ) -> Result<()> {
         let dir = self.root().join(Self::history_dir(wt));
         let mut gaps: Vec<Vec<&HistoryEntry>> = vec![];
         let mut open = false;
@@ -384,7 +450,12 @@ impl Store {
         }
         for g in gaps {
             let (first, last) = (g[0].time_ms, g[g.len() - 1].time_ms);
-            let marker = PruneMarker { first_ms: first, last_ms: last, count: g.len(), at_ms: now_ms };
+            let marker = PruneMarker {
+                first_ms: first,
+                last_ms: last,
+                count: g.len(),
+                at_ms: now_ms,
+            };
             let v = to_value(&V1 { v: 1, rec: marker }).pass()?;
             let path = dir.join(format!("{first:015}-pruned-{}.json", random_hex(4)));
             let tmp = dir.join(format!(".tmp-{}", random_hex(8)));

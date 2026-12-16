@@ -47,8 +47,12 @@ fn candidate(value: &str, help: &str) -> CompletionCandidate {
 
 /// The jobs of the latest build, each with its state there.
 fn latest_jobs(s: &Store) -> BTreeMap<String, BTreeMap<String, Value>> {
-    let Some(head) = s.history().ok().and_then(|h| h.last().map(|e| e.snap)) else { return BTreeMap::new() };
-    crate::snapshot::jobs(s, &head).map(|(_, j)| j).unwrap_or_default()
+    let Some(head) = s.history().ok().and_then(|h| h.last().map(|e| e.snap)) else {
+        return BTreeMap::new();
+    };
+    crate::snapshot::jobs(s, &head)
+        .map(|(_, j)| j)
+        .unwrap_or_default()
 }
 
 /// Job ids (with their state in the latest build; jobs of the graph not built yet say so) and
@@ -57,7 +61,9 @@ pub fn jobs(current: &OsStr) -> Vec<CompletionCandidate> {
     let current = current.to_string_lossy();
     let built = store().map(|s| latest_jobs(&s)).unwrap_or_default();
     if let Some((job, _)) = current.split_once(':') {
-        let Some(Value::Object(outs)) = built.get(job).and_then(|j| j.get("outputs")) else { return vec![] };
+        let Some(Value::Object(outs)) = built.get(job).and_then(|j| j.get("outputs")) else {
+            return vec![];
+        };
         return outs
             .keys()
             .map(|o| format!("{job}:{o}"))
@@ -66,7 +72,10 @@ pub fn jobs(current: &OsStr) -> Vec<CompletionCandidate> {
             .collect();
     }
     let g = graph().unwrap_or_default();
-    let mut out: BTreeMap<String, String> = built.iter().map(|(id, j)| (id.clone(), str_of(j, "state").to_owned())).collect();
+    let mut out: BTreeMap<String, String> = built
+        .iter()
+        .map(|(id, j)| (id.clone(), str_of(j, "state").to_owned()))
+        .collect();
     for id in keys(&g, "nodes") {
         out.entry(id).or_insert_with(|| "not built yet".into());
     }
@@ -84,11 +93,18 @@ fn by_level(current: &str, ids: BTreeMap<String, String>) -> Vec<CompletionCandi
     for (id, help) in ids.iter().filter(|(v, _)| v.starts_with(current)) {
         match id[current.len()..].find('/') {
             // Typed inside a segment that the id continues past: complete the segment.
-            Some(i) => *dirs.entry(id[..current.len() + i + 1].to_owned()).or_default() += 1,
+            Some(i) => {
+                *dirs
+                    .entry(id[..current.len() + i + 1].to_owned())
+                    .or_default() += 1
+            }
             None => out.push(candidate(id, help)),
         }
     }
-    out.extend(dirs.into_iter().map(|(d, n)| candidate(&d, &format!("{n} job{}", if n == 1 { "" } else { "s" }))));
+    out.extend(
+        dirs.into_iter()
+            .map(|(d, n)| candidate(&d, &format!("{n} job{}", if n == 1 { "" } else { "s" }))),
+    );
     out
 }
 
@@ -98,26 +114,51 @@ pub fn snapshots(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(s) = store() else { return vec![] };
     let when = |ms: i64| {
         jiff::Timestamp::from_millisecond(ms)
-            .map(|t| jiff::tz::TimeZone::system().to_datetime(t).strftime("%Y-%m-%d %H:%M").to_string())
+            .map(|t| {
+                jiff::tz::TimeZone::system()
+                    .to_datetime(t)
+                    .strftime("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
             .unwrap_or_default()
     };
     let mut out = Vec::new();
     let history = s.history().unwrap_or_default();
     for (n, e) in history.iter().rev().take(RECENT).enumerate() {
-        let name = if n == 0 { "HEAD".to_owned() } else { format!("HEAD~{n}") };
-        out.push((name, format!("{} {}", &e.snap.digest.to_hex()[..8], when(e.time_ms))));
+        let name = if n == 0 {
+            "HEAD".to_owned()
+        } else {
+            format!("HEAD~{n}")
+        };
+        out.push((
+            name,
+            format!("{} {}", &e.snap.digest.to_hex()[..8], when(e.time_ms)),
+        ));
     }
     for (name, snap) in s.bookmarks().unwrap_or_default() {
-        let t = s.bookmark_time_ms(&name).ok().flatten().map(when).unwrap_or_default();
-        out.push((name, format!("bookmark: {} {t}", &snap.digest.to_hex()[..8])));
+        let t = s
+            .bookmark_time_ms(&name)
+            .ok()
+            .flatten()
+            .map(when)
+            .unwrap_or_default();
+        out.push((
+            name,
+            format!("bookmark: {} {t}", &snap.digest.to_hex()[..8]),
+        ));
     }
-    out.iter().filter(|(v, _)| v.starts_with(&*current)).map(|(v, h)| candidate(v, h)).collect()
+    out.iter()
+        .filter(|(v, _)| v.starts_with(&*current))
+        .map(|(v, h)| candidate(v, h))
+        .collect()
 }
 
 /// The graph's remotes.
 pub fn remotes(current: &OsStr) -> Vec<CompletionCandidate> {
     let current = current.to_string_lossy();
-    let Some(Value::Array(rs)) = graph().and_then(|g| g.get("remotes").cloned()) else { return vec![] };
+    let Some(Value::Array(rs)) = graph().and_then(|g| g.get("remotes").cloned()) else {
+        return vec![];
+    };
     rs.iter()
         .filter_map(|r| match r {
             Value::Object(m) => Some(str_of(m, "name").to_owned()),

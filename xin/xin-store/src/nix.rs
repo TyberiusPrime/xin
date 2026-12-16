@@ -31,12 +31,17 @@ pub struct NixPath(String);
 impl NixPath {
     pub fn new(s: &str) -> Result<Self, BadNixPath> {
         let bad = || BadNixPath(s.to_owned());
-        let base = s.strip_prefix(NIX_STORE).and_then(|r| r.strip_prefix('/')).ok_or_else(bad)?;
+        let base = s
+            .strip_prefix(NIX_STORE)
+            .and_then(|r| r.strip_prefix('/'))
+            .ok_or_else(bad)?;
         let (hash, name) = base.split_at_checked(NIX_HASH_LEN).ok_or_else(bad)?;
         let name = name.strip_prefix('-').ok_or_else(bad)?;
         let name_ok = !name.is_empty()
             && !name.starts_with('.')
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b));
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b));
         if !hash.bytes().all(is_nix_base32) || !name_ok {
             return Err(bad());
         }
@@ -63,7 +68,9 @@ impl NixPath {
 
     /// The 32-character hash part, which is what references are scanned for.
     pub fn hash_part(&self) -> [u8; NIX_HASH_LEN] {
-        self.basename().as_bytes()[..NIX_HASH_LEN].try_into().expect("validated length")
+        self.basename().as_bytes()[..NIX_HASH_LEN]
+            .try_into()
+            .expect("validated length")
     }
 }
 
@@ -133,7 +140,16 @@ impl From<NixImport> for NixImportRec {
             ImportMode::Rooted => (ModeRec::Rooted, None),
             ImportMode::Copied(oh) => (ModeRec::Copied, Some(oh)),
         };
-        NixImportRec { v: 1, store_path: i.path, nar_hash: i.nar_hash, nar_size: i.nar_size, nix_refs: i.refs, sigs: i.sigs, mode, oh }
+        NixImportRec {
+            v: 1,
+            store_path: i.path,
+            nar_hash: i.nar_hash,
+            nar_size: i.nar_size,
+            nix_refs: i.refs,
+            sigs: i.sigs,
+            mode,
+            oh,
+        }
     }
 }
 
@@ -146,7 +162,14 @@ impl TryFrom<NixImportRec> for NixImport {
             (ModeRec::Copied, Some(oh)) => ImportMode::Copied(oh),
             (ModeRec::Copied, None) => return Err("missing oh".into()),
         };
-        Ok(NixImport { path: r.store_path, nar_hash: r.nar_hash, nar_size: r.nar_size, refs: r.nix_refs, sigs: r.sigs, mode })
+        Ok(NixImport {
+            path: r.store_path,
+            nar_hash: r.nar_hash,
+            nar_size: r.nar_size,
+            refs: r.nix_refs,
+            sigs: r.sigs,
+            mode,
+        })
     }
 }
 
@@ -194,13 +217,26 @@ struct NixArchiveRec {
 
 impl From<NixArchive> for NixArchiveRec {
     fn from(a: NixArchive) -> Self {
-        NixArchiveRec { v: 1, store_path: a.path, drv: a.drv, sources: a.sources, paths: a.paths, at_ms: a.at_ms }
+        NixArchiveRec {
+            v: 1,
+            store_path: a.path,
+            drv: a.drv,
+            sources: a.sources,
+            paths: a.paths,
+            at_ms: a.at_ms,
+        }
     }
 }
 
 impl From<NixArchiveRec> for NixArchive {
     fn from(r: NixArchiveRec) -> Self {
-        NixArchive { path: r.store_path, drv: r.drv, sources: r.sources, paths: r.paths, at_ms: r.at_ms }
+        NixArchive {
+            path: r.store_path,
+            drv: r.drv,
+            sources: r.sources,
+            paths: r.paths,
+            at_ms: r.at_ms,
+        }
     }
 }
 

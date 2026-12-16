@@ -46,11 +46,16 @@ impl Keys {
                 return None;
             }
             libc::signal(libc::SIGTSTP, on_stop as *const () as libc::sighandler_t);
-            libc::signal(libc::SIGCONT, on_continue as *const () as libc::sighandler_t);
+            libc::signal(
+                libc::SIGCONT,
+                on_continue as *const () as libc::sighandler_t,
+            );
         }
         let status = status.clone();
         // Blocked in read(2) until a key comes; left behind when xin ends.
-        let spawned = std::thread::Builder::new().name("xin-keys".into()).spawn(move || read_keys(&status));
+        let spawned = std::thread::Builder::new()
+            .name("xin-keys".into())
+            .spawn(move || read_keys(&status));
         if spawned.is_err() {
             restore();
             return None;
@@ -86,12 +91,18 @@ fn read_keys(status: &Status) {
                 b'\n' | b'\r' => status.running_report(),
                 b'f' => status.failed_report(),
                 b'?' | b'h' => help(),
-                k if k.is_ascii_graphic() || k == b' ' => vec![format!("--- key {:?}: nothing (? for the keys)", k as char)],
+                k if k.is_ascii_graphic() || k == b' ' => {
+                    vec![format!("--- key {:?}: nothing (? for the keys)", k as char)]
+                }
                 _ => continue,
             };
             let mut out = std::io::stdout().lock();
             for (i, line) in report.iter().enumerate() {
-                let line = if i == 0 { crate::style::header(line) } else { line.clone() };
+                let line = if i == 0 {
+                    crate::style::header(line)
+                } else {
+                    line.clone()
+                };
                 let _ = writeln!(out, "{line}");
             }
             let _ = out.flush();

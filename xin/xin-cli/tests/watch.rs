@@ -31,7 +31,10 @@ impl Watching {
             .spawn()
             .unwrap();
         let (tx, lines) = mpsc::channel();
-        for r in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
+        for r in [
+            Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+            Box::new(child.stderr.take().unwrap()),
+        ] {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(r).lines().map_while(Result::ok) {
@@ -39,7 +42,11 @@ impl Watching {
                 }
             });
         }
-        Watching { child, lines, seen: Vec::new() }
+        Watching {
+            child,
+            lines,
+            seen: Vec::new(),
+        }
     }
 
     /// Wait for a line containing `what`; panics with all output after `secs`.
@@ -54,7 +61,10 @@ impl Watching {
                         return l;
                     }
                 }
-                Err(_) => panic!("no line with {what:?} in {secs}s:\n{}", self.seen.join("\n")),
+                Err(_) => panic!(
+                    "no line with {what:?} in {secs}s:\n{}",
+                    self.seen.join("\n")
+                ),
             }
         }
     }
@@ -64,7 +74,12 @@ impl Watching {
         let end = std::time::Instant::now() + Duration::from_secs(secs);
         while fs::read_to_string(path).ok().as_deref() != Some(text) {
             if std::time::Instant::now() > end {
-                panic!("{} is {:?}, not {text:?}, after {secs}s:\n{}", path.display(), fs::read_to_string(path).ok(), self.seen.join("\n"));
+                panic!(
+                    "{} is {:?}, not {text:?}, after {secs}s:\n{}",
+                    path.display(),
+                    fs::read_to_string(path).ok(),
+                    self.seen.join("\n")
+                );
             }
             self.quiet(200);
         }
@@ -74,7 +89,10 @@ impl Watching {
     fn quiet(&mut self, ms: u64) -> Vec<String> {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
         let mut got = Vec::new();
-        while let Ok(l) = self.lines.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+        while let Ok(l) = self
+            .lines
+            .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+        {
             self.seen.push(l.clone());
             got.push(l);
         }
@@ -118,16 +136,26 @@ fn a_lock_update_is_a_new_version() {
     let line = w.until("new version", 10);
     assert!(line.contains("xin.lock changed for dl"), "{line}");
     w.until("--- graph done", 60);
-    assert_eq!(fs::read_to_string(dir.join("xin-results/dl")).unwrap(), "second\n");
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/dl")).unwrap(),
+        "second\n"
+    );
     let repinned = fs::read_to_string(dir.join("xin.lock")).unwrap();
-    assert!(repinned.contains("\"dl\"") && repinned != pinned, "{repinned}");
+    assert!(
+        repinned.contains("\"dl\"") && repinned != pinned,
+        "{repinned}"
+    );
 }
 
 /// A busybox base environment in `dir/base`.
 fn base(dir: &std::path::Path) {
     let bin = dir.join("base/bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
     for a in ["sh", "echo", "sleep"] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
@@ -163,7 +191,11 @@ async def main():
     fs::write(dir.join("xinfile.py"), program("v1", "")).unwrap();
     w.until("running xinfile.py", 10);
     w.until("IFD round 1", 10);
-    fs::write(dir.join("xinfile.py"), program("v1", r#"xin.literal("extra", "E")"#)).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        program("v1", r#"xin.literal("extra", "E")"#),
+    )
+    .unwrap();
     // The second edit is seen: the program runs again (D-110: at once), and `extra` is built.
     w.until("written   extra", 60);
 }
@@ -194,17 +226,39 @@ async def main():
     let mut w = Watching::start(dir);
     w.until("watching for changes", 60);
     let t = std::time::Instant::now();
-    fs::write(dir.join("xinfile.py"), program("sleep 120; echo v1 > out.txt", "")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        program("sleep 120; echo v1 > out.txt", ""),
+    )
+    .unwrap();
     w.until("IFD round 1", 10);
     std::thread::sleep(Duration::from_millis(500));
-    fs::write(dir.join("xinfile.py"), program("echo v2 > out.txt", r#"xin.literal("extra", "E")"#)).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        program("echo v2 > out.txt", r#"xin.literal("extra", "E")"#),
+    )
+    .unwrap();
     let line = w.until("stopping xinfile.py", 10);
-    assert!(line.contains("xinfile.py changed: stopping xinfile.py, running it again"), "{line}");
+    assert!(
+        line.contains("xinfile.py changed: stopping xinfile.py, running it again"),
+        "{line}"
+    );
     w.until("written   extra", 30);
     w.until("graph done", 30);
-    assert!(t.elapsed() < Duration::from_secs(60), "the IFD round wasn't stopped: {:?}", t.elapsed());
-    assert!(!w.seen.iter().any(|l| l.contains("Ctrl-C again")), "{}", w.seen.join("\n"));
-    assert_eq!(fs::read_to_string(dir.join("xin-results/slow/out.txt")).unwrap(), "v2\n");
+    assert!(
+        t.elapsed() < Duration::from_secs(60),
+        "the IFD round wasn't stopped: {:?}",
+        t.elapsed()
+    );
+    assert!(
+        !w.seen.iter().any(|l| l.contains("Ctrl-C again")),
+        "{}",
+        w.seen.join("\n")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/slow/out.txt")).unwrap(),
+        "v2\n"
+    );
 }
 
 /// D-110: a program that doesn't end is stopped by the next edit.
@@ -215,13 +269,25 @@ fn an_edit_stops_a_program_that_runs_on() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.literal(\"a\", \"A\")\n",
+    )
+    .unwrap();
     let mut w = Watching::start(dir);
     w.until("watching for changes", 60);
-    fs::write(dir.join("xinfile.py"), "import xin\nwhile True:\n    pass\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nwhile True:\n    pass\n",
+    )
+    .unwrap();
     w.until("running xinfile.py", 10);
     std::thread::sleep(Duration::from_millis(500));
-    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\nxin.literal(\"b\", \"B\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.literal(\"a\", \"A\")\nxin.literal(\"b\", \"B\")\n",
+    )
+    .unwrap();
     w.until("stopping xinfile.py", 10);
     w.until("written   b", 30);
 }

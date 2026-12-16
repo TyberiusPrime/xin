@@ -12,13 +12,21 @@ use std::time::Duration;
 use fs_err as fs;
 
 use xin_remote::{FetchError, Fetched, Remote};
-use xin_sandbox::{BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus, Supervisor};
-use xin_store::{AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath, Pass, Passed, Referenced, Report, Store, StoreError, Value, passed, passed_as};
+use xin_sandbox::{
+    BuildJob, ExprInput, ExprSpec, Hints, How, Input, Limits, NixSpec, Ref, Status as BuildStatus,
+    Supervisor,
+};
+use xin_store::{
+    AttachedHit, ClaimOutcome, Forbidden, HashKind, Id, Ingested, LockError, LockFile, NixPath,
+    Pass, Passed, Referenced, Report, Store, StoreError, Value, passed, passed_as,
+};
 
-use crate::format::{BuildNode, Cpus, FormatError, Graph, InputExpr, Needs, Node, RefExpr, topo_order};
-use petgraph::Direction::Incoming;
+use crate::format::{
+    BuildNode, Cpus, FormatError, Graph, InputExpr, Needs, Node, RefExpr, topo_order,
+};
 use crate::hosts::{Candidate, HostEvent, Hosts, Plan};
 use crate::sched::{Admission, Budget, pin_thread};
+use petgraph::Direction::Incoming;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EvalError {
@@ -33,35 +41,85 @@ pub enum EvalError {
 /// What happened to one node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    Ingested { oh: Id, how: Ingested },
+    Ingested {
+        oh: Id,
+        how: Ingested,
+    },
     /// A literal's files (D-85), committed; `new`: the object wasn't in the store yet.
-    Written { oh: Id, new: bool },
+    Written {
+        oh: Id,
+        new: bool,
+    },
     /// Used where it is, its content pinned (D-62).
-    Referenced { oh: Id, how: Referenced },
-    Resolved { path: NixPath, how: How },
+    Referenced {
+        oh: Id,
+        how: Referenced,
+    },
+    Resolved {
+        path: NixPath,
+        how: How,
+    },
     /// `from`: the attached store it was glued in from (D-42).
-    Fetched { oh: Id, ih: Id, how: xin_sandbox::fetch::How, pin: String, from: Option<String> },
+    Fetched {
+        oh: Id,
+        ih: Id,
+        how: xin_sandbox::fetch::How,
+        pin: String,
+        from: Option<String>,
+    },
     /// A realisation existed and all its outputs are present; `from` names the attached
     /// store it was found in (its outputs are glued into the project store, D-42).
-    Cached { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String> },
+    Cached {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        from: Option<String>,
+    },
     /// `into`: the attached store the outputs were placed into (D-43).
     /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
-    Built { ih: Id, outputs: BTreeMap<String, Id>, claim: ClaimOutcome, wall: Duration, into: Option<String>, again_for: Option<String> },
+    Built {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        claim: ClaimOutcome,
+        wall: Duration,
+        into: Option<String>,
+        again_for: Option<String>,
+    },
     /// Copied into the store the graph wants it in (`xin store locations makeitso`, D-45):
     /// `from` where the project had it, `into` where it is now (`None`: the project store).
-    Placed { ih: Id, outputs: BTreeMap<String, Id>, from: Option<String>, into: Option<String> },
-    Failed { why: String, ih: Option<Id>, record: Option<String>, kept: Option<String> },
+    Placed {
+        ih: Id,
+        outputs: BTreeMap<String, Id>,
+        from: Option<String>,
+        into: Option<String>,
+    },
+    Failed {
+        why: String,
+        ih: Option<Id>,
+        record: Option<String>,
+        kept: Option<String>,
+    },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
-    Blocked { ih: Id },
+    Blocked {
+        ih: Id,
+    },
     /// A check (D-93) ran a netbuild or fetch again, and the network gave other content than
     /// its pin: `before` the pin, `now` what came (output names, or `sha256`/`commit`, to an
     /// `oh_…` or a hash). Not a conflict: the pin stays. `record`: the run's execution record.
-    Differs { ih: Id, before: BTreeMap<String, String>, now: BTreeMap<String, String>, record: Option<String> },
+    Differs {
+        ih: Id,
+        before: BTreeMap<String, String>,
+        now: BTreeMap<String, String>,
+        record: Option<String>,
+    },
     /// A dependency did not succeed.
-    Skipped { because: String },
+    Skipped {
+        because: String,
+    },
     /// Not finished when a new version of the graph was taken (D-53): cancelled, or
     /// finished into the new version. `ih` if it had one.
-    Superseded { ih: Option<Id> },
+    Superseded {
+        ih: Option<Id>,
+    },
 }
 
 impl Status {
@@ -83,7 +141,10 @@ impl Status {
     /// the project store (D-42, D-43). Recorded in snapshots.
     pub fn store(&self) -> Option<&str> {
         match self {
-            Status::Ingested { how: xin_store::Ingested::Glued { from }, .. } => Some(from),
+            Status::Ingested {
+                how: xin_store::Ingested::Glued { from },
+                ..
+            } => Some(from),
             Status::Fetched { from, .. } | Status::Cached { from, .. } => from.as_deref(),
             Status::Built { into, .. } | Status::Placed { into, .. } => into.as_deref(),
             _ => None,
@@ -195,7 +256,9 @@ pub struct Load {
 impl Load {
     /// Nodes waiting for their inputs to be done.
     pub fn blocked(&self) -> usize {
-        self.total.saturating_sub(self.done + self.running + self.queued + self.deciding + self.downloading)
+        self.total.saturating_sub(
+            self.done + self.running + self.queued + self.deciding + self.downloading,
+        )
     }
 }
 
@@ -291,7 +354,10 @@ impl Ready {
 
 /// The lock key of a netbuild (D-83): its recipe hash.
 fn netbuild_key(recipe: &Id) -> Value {
-    Value::object([("kind", Value::str("netbuild")), ("recipe", Value::id(*recipe))])
+    Value::object([
+        ("kind", Value::str("netbuild")),
+        ("recipe", Value::id(*recipe)),
+    ])
 }
 
 fn netbuild_pin_value(oh: &Id) -> Value {
@@ -326,7 +392,13 @@ struct Queued {
 
 enum Done {
     /// `token`: its admission; `None` for a fetch (a fetch slot). `task`: see [`Run::tasks`].
-    Leaf { task: u64, id: String, token: Option<u64>, result: NodeResult, lock: LockFile },
+    Leaf {
+        task: u64,
+        id: String,
+        token: Option<u64>,
+        result: NodeResult,
+        lock: LockFile,
+    },
     /// `oom`: killed by the OOM killer without a declared limit; it may run again.
     /// `used`: what a successful run used, for estimates (D-53).
     Build {
@@ -342,7 +414,11 @@ enum Done {
         remake: Option<(BTreeMap<String, Id>, String)>,
     },
     /// An object and its closure from remote number `remote`.
-    Download { oh: Id, remote: usize, result: Result<Fetched, Report<FetchError>> },
+    Download {
+        oh: Id,
+        remote: usize,
+        result: Result<Fetched, Report<FetchError>>,
+    },
     /// A new version of the graph (D-53).
     Version(Box<Version>),
     /// The watcher is done.
@@ -398,12 +474,17 @@ impl Transfers {
     }
 
     fn idle(&self) -> bool {
-        self.running.iter().all(|n| *n == 0) && self.queues.iter().all(VecDeque::is_empty) && self.to_make.is_empty()
+        self.running.iter().all(|n| *n == 0)
+            && self.queues.iter().all(VecDeque::is_empty)
+            && self.to_make.is_empty()
     }
 
     /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
     fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Id>) {
-        let maker = Box::new(Ready { remake: Some((outputs.clone(), String::new())), ..r.clone() });
+        let maker = Box::new(Ready {
+            remake: Some((outputs.clone(), String::new())),
+            ..r.clone()
+        });
         for oh in outputs.values() {
             self.makers.insert(*oh, maker.clone());
         }
@@ -412,7 +493,10 @@ impl Transfers {
     /// Job `id` needs `missing` before `after`. Objects no remote announced can't be
     /// downloaded and are left out; if that leaves nothing, `after` is returned to go on now.
     fn need(&mut self, id: String, after: After, missing: BTreeSet<Id>) -> Option<After> {
-        let missing: BTreeSet<Id> = missing.into_iter().filter(|o| self.sources.contains_key(o) || self.makers.contains_key(o)).collect();
+        let missing: BTreeSet<Id> = missing
+            .into_iter()
+            .filter(|o| self.sources.contains_key(o) || self.makers.contains_key(o))
+            .collect();
         if missing.is_empty() {
             return Some(after);
         }
@@ -454,7 +538,9 @@ impl Transfers {
         self.tried.remove(&oh);
         let mut out = vec![];
         for id in self.waiters.remove(&oh).unwrap_or_default() {
-            let Some((_, missing)) = self.pending.get_mut(&id) else { continue };
+            let Some((_, missing)) = self.pending.get_mut(&id) else {
+                continue;
+            };
             missing.remove(&oh);
             if missing.is_empty() {
                 let (after, _) = self.pending.remove(&id).expect("pending");
@@ -541,7 +627,11 @@ struct Run {
 }
 
 impl Run {
-    fn new(cx: &Context, version: Version, estimates: &mut Estimates) -> Result<Run, Report<EvalError>> {
+    fn new(
+        cx: &Context,
+        version: Version,
+        estimates: &mut Estimates,
+    ) -> Result<Run, Report<EvalError>> {
         let graph = version.graph.clone();
         let targets = version.targets.as_deref();
         let order = topo_order(&graph, targets).pass()?;
@@ -555,7 +645,10 @@ impl Run {
         // Ephemeral builds only builds use: made only when one of those runs (D-115).
         let lazy = order
             .iter()
-            .filter(|id| matches!(&graph.nodes[*id], Node::Build(b) if b.ephemeral && !b.net) && !version.linked.contains(*id))
+            .filter(|id| {
+                matches!(&graph.nodes[*id], Node::Build(b) if b.ephemeral && !b.net)
+                    && !version.linked.contains(*id)
+            })
             .filter(|id| {
                 let mut users = needs.neighbors_directed(id, Incoming).peekable();
                 users.peek().is_some() && users.all(|u| matches!(graph.nodes[u], Node::Build(_)))
@@ -567,13 +660,18 @@ impl Run {
             if let Node::Build(b) = &graph.nodes[id]
                 && let Some(f) = &b.fork
             {
-                let (jobs, memory) = host_jobs.entry(f.host.clone()).or_insert((vec![], Some(Some(0))));
+                let (jobs, memory) = host_jobs
+                    .entry(f.host.clone())
+                    .or_insert((vec![], Some(Some(0))));
                 jobs.push(id.clone());
                 // The largest declared limit; none once one declares none.
                 *memory = memory.and_then(|m| Some(Some(m?.max(b.resources.memory_bytes?))));
             }
         }
-        let host_jobs = host_jobs.into_iter().map(|(k, (j, m))| (k, (j, m.flatten()))).collect();
+        let host_jobs = host_jobs
+            .into_iter()
+            .map(|(k, (j, m))| (k, (j, m.flatten())))
+            .collect();
         Ok(Run {
             host_jobs,
             sched: Sched::new(graph.clone(), &needs),
@@ -595,15 +693,27 @@ impl Run {
     /// Whether a job of fork host id `host` is still to run (queued, waiting for its inputs,
     /// or running).
     fn host_pending(&self, host: &str) -> bool {
-        self.host_jobs.get(host).is_some_and(|(jobs, _)| jobs.iter().any(|j| !self.sched.statuses.contains_key(j)))
+        self.host_jobs
+            .get(host)
+            .is_some_and(|(jobs, _)| jobs.iter().any(|j| !self.sched.statuses.contains_key(j)))
     }
 
     /// What is known about the jobs of fork host id `host` when job `id` of it is admitted.
     fn host_plan(&self, host: &str, id: &str) -> Plan {
-        let Some((jobs, memory_bytes)) = self.host_jobs.get(host) else { return Plan { another: false, memory_bytes: None } };
+        let Some((jobs, memory_bytes)) = self.host_jobs.get(host) else {
+            return Plan {
+                another: false,
+                memory_bytes: None,
+            };
+        };
         // Still to run: no status yet (later jobs in the order come first: they are likelier).
-        let another = jobs.iter().any(|j| j != id && !self.sched.statuses.contains_key(j));
-        Plan { another, memory_bytes: *memory_bytes }
+        let another = jobs
+            .iter()
+            .any(|j| j != id && !self.sched.statuses.contains_key(j));
+        Plan {
+            another,
+            memory_bytes: *memory_bytes,
+        }
     }
 
     /// Start every node whose dependencies are done (and that isn't done or running).
@@ -629,8 +739,10 @@ impl Run {
                 .order
                 .iter()
                 .map(|id| {
-                    let s = self.sched.statuses.get(id).cloned().unwrap_or_else(|| Status::Superseded {
-                        ih: self.sched.ihs.get(id).copied(),
+                    let s = self.sched.statuses.get(id).cloned().unwrap_or_else(|| {
+                        Status::Superseded {
+                            ih: self.sched.ihs.get(id).copied(),
+                        }
                     });
                     (id.clone(), s)
                 })
@@ -655,7 +767,12 @@ fn supersede(old: &mut Run, new: &mut Run, cancels: &HashMap<u64, Arc<AtomicBool
     for id in &new.order {
         let node = &new.version.graph.nodes[id];
         let same = old_order.contains(id.as_str())
-            && old.version.graph.nodes.get(id).is_some_and(|o| o.same_recipe(node))
+            && old
+                .version
+                .graph
+                .nodes
+                .get(id)
+                .is_some_and(|o| o.same_recipe(node))
             && node.deps().iter().all(|d| kept.contains(d))
             && !new.version.changed.contains(id)
             && !trace_turned_on(&old.version.graph.nodes[id], node);
@@ -683,11 +800,34 @@ fn supersede(old: &mut Run, new: &mut Run, cancels: &HashMap<u64, Arc<AtomicBool
         if let Some(s) = old.sched.statuses.get(id).filter(|s| s.ok()) {
             // Nothing was done for it in this version: what it was, it is now from the store.
             let s = match s.clone() {
-                Status::Built { ih, outputs, into, .. } => Status::Cached { ih, outputs, from: into },
-                Status::Ingested { oh, how: Ingested::Copied } => Status::Ingested { oh, how: Ingested::Cached },
+                Status::Built {
+                    ih, outputs, into, ..
+                } => Status::Cached {
+                    ih,
+                    outputs,
+                    from: into,
+                },
+                Status::Ingested {
+                    oh,
+                    how: Ingested::Copied,
+                } => Status::Ingested {
+                    oh,
+                    how: Ingested::Cached,
+                },
                 Status::Written { oh, .. } => Status::Written { oh, new: false },
-                Status::Referenced { oh, .. } => Status::Referenced { oh, how: Referenced::Unchanged },
-                Status::Fetched { oh, ih, pin, from, .. } => Status::Fetched { oh, ih, how: xin_sandbox::fetch::How::Cached, pin, from },
+                Status::Referenced { oh, .. } => Status::Referenced {
+                    oh,
+                    how: Referenced::Unchanged,
+                },
+                Status::Fetched {
+                    oh, ih, pin, from, ..
+                } => Status::Fetched {
+                    oh,
+                    ih,
+                    how: xin_sandbox::fetch::How::Cached,
+                    pin,
+                    from,
+                },
                 s => s,
             };
             let value = old.sched.values.get(id).cloned();
@@ -708,10 +848,18 @@ pub fn evaluate_with(
 ) -> Result<Evaluation, Report<EvalError>> {
     let mut out = None;
     let targets = (!targets.is_empty()).then(|| targets.to_vec());
-    evaluate_versions(cx, Version::new(graph.clone(), targets), budget, None, progress, &mut |_, _| {}, &mut |_, e| {
-        out = Some(e);
-        Ok(())
-    })?;
+    evaluate_versions(
+        cx,
+        Version::new(graph.clone(), targets),
+        budget,
+        None,
+        progress,
+        &mut |_, _| {},
+        &mut |_, e| {
+            out = Some(e);
+            Ok(())
+        },
+    )?;
     Ok(out.expect("one version, evaluated"))
 }
 
@@ -833,7 +981,8 @@ pub fn evaluate_versions(
                 while fetches_running < FETCH_SLOTS
                     && let Some(id) = fetches.pop_front()
                 {
-                    let (node, mut task_lock, tx) = (run.graph().nodes[&id].clone(), lock.fork(), tx.clone());
+                    let (node, mut task_lock, tx) =
+                        (run.graph().nodes[&id].clone(), lock.fork(), tx.clone());
                     fetches_running += 1;
                     in_flight += 1;
                     let task = next_task;
@@ -845,7 +994,13 @@ pub fn evaluate_versions(
                             Some(c) => check_fetch(cx, c, &mut task_lock, &id, &node),
                             None => eval_leaf(cx, &mut task_lock, &id, &node, None),
                         };
-                        let _ = tx.send(Done::Leaf { task, id, token: None, result, lock: task_lock });
+                        let _ = tx.send(Done::Leaf {
+                            task,
+                            id,
+                            token: None,
+                            result,
+                            lock: task_lock,
+                        });
                     });
                 }
                 for (i, remote) in cx.remotes.iter().enumerate() {
@@ -856,13 +1011,25 @@ pub fn evaluate_versions(
                         let tx = tx.clone();
                         scope.spawn(move || {
                             let result = remote.fetch_closure(cx.store, [oh]);
-                            let _ = tx.send(Done::Download { oh, remote: i, result });
+                            let _ = tx.send(Done::Download {
+                                oh,
+                                remote: i,
+                                result,
+                            });
                         });
                     }
                 }
                 if !run.sched.lookups.is_empty() {
                     let mut wave = std::mem::take(&mut run.sched.lookups);
-                    report_load(cx, &run, queue.len() + fetches.len(), wave.len(), &transfers, in_flight, &task_started);
+                    report_load(
+                        cx,
+                        &run,
+                        queue.len() + fetches.len(),
+                        wave.len(),
+                        &transfers,
+                        in_flight,
+                        &task_started,
+                    );
                     // A netbuild is looked up by its output (D-83): pinned in the lock, or
                     // not known yet, and then it runs.
                     let mut unpinned = Vec::new();
@@ -870,7 +1037,11 @@ pub fn evaluate_versions(
                         if r.job.net && r.expected.is_none() {
                             match netbuild_pin(&lock, &r.ih) {
                                 Some(oh) => {
-                                    lock.pin(&netbuild_key(&r.ih), netbuild_pin_value(&oh), Some(&r.id));
+                                    lock.pin(
+                                        &netbuild_key(&r.ih),
+                                        netbuild_pin_value(&oh),
+                                        Some(&r.id),
+                                    );
                                     r.expected = Some(oh);
                                     r.ih = xin_sandbox::exec::netbuild_ih(&oh);
                                     run.sched.ihs.insert(r.id.clone(), r.ih);
@@ -902,19 +1073,28 @@ pub fn evaluate_versions(
                                     Some((s, v)) => {
                                         // A remote hit: its outputs are only fetched for a target.
                                         let absent = match &s {
-                                            Status::Cached { outputs, .. } if run.wanted.contains(&ready.id) && !run.lazy.contains(&ready.id) => {
+                                            Status::Cached { outputs, .. }
+                                                if run.wanted.contains(&ready.id)
+                                                    && !run.lazy.contains(&ready.id) =>
+                                            {
                                                 absent(cx, outputs.values())
                                             }
                                             _ => BTreeSet::new(),
                                         };
                                         let id = ready.id;
-                                        match transfers.need(id.clone(), After::Finish(s, v), absent) {
+                                        match transfers.need(
+                                            id.clone(),
+                                            After::Finish(s, v),
+                                            absent,
+                                        ) {
                                             Some(after) => (id, after),
                                             None => continue,
                                         }
                                     }
                                     None => {
-                                        let Node::Build(b) = &run.graph().nodes[&ready.id] else { unreachable!() };
+                                        let Node::Build(b) = &run.graph().nodes[&ready.id] else {
+                                            unreachable!()
+                                        };
                                         let mut ready = ready;
                                         let cpus = job_cpus(cx, &ready.id, b);
                                         if let Some(f) = &b.fork
@@ -923,13 +1103,23 @@ pub fn evaluate_versions(
                                             && !checked_cold(cx, &ready.id)
                                         {
                                             let cpus = cpu_count(cpus, admission.budget());
-                                            ready.host = Some(Candidate { job: &ready.job, fork: f, cpus }.identity());
+                                            ready.host = Some(
+                                                Candidate {
+                                                    job: &ready.job,
+                                                    fork: f,
+                                                    cpus,
+                                                }
+                                                .identity(),
+                                            );
                                         }
                                         let missing = absent(cx, job_objects(&ready.job).iter());
                                         let id = ready.id.clone();
                                         let q = Queued {
                                             cpus,
-                                            reserve: reservation(b, estimates.get(&ready.id, &b.group(&ready.id))),
+                                            reserve: reservation(
+                                                b,
+                                                estimates.get(&ready.id, &b.group(&ready.id)),
+                                            ),
                                             priority: run.priority[&ready.id],
                                             alone: false,
                                             work: Work::Build(Box::new(ready)),
@@ -951,7 +1141,9 @@ pub fn evaluate_versions(
                 // Ephemeral jobs a job that has to run needs (D-115): queued like it, after
                 // what they need in turn.
                 while let Some(r) = transfers.to_make.pop() {
-                    let Node::Build(b) = &run.graph().nodes[&r.id] else { unreachable!() };
+                    let Node::Build(b) = &run.graph().nodes[&r.id] else {
+                        unreachable!()
+                    };
                     let missing = absent(cx, job_objects(&r.job).iter());
                     let id = r.id.clone();
                     let q = Queued {
@@ -991,16 +1183,31 @@ pub fn evaluate_versions(
                 while let Some(q) = queue.first() {
                     if !admission.possible(q.cpus) {
                         let q = queue.remove(0);
-                        let (Cpus::Count(n), Work::Build(r)) = (q.cpus, q.work) else { unreachable!("leaves take one CPU") };
-                        let why = format!("requests {n} cpus, but only {} are available", admission.budget().cpus.len());
-                        run.sched.finish(r.id, failed_status(Some(r.ih), why), None, progress);
+                        let (Cpus::Count(n), Work::Build(r)) = (q.cpus, q.work) else {
+                            unreachable!("leaves take one CPU")
+                        };
+                        let why = format!(
+                            "requests {n} cpus, but only {} are available",
+                            admission.budget().cpus.len()
+                        );
+                        run.sched
+                            .finish(r.id, failed_status(Some(r.ih), why), None, progress);
                         continue;
                     }
                     // The head waits for room, and nothing overtakes it: a job needing many
                     // CPUs is not starved by a stream of small ones.
                     let Some((token, cpus)) = admission.try_admit(q.cpus, q.reserve) else {
                         // Idle fork hosts no queued job needs give their memory back.
-                        let wanted: Vec<Id> = queue.iter().filter_map(|q| if let Work::Build(r) = &q.work { r.host } else { None }).collect();
+                        let wanted: Vec<Id> = queue
+                            .iter()
+                            .filter_map(|q| {
+                                if let Work::Build(r) = &q.work {
+                                    r.host
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
                         match hosts.free(cx.store, &mut admission, &wanted) {
                             Ok(true) => continue,
                             Ok(false) => {}
@@ -1016,7 +1223,10 @@ pub fn evaluate_versions(
                     match queue.remove(0).work {
                         Work::Build(mut r) => {
                             // The check's time is up: it keeps its result, unchecked (D-93).
-                            if cx.check.and_then(|c| c.deadline).is_some_and(|d| std::time::Instant::now() >= d)
+                            if cx
+                                .check
+                                .and_then(|c| c.deadline)
+                                .is_some_and(|d| std::time::Instant::now() >= d)
                                 && let Some(kept) = r.checked.take()
                             {
                                 admission.release(token);
@@ -1026,19 +1236,36 @@ pub fn evaluate_versions(
                                 run.sched.finish(r.id.clone(), s, v, progress);
                                 continue;
                             }
-                            let Node::Build(b) = run.graph().nodes[&r.id].clone() else { unreachable!() };
+                            let Node::Build(b) = run.graph().nodes[&r.id].clone() else {
+                                unreachable!()
+                            };
                             if let Some(f) = &b.fork {
                                 r.fork = Some(match r.host {
                                     Some(ih) => {
-                                        let c = Candidate { job: &r.job, fork: f, cpus: cpus.len() };
+                                        let c = Candidate {
+                                            job: &r.job,
+                                            fork: f,
+                                            cpus: cpus.len(),
+                                        };
                                         let plan = run.host_plan(&f.host, &r.id);
-                                        hosts.assign(cx.store, cx.sup, &mut admission, task, c, ih, &cpus, plan, &mut report_host)
+                                        hosts.assign(
+                                            cx.store,
+                                            cx.sup,
+                                            &mut admission,
+                                            task,
+                                            c,
+                                            ih,
+                                            &cpus,
+                                            plan,
+                                            &mut report_host,
+                                        )
                                     }
                                     // Placed or traced: `run_build_into` says why it runs cold.
                                     None => xin_sandbox::ForkHint {
                                         fork: f.clone(),
                                         host: None,
-                                        cold: checked_cold(cx, &r.id).then(|| CHECKED_COLD.to_owned()),
+                                        cold: checked_cold(cx, &r.id)
+                                            .then(|| CHECKED_COLD.to_owned()),
                                     },
                                 });
                             }
@@ -1048,10 +1275,13 @@ pub fn evaluate_versions(
                             run.tasks.insert(task, r.id.clone());
                             let snapshot = run.version.snapshot;
                             scope.spawn(move || {
-                                let (result, oom, used) = run_build_node(cx, forbidden, &r, &b, cpus, snapshot, cancel);
+                                let (result, oom, used) =
+                                    run_build_node(cx, forbidden, &r, &b, cpus, snapshot, cancel);
                                 let id = r.id.clone();
                                 let pin = match &result {
-                                    Ok((Status::Built { outputs, .. }, _)) if r.job.net && r.expected.is_none() => {
+                                    Ok((Status::Built { outputs, .. }, _))
+                                        if r.job.net && r.expected.is_none() =>
+                                    {
                                         let recipe = r.job.recipe().encode_with_id(HashKind::Ih).1;
                                         Some((netbuild_key(&recipe), outputs["out"]))
                                     }
@@ -1059,11 +1289,21 @@ pub fn evaluate_versions(
                                 };
                                 let remake = r.remake.clone();
                                 let oom = oom.then_some(r);
-                                let _ = tx.send(Done::Build { task, id, token, result, oom, used, pin, remake });
+                                let _ = tx.send(Done::Build {
+                                    task,
+                                    id,
+                                    token,
+                                    result,
+                                    oom,
+                                    used,
+                                    pin,
+                                    remake,
+                                });
                             });
                         }
                         Work::Leaf(id) => {
-                            let (node, mut task_lock) = (run.graph().nodes[&id].clone(), lock.fork());
+                            let (node, mut task_lock) =
+                                (run.graph().nodes[&id].clone(), lock.fork());
                             let inputs = run.sched.leaf_inputs.remove(&id);
                             run.tasks.insert(task, id.clone());
                             scope.spawn(move || {
@@ -1071,7 +1311,13 @@ pub fn evaluate_versions(
                                 // on the granted CPU (affinity is inherited).
                                 pin_thread(&cpus);
                                 let result = eval_leaf(cx, &mut task_lock, &id, &node, inputs);
-                                let _ = tx.send(Done::Leaf { task, id, token: Some(token), result, lock: task_lock });
+                                let _ = tx.send(Done::Leaf {
+                                    task,
+                                    id,
+                                    token: Some(token),
+                                    result,
+                                    lock: task_lock,
+                                });
                             });
                         }
                     }
@@ -1085,8 +1331,18 @@ pub fn evaluate_versions(
                     fatal = Some(e);
                 }
             }
-            report_load(cx, &run, queue.len() + fetches.len(), 0, &transfers, in_flight, &task_started);
-            let idle = fetches_running == 0 && admission.idle() && transfers.running.iter().all(|n| *n == 0);
+            report_load(
+                cx,
+                &run,
+                queue.len() + fetches.len(),
+                0,
+                &transfers,
+                in_flight,
+                &task_started,
+            );
+            let idle = fetches_running == 0
+                && admission.idle()
+                && transfers.running.iter().all(|n| *n == 0);
             if idle
                 && fatal.is_none()
                 && !run.reported
@@ -1124,7 +1380,16 @@ pub fn evaluate_versions(
                 Some(m)
             };
             // Before what finished is reported: a host's line comes before its jobs'.
-            let queued: HashSet<Id> = queue.iter().filter_map(|q| if let Work::Build(r) = &q.work { r.host } else { None }).collect();
+            let queued: HashSet<Id> = queue
+                .iter()
+                .filter_map(|q| {
+                    if let Work::Build(r) = &q.work {
+                        r.host
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             let needed = |ih: &Id, host: &str| queued.contains(ih) || run.host_pending(host);
             if let Err(e) = hosts.poll(cx.store, &mut admission, &needed, &mut report_host) {
                 fatal.get_or_insert(passed(e));
@@ -1158,7 +1423,8 @@ pub fn evaluate_versions(
                             let mut e = old.evaluation(&mut transfers, true);
                             e.cancelled = cancelled;
                             e.lock_used = lock.used().clone();
-                            if let Err(e) = lock.save().pass().and_then(|()| done(&old.version, e)) {
+                            if let Err(e) = lock.save().pass().and_then(|()| done(&old.version, e))
+                            {
                                 fatal = Some(e);
                                 continue;
                             }
@@ -1168,13 +1434,24 @@ pub fn evaluate_versions(
                             fatal = Some(passed(e));
                             continue;
                         }
-                        let mut carried: Vec<Carried> = run.sched.statuses.iter().map(|(id, s)| (id.clone(), s.clone())).collect();
+                        let mut carried: Vec<Carried> = run
+                            .sched
+                            .statuses
+                            .iter()
+                            .map(|(id, s)| (id.clone(), s.clone()))
+                            .collect();
                         carried.sort_by(|a, b| a.0.cmp(&b.0));
                         started(&run.version, &carried);
                         run.start(progress);
                         continue;
                     }
-                    Done::Leaf { task, id, token, result, lock: l } => {
+                    Done::Leaf {
+                        task,
+                        id,
+                        token,
+                        result,
+                        lock: l,
+                    } => {
                         in_flight -= 1;
                         task_started.remove(&task);
                         match token {
@@ -1199,7 +1476,16 @@ pub fn evaluate_versions(
                         }
                         (id, result)
                     }
-                    Done::Build { task, id, token, result, oom, used, pin, remake } => {
+                    Done::Build {
+                        task,
+                        id,
+                        token,
+                        result,
+                        oom,
+                        used,
+                        pin,
+                        remake,
+                    } => {
                         in_flight -= 1;
                         task_started.remove(&task);
                         admission.release(token);
@@ -1220,7 +1506,17 @@ pub fn evaluate_versions(
                             let ours = run.tasks.remove(&task).is_some();
                             let short = |oh: &Id| oh.to_string()[..15].to_owned();
                             let why = match &result {
-                                Ok((Status::Built { ih, outputs, claim, wall, into, .. }, _)) => {
+                                Ok((
+                                    Status::Built {
+                                        ih,
+                                        outputs,
+                                        claim,
+                                        wall,
+                                        into,
+                                        ..
+                                    },
+                                    _,
+                                )) => {
                                     if ours {
                                         let s = Status::Built {
                                             ih: *ih,
@@ -1236,7 +1532,13 @@ pub fn evaluate_versions(
                                     let changed: Vec<String> = expected
                                         .iter()
                                         .filter(|(n, oh)| outputs.get(*n) != Some(*oh))
-                                        .map(|(n, oh)| format!("{n}: {} now, {} before", outputs.get(n).map_or("none".into(), short), short(oh)))
+                                        .map(|(n, oh)| {
+                                            format!(
+                                                "{n}: {} now, {} before",
+                                                outputs.get(n).map_or("none".into(), short),
+                                                short(oh)
+                                            )
+                                        })
                                         .collect();
                                     format!(
                                         "it gave other outputs ({}).\n{id} isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True",
@@ -1256,8 +1558,20 @@ pub fn evaluate_versions(
                                     go_on.extend(transfers.arrived(oh));
                                 } else {
                                     // Nothing of the waiting job ran: no ih, so no hints at its logs.
-                                    let why = format!("its input {id} is ephemeral, and its outputs were collected; run again, {why}");
-                                    go_on.extend(transfers.failed(oh).into_iter().map(|(wid, _)| (wid, After::Finish(failed_status(None, why.clone()), None))));
+                                    let why = format!(
+                                        "its input {id} is ephemeral, and its outputs were collected; run again, {why}"
+                                    );
+                                    go_on.extend(transfers.failed(oh).into_iter().map(
+                                        |(wid, _)| {
+                                            (
+                                                wid,
+                                                After::Finish(
+                                                    failed_status(None, why.clone()),
+                                                    None,
+                                                ),
+                                            )
+                                        },
+                                    ));
                                 }
                             }
                             for (wid, after) in go_on {
@@ -1286,7 +1600,9 @@ pub fn evaluate_versions(
                             && fatal.is_none()
                             && retried.insert(id.clone())
                         {
-                            let Node::Build(b) = &run.graph().nodes[&id] else { unreachable!() };
+                            let Node::Build(b) = &run.graph().nodes[&id] else {
+                                unreachable!()
+                            };
                             queue.push(Queued {
                                 cpus: job_cpus(cx, &id, b),
                                 reserve: admission.budget().memory_bytes,
@@ -1297,9 +1613,23 @@ pub fn evaluate_versions(
                             continue;
                         }
                         let result = match result {
-                            Ok((Status::Failed { why, ih, record, kept }, v)) if retried.contains(&id) => {
-                                Ok((Status::Failed { why: format!("{why}; also when run alone"), ih, record, kept }, v))
-                            }
+                            Ok((
+                                Status::Failed {
+                                    why,
+                                    ih,
+                                    record,
+                                    kept,
+                                },
+                                v,
+                            )) if retried.contains(&id) => Ok((
+                                Status::Failed {
+                                    why: format!("{why}; also when run alone"),
+                                    ih,
+                                    record,
+                                    kept,
+                                },
+                                v,
+                            )),
                             r => r,
                         };
                         (id, result)
@@ -1321,14 +1651,21 @@ pub fn evaluate_versions(
                                 vec![]
                             }
                             Err(e) => {
-                                let why = format!("needs {oh}, which is on remotes only; downloading it from {name} failed: {e}");
+                                let why = format!(
+                                    "needs {oh}, which is on remotes only; downloading it from {name} failed: {e}"
+                                );
                                 transfers
                                     .failed(oh)
                                     .into_iter()
                                     .map(|(id, after)| {
                                         let ih = match &after {
-                                            After::Run(Queued { work: Work::Build(r), .. }) => Some(r.ih),
-                                            After::Finish(Status::Cached { ih, .. }, _) => Some(*ih),
+                                            After::Run(Queued {
+                                                work: Work::Build(r),
+                                                ..
+                                            }) => Some(r.ih),
+                                            After::Finish(Status::Cached { ih, .. }, _) => {
+                                                Some(*ih)
+                                            }
                                             _ => None,
                                         };
                                         (id, After::Finish(failed_status(ih, why.clone()), None))
@@ -1345,9 +1682,14 @@ pub fn evaluate_versions(
                 // A check that differs (D-93): its group's other jobs go last, and the jobs
                 // that use it are not checked: fixing it gives them new recipes.
                 let result = match result {
-                    Ok((s @ (Status::Built { claim: ClaimOutcome::Conflict { .. }, .. } | Status::Differs { .. }), _))
-                        if cx.check.is_some_and(|c| c.jobs.contains_key(&id)) =>
-                    {
+                    Ok((
+                        s @ (Status::Built {
+                            claim: ClaimOutcome::Conflict { .. },
+                            ..
+                        }
+                        | Status::Differs { .. }),
+                        _,
+                    )) if cx.check.is_some_and(|c| c.jobs.contains_key(&id)) => {
                         run.demoted.insert(run.graph().group_of(&id));
                         Ok((s, None))
                     }
@@ -1364,7 +1706,10 @@ pub fn evaluate_versions(
         }
         stop.store(true, Ordering::Relaxed);
     });
-    if let Err(e) = hosts.poll(cx.store, &mut admission, &|_, _| true, &mut report_host).and_then(|()| hosts.stop_all(cx.store, &mut admission)) {
+    if let Err(e) = hosts
+        .poll(cx.store, &mut admission, &|_, _| true, &mut report_host)
+        .and_then(|()| hosts.stop_all(cx.store, &mut admission))
+    {
         fatal.get_or_insert(passed(e));
     }
     if let Some(e) = fatal {
@@ -1387,8 +1732,11 @@ fn report_load(
 ) {
     let Some(f) = cx.load else { return };
     let running = run.tasks.len();
-    let mut jobs: Vec<(String, std::time::Instant)> =
-        run.tasks.iter().filter_map(|(task, id)| Some((id.clone(), *started.get(task)?))).collect();
+    let mut jobs: Vec<(String, std::time::Instant)> = run
+        .tasks
+        .iter()
+        .filter_map(|(task, id)| Some((id.clone(), *started.get(task)?)))
+        .collect();
     jobs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     f(&Load {
         total: run.order.len(),
@@ -1404,7 +1752,13 @@ fn report_load(
 }
 
 /// A job whose downloads are done (or not needed) goes on.
-fn proceed(sched: &mut Sched, queue: &mut Vec<Queued>, id: String, after: After, progress: &mut dyn FnMut(&str, &Status)) {
+fn proceed(
+    sched: &mut Sched,
+    queue: &mut Vec<Queued>,
+    id: String,
+    after: After,
+    progress: &mut dyn FnMut(&str, &Status),
+) {
     match after {
         After::Run(q) => queue.push(q),
         After::Finish(s, v) => sched.finish(id, s, v, progress),
@@ -1418,7 +1772,11 @@ fn wanted(needs: &Needs, order: &[String], targets: Option<&[String]>) -> BTreeS
     if let Some(targets) = targets {
         return targets.iter().cloned().collect();
     }
-    order.iter().filter(|id| needs.neighbors_directed(id, Incoming).next().is_none()).cloned().collect()
+    order
+        .iter()
+        .filter(|id| needs.neighbors_directed(id, Incoming).next().is_none())
+        .cloned()
+        .collect()
 }
 
 /// The objects a job binds (its base and inputs).
@@ -1462,9 +1820,22 @@ struct Sched {
 
 impl Sched {
     fn new(graph: Arc<Graph>, needs: &Needs) -> Self {
-        let waiting = needs.nodes().map(|id| (id.to_owned(), needs.neighbors(id).count())).collect();
-        let dependents =
-            needs.nodes().map(|id| (id.to_owned(), needs.neighbors_directed(id, Incoming).map(str::to_owned).collect())).collect();
+        let waiting = needs
+            .nodes()
+            .map(|id| (id.to_owned(), needs.neighbors(id).count()))
+            .collect();
+        let dependents = needs
+            .nodes()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    needs
+                        .neighbors_directed(id, Incoming)
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            })
+            .collect();
         Sched {
             graph,
             waiting,
@@ -1484,13 +1855,20 @@ impl Sched {
     fn why_skipped(&self, missing: &[&str]) -> String {
         let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
         for d in missing {
-            let state = self.statuses.get(*d).map_or("did not succeed", |s| match s {
-                Status::Failed { .. } => "failed",
-                Status::Built { claim: ClaimOutcome::Conflict { .. }, .. } | Status::Differs { .. } => "differs",
-                Status::Blocked { .. } => "blocked",
-                Status::Skipped { .. } => "skipped",
-                _ => "did not succeed",
-            });
+            let state = self
+                .statuses
+                .get(*d)
+                .map_or("did not succeed", |s| match s {
+                    Status::Failed { .. } => "failed",
+                    Status::Built {
+                        claim: ClaimOutcome::Conflict { .. },
+                        ..
+                    }
+                    | Status::Differs { .. } => "differs",
+                    Status::Blocked { .. } => "blocked",
+                    Status::Skipped { .. } => "skipped",
+                    _ => "did not succeed",
+                });
             match groups.iter_mut().find(|(s, _)| *s == state) {
                 Some((_, ds)) => ds.push(d),
                 None => groups.push((state, vec![d])),
@@ -1518,16 +1896,30 @@ impl Sched {
                 format!("{names} {verb}")
             })
             .collect();
-        format!("{} {}", if missing.len() == 1 { "its input" } else { "its inputs" }, parts.join(", "))
+        format!(
+            "{} {}",
+            if missing.len() == 1 {
+                "its input"
+            } else {
+                "its inputs"
+            },
+            parts.join(", ")
+        )
     }
 
     /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
     fn start(&mut self, id: &str) -> Option<Status> {
         self.begun.insert(id.to_owned());
         let node = &self.graph.nodes[id];
-        let missing: Vec<&str> = node.deps().into_iter().filter(|d| !self.values.contains_key(*d)).collect();
+        let missing: Vec<&str> = node
+            .deps()
+            .into_iter()
+            .filter(|d| !self.values.contains_key(*d))
+            .collect();
         if !missing.is_empty() {
-            return Some(Status::Skipped { because: self.why_skipped(&missing) });
+            return Some(Status::Skipped {
+                because: self.why_skipped(&missing),
+            });
         }
         match node {
             Node::Build(b) => {
@@ -1577,7 +1969,10 @@ impl Sched {
         }
         self.statuses.insert(id.to_owned(), status);
         for d in self.dependents.get(id).into_iter().flatten() {
-            *self.waiting.get_mut(d).expect("dependents are in the order") -= 1;
+            *self
+                .waiting
+                .get_mut(d)
+                .expect("dependents are in the order") -= 1;
         }
     }
 
@@ -1598,7 +1993,10 @@ impl Sched {
             let dependents = self.dependents.get(&id).cloned().unwrap_or_default();
             self.statuses.insert(id, status);
             for d in dependents {
-                let w = self.waiting.get_mut(&d).expect("dependents are in the order");
+                let w = self
+                    .waiting
+                    .get_mut(&d)
+                    .expect("dependents are in the order");
                 *w -= 1;
                 if *w == 0
                     && !self.begun.contains(&d)
@@ -1657,17 +2055,29 @@ fn several_outputs(select: &xin_sandbox::Select, paths: &[NixPath]) -> String {
     let pick = outputs.iter().find(|o| **o == "out").unwrap_or(&outputs[0]);
     let how = match select {
         xin_sandbox::Select::Attr(a) => {
-            let a = a.as_deref().map_or("default", |a| a.split_once('^').map_or(a, |(a, _)| a));
+            let a = a
+                .as_deref()
+                .map_or("default", |a| a.split_once('^').map_or(a, |(a, _)| a));
             format!("pick one with `attr: \"{a}^{pick}\"`")
         }
         xin_sandbox::Select::Expr(_) => format!("pick one in the expression, e.g. `(…).{pick}`"),
     };
-    let list: String = outputs.iter().zip(paths).map(|(o, p)| format!("\n  {o:<8} {p}")).collect();
+    let list: String = outputs
+        .iter()
+        .zip(paths)
+        .map(|(o, p)| format!("\n  {o:<8} {p}"))
+        .collect();
     format!("selects {} outputs of {base}; {how}:{list}", paths.len())
 }
 
 /// Evaluate a node that is no build: `inputs` are those of a `nix` expression node (D-84).
-fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: Option<BTreeMap<String, ExprInput>>) -> NodeResult {
+fn eval_leaf(
+    cx: &Context,
+    lock: &mut LockFile,
+    id: &str,
+    node: &Node,
+    inputs: Option<BTreeMap<String, ExprInput>>,
+) -> NodeResult {
     match node {
         Node::Ingest { path } => {
             let p = cx.root.join(path);
@@ -1687,7 +2097,10 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
                 return failed(format!("{} does not exist", p.display()));
             }
             // Keyed by the path as written: relative to the project root where it is (D-62).
-            let spec = Value::object([("kind", Value::str("reference")), ("path", Value::bytes(path.as_os_str().as_encoded_bytes()))]);
+            let spec = Value::object([
+                ("kind", Value::str("reference")),
+                ("path", Value::bytes(path.as_os_str().as_encoded_bytes())),
+            ]);
             let pin = lock.get(&spec).and_then(|e| match &e.pin {
                 Value::Object(m) => match m.get("oh") {
                     Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
@@ -1717,58 +2130,94 @@ fn eval_leaf(cx: &Context, lock: &mut LockFile, id: &str, node: &Node, inputs: O
             };
             match xin_sandbox::resolve(cx.store, lock, &spec, Some(id)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
-                    Ok([path]) => Ok((Status::Resolved { path: path.clone(), how: r.how }, out(Ref::Nix(path)))),
+                    Ok([path]) => Ok((
+                        Status::Resolved {
+                            path: path.clone(),
+                            how: r.how,
+                        },
+                        out(Ref::Nix(path)),
+                    )),
                     Err(paths) => failed(several_outputs(select, &paths)),
                 },
-                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
+                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => {
+                    Err(passed_as::<StoreError, _, _>(e))
+                }
                 Err(e) => failed(e.to_string()),
             }
         }
         Node::NixExpr { expr, .. } => {
-            let spec = ExprSpec { expr: expr.clone(), inputs: inputs.unwrap_or_default() };
+            let spec = ExprSpec {
+                expr: expr.clone(),
+                inputs: inputs.unwrap_or_default(),
+            };
             match xin_sandbox::resolve_expr(cx.store, lock, &spec, Some(id)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {
-                    Ok([path]) => Ok((Status::Resolved { path: path.clone(), how: r.how }, out(Ref::Nix(path)))),
+                    Ok([path]) => Ok((
+                        Status::Resolved {
+                            path: path.clone(),
+                            how: r.how,
+                        },
+                        out(Ref::Nix(path)),
+                    )),
                     Err(paths) => failed(format!(
                         "the expression gives {} store paths ({}); a nix node is one: select one output",
                         paths.len(),
-                        paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(", ")
+                        paths
+                            .iter()
+                            .map(NixPath::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )),
                 },
-                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
+                Err(e) if matches!(e.current_context(), xin_sandbox::NixError::Store(_)) => {
+                    Err(passed_as::<StoreError, _, _>(e))
+                }
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch(spec) => match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
-            Ok(f) => Ok((
-                Status::Fetched {
-                    oh: f.oh,
-                    ih: f.ih,
-                    how: f.how,
-                    pin: f.pin,
-                    from: f.from,
-                },
-                out(Ref::Object(f.oh)),
-            )),
-            Err(e) if matches!(e.current_context(), xin_sandbox::FetchError::Store(_)) => Err(passed_as::<StoreError, _, _>(e)),
-            Err(e) => failed(e.to_string()),
-        },
+        Node::Fetch(spec) => {
+            match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
+                Ok(f) => Ok((
+                    Status::Fetched {
+                        oh: f.oh,
+                        ih: f.ih,
+                        how: f.how,
+                        pin: f.pin,
+                        from: f.from,
+                    },
+                    out(Ref::Object(f.oh)),
+                )),
+                Err(e) if matches!(e.current_context(), xin_sandbox::FetchError::Store(_)) => {
+                    Err(passed_as::<StoreError, _, _>(e))
+                }
+                Err(e) => failed(e.to_string()),
+            }
+        }
         Node::Build(_) => unreachable!("builds are not leaves"),
     }
 }
 
 /// Write a literal's files (D-85) into a stage and commit them: the object and whether it is new.
-fn write_literal(store: &Store, files: &BTreeMap<String, (String, bool)>) -> Result<(Id, bool), Report<EvalError>> {
+fn write_literal(
+    store: &Store,
+    files: &BTreeMap<String, (String, bool)>,
+) -> Result<(Id, bool), Report<EvalError>> {
     use std::os::unix::fs::PermissionsExt;
     let st = store.stage().pass()?;
     let root = st.payload();
-    fs::create_dir(&root).pass::<xin_store::StoreError>().pass()?;
+    fs::create_dir(&root)
+        .pass::<xin_store::StoreError>()
+        .pass()?;
     for (path, (text, exec)) in files {
         let p = root.join(path);
-        fs::create_dir_all(p.parent().expect("below the root")).pass::<xin_store::StoreError>().pass()?;
+        fs::create_dir_all(p.parent().expect("below the root"))
+            .pass::<xin_store::StoreError>()
+            .pass()?;
         fs::write(&p, text).pass::<xin_store::StoreError>().pass()?;
         let mode = if *exec { 0o755 } else { 0o644 };
-        fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).pass::<xin_store::StoreError>().pass()?;
+        fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))
+            .pass::<xin_store::StoreError>()
+            .pass()?;
     }
     let c = store.commit(&st, &xin_store::ScanSpec::default()).pass()?;
     Ok((c.oh, !c.already_present))
@@ -1796,7 +2245,9 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
                 let input = match i {
                     InputExpr::One(r) => Input::One(resolve(r)),
                     InputExpr::List(v) => Input::List(v.iter().map(resolve).collect()),
-                    InputExpr::Labelled(m) => Input::Labelled(m.iter().map(|(k, r)| (k.clone(), resolve(r))).collect()),
+                    InputExpr::Labelled(m) => {
+                        Input::Labelled(m.iter().map(|(k, r)| (k.clone(), resolve(r))).collect())
+                    }
                 };
                 (name.clone(), input)
             })
@@ -1814,13 +2265,19 @@ fn build_job(b: &BuildNode, values: &HashMap<String, BTreeMap<String, Ref>>) -> 
 /// missing. Hits in an attached store are glued into the project store (D-42); remote hits
 /// are not downloaded here: the closure the remote announced is noted in `transfers`
 /// (D-50). A remote that is down answers soft misses, noted there too.
-fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers: &mut Transfers) -> Result<Vec<(Ready, Hit)>, Report<EvalError>> {
+fn lookup_wave(
+    cx: &Context,
+    wave: Vec<Ready>,
+    lazy: &HashSet<String>,
+    transfers: &mut Transfers,
+) -> Result<Vec<(Ready, Hit)>, Report<EvalError>> {
     let ihs: Vec<Id> = wave.iter().map(|r| r.ih).collect();
     let local = cx.store.lookup_many(&ihs).pass()?;
     let usable = |r: &Ready| {
         local.get(&r.ih).is_some_and(|real| {
             real.conflicted
-                || (real.outputs.keys().eq(r.job.outputs.iter()) && real.outputs.values().all(|oh| cx.store.available(oh)))
+                || (real.outputs.keys().eq(r.job.outputs.iter())
+                    && real.outputs.values().all(|oh| cx.store.available(oh)))
         })
     };
     let mut rest: Vec<Id> = wave.iter().filter(|r| !usable(r)).map(|r| r.ih).collect();
@@ -1855,7 +2312,11 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
     }
     if !down.is_empty() {
         let rest: BTreeSet<Id> = rest.into_iter().collect();
-        let jobs: Vec<String> = wave.iter().filter(|r| rest.contains(&r.ih)).map(|r| r.id.clone()).collect();
+        let jobs: Vec<String> = wave
+            .iter()
+            .filter(|r| rest.contains(&r.ih))
+            .map(|r| r.id.clone())
+            .collect();
         for (name, why) in down {
             let m = transfers.soft_misses.entry(name).or_default();
             m.why = why;
@@ -1870,15 +2331,39 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
                 _ if r.trace && !traced(cx.store, &r.ih)? => None,
                 Some(_) if usable(&r) => {
                     let outputs = local[&r.ih].outputs.clone();
-                    let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
-                    Some((Status::Cached { ih: r.ih, outputs, from: None }, Some(value)))
+                    let value = outputs
+                        .iter()
+                        .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                        .collect();
+                    Some((
+                        Status::Cached {
+                            ih: r.ih,
+                            outputs,
+                            from: None,
+                        },
+                        Some(value),
+                    ))
                 }
                 _ if elsewhere.contains(&r.ih) => {
-                    match cx.store.lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter())).pass()? {
+                    match cx
+                        .store
+                        .lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter()))
+                        .pass()?
+                    {
                         AttachedHit::Glued { from, outputs } => {
                             cx.store.put_recipe(&r.identity()).pass()?;
-                            let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
-                            Some((Status::Cached { ih: r.ih, outputs, from: Some(from) }, Some(value)))
+                            let value = outputs
+                                .iter()
+                                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                                .collect();
+                            Some((
+                                Status::Cached {
+                                    ih: r.ih,
+                                    outputs,
+                                    from: Some(from),
+                                },
+                                Some(value),
+                            ))
                         }
                         AttachedHit::Blocked => Some((Status::Blocked { ih: r.ih }, None)),
                         AttachedHit::Miss => None,
@@ -1889,17 +2374,40 @@ fn lookup_wave(cx: &Context, wave: Vec<Ready>, lazy: &HashSet<String>, transfers
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
                         cx.store.put_recipe(&r.identity()).pass()?;
                         let outputs = h.outputs.clone();
-                        let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+                        let value = outputs
+                            .iter()
+                            .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                            .collect();
                         let from = Some(cx.remotes[*i].name.clone());
-                        Some((Status::Cached { ih: r.ih, outputs, from }, Some(value)))
+                        Some((
+                            Status::Cached {
+                                ih: r.ih,
+                                outputs,
+                                from,
+                            },
+                            Some(value),
+                        ))
                     }
                     // Ephemeral, its outputs collected (D-115): known, made again if needed.
                     _ => match local.get(&r.ih) {
-                        Some(real) if lazy.contains(&r.id) && real.outputs.keys().eq(r.job.outputs.iter()) => {
+                        Some(real)
+                            if lazy.contains(&r.id)
+                                && real.outputs.keys().eq(r.job.outputs.iter()) =>
+                        {
                             transfers.can_make(&r, &real.outputs);
                             let outputs = real.outputs.clone();
-                            let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
-                            Some((Status::Cached { ih: r.ih, outputs, from: None }, Some(value)))
+                            let value = outputs
+                                .iter()
+                                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                                .collect();
+                            Some((
+                                Status::Cached {
+                                    ih: r.ih,
+                                    outputs,
+                                    from: None,
+                                },
+                                Some(value),
+                            ))
                         }
                         _ => None,
                     },
@@ -1952,12 +2460,18 @@ fn run_build_node(
         deadlock_after: None,
         fork: r.fork.clone(),
         expected: r.expected,
-        check: cx.check.filter(|c| c.jobs.contains_key(&r.id)).map(|c| c.session.clone()),
+        check: cx
+            .check
+            .filter(|c| c.jobs.contains_key(&r.id))
+            .map(|c| c.session.clone()),
     };
     // A host still running its prelude: wait for it (or run cold if the job is cancelled).
     if let Some(h) = r.fork.as_ref().and_then(|f| f.host.as_ref()) {
         while h.wait_ready(Duration::from_millis(200)) == xin_sandbox::host::Phase::Starting
-            && !hints.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+            && !hints
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
         {}
     }
     let result = run_build_inner(cx, r, b, hints, &oom, &used);
@@ -1978,14 +2492,26 @@ fn run_build_inner(
         None => cx.store,
         Some(name) => match cx.attached.iter().find(|(n, _)| n == name) {
             Some((_, s)) if s.writable() => s,
-            Some(_) => return failed_ih(Some(ih), format!("store {name} is read-only for us; can't place outputs there")),
-            None => return failed_ih(Some(ih), format!("store {name} is not open (is it in the graph's `stores`?)")),
+            Some(_) => {
+                return failed_ih(
+                    Some(ih),
+                    format!("store {name} is read-only for us; can't place outputs there"),
+                );
+            }
+            None => {
+                return failed_ih(
+                    Some(ih),
+                    format!("store {name} is not open (is it in the graph's `stores`?)"),
+                );
+            }
         },
     };
     let hints_check = hints.check.is_some();
     let o = match xin_sandbox::run_build_into(cx.store, target, cx.sup, &r.job, &hints) {
         Ok(o) => o,
-        Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => return Err(passed_as::<StoreError, _, _>(e)),
+        Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => {
+            return Err(passed_as::<StoreError, _, _>(e));
+        }
         Err(e) => return failed_ih(Some(ih), e.to_string()),
     };
     Ok(match o.status {
@@ -1998,7 +2524,10 @@ fn run_build_inner(
                     wall_ms: Some(o.wall.as_millis() as u64),
                 }));
             }
-            let value = outputs.iter().map(|(k, oh)| (k.clone(), Ref::Object(*oh))).collect();
+            let value = outputs
+                .iter()
+                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                .collect();
             (
                 Status::Built {
                     ih: o.ih,
@@ -2021,9 +2550,14 @@ fn run_build_inner(
             None,
         ),
         BuildStatus::Failed(f) => {
-            oom.set(matches!(f, xin_sandbox::Failure::OutOfMemory) && b.resources.memory_bytes.is_none());
+            oom.set(
+                matches!(f, xin_sandbox::Failure::OutOfMemory)
+                    && b.resources.memory_bytes.is_none(),
+            );
             let why = match f {
-                xin_sandbox::Failure::OutOfMemory if b.resources.memory_bytes.is_none() => "out of memory (declare resources.memory)".into(),
+                xin_sandbox::Failure::OutOfMemory if b.resources.memory_bytes.is_none() => {
+                    "out of memory (declare resources.memory)".into()
+                }
                 xin_sandbox::Failure::Mismatch { expected, got } => {
                     let whence = match b.expect {
                         Some(_) => "the graph's `oh`".to_owned(),
@@ -2072,7 +2606,9 @@ fn check_priorities(priority: &mut HashMap<String, u64>, c: &Check) {
 
 /// The CPUs a build runs with: declared, or another count for a check (`--vary-cores`, D-93).
 fn job_cpus(cx: &Context, id: &str, b: &BuildNode) -> Cpus {
-    cx.check.and_then(|c| c.jobs.get(id)?.cpus).unwrap_or(b.resources.cpus)
+    cx.check
+        .and_then(|c| c.jobs.get(id)?.cpus)
+        .unwrap_or(b.resources.cpus)
 }
 
 /// A job `xin check --cold` checks: it runs without a fork host.
@@ -2083,15 +2619,22 @@ fn checked_cold(cx: &Context, id: &str) -> bool {
 /// A lookup's answer in a check (D-93): `Ok` to go on as usual (a job to check that has its
 /// result now misses, keeping that result in `checked`), or `Err` with the job's final status.
 #[allow(clippy::type_complexity)]
-fn check_lookup(cx: &Context, mut ready: Ready, hit: Hit) -> Result<Result<(Ready, Hit), (String, Status)>, Report<EvalError>> {
-    let Some(c) = cx.check else { return Ok(Ok((ready, hit))) };
+fn check_lookup(
+    cx: &Context,
+    mut ready: Ready,
+    hit: Hit,
+) -> Result<Result<(Ready, Hit), (String, Status)>, Report<EvalError>> {
+    let Some(c) = cx.check else {
+        return Ok(Ok((ready, hit)));
+    };
     match (c.jobs.get(&ready.id), hit) {
         (Some(j), _) if j.ih != ready.ih => {
             let because = "not checked: its recipe isn't the one checked (its inputs changed since that build?)".to_owned();
             Ok(Err((ready.id, Status::Skipped { because })))
         }
         // Its result, here or in the store it is placed in: it runs again.
-        (Some(j), Some((s @ Status::Cached { .. }, v))) if matches!(&s, Status::Cached { from, .. } if *from == j.placed) => {
+        (Some(j), Some((s @ Status::Cached { .. }, v))) if matches!(&s, Status::Cached { from, .. } if *from == j.placed) =>
+        {
             ready.checked = Some(Box::new((s, v)));
             Ok(Ok((ready, None)))
         }
@@ -2109,11 +2652,20 @@ fn check_lookup(cx: &Context, mut ready: Ready, hit: Hit) -> Result<Result<(Read
 /// A fetch a check (D-93) downloads again, its pin from the snapshot's lock. Past the check's
 /// deadline it is answered as usual (from the store).
 fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) -> NodeResult {
-    let Node::Fetch(spec) = node else { return eval_leaf(cx, lock, id, node, None) };
+    let Node::Fetch(spec) = node else {
+        return eval_leaf(cx, lock, id, node, None);
+    };
     if c.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
         return eval_leaf(cx, lock, id, node, None);
     }
-    let skipped = |because: &str| Ok((Status::Skipped { because: because.to_owned() }, None));
+    let skipped = |because: &str| {
+        Ok((
+            Status::Skipped {
+                because: because.to_owned(),
+            },
+            None,
+        ))
+    };
     let pin = match xin_sandbox::fetch::pin_of(lock, spec) {
         Ok(Some(p)) => p,
         Ok(None) => return skipped("not checked: it isn't pinned (was it ever fetched?)"),
@@ -2128,11 +2680,26 @@ fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &No
                 ClaimOutcome::Conflict { .. } => None,
                 _ => out(Ref::Object(f.oh)),
             };
-            Ok((Status::Built { ih: f.ih, outputs: [("out".to_owned(), f.oh)].into(), claim: f.claim, wall: f.wall, into: None, again_for: None }, value))
+            Ok((
+                Status::Built {
+                    ih: f.ih,
+                    outputs: [("out".to_owned(), f.oh)].into(),
+                    claim: f.claim,
+                    wall: f.wall,
+                    into: None,
+                    again_for: None,
+                },
+                value,
+            ))
         }
         Err(xin_sandbox::fetch::RefetchError { error, record }) => match error.current_context() {
             xin_sandbox::FetchError::Store(_) => Err(passed_as::<StoreError, _, _>(error)),
-            xin_sandbox::FetchError::Mismatch { what, expected, got, .. } => {
+            xin_sandbox::FetchError::Mismatch {
+                what,
+                expected,
+                got,
+                ..
+            } => {
                 let key = what.split_once(' ').map_or("pin", |(k, _)| k).to_owned();
                 Ok((
                     Status::Differs {
@@ -2144,7 +2711,13 @@ fn check_fetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &No
                     None,
                 ))
             }
-            _ => Ok((failed_status(Some(xin_sandbox::fetch::ih_of(spec, &pin)), error.to_string()), None)),
+            _ => Ok((
+                failed_status(
+                    Some(xin_sandbox::fetch::ih_of(spec, &pin)),
+                    error.to_string(),
+                ),
+                None,
+            )),
         },
     }
 }
@@ -2217,22 +2790,39 @@ impl Estimates {
         let mut runs = read_group_runs(&path);
         runs.push(Value::object([
             ("job", Value::str(job)),
-            ("memory_peak_bytes", l.memory_peak.map_or(Value::Null, |n| Value::Int(n as i64))),
-            ("wall_ms", l.wall_ms.map_or(Value::Null, |n| Value::Int(n as i64))),
+            (
+                "memory_peak_bytes",
+                l.memory_peak.map_or(Value::Null, |n| Value::Int(n as i64)),
+            ),
+            (
+                "wall_ms",
+                l.wall_ms.map_or(Value::Null, |n| Value::Int(n as i64)),
+            ),
         ]));
         let skip = runs.len().saturating_sub(GROUP_RUNS);
-        let v = Value::object([("group", Value::str(group)), ("runs", Value::Array(runs.into_iter().skip(skip).collect()))]);
+        let v = Value::object([
+            ("group", Value::str(group)),
+            ("runs", Value::Array(runs.into_iter().skip(skip).collect())),
+        ]);
         // A cache: losing it costs estimates, nothing else.
         let _ = store.write_cache_entry(&path, &v.pretty());
     }
 }
 
 fn estimates_path(store: &Store, group: &str) -> PathBuf {
-    store.root().join("cache/estimates").join(format!("{}.json", xin_store::Digest::of(group.as_bytes()).to_hex()))
+    store.root().join("cache/estimates").join(format!(
+        "{}.json",
+        xin_store::Digest::of(group.as_bytes()).to_hex()
+    ))
 }
 
 fn read_group_runs(path: &Path) -> Vec<Value> {
-    let Some(Value::Object(m)) = fs::read(path).ok().and_then(|b| Value::decode_lenient(&b).ok()) else { return vec![] };
+    let Some(Value::Object(m)) = fs::read(path)
+        .ok()
+        .and_then(|b| Value::decode_lenient(&b).ok())
+    else {
+        return vec![];
+    };
     match m.get("runs") {
         Some(Value::Array(a)) => a.clone(),
         _ => vec![],
@@ -2256,13 +2846,23 @@ fn learn(store: &Store, graph: &Graph, order: &[String]) -> Estimates {
     let latest = crate::locations::latest_results(store).unwrap_or_default();
     let mut groups = BTreeSet::new();
     for id in order {
-        let Node::Build(b) = &graph.nodes[id] else { continue };
+        let Node::Build(b) = &graph.nodes[id] else {
+            continue;
+        };
         let group = b.group(id);
         groups.insert(group.clone());
-        let Some((ih, _)) = latest.get(id) else { continue };
-        let Ok(records) = store.exec_records(ih) else { continue };
+        let Some((ih, _)) = latest.get(id) else {
+            continue;
+        };
+        let Ok(records) = store.exec_records(ih) else {
+            continue;
+        };
         // The newest record of a run (copies, D-45, have no usage).
-        let Some(rec) = records.iter().rev().map(|(_, r)| r).find(|r| num(r, &["resources", "used", "memory_peak_bytes"]).is_some())
+        let Some(rec) = records
+            .iter()
+            .rev()
+            .map(|(_, r)| r)
+            .find(|r| num(r, &["resources", "used", "memory_peak_bytes"]).is_some())
         else {
             continue;
         };
@@ -2299,7 +2899,12 @@ fn reservation(b: &BuildNode, learned: Option<Learned>) -> u64 {
 
 /// Per node: the expected time from its start to the end of the longest chain of
 /// dependents (each build counts its last wall time, at least 1 ms).
-fn critical_paths(graph: &Graph, needs: &Needs, order: &[String], learned: &Estimates) -> HashMap<String, u64> {
+fn critical_paths(
+    graph: &Graph,
+    needs: &Needs,
+    order: &[String],
+    learned: &Estimates,
+) -> HashMap<String, u64> {
     let mut out: HashMap<String, u64> = HashMap::new();
     for id in order.iter().rev() {
         let own = match &graph.nodes[id] {
@@ -2307,7 +2912,11 @@ fn critical_paths(graph: &Graph, needs: &Needs, order: &[String], learned: &Esti
             _ => None,
         };
         let own = own.unwrap_or(0).max(1);
-        let after = needs.neighbors_directed(id, Incoming).map(|d| out[d]).max().unwrap_or(0);
+        let after = needs
+            .neighbors_directed(id, Incoming)
+            .map(|d| out[d])
+            .max()
+            .unwrap_or(0);
         out.insert(id.clone(), own + after);
     }
     out
@@ -2324,7 +2933,9 @@ pub fn describe_failure(f: &xin_sandbox::Failure) -> String {
         Cancelled => "cancelled".into(),
         Deadlock(d) => format!("deadlocked: {d}"),
         Commit(e) | InputChanged(e) => e.clone(),
-        Mismatch { expected, got } => format!("its output is not the expected one: expected {expected}, got {got}"),
+        Mismatch { expected, got } => {
+            format!("its output is not the expected one: expected {expected}, got {got}")
+        }
     }
 }
 
@@ -2333,7 +2944,10 @@ fn forbidden(root: &Path) -> Vec<Forbidden> {
     let mut f = vec![];
     let root: PathBuf = fs_err::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     if root.as_os_str().len() > 1 {
-        f.push(Forbidden::new("project root", root.as_os_str().as_encoded_bytes().to_vec()));
+        f.push(Forbidden::new(
+            "project root",
+            root.as_os_str().as_encoded_bytes().to_vec(),
+        ));
     }
     if let Some(home) = std::env::var_os("HOME")
         && home.len() > 1
@@ -2367,6 +2981,10 @@ mod tests {
         for i in 0..GROUP_RUNS {
             e.add("a/*", l(1, i as u64));
         }
-        assert_eq!(e.get("a/9", "a/*").unwrap().memory_peak, Some(1), "only the last runs count");
+        assert_eq!(
+            e.get("a/9", "a/*").unwrap().memory_peak,
+            Some(1),
+            "only the last runs count"
+        );
     }
 }

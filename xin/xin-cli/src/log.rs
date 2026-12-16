@@ -16,7 +16,13 @@ pub(crate) enum Target {
     Job(Id),
     /// An ingest node (or a reference, D-62): its object, and when the build that last
     /// ingested (checked) it ran.
-    Ingested { oh: Id, snap: Id, time_ms: i64, changed: bool, reference: bool },
+    Ingested {
+        oh: Id,
+        snap: Id,
+        time_ms: i64,
+        changed: bool,
+        reference: bool,
+    },
     /// The fork hosts of an id (D-91): their identities.
     Hosts(Vec<Id>),
 }
@@ -34,7 +40,10 @@ fn nix_log_source(path: &str) -> Option<String> {
         return None;
     }
     let err = String::from_utf8_lossy(&out.stderr);
-    let from = err.lines().find_map(|l| l.rsplit_once(" from '")).map(|(_, f)| f.trim_end_matches('\'').to_owned());
+    let from = err
+        .lines()
+        .find_map(|l| l.rsplit_once(" from '"))
+        .map(|(_, f)| f.trim_end_matches('\'').to_owned());
     Some(from.unwrap_or_else(|| "Nix".to_owned()))
 }
 
@@ -52,7 +61,11 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                 if let Some(hosts) = crate::snapshot::hosts(store, job, Some(snap))? {
                     return Ok(Target::Hosts(hosts));
                 }
-                return Err(err!("{job} is not a job of snapshot {} (see `xin job history {}`)", crate::snapshot::snap8(snap), xin_graph::shell_word(job)));
+                return Err(err!(
+                    "{job} is not a job of snapshot {} (see `xin job history {}`)",
+                    crate::snapshot::snap8(snap),
+                    xin_graph::shell_word(job)
+                ));
             }
         },
     };
@@ -69,7 +82,9 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                     Some(from) => format!("Nix has its build log (from {from}): nix log {path}"),
                     None => "Nix has no build log for it either".to_owned(),
                 };
-                return Err(err!("{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}"));
+                return Err(err!(
+                    "{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}"
+                ));
             }
             Some(state @ ("ingested" | "referenced")) => {
                 let oh = match j.get("outputs") {
@@ -79,10 +94,22 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                     },
                     _ => return Err(err!("{job}: snapshot entry without an output")),
                 };
-                let time_ms = store.history().pass()?.iter().rev().find(|e| e.snap == snap).map_or(0, |e| e.time_ms);
+                let time_ms = store
+                    .history()
+                    .pass()?
+                    .iter()
+                    .rev()
+                    .find(|e| e.snap == snap)
+                    .map_or(0, |e| e.time_ms);
                 let changed = j.get("changed") == Some(&Value::Bool(true));
                 let reference = state == "referenced";
-                return Ok(Target::Ingested { oh, snap, time_ms, changed, reference });
+                return Ok(Target::Ingested {
+                    oh,
+                    snap,
+                    time_ms,
+                    changed,
+                    reference,
+                });
             }
             _ => {}
         }
@@ -101,13 +128,23 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             };
         }
         let state = get("state").unwrap_or_default();
-        let declared = crate::snapshot::declared(store, &snap, job).map(|d| format!(" ({d})")).unwrap_or_default();
+        let declared = crate::snapshot::declared(store, &snap, job)
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
         let snap = crate::snapshot::snap8(&snap);
         // A failure before any run (a nix node, a graph error): its error is all there is.
         let because = match get("why") {
             Some(why) if state == "failed" => format!(
                 "it failed before xin ran anything for it (snapshot {snap}). The error:\n{}",
-                why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("    {l}") }).collect::<Vec<_>>().join("\n")
+                why.trim_end()
+                    .lines()
+                    .map(|l| if l.is_empty() {
+                        String::new()
+                    } else {
+                        format!("    {l}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
             ),
             Some(why) => format!("it was {state} in snapshot {snap}: {why}"),
             None => format!("it was {state} in snapshot {snap}"),
@@ -143,7 +180,9 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             HashKind::Oh => "o",
             _ => "x",
         };
-        let Ok(it) = fs::read_dir(store.root().join(dir).join(&prefix[..2])) else { continue };
+        let Ok(it) = fs::read_dir(store.root().join(dir).join(&prefix[..2])) else {
+            continue;
+        };
         for e in it.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with(&prefix)
@@ -159,7 +198,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         [id] => Ok(Target::Job(*id)),
         many => Err(err!(
             "{what:?} is ambiguous: {}",
-            many.iter().map(|i| format!("{}_{}", i.kind.prefix(), &i.digest.to_hex()[..12])).collect::<Vec<_>>().join(", ")
+            many.iter()
+                .map(|i| format!("{}_{}", i.kind.prefix(), &i.digest.to_hex()[..12]))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -170,25 +212,39 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
 pub(crate) fn path_object(results: &Path, what: &str) -> Option<Id> {
     [Path::new(what).to_path_buf(), results.join(what)]
         .iter()
-        .find_map(|p| fs::canonicalize(p).ok().and_then(|t| xin_graph::results::object_of(&t)))
+        .find_map(|p| {
+            fs::canonicalize(p)
+                .ok()
+                .and_then(|t| xin_graph::results::object_of(&t))
+        })
 }
 
 /// For commands that take a job id: when `what` is not a job of the history (nor a glob) but a
 /// path into the store, the id of the job whose output it is (its latest appearance), and which
 /// output. `None` when `what` is to be taken as a job id.
-pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Option<(String, String)>> {
+pub(crate) fn job_of_path(
+    store: &Store,
+    results: &Path,
+    what: &str,
+) -> Res<Option<(String, String)>> {
     if xin_graph::glob::is_glob(what) || crate::snapshot::latest_job(store, what)?.is_some() {
         return Ok(None);
     }
-    let Some(oh) = path_object(results, what) else { return Ok(None) };
+    let Some(oh) = path_object(results, what) else {
+        return Ok(None);
+    };
     let mut seen = std::collections::BTreeSet::new();
     for e in store.history().pass()?.iter().rev() {
         if !seen.insert(e.snap) {
             continue;
         }
-        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else { continue };
+        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else {
+            continue;
+        };
         for (id, j) in &jobs {
-            let Some(Value::Object(outs)) = j.get("outputs") else { continue };
+            let Some(Value::Object(outs)) = j.get("outputs") else {
+                continue;
+            };
             for (name, v) in outs {
                 if let Value::Str(s) = v
                     && crate::snapshot::parse_id(HashKind::Oh, s) == Some(oh)
@@ -198,13 +254,20 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
             }
         }
     }
-    Err(err!("{what} is object oh_{}, but no job in the history has it as an output", short(&oh)))
+    Err(err!(
+        "{what} is object oh_{}, but no job in the history has it as an output",
+        short(&oh)
+    ))
 }
 
 /// A field of an execution record's measured usage (`resources.used`, D-32).
 fn used(rec: &BTreeMap<String, Value>, k: &str) -> Option<u64> {
-    let Some(Value::Object(r)) = rec.get("resources") else { return None };
-    let Some(Value::Object(u)) = r.get("used") else { return None };
+    let Some(Value::Object(r)) = rec.get("resources") else {
+        return None;
+    };
+    let Some(Value::Object(u)) = r.get("used") else {
+        return None;
+    };
     match u.get(k) {
         Some(Value::Int(i)) => u64::try_from(*i).ok(),
         _ => None,
@@ -218,8 +281,14 @@ fn secs(us: u64) -> String {
 /// A run's CPU time and peak memory, for the run list: fixed width, blank without a measurement
 /// (copies, fork hosts, records from before D-32).
 fn usage_short(rec: &BTreeMap<String, Value>) -> String {
-    match (used(rec, "cpu_user_us"), used(rec, "cpu_system_us"), used(rec, "memory_peak_bytes")) {
-        (Some(u), Some(s), Some(m)) => format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::human(m)),
+    match (
+        used(rec, "cpu_user_us"),
+        used(rec, "cpu_system_us"),
+        used(rec, "memory_peak_bytes"),
+    ) {
+        (Some(u), Some(s), Some(m)) => {
+            format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::human(m))
+        }
         _ => " ".repeat(4 + 8 + 7 + 10),
     }
 }
@@ -227,7 +296,12 @@ fn usage_short(rec: &BTreeMap<String, Value>) -> String {
 /// Everything measured about a run, in one line (`xin job show`, `xin job log --run`).
 pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
     let (u, s) = (used(rec, "cpu_user_us")?, used(rec, "cpu_system_us")?);
-    let mut parts = vec![format!("cpu {} (user {}, system {})", secs(u + s), secs(u), secs(s))];
+    let mut parts = vec![format!(
+        "cpu {} (user {}, system {})",
+        secs(u + s),
+        secs(u),
+        secs(s)
+    )];
     if let Some(m) = used(rec, "memory_peak_bytes") {
         let requested = match rec.get("resources") {
             Some(Value::Object(r)) => match r.get("requested") {
@@ -239,11 +313,17 @@ pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
             },
             _ => None,
         };
-        let of = requested.map(|q| format!(" of {} reserved", crate::human(q))).unwrap_or_default();
+        let of = requested
+            .map(|q| format!(" of {} reserved", crate::human(q)))
+            .unwrap_or_default();
         parts.push(format!("peak memory {}{of}", crate::human(m)));
     }
     if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used(rec, "write_bytes")) {
-        parts.push(format!("read {}, wrote {}", crate::human(r), crate::human(w)));
+        parts.push(format!(
+            "read {}, wrote {}",
+            crate::human(r),
+            crate::human(w)
+        ));
     }
     if let Some(p) = used(rec, "pids_peak") {
         parts.push(format!("{p} process(es) at most"));
@@ -263,7 +343,9 @@ fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
         if !seen.insert(e.snap) {
             continue;
         }
-        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else { continue };
+        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else {
+            continue;
+        };
         if let Some(Value::Str(ih)) = jobs.get(job).and_then(|j| j.get("ih"))
             && let Some(ih) = crate::snapshot::parse_id(HashKind::Ih, ih)
             && !ihs.contains(&ih)
@@ -295,7 +377,9 @@ impl Run {
         }
     }
     fn log(&self, which: &str) -> Option<Id> {
-        let Some(Value::Object(logs)) = self.rec.get("logs") else { return None };
+        let Some(Value::Object(logs)) = self.rec.get("logs") else {
+            return None;
+        };
         match logs.get(which) {
             Some(Value::Str(s)) => Id::parse_as(HashKind::Log, s).ok(),
             _ => None,
@@ -312,7 +396,17 @@ impl Run {
 /// not only of the one in the latest (or chosen) snapshot. `run`: show the log of this run (the
 /// `N` of `run N/M` in the list) instead of the latest one's.
 #[allow(clippy::too_many_arguments)]
-pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams: &[&str], list_only: bool, all: bool, history: bool, run: Option<usize>) -> Res<bool> {
+pub fn log(
+    store: &Store,
+    results: &Path,
+    what: &str,
+    snap: Option<&Id>,
+    streams: &[&str],
+    list_only: bool,
+    all: bool,
+    history: bool,
+    run: Option<usize>,
+) -> Res<bool> {
     let mut runs = Vec::new();
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
@@ -322,7 +416,10 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
         }
         let ihs = versions(store, what)?;
         if ihs.is_empty() {
-            return Err(err!("{what}: no snapshot has a job with this id that ran (see `xin job history {}`)", xin_graph::shell_word(what)));
+            return Err(err!(
+                "{what}: no snapshot has a job with this id that ran (see `xin job history {}`)",
+                xin_graph::shell_word(what)
+            ));
         }
         writeln!(err, "{what}: {} version(s) over the history", ihs.len()).pass()?;
         Target::Hosts(ihs)
@@ -330,19 +427,49 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
         find(store, results, what, snap)?
     };
     match target {
-        Target::Ingested { oh, snap, time_ms, changed, reference: true } => {
+        Target::Ingested {
+            oh,
+            snap,
+            time_ms,
+            changed,
+            reference: true,
+        } => {
             writeln!(err, "{what} is a reference node: xin uses the data where it is, nothing ran, so there is no log.").pass()?;
             writeln!(err, "  content   oh_{} (pinned in xin.lock)", short(&oh)).pass()?;
             match store.reference_path(&oh) {
                 Some(p) => writeln!(err, "  at        {}", p.display()).pass()?,
-                None => writeln!(err, "  at        (no longer: the data changed or the store forgot it)").pass()?,
+                None => writeln!(
+                    err,
+                    "  at        (no longer: the data changed or the store forgot it)"
+                )
+                .pass()?,
             }
-            let new = if changed { ", newly pinned" } else { ", unchanged" };
-            writeln!(err, "  checked   by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap)).pass()?;
+            let new = if changed {
+                ", newly pinned"
+            } else {
+                ", unchanged"
+            };
+            writeln!(
+                err,
+                "  checked   by the build started {} UTC ({}{new})",
+                utc(time_ms),
+                crate::snapshot::snap8(&snap)
+            )
+            .pass()?;
             return Ok(true);
         }
-        Target::Ingested { oh, snap, time_ms, changed, .. } => {
-            writeln!(err, "{what} is an ingest node: xin copied it in, nothing ran, so there is no log.").pass()?;
+        Target::Ingested {
+            oh,
+            snap,
+            time_ms,
+            changed,
+            ..
+        } => {
+            writeln!(
+                err,
+                "{what} is an ingest node: xin copied it in, nothing ran, so there is no log."
+            )
+            .pass()?;
             writeln!(err, "  content   oh_{}", short(&oh)).pass()?;
             for p in store.producers(&oh).pass()? {
                 if let Producer::Ingest { path, first_seen } = p {
@@ -351,11 +478,22 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                         "  from      {}  (this content first seen there {} UTC)",
                         String::from_utf8_lossy(&path),
                         utc(first_seen * 1000)
-                    ).pass()?;
+                    )
+                    .pass()?;
                 }
             }
-            let new = if changed { ", new content" } else { ", unchanged" };
-            writeln!(err, "  ingested  by the build started {} UTC ({}{new})", utc(time_ms), crate::snapshot::snap8(&snap)).pass()?;
+            let new = if changed {
+                ", new content"
+            } else {
+                ", unchanged"
+            };
+            writeln!(
+                err,
+                "  ingested  by the build started {} UTC ({}{new})",
+                utc(time_ms),
+                crate::snapshot::snap8(&snap)
+            )
+            .pass()?;
             return Ok(true);
         }
         Target::Object(oh) => {
@@ -373,7 +511,8 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
                             short(&oh),
                             String::from_utf8_lossy(&path),
                             utc(first_seen * 1000)
-                        ).pass()?;
+                        )
+                        .pass()?;
                     }
                     Producer::Job(ih) => {
                         for (rel, rec) in store.exec_records(&ih).pass()? {
@@ -415,19 +554,31 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     runs.sort_by_key(|r| r.int("start_ms"));
     for (i, r) in runs.iter().enumerate() {
         let detail = r.str("detail");
-        let mut status = if detail.is_empty() { r.str("status") } else { format!("{} ({detail})", r.str("status")) };
+        let mut status = if detail.is_empty() {
+            r.str("status")
+        } else {
+            format!("{} ({detail})", r.str("status"))
+        };
         // A fork host (D-91): what its prelude took, and what it served.
         if r.str("kind") == "fork-host" {
             let ready = match r.rec.get("ready_ms") {
                 Some(Value::Int(ms)) => format!("prelude {:.1}s", *ms as f64 / 1000.0),
                 _ => "prelude unfinished".to_owned(),
             };
-            status = format!("{status}; host, {} cpu(s), {ready}, {} job(s) forked", r.int("cpus"), r.int("forked"));
+            status = format!(
+                "{status}; host, {} cpu(s), {ready}, {} job(s) forked",
+                r.int("cpus"),
+                r.int("forked")
+            );
         }
         // Copies between stores (D-45) are runs too, without logs.
         if r.str("kind") == "copy" {
             let to = r.str("to");
-            status = format!("copied to {} ({})", if to.is_empty() { "(project)" } else { &to }, status);
+            status = format!(
+                "copied to {} ({})",
+                if to.is_empty() { "(project)" } else { &to },
+                status
+            );
         }
         writeln!(
             err,
@@ -441,7 +592,8 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             r.str("job_id"),
             short(&r.ih),
             r.rel
-        ).pass()?;
+        )
+        .pass()?;
     }
     if list_only || runs.is_empty() {
         return Ok(ingested || !runs.is_empty());
@@ -449,7 +601,11 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     let n = runs.len();
     let with_logs = |r: &&Run| r.log("stdout").is_some() || r.log("stderr").is_some();
     let shown: Vec<&Run> = match run {
-        Some(k) if k == 0 || k > n => return Err(err!("there is no run {k}: {what} has {n} run(s), numbered 1 to {n}")),
+        Some(k) if k == 0 || k > n => {
+            return Err(err!(
+                "there is no run {k}: {what} has {n} run(s), numbered 1 to {n}"
+            ));
+        }
         Some(k) => {
             if let Some(u) = usage_detail(&runs[k - 1].rec) {
                 writeln!(err, "run {k}/{n} used {u}").pass()?;
@@ -461,7 +617,13 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
     };
     let mut out = std::io::stdout().lock();
     for (i, r) in shown.iter().enumerate() {
-        let idx = if all { i + 1 } else { runs.iter().position(|x| std::ptr::eq(x, *r)).map_or(n, |p| p + 1) };
+        let idx = if all {
+            i + 1
+        } else {
+            runs.iter()
+                .position(|x| std::ptr::eq(x, *r))
+                .map_or(n, |p| p + 1)
+        };
         for which in streams {
             let log = r.log(which).map(|id| store.log_path(&id));
             let size = match &log {
@@ -482,8 +644,11 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
             }
             if let Some(p) = log.filter(|_| size > 0) {
                 std::io::copy(
-                    &mut zstd::Decoder::new( fs::File::open(p).pass()?).pass()?, &mut out).pass()?;
-                 out.flush().pass()?;
+                    &mut zstd::Decoder::new(fs::File::open(p).pass()?).pass()?,
+                    &mut out,
+                )
+                .pass()?;
+                out.flush().pass()?;
             }
         }
         out.flush().pass()?;
@@ -495,12 +660,20 @@ pub fn log(store: &Store, results: &Path, what: &str, snap: Option<&Id>, streams
 /// `more` says the log has lines before them. Reads at most the last 64 KiB. `None` without a
 /// record or an stderr log, or when it is empty.
 pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<String>, bool)> {
-    use std::io::{Read};
+    use std::io::Read;
     const WINDOW: usize = 64 * 1024;
     const WIDTH: usize = 200;
-    let Value::Object(rec) = Value::decode_lenient(&fs::read(store.root().join(record)).ok()?).ok()? else { return None };
-    let Some(Value::Object(logs)) = rec.get("logs") else { return None };
-    let Some(Value::Str(id)) = logs.get("stderr") else { return None };
+    let Value::Object(rec) =
+        Value::decode_lenient(&fs::read(store.root().join(record)).ok()?).ok()?
+    else {
+        return None;
+    };
+    let Some(Value::Object(logs)) = rec.get("logs") else {
+        return None;
+    };
+    let Some(Value::Str(id)) = logs.get("stderr") else {
+        return None;
+    };
     let f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
     let dec = &mut zstd::Decoder::new(f).ok()?;
     let mut buf = [0u8; WINDOW];
@@ -514,18 +687,20 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
         pos = (pos + read_bytes) % WINDOW;
         total += read_bytes;
     }
-    let tail =
-        if total  <= WINDOW {
-            &buf[..total]
-        } else {
-            //buf.rotate_right(WINDOW -pos);
-            buf.rotate_left(pos);
-            &buf
-        };
+    let tail = if total <= WINDOW {
+        &buf[..total]
+    } else {
+        //buf.rotate_right(WINDOW -pos);
+        buf.rotate_left(pos);
+        &buf
+    };
 
     let text = String::from_utf8_lossy(&tail);
     // A progress bar's line is what its last carriage return left.
-    let mut lines: Vec<&str> = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l)).collect();
+    let mut lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or(l))
+        .collect();
     // A partial first line of the window, and blank lines at the end, aren't worth showing.
     if total > WINDOW && !lines.is_empty() {
         lines.remove(0);

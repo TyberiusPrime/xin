@@ -63,8 +63,20 @@ pub enum Follow {
     UnlessFlag(usize),
 }
 
-const fn call(nr: libc::c_long, opens: bool, at: bool, nofollow: Follow, empty_path_flag: Option<usize>) -> Call {
-    Call { nr, opens, at, nofollow, empty_path_flag }
+const fn call(
+    nr: libc::c_long,
+    opens: bool,
+    at: bool,
+    nofollow: Follow,
+    empty_path_flag: Option<usize>,
+) -> Call {
+    Call {
+        nr,
+        opens,
+        at,
+        nofollow,
+        empty_path_flag,
+    }
 }
 
 /// The traced calls (x86_64).
@@ -76,11 +88,23 @@ pub const CALLS: [Call; 14] = [
     call(libc::SYS_execveat, true, true, Follow::Yes, None),
     call(libc::SYS_stat, false, false, Follow::Yes, None),
     call(libc::SYS_lstat, false, false, Follow::No, None),
-    call(libc::SYS_newfstatat, false, true, Follow::UnlessFlag(3), Some(3)),
+    call(
+        libc::SYS_newfstatat,
+        false,
+        true,
+        Follow::UnlessFlag(3),
+        Some(3),
+    ),
     call(libc::SYS_statx, false, true, Follow::UnlessFlag(2), Some(2)),
     call(libc::SYS_access, false, false, Follow::Yes, None),
     call(libc::SYS_faccessat, false, true, Follow::Yes, None),
-    call(libc::SYS_faccessat2, false, true, Follow::UnlessFlag(3), Some(3)),
+    call(
+        libc::SYS_faccessat2,
+        false,
+        true,
+        Follow::UnlessFlag(3),
+        Some(3),
+    ),
     call(libc::SYS_readlink, false, false, Follow::No, None),
     call(libc::SYS_readlinkat, false, true, Follow::No, None),
 ];
@@ -110,11 +134,23 @@ impl Tracer {
     pub fn start() -> io::Result<Self> {
         let mut fds = [0; 2];
         // SAFETY: socketpair writes two descriptors into `fds`.
-        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) } != 0 {
-            return Err(io::Error::other(format!("tracer socket pair: {}", io::Error::last_os_error())));
+        if unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                0,
+                fds.as_mut_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::other(format!(
+                "tracer socket pair: {}",
+                io::Error::last_os_error()
+            )));
         }
         // SAFETY: both are fresh descriptors we own.
-        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (ours, theirs) =
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new()
@@ -130,7 +166,11 @@ impl Tracer {
     /// The hook that installs the filter in the child and hands the listener over. It
     /// must run last before `exec`: from then on, the calls it traces wait for the tracer.
     pub fn pre_exec_hook(&self) -> impl FnMut() -> io::Result<()> + Send + Sync + 'static {
-        let sock = self.child_end.as_ref().expect("hook before spawned()").as_raw_fd();
+        let sock = self
+            .child_end
+            .as_ref()
+            .expect("hook before spawned()")
+            .as_raw_fd();
         let filter = filter();
         move || {
             let prog = libc::sock_fprog {
@@ -189,9 +229,17 @@ fn filter() -> Vec<libc::sock_filter> {
     let jset = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
     let ret = libc::BPF_RET | libc::BPF_K;
     // seccomp_data: nr at offset 0, arch at 4, args[i] at 16 + 8i (low half first).
-    let mut prog: Vec<(u32, u32, To, To)> = vec![(ld, 4, To::Next, To::Next), (jeq, AUDIT_ARCH_X86_64, To::Next, To::Allow), (ld, 0, To::Next, To::Next)];
+    let mut prog: Vec<(u32, u32, To, To)> = vec![
+        (ld, 4, To::Next, To::Next),
+        (jeq, AUDIT_ARCH_X86_64, To::Next, To::Allow),
+        (ld, 0, To::Next, To::Next),
+    ];
     for (i, c) in CALLS.iter().enumerate() {
-        let to = if c.empty_path_flag.is_some() { To::Flags(i) } else { To::Notify };
+        let to = if c.empty_path_flag.is_some() {
+            To::Flags(i)
+        } else {
+            To::Notify
+        };
         prog.push((jeq, c.nr as u32, to, To::Next));
     }
     // No match: allow (the jump skips the flag tests).
@@ -220,10 +268,25 @@ fn filter() -> Vec<libc::sock_filter> {
     let mut f: Vec<libc::sock_filter> = prog
         .iter()
         .enumerate()
-        .map(|(at, &(code, k, jt, jf))| libc::sock_filter { code: code as u16, jt: off(at, jt), jf: off(at, jf), k })
+        .map(|(at, &(code, k, jt, jf))| libc::sock_filter {
+            code: code as u16,
+            jt: off(at, jt),
+            jf: off(at, jf),
+            k,
+        })
         .collect();
-    f.push(libc::sock_filter { code: ret as u16, jt: 0, jf: 0, k: libc::SECCOMP_RET_ALLOW });
-    f.push(libc::sock_filter { code: ret as u16, jt: 0, jf: 0, k: libc::SECCOMP_RET_USER_NOTIF });
+    f.push(libc::sock_filter {
+        code: ret as u16,
+        jt: 0,
+        jf: 0,
+        k: libc::SECCOMP_RET_ALLOW,
+    });
+    f.push(libc::sock_filter {
+        code: ret as u16,
+        jt: 0,
+        jf: 0,
+        k: libc::SECCOMP_RET_USER_NOTIF,
+    });
     debug_assert_eq!(f.len(), len);
     f
 }
@@ -274,7 +337,10 @@ fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
         msg.msg_controllen = std::mem::size_of_val(&cbuf);
         let n = libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
         if n < 0 {
-            return Err(io::Error::other(format!("tracer: receiving the listener: {}", io::Error::last_os_error())));
+            return Err(io::Error::other(format!(
+                "tracer: receiving the listener: {}",
+                io::Error::last_os_error()
+            )));
         }
         if n == 0 {
             return Ok(None);
@@ -284,24 +350,52 @@ fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
             return Err(io::Error::other("tracer: the child sent no listener"));
         }
         let fd = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<RawFd>());
-        Ok(Some((libc::pid_t::from_ne_bytes(data), OwnedFd::from_raw_fd(fd))))
+        Ok(Some((
+            libc::pid_t::from_ne_bytes(data),
+            OwnedFd::from_raw_fd(fd),
+        )))
     }
 }
 
 /// The tracer thread: answer every notification until the job is gone.
 fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
     let mut seen = Seen::default();
-    let Some((bwrap_pid, listener)) = recv_fd(&sock)? else { return Ok(seen) };
+    let Some((bwrap_pid, listener)) = recv_fd(&sock)? else {
+        return Ok(seen);
+    };
     drop(sock);
     let mut sizes: libc::seccomp_notif_sizes = unsafe { std::mem::zeroed() };
     // SAFETY: the kernel fills `sizes`.
-    if unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_GET_NOTIF_SIZES, 0, &mut sizes as *mut _) } != 0 {
-        return Err(io::Error::other(format!("tracer: seccomp notification sizes: {}", io::Error::last_os_error())));
+    if unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_GET_NOTIF_SIZES,
+            0,
+            &mut sizes as *mut _,
+        )
+    } != 0
+    {
+        return Err(io::Error::other(format!(
+            "tracer: seccomp notification sizes: {}",
+            io::Error::last_os_error()
+        )));
     }
     // u64 elements: aligned for both structs.
     let words = |kernel: u16, ours: usize| (usize::from(kernel).max(ours)).div_ceil(8);
-    let mut req = vec![0u64; words(sizes.seccomp_notif, std::mem::size_of::<libc::seccomp_notif>())];
-    let mut resp = vec![0u64; words(sizes.seccomp_notif_resp, std::mem::size_of::<libc::seccomp_notif_resp>())];
+    let mut req = vec![
+        0u64;
+        words(
+            sizes.seccomp_notif,
+            std::mem::size_of::<libc::seccomp_notif>()
+        )
+    ];
+    let mut resp = vec![
+        0u64;
+        words(
+            sizes.seccomp_notif_resp,
+            std::mem::size_of::<libc::seccomp_notif_resp>()
+        )
+    ];
     let mut started = false;
     loop {
         let mut pfd = libc::pollfd {
@@ -327,7 +421,14 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
         }
         req.fill(0);
         // SAFETY: `req` is zeroed and at least as large as the kernel's seccomp_notif.
-        if unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_RECV, req.as_mut_ptr()) } != 0 {
+        if unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_RECV,
+                req.as_mut_ptr(),
+            )
+        } != 0
+        {
             // ENOENT: the caller was killed meanwhile.
             continue;
         }
@@ -342,7 +443,11 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
         if started && let Some(c) = CALLS.iter().find(|c| c.nr == nr) {
             seen.calls += 1;
             // The int `dirfd` is the low 32 bits of the argument.
-            let (dirfd, addr) = if c.at { (args[0] as i32, args[1]) } else { (libc::AT_FDCWD, args[0]) };
+            let (dirfd, addr) = if c.at {
+                (args[0] as i32, args[1])
+            } else {
+                (libc::AT_FDCWD, args[0])
+            };
             let follow = match c.nofollow {
                 Follow::Yes => true,
                 Follow::No => false,
@@ -372,7 +477,13 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
         }
         // An error (ENOENT: the caller is gone) leaves nothing to answer.
         // SAFETY: as above.
-        unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND, resp.as_mut_ptr()) };
+        unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                resp.as_mut_ptr(),
+            )
+        };
     }
 }
 
@@ -436,7 +547,8 @@ fn resolve(pid: libc::pid_t, dirfd: i32, path: &[u8], follow: bool) -> Option<Re
         let c = CString::new(p).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: plain data; zero is a valid value of every field.
         let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-        how.flags = (libc::O_PATH | libc::O_CLOEXEC | if follow { 0 } else { libc::O_NOFOLLOW }) as u64;
+        how.flags =
+            (libc::O_PATH | libc::O_CLOEXEC | if follow { 0 } else { libc::O_NOFOLLOW }) as u64;
         // Magic links (/proc/self/…) would resolve in xin, not in the job.
         how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS;
         // SAFETY: valid path, `how` and its size.
@@ -505,7 +617,11 @@ mod tests {
                 }
                 c if c == libc::BPF_RET => return i.k,
                 c if c == libc::BPF_JMP => {
-                    let hit = if code & 0xf0 == libc::BPF_JEQ { acc == i.k } else { acc & i.k != 0 };
+                    let hit = if code & 0xf0 == libc::BPF_JEQ {
+                        acc == i.k
+                    } else {
+                        acc & i.k != 0
+                    };
                     pc += 1 + usize::from(if hit { i.jt } else { i.jf });
                 }
                 _ => panic!("unexpected instruction {code:#x}"),
@@ -527,7 +643,12 @@ mod tests {
                 assert_eq!(verdict(c.nr, args), notify, "{c:?} nofollow");
             }
         }
-        for nr in [libc::SYS_read, libc::SYS_write, libc::SYS_fstat, libc::SYS_getdents64] {
+        for nr in [
+            libc::SYS_read,
+            libc::SYS_write,
+            libc::SYS_fstat,
+            libc::SYS_getdents64,
+        ] {
             assert_eq!(verdict(nr, [0; 6]), allow);
         }
     }

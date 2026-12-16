@@ -11,7 +11,9 @@ use std::sync::Arc;
 use fs_err as fs;
 use xin_remote::push::{receive, send};
 use xin_remote::{PushJob, Pushed, Remote, SecretKey, Server};
-use xin_store::{Digest, HashKind, Id, ImportMode, InitOptions, NixImport, NixPath, ScanSpec, Store, Value};
+use xin_store::{
+    Digest, HashKind, Id, ImportMode, InitOptions, NixImport, NixPath, ScanSpec, Store, Value,
+};
 
 fn push(from: &Store, to: &Store, jobs: &[PushJob]) -> Pushed {
     let (r1, w1) = std::io::pipe().unwrap();
@@ -79,7 +81,11 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     }];
 
     let pushed = push(&project, &server, &jobs);
-    assert_eq!((pushed.objects, pushed.nix), (2, usize::from(nix.is_some())), "{pushed:?}");
+    assert_eq!(
+        (pushed.objects, pushed.nix),
+        (2, usize::from(nix.is_some())),
+        "{pushed:?}"
+    );
     assert_eq!(pushed.claims, [("report".to_owned(), "new".to_owned())]);
     assert_eq!(pushed.store_id, server.header().store_id);
     assert!(server.has_object(&a) && server.has_object(&b));
@@ -88,16 +94,29 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     if let Some(p) = &nix {
         // A copy, usable from that store alone (D-47), with the record's metadata.
         let rec = server.nix_import(p).unwrap().unwrap();
-        let ImportMode::Copied(copy) = rec.mode else { panic!("{rec:?}") };
+        let ImportMode::Copied(copy) = rec.mode else {
+            panic!("{rec:?}")
+        };
         assert!(server.has_object(&copy));
-        assert_eq!(rec.nar_hash, project.nix_import(p).unwrap().unwrap().nar_hash);
-        assert_eq!(fs::read(server.object_path(&copy).join("bin/busybox")).unwrap(), fs::read(p.as_path().join("bin/busybox")).unwrap());
+        assert_eq!(
+            rec.nar_hash,
+            project.nix_import(p).unwrap().unwrap().nar_hash
+        );
+        assert_eq!(
+            fs::read(server.object_path(&copy).join("bin/busybox")).unwrap(),
+            fs::read(p.as_path().join("bin/busybox")).unwrap()
+        );
         assert_eq!(server.nix_refs(&b).unwrap(), std::slice::from_ref(p));
     }
     // Logged on both sides.
     for s in [&project, &server] {
         let recs = s.exec_records(&ih).unwrap();
-        assert!(recs.iter().any(|(_, r)| matches!(r, Value::Object(m) if m.get("kind") == Some(&Value::str("copy")))), "{recs:?}");
+        assert!(
+            recs.iter().any(
+                |(_, r)| matches!(r, Value::Object(m) if m.get("kind") == Some(&Value::str("copy")))
+            ),
+            "{recs:?}"
+        );
     }
 
     // Again: nothing to send, the claim is the same.
@@ -118,7 +137,10 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         let receiver = s.spawn(|| receive(&server, r1, w2));
         let e = send(&project, &bad, "lab", r2, w1).unwrap_err();
         snap!(e.to_string(), @"lost: its output oh_[hash] is not here");
-        assert!(receiver.join().unwrap().is_err(), "the receiver sees the sender go");
+        assert!(
+            receiver.join().unwrap().is_err(),
+            "the receiver sees the sender go"
+        );
     });
 
     // A Nix path that isn't what Nix recorded is refused, and nothing of it is kept.
@@ -130,7 +152,11 @@ fn push_copies_the_closure_nix_paths_and_claims() {
         let ingested = liar.ingest_from(&a_dir, &[]).unwrap().0;
         assert_eq!(ingested, a);
         let st = liar.stage().unwrap();
-        fs::write(st.payload(), format!("uses {}\nand {p}/bin/busybox\n", a.digest.to_hex())).unwrap();
+        fs::write(
+            st.payload(),
+            format!("uses {}\nand {p}/bin/busybox\n", a.digest.to_hex()),
+        )
+        .unwrap();
         assert_eq!(liar.commit(&st, &scan).unwrap().oh, b);
         liar.claim(&ih, &outputs, None).unwrap();
         let fresh = Store::init(&tmp.path().join("fresh"), InitOptions::default()).unwrap();
@@ -149,7 +175,15 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     // The server hands the pushed claim out, signed.
     let key = SecretKey::generate("lab-1").unwrap();
     let public = key.public();
-    let srv = Arc::new(Server::bind("127.0.0.1:0", Store::open(server.root(), None).unwrap(), key, 2).unwrap());
+    let srv = Arc::new(
+        Server::bind(
+            "127.0.0.1:0",
+            Store::open(server.root(), None).unwrap(),
+            key,
+            2,
+        )
+        .unwrap(),
+    );
     let url = format!("http://{}", srv.addr().unwrap());
     std::thread::spawn({
         let s = srv.clone();

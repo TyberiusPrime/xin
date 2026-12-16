@@ -32,7 +32,13 @@ extern "C" fn on_interrupt(sig: libc::c_int) {
     // stopping an IFD round, D-110).
     if sig == libc::SIGINT {
         // SAFETY: write(2) is async-signal-safe; the bytes are static.
-        unsafe { libc::write(libc::STDERR_FILENO, STOPPING.as_ptr().cast(), STOPPING.len()) };
+        unsafe {
+            libc::write(
+                libc::STDERR_FILENO,
+                STOPPING.as_ptr().cast(),
+                STOPPING.len(),
+            )
+        };
     }
 }
 

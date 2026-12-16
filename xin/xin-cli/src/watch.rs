@@ -43,7 +43,11 @@ pub struct Program {
 
 impl Program {
     pub fn new(path: PathBuf, store: Option<PathBuf>, made_from: &xin_py::MadeFrom) -> Self {
-        Program { path, store, made_from: made_from.clone() }
+        Program {
+            path,
+            store,
+            made_from: made_from.clone(),
+        }
     }
 
     fn remember(&mut self, files: xin_py::MadeFrom) {
@@ -52,7 +56,10 @@ impl Program {
 
     /// The first file the last run was made from that changed since.
     fn changed(&self) -> Option<&Path> {
-        self.made_from.iter().find(|(f, fp)| xin_py::fingerprint(f) != **fp).map(|(f, _)| f.as_path())
+        self.made_from
+            .iter()
+            .find(|(f, fp)| xin_py::fingerprint(f) != **fp)
+            .map(|(f, _)| f.as_path())
     }
 }
 
@@ -88,7 +95,9 @@ type Pins = BTreeMap<xin_store::Id, (xin_store::Value, BTreeSet<String>)>;
 
 fn read_pins(root: &Path) -> Result<Pins, String> {
     let l = xin_store::LockFile::load(&root.join("xin.lock")).map_err(|e| e.to_string())?;
-    Ok(l.entries().map(|(k, e)| (*k, (e.pin.clone(), e.used_by.clone()))).collect())
+    Ok(l.entries()
+        .map(|(k, e)| (*k, (e.pin.clone(), e.used_by.clone())))
+        .collect())
 }
 
 /// The jobs whose pins are in `before` but gone from `now`, or different there. New pins
@@ -175,7 +184,8 @@ impl<'a> FileWatch<'a> {
             }
             self.dirty = self.inotify.wait(TICK)?;
         }
-        self.status.phase(Some("change seen: checking what changed".into()));
+        self.status
+            .phase(Some("change seen: checking what changed".into()));
         let start = Instant::now();
         while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE)? {}
         self.dirty = false;
@@ -193,7 +203,11 @@ impl<'a> FileWatch<'a> {
 
     /// After a failed run of the program or a graph file that doesn't parse: what happens now.
     fn meanwhile(&self) -> &'static str {
-        if self.status.busy() { "the previous version's jobs keep running" } else { "nothing runs until the next change" }
+        if self.status.busy() {
+            "the previous version's jobs keep running"
+        } else {
+            "nothing runs until the next change"
+        }
     }
 
     /// One look: a new version if something changed (and the graph is usable).
@@ -233,18 +247,28 @@ impl<'a> FileWatch<'a> {
         let failed = ran == Rerun::Failed;
         let ran = ran != Rerun::No;
         let text = fs::read_to_string(&self.file).unwrap_or_default();
-        let parsed = xin_graph::parse(&text).map_err(|e| e.to_string()).and_then(|g| {
-            let t = g.target(&self.targets).map_err(|e| e.to_string())?;
-            Ok((g, t))
-        });
+        let parsed = xin_graph::parse(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|g| {
+                let t = g.target(&self.targets).map_err(|e| e.to_string())?;
+                Ok((g, t))
+            });
         let (graph, target) = match parsed {
             Ok(g) => g,
             Err(e) => {
                 if text != self.seen {
                     // Perhaps half-written by a generator: wait for the next change.
                     self.begin();
-                    eprintln!("{} {}: {e} ({})", crate::style::xin_error(), self.file.display(), self.meanwhile());
-                    self.status.broken(Some(format!("{} doesn't load", self.file.file_name().unwrap_or_default().to_string_lossy())));
+                    eprintln!(
+                        "{} {}: {e} ({})",
+                        crate::style::xin_error(),
+                        self.file.display(),
+                        self.meanwhile()
+                    );
+                    self.status.broken(Some(format!(
+                        "{} doesn't load",
+                        self.file.file_name().unwrap_or_default().to_string_lossy()
+                    )));
                     self.seen = text;
                 }
                 return None;
@@ -258,11 +282,19 @@ impl<'a> FileWatch<'a> {
         if !failed {
             self.status.broken(None);
         }
-        let lock_changed: BTreeSet<String> = self.lock_jobs.iter().filter(|j| graph.nodes.contains_key(*j)).cloned().collect();
+        let lock_changed: BTreeSet<String> = self
+            .lock_jobs
+            .iter()
+            .filter(|j| graph.nodes.contains_key(*j))
+            .cloned()
+            .collect();
         self.lock_jobs.clear();
         if text == self.text && sources == self.sources && lock_changed.is_empty() {
             if ran && !failed {
-                println!("{}", crate::style::header("--- the same graph: nothing to do"));
+                println!(
+                    "{}",
+                    crate::style::header("--- the same graph: nothing to do")
+                );
                 println!("{}", crate::style::quiet("watching for changes"));
             }
             return None;
@@ -299,16 +331,34 @@ impl<'a> FileWatch<'a> {
         if !sources_changed.is_empty() {
             what.push(format!("the sources of {}", names(&sources_changed)));
         }
-        let mut what = if what.is_empty() { String::new() } else { format!("{} changed", what.join(" and ")) };
+        let mut what = if what.is_empty() {
+            String::new()
+        } else {
+            format!("{} changed", what.join(" and "))
+        };
         if !lock_changed.is_empty() {
-            what.push_str(&format!("{}xin.lock changed for {}", if what.is_empty() { "" } else { ", " }, names(&lock_changed)));
+            what.push_str(&format!(
+                "{}xin.lock changed for {}",
+                if what.is_empty() { "" } else { ", " },
+                names(&lock_changed)
+            ));
         }
-        let what = if ran { String::new() } else { format!("{} {what}: ", now()) };
+        let what = if ran {
+            String::new()
+        } else {
+            format!("{} {what}: ", now())
+        };
         let changed: BTreeSet<String> = sources_changed.into_iter().chain(lock_changed).collect();
         if !ran {
             self.begin();
         }
-        println!("{}", crate::style::header(&format!("--- {what}new version, snapshot {}", crate::snapshot::snap8(&snapshot))));
+        println!(
+            "{}",
+            crate::style::header(&format!(
+                "--- {what}new version, snapshot {}",
+                crate::snapshot::snap8(&snapshot)
+            ))
+        );
         self.text = text;
         self.sources = sources;
         Some(Version {
@@ -331,24 +381,43 @@ impl FileWatch<'_> {
     /// so first, so that its output comes under that line (D-80). It writes the graph file
     /// only when the graph changed.
     fn rerun(&mut self) -> Rerun {
-        let Some(p) = &self.program else { return Rerun::No };
+        let Some(p) = &self.program else {
+            return Rerun::No;
+        };
         let graph = xin_graph::parse(&self.text).ok();
         let sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
         let changed_sources: Vec<String> = match &sources {
-            Some(now) => now.iter().filter(|(id, fp)| self.sources.get(*id) != Some(*fp)).map(|(id, _)| id.clone()).collect(),
+            Some(now) => now
+                .iter()
+                .filter(|(id, fp)| self.sources.get(*id) != Some(*fp))
+                .map(|(id, _)| id.clone())
+                .collect(),
             None => Vec::new(),
         };
-        let what = match (p.changed(), changed_sources.is_empty(), self.lock_jobs.is_empty()) {
-            (Some(f), ..) => format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()),
+        let what = match (
+            p.changed(),
+            changed_sources.is_empty(),
+            self.lock_jobs.is_empty(),
+        ) {
+            (Some(f), ..) => format!(
+                "{} changed",
+                f.strip_prefix(&self.root).unwrap_or(f).display()
+            ),
             (None, false, _) => format!("the sources of {} changed", changed_sources.join(", ")),
             (None, true, false) => format!("xin.lock changed for {}", names(&self.lock_jobs)),
             (None, true, true) => return Rerun::No,
         };
-        let program = p.path.file_name().map_or_else(|| p.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let program = p.path.file_name().map_or_else(
+            || p.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let path = p.path.clone();
         let store = p.store.clone();
         self.begin();
-        println!("{}", crate::style::header(&format!("--- {} {what}: running {program}", now())));
+        println!(
+            "{}",
+            crate::style::header(&format!("--- {} {what}: running {program}", now()))
+        );
         self.status.phase(Some(format!("running {program}")));
         // Until a run isn't stopped by a change (D-110).
         let mut sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
@@ -362,7 +431,8 @@ impl FileWatch<'_> {
             let stopper = Arc::new(Stopper::default());
             let (r, loaded, why) = std::thread::scope(|scope| {
                 let s = stopper.clone();
-                let run = scope.spawn(|| crate::run_program_loaded(&path, store.as_deref(), Some(s)));
+                let run =
+                    scope.spawn(|| crate::run_program_loaded(&path, store.as_deref(), Some(s)));
                 let mut why: Option<Option<String>> = None;
                 while !run.is_finished() {
                     if why.is_none() && crate::interrupt::interrupted() {
@@ -373,7 +443,9 @@ impl FileWatch<'_> {
                         continue;
                     }
                     let start = Instant::now();
-                    while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE).unwrap_or(false) {}
+                    while start.elapsed() < SETTLE_MAX && self.inotify.wait(SETTLE).unwrap_or(false)
+                    {
+                    }
                     if let Some(what) = self.changed_meanwhile(graph.as_ref(), sources.as_ref()) {
                         stopper.stop();
                         why = Some(Some(what));
@@ -387,7 +459,13 @@ impl FileWatch<'_> {
                 // Ctrl-C: xin stops.
                 Some(None) => return Rerun::Stopped,
                 Some(Some(what)) => {
-                    println!("{}", crate::style::header(&format!("--- {} {what}: stopping {program}, running it again", now())));
+                    println!(
+                        "{}",
+                        crate::style::header(&format!(
+                            "--- {} {what}: stopping {program}, running it again",
+                            now()
+                        ))
+                    );
                     sources = graph.as_ref().map(|g| fingerprints(&self.root, g));
                 }
             }
@@ -404,7 +482,10 @@ impl FileWatch<'_> {
                     eprintln!("{} {e}", crate::style::xin_error());
                     crate::error::print_trace(&e);
                 }
-                println!("{}", crate::style::quiet(&format!("{program} failed: {}", self.meanwhile())));
+                println!(
+                    "{}",
+                    crate::style::quiet(&format!("{program} failed: {}", self.meanwhile()))
+                );
                 self.status.broken(Some(format!("{program} failed")));
                 if let Some(p) = &mut self.program {
                     p.remember(loaded);
@@ -419,12 +500,23 @@ impl FileWatch<'_> {
 impl FileWatch<'_> {
     /// While the program runs (D-110): what changed of the files it is made from (as last
     /// known), or of the sources of `graph` since `sources`.
-    fn changed_meanwhile(&self, graph: Option<&Graph>, sources: Option<&BTreeMap<String, Option<Digest>>>) -> Option<String> {
+    fn changed_meanwhile(
+        &self,
+        graph: Option<&Graph>,
+        sources: Option<&BTreeMap<String, Option<Digest>>>,
+    ) -> Option<String> {
         if let Some(f) = self.program.as_ref().and_then(|p| p.changed()) {
-            return Some(format!("{} changed", f.strip_prefix(&self.root).unwrap_or(f).display()));
+            return Some(format!(
+                "{} changed",
+                f.strip_prefix(&self.root).unwrap_or(f).display()
+            ));
         }
         let (graph, before) = (graph?, sources?);
-        let changed: Vec<String> = fingerprints(&self.root, graph).into_iter().filter(|(id, fp)| before.get(id) != Some(fp)).map(|(id, _)| id).collect();
+        let changed: Vec<String> = fingerprints(&self.root, graph)
+            .into_iter()
+            .filter(|(id, fp)| before.get(id) != Some(fp))
+            .map(|(id, _)| id)
+            .collect();
         (!changed.is_empty()).then(|| format!("the sources of {} changed", changed.join(", ")))
     }
 }
@@ -474,7 +566,10 @@ impl Stopper {
 
     /// `pid` is about to be waited for: no longer signalled (its pid may be reused after).
     pub fn ended(&self, pid: u32) {
-        self.children.lock().expect("not poisoned").retain(|(p, _)| *p != pid);
+        self.children
+            .lock()
+            .expect("not poisoned")
+            .retain(|(p, _)| *p != pid);
     }
 }
 
@@ -515,12 +610,19 @@ pub fn until_loaded(
     };
     loop {
         let inotify = Inotify::new()?;
-        for d in files.keys().map(|f| existing_dir(f)).collect::<BTreeSet<_>>() {
+        for d in files
+            .keys()
+            .map(|f| existing_dir(f))
+            .collect::<BTreeSet<_>>()
+        {
             inotify.add(&d)?;
         }
         let broken = files.keys().last().map(|f| name(f)).unwrap_or_default();
         status.broken(Some(format!("{broken} doesn't load: fix it")));
-        println!("{}", crate::style::quiet("nothing runs: watching for changes"));
+        println!(
+            "{}",
+            crate::style::quiet("nothing runs: watching for changes")
+        );
         // The fingerprints are from before the attempt read the files (D-109): what changed
         // since, also before the watches were set up, is found by the first look.
         let mut look = true;
@@ -541,7 +643,14 @@ pub fn until_loaded(
             }
         };
         println!();
-        println!("{}", crate::style::header(&format!("--- {} {} changed: trying again", now(), name(&changed))));
+        println!(
+            "{}",
+            crate::style::header(&format!(
+                "--- {} {} changed: trying again",
+                now(),
+                name(&changed)
+            ))
+        );
         status.phase(Some("loading the graph".into()));
         let r = attempt();
         status.phase(None);
@@ -561,11 +670,17 @@ pub fn until_loaded(
 /// The local time, for the line that starts a rerun or a new version (D-80): where it
 /// began, when scrolling back.
 pub(crate) fn now() -> String {
-    jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%H:%M:%S").to_string()
+    jiff::tz::TimeZone::system()
+        .to_datetime(jiff::Timestamp::now())
+        .strftime("%H:%M:%S")
+        .to_string()
 }
 
 fn names(ids: &BTreeSet<String>) -> String {
-    ids.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+    ids.iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The watched sources of `graph`: ingest and reference paths, and project-local flakes.
@@ -600,14 +715,20 @@ fn existing_dir(path: &Path) -> PathBuf {
             None => break,
         }
     }
-    let d = if d.as_os_str().is_empty() { Path::new(".") } else { d };
+    let d = if d.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        d
+    };
     d.to_owned()
 }
 
 /// `dir` and the directories below it (symlinks not followed).
 fn tree_dirs(dir: &Path, out: &mut BTreeSet<PathBuf>) {
     out.insert(dir.to_owned());
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             tree_dirs(&e.path(), out);
@@ -625,10 +746,15 @@ impl Inotify {
         // SAFETY: plain syscall; the fd is owned from here on.
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if fd < 0 {
-            return Err(io::Error::other(format!("inotify_init1: {}", io::Error::last_os_error())));
+            return Err(io::Error::other(format!(
+                "inotify_init1: {}",
+                io::Error::last_os_error()
+            )));
         }
         // SAFETY: a fresh fd nothing else owns.
-        Ok(Inotify { fd: unsafe { OwnedFd::from_raw_fd(fd) } })
+        Ok(Inotify {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        })
     }
 
     fn add(&self, dir: &Path) -> io::Result<()> {
@@ -655,7 +781,10 @@ impl Inotify {
             } else {
                 ""
             };
-            return Err(io::Error::new(e.kind(), format!("inotify_add_watch {}: {e}{hint}", dir.display())));
+            return Err(io::Error::new(
+                e.kind(),
+                format!("inotify_add_watch {}: {e}{hint}", dir.display()),
+            ));
         }
         Ok(())
     }
@@ -671,7 +800,11 @@ impl Inotify {
         let n = unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) };
         if n < 0 {
             let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(io::Error::other(format!("poll on inotify: {e}"))) };
+            return if e.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(io::Error::other(format!("poll on inotify: {e}")))
+            };
         }
         if n == 0 {
             return Ok(false);

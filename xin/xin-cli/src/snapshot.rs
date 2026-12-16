@@ -19,7 +19,10 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
     if let Some(rest) = what.strip_prefix("HEAD") {
         let n: usize = match rest {
             "" => 0,
-            r => r.strip_prefix('~').and_then(|n| n.parse().ok()).with_context(|| format!("bad snapshot {what:?}"))?,
+            r => r
+                .strip_prefix('~')
+                .and_then(|n| n.parse().ok())
+                .with_context(|| format!("bad snapshot {what:?}"))?,
         };
         let h = store.history().pass()?;
         return h
@@ -32,10 +35,19 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
     if let Ok(Some(id)) = store.bookmark(what) {
         return Ok(id);
     }
-    let prefix = what.strip_prefix("snap_").unwrap_or(what).to_ascii_lowercase();
+    let prefix = what
+        .strip_prefix("snap_")
+        .unwrap_or(what)
+        .to_ascii_lowercase();
     if prefix.len() >= 4 && prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         // Any working directory's snapshot (D-68): a hash names it wherever it was built.
-        let mut found: Vec<Id> = store.all_history().pass()?.into_iter().map(|e| e.snap).filter(|s| s.digest.to_hex().starts_with(&prefix)).collect();
+        let mut found: Vec<Id> = store
+            .all_history()
+            .pass()?
+            .into_iter()
+            .map(|e| e.snap)
+            .filter(|s| s.digest.to_hex().starts_with(&prefix))
+            .collect();
         found.sort();
         found.dedup();
         match &found[..] {
@@ -74,7 +86,11 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
     let jobs = m
         .get("jobs")
         .and_then(obj)
-        .map(|j| j.iter().filter_map(|(k, v)| Some((k.clone(), obj(v)?.clone()))).collect())
+        .map(|j| {
+            j.iter()
+                .filter_map(|(k, v)| Some((k.clone(), obj(v)?.clone())))
+                .collect()
+        })
         .unwrap_or_default();
     Ok((m, jobs))
 }
@@ -82,14 +98,28 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 /// Link the outputs of `snap` into `dir` (D-55) and say what couldn't be linked: laid out like
 /// that build's view (its graph's target export, D-61), or with `per_job` every job at
 /// `<job id>/<output>`.
-pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_job: bool) -> Res<()> {
+pub fn view(
+    store: &Store,
+    snap: &Id,
+    dir: &Path,
+    project: Option<&Path>,
+    per_job: bool,
+) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     if m.get("finished") != Some(&Value::Bool(true)) {
-        return Err(err!("snapshot {} has no result (xin was killed, or is still running)", snap8(snap)));
+        return Err(err!(
+            "snapshot {} has no result (xin was killed, or is still running)",
+            snap8(snap)
+        ));
     }
     let target = match per_job {
         true => None,
-        false => Some(snapshot_target(store, &m).wrap(|e| format!("snapshot {}: {e} (`xin snapshot link --jobs` lays it out per job)", snap8(snap)))?),
+        false => Some(snapshot_target(store, &m).wrap(|e| {
+            format!(
+                "snapshot {}: {e} (`xin snapshot link --jobs` lays it out per job)",
+                snap8(snap)
+            )
+        })?),
     };
     match target {
         Some(t) => {
@@ -99,7 +129,9 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                     let outs = job.get("outputs").and_then(obj).map(|o| {
                         o.iter()
                             .filter_map(|(k, v)| match v {
-                                Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+                                Value::Str(x) => {
+                                    Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?))
+                                }
                                 _ => None,
                             })
                             .collect()
@@ -113,7 +145,13 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                 })
                 .collect();
             let out = xin_graph::results::assemble(dir, store, &t.leaves, &values).pass()?;
-            println!("{}/: {} entr{} of snapshot {}", dir.display(), out.linked, if out.linked == 1 { "y" } else { "ies" }, snap8(snap));
+            println!(
+                "{}/: {} entr{} of snapshot {}",
+                dir.display(),
+                out.linked,
+                if out.linked == 1 { "y" } else { "ies" },
+                snap8(snap)
+            );
             if !out.missing.is_empty() {
                 println!("left out:");
                 for (at, why) in &out.missing {
@@ -130,13 +168,17 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                         let o: BTreeMap<String, Id> = o
                             .iter()
                             .filter_map(|(k, v)| match v {
-                                Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+                                Value::Str(x) => {
+                                    Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?))
+                                }
                                 _ => None,
                             })
                             .collect();
                         outputs.insert(id.clone(), o);
                     }
-                    None if s(job, "state") != "resolved" => without.push(format!("{id} ({})", s(job, "state"))),
+                    None if s(job, "state") != "resolved" => {
+                        without.push(format!("{id} ({})", s(job, "state")))
+                    }
                     None => {}
                 }
             }
@@ -146,7 +188,11 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
                 dir.display(),
                 upd.linked,
                 snap8(snap),
-                if upd.removed > 0 { format!(", {} old link(s) removed", upd.removed) } else { String::new() }
+                if upd.removed > 0 {
+                    format!(", {} old link(s) removed", upd.removed)
+                } else {
+                    String::new()
+                }
             );
             if !upd.missing.is_empty() {
                 println!(
@@ -162,8 +208,20 @@ pub fn view(store: &Store, snap: &Id, dir: &Path, project: Option<&Path>, per_jo
     // Only views in the project root are known to `xin store gc`.
     let protected = project.is_some_and(|root| {
         let canon = |p: &Path| fs::canonicalize(p).ok();
-        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
-            && dir.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).and_then(canon) == canon(root)
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
+            && dir
+                .parent()
+                .map(|p| {
+                    if p.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        p
+                    }
+                })
+                .and_then(canon)
+                == canon(root)
     });
     if protected {
         println!("protected: `xin store gc` keeps what it links to (a view in the project root)");
@@ -207,10 +265,15 @@ fn outputs_str(job: &BTreeMap<String, Value>) -> String {
     match job.get("outputs").and_then(obj) {
         Some(o) => o
             .iter()
-            .map(|(k, v)| format!("{k}={}", short(match v {
-                Value::Str(x) => x,
-                _ => "?",
-            })))
+            .map(|(k, v)| {
+                format!(
+                    "{k}={}",
+                    short(match v {
+                        Value::Str(x) => x,
+                        _ => "?",
+                    })
+                )
+            })
             .collect::<Vec<_>>()
             .join(" "),
         None => String::new(),
@@ -251,7 +314,11 @@ fn markers(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
             m.push(format!("bookmark {name}"));
         }
     }
-    Ok(if m.is_empty() { String::new() } else { format!("  [{}]", m.join(", ")) })
+    Ok(if m.is_empty() {
+        String::new()
+    } else {
+        format!("  [{}]", m.join(", "))
+    })
 }
 
 fn vcs_str(m: &BTreeMap<String, Value>) -> String {
@@ -260,12 +327,20 @@ fn vcs_str(m: &BTreeMap<String, Value>) -> String {
         // jj (D-66): the working-copy commit, which has exactly the files of that moment.
         Some(v) if v.contains_key("jj") => {
             let j = v.get("jj").and_then(obj).cloned().unwrap_or_default();
-            format!("jj {} {}", cut(s(&j, "change"), 8), cut(s(&j, "commit"), 10))
+            format!(
+                "jj {} {}",
+                cut(s(&j, "change"), 8),
+                cut(s(&j, "commit"), 10)
+            )
         }
         Some(v) => format!(
             "git {}{}",
             cut(s(v, "git"), 10),
-            if v.get("dirty") == Some(&Value::Bool(true)) { " (dirty)" } else { "" }
+            if v.get("dirty") == Some(&Value::Bool(true)) {
+                " (dirty)"
+            } else {
+                ""
+            }
         ),
         None => String::new(),
     }
@@ -273,7 +348,11 @@ fn vcs_str(m: &BTreeMap<String, Value>) -> String {
 
 /// The jj operation of a snapshot (D-66), for `xin snapshot show`.
 fn jj_op(m: &BTreeMap<String, Value>) -> Option<String> {
-    let j = m.get("project_vcs").and_then(obj)?.get("jj").and_then(obj)?;
+    let j = m
+        .get("project_vcs")
+        .and_then(obj)?
+        .get("jj")
+        .and_then(obj)?;
     Some(s(j, "op").chars().take(12).collect())
 }
 
@@ -301,11 +380,17 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     let m = store.snapshot(snap).pass()?;
     let m = obj(&m).context("bad snapshot record")?;
     if fs::symlink_metadata(dir).is_ok() {
-        return Err(err!("{}: exists; `xin snapshot clone` only makes a new directory", dir.display()));
+        return Err(err!(
+            "{}: exists; `xin snapshot clone` only makes a new directory",
+            dir.display()
+        ));
     }
     let inside = |p: &str| {
         let rel = Path::new(p);
-        rel.is_relative() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        rel.is_relative()
+            && rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
     };
     let object = |field: &str| -> Res<Option<Vec<u8>>> {
         match Id::parse_as(HashKind::Oh, s(m, field)) {
@@ -334,14 +419,33 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     let jobs = m.get("jobs").and_then(obj).cloned().unwrap_or_default();
     let (mut data, mut no_data) = (Vec::new(), Vec::new());
     let g = Value::decode_lenient(&graph).wrap(|e| format!("the snapshot's graph: {e}"))?;
-    for (id, node) in obj(&g).and_then(|g| g.get("nodes")).and_then(obj).into_iter().flatten() {
-        let Some(node) = obj(node).filter(|n| s(n, "kind") == "ingest") else { continue };
-        let path = node.get("drv").and_then(obj).map(|d| s(d, "path").to_owned()).unwrap_or_default();
+    for (id, node) in obj(&g)
+        .and_then(|g| g.get("nodes"))
+        .and_then(obj)
+        .into_iter()
+        .flatten()
+    {
+        let Some(node) = obj(node).filter(|n| s(n, "kind") == "ingest") else {
+            continue;
+        };
+        let path = node
+            .get("drv")
+            .and_then(obj)
+            .map(|d| s(d, "path").to_owned())
+            .unwrap_or_default();
         if !inside(&path) {
             continue; // outside the project: still where it was
         }
-        let out = jobs.get(id).and_then(obj).and_then(|j| j.get("outputs")).and_then(obj).map(|o| s(o, "out").to_owned());
-        match out.and_then(|o| Id::parse_as(HashKind::Oh, &o).ok()).filter(|oh| store.has_object(oh)) {
+        let out = jobs
+            .get(id)
+            .and_then(obj)
+            .and_then(|j| j.get("outputs"))
+            .and_then(obj)
+            .map(|o| s(o, "out").to_owned());
+        match out
+            .and_then(|o| Id::parse_as(HashKind::Oh, &o).ok())
+            .filter(|oh| store.has_object(oh))
+        {
             Some(oh) => data.push((path, oh)),
             None => no_data.push(path),
         }
@@ -349,7 +453,16 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
 
     fs::create_dir_all(dir.join(".xin")).pass()?;
     let dir = fs::canonicalize(dir).pass()?;
-    for (path, bytes) in files.iter().chain([("xin.json".to_owned(), graph)].iter()).chain(lock.iter().map(|l| ("xin.lock".to_owned(), l.clone())).collect::<Vec<_>>().iter()) {
+    for (path, bytes) in files
+        .iter()
+        .chain([("xin.json".to_owned(), graph)].iter())
+        .chain(
+            lock.iter()
+                .map(|l| ("xin.lock".to_owned(), l.clone()))
+                .collect::<Vec<_>>()
+                .iter(),
+        )
+    {
         let p = dir.join(path);
         fs::create_dir_all(p.parent().expect("in dir")).pass()?;
         fs::write(&p, bytes).pass()?;
@@ -357,18 +470,38 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
     // One store: `.xin/store` leads to the project's (relative, so a repository holding both
     // can move), with our own HEAD and history.
     let project_store = fs::canonicalize(store.root()).pass()?;
-    fs_err::os::unix::fs::symlink(xin_graph::results::relative_to(&project_store, &dir.join(".xin")), dir.join(".xin/store")).pass()?;
-    fs::write(dir.join(".xin/.gitignore"), "# Written by xin: everything here is generated.\n*\n").pass()?;
+    fs_err::os::unix::fs::symlink(
+        xin_graph::results::relative_to(&project_store, &dir.join(".xin")),
+        dir.join(".xin/store"),
+    )
+    .pass()?;
+    fs::write(
+        dir.join(".xin/.gitignore"),
+        "# Written by xin: everything here is generated.\n*\n",
+    )
+    .pass()?;
     let id = store.new_worktree(&dir).pass()?;
-    fs::write(dir.join(".xin").join(xin_store::history::WORKTREE_FILE), format!("{id}\n")).pass()?;
+    fs::write(
+        dir.join(".xin").join(xin_store::history::WORKTREE_FILE),
+        format!("{id}\n"),
+    )
+    .pass()?;
     let ours = Store::open(&dir.join(".xin/store"), None).pass()?;
     ours.advance_head(snap).pass()?;
     for (path, oh) in &data {
         let link = dir.join(path);
         let parent = link.parent().expect("in dir");
         fs::create_dir_all(parent).pass()?;
-        let rel = store.object_path(oh).strip_prefix(store.root()).map(Path::to_owned).map_err(|_| err!("object outside the store"))?;
-        fs_err::os::unix::fs::symlink(xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent), &link).pass()?;
+        let rel = store
+            .object_path(oh)
+            .strip_prefix(store.root())
+            .map(Path::to_owned)
+            .map_err(|_| err!("object outside the store"))?;
+        fs_err::os::unix::fs::symlink(
+            xin_graph::results::relative_to(&dir.join(".xin/store").join(rel), parent),
+            &link,
+        )
+        .pass()?;
     }
     println!(
         "{}/: snapshot {}: {n_sources} source file(s), xin.json{}, {} ingested input(s) linked",
@@ -378,24 +511,39 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
         data.len()
     );
     if n_sources == 0 && gone.is_empty() {
-        println!("no sources recorded (a hand-written graph has none, and older snapshots don't): xin.json is what there is");
+        println!(
+            "no sources recorded (a hand-written graph has none, and older snapshots don't): xin.json is what there is"
+        );
     }
     if !gone.is_empty() {
         println!("gone when the snapshot was made: {}", gone.join(" "));
     }
     if !skipped.is_empty() {
-        println!("left out (not a path inside the project): {}", skipped.join(" "));
+        println!(
+            "left out (not a path inside the project): {}",
+            skipped.join(" ")
+        );
     }
     if !no_data.is_empty() {
-        println!("ingested data no longer in the store (a build there ingests it again, if it's there): {}", no_data.join(" "));
+        println!(
+            "ingested data no longer in the store (a build there ingests it again, if it's there): {}",
+            no_data.join(" ")
+        );
     }
     // Its result view, where its build put it.
-    let view_dir = m.get("view").and_then(obj).map(|v| s(v, "dir").to_owned()).filter(|d| !d.is_empty());
+    let view_dir = m
+        .get("view")
+        .and_then(obj)
+        .map(|v| s(v, "dir").to_owned())
+        .filter(|d| !d.is_empty());
     let view_dir = view_dir.unwrap_or_else(|| xin_graph::format::RESULTS_DIR.to_owned());
     if let Err(e) = view(&ours, snap, &dir.join(view_dir), Some(&dir), false) {
         println!("no results linked: {e}");
     }
-    println!("its own history: `xin snapshot list` there starts at {}; the store is the project's", snap8(snap));
+    println!(
+        "its own history: `xin snapshot list` there starts at {}; the store is the project's",
+        snap8(snap)
+    );
     Ok(())
 }
 
@@ -418,7 +566,10 @@ pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
                 Some(None) => return Err(err!("{path} was gone when the snapshot was made")),
                 None => {
                     let known: Vec<&str> = all.keys().map(String::as_str).collect();
-                    return Err(err!("no source {path:?} in this snapshot (sources: {})", known.join(", ")));
+                    return Err(err!(
+                        "no source {path:?} in this snapshot (sources: {})",
+                        known.join(", ")
+                    ));
                 }
             }
         }
@@ -444,7 +595,16 @@ fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
 
 /// Job states, in the order of `xin snapshot list`'s columns: what ran, then what didn't.
 /// `interrupted` last: piped tables keep their columns where they were.
-const STATES: [&str; 8] = ["built", "cached", "placed", "failed", "blocked", "skipped", "superseded", "interrupted"];
+const STATES: [&str; 8] = [
+    "built",
+    "cached",
+    "placed",
+    "failed",
+    "blocked",
+    "skipped",
+    "superseded",
+    "interrupted",
+];
 
 /// The states of inputs (leaves): `xin snapshot list` counts those that changed, not all of them.
 const LEAVES: [&str; 4] = ["ingested", "referenced", "fetched", "resolved"];
@@ -476,7 +636,13 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) {
 /// are right-aligned (counts), and those from `group.0` on have a line above them with the
 /// label `group.1`. `notes` are lines between the rows: `(i, text)` goes before row `i` (on
 /// stderr when piped, so the rows stay a clean table).
-fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option<(usize, &str)>, notes: &[(usize, String)]) {
+fn table_with(
+    header: &[&str],
+    rows: &[Vec<String>],
+    right: usize,
+    group: Option<(usize, &str)>,
+    notes: &[(usize, String)],
+) {
     if !tty() {
         for (_, n) in notes {
             eprintln!("{n}");
@@ -484,7 +650,14 @@ fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option
         // For `cut -f`, `awk -F'\t'`, spreadsheets: tab-separated, every column (so their
         // positions don't depend on the rows), no decoration, counts as numbers.
         let clean = |c: &str| c.replace(['\t', '\n'], " ");
-        println!("{}", header.iter().map(|h| clean(h)).collect::<Vec<_>>().join("\t"));
+        println!(
+            "{}",
+            header
+                .iter()
+                .map(|h| clean(h))
+                .collect::<Vec<_>>()
+                .join("\t")
+        );
         for r in rows {
             let cells = (0..header.len()).map(|i| match r.get(i).map(String::as_str) {
                 Some("") | None if i >= right => "0".to_owned(),
@@ -495,9 +668,20 @@ fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option
         return;
     }
     // Columns empty in every row go (with a header only, there's nothing to show).
-    let keep: Vec<usize> = (0..header.len()).filter(|&i| rows.is_empty() || rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()))).collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| {
+            rows.is_empty() || rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()))
+        })
+        .collect();
     let header: Vec<&str> = keep.iter().map(|&i| header[i]).collect();
-    let rows: Vec<Vec<String>> = rows.iter().map(|r| keep.iter().map(|&i| r.get(i).cloned().unwrap_or_default()).collect()).collect();
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| {
+            keep.iter()
+                .map(|&i| r.get(i).cloned().unwrap_or_default())
+                .collect()
+        })
+        .collect();
     let right = keep.iter().take_while(|&&i| i < right).count();
     let group = group.map(|(g, label)| (keep.iter().take_while(|&&i| i < g).count(), label));
     let (header, rows) = (&header[..], &rows[..]);
@@ -553,11 +737,18 @@ fn table_with(header: &[&str], rows: &[Vec<String>], right: usize, group: Option
 /// Where snapshots were pruned (D-105), as notes for a history table: merged where nothing
 /// is left between them, and only those after `after_ms` (the snapshot before what is shown).
 /// `row_times` are the times of the table's rows, oldest first.
-fn prune_notes(store: &Store, all: &[HistoryEntry], after_ms: i64, row_times: &[i64]) -> Res<Vec<(usize, String)>> {
+fn prune_notes(
+    store: &Store,
+    all: &[HistoryEntry],
+    after_ms: i64,
+    row_times: &[i64],
+) -> Res<Vec<(usize, String)>> {
     let mut merged: Vec<xin_store::PruneMarker> = vec![];
     for m in store.prune_markers().pass()? {
         if let Some(last) = merged.last_mut()
-            && !all.iter().any(|e| e.time_ms > last.last_ms && e.time_ms < m.first_ms)
+            && !all
+                .iter()
+                .any(|e| e.time_ms > last.last_ms && e.time_ms < m.first_ms)
         {
             last.first_ms = last.first_ms.min(m.first_ms);
             last.last_ms = last.last_ms.max(m.last_ms);
@@ -578,9 +769,16 @@ fn prune_notes(store: &Store, all: &[HistoryEntry], after_ms: i64, row_times: &[
             } else {
                 format!("{} to {}", utc(m.first_ms), utc(m.last_ms))
             };
-            let n = if m.count == 1 { "1 snapshot".to_owned() } else { format!("{} snapshots", m.count) };
+            let n = if m.count == 1 {
+                "1 snapshot".to_owned()
+            } else {
+                format!("{} snapshots", m.count)
+            };
             let text = format!("┄┄ {n} pruned on {}, made {made} UTC ┄┄", day(m.at_ms));
-            (at, crate::style::paint(crate::style::Stream::Out, crate::style::DIM, &text))
+            (
+                at,
+                crate::style::paint(crate::style::Stream::Out, crate::style::DIM, &text),
+            )
         })
         .collect())
 }
@@ -591,8 +789,14 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let total = all.len();
     let entries: Vec<HistoryEntry> = all.iter().rev().take(limit).cloned().collect();
     // The snapshot before the window: what the oldest row's inputs are compared with.
-    let before = all.len().checked_sub(entries.len() + 1).map(|i| all[i].snap);
-    let before_ms = all.len().checked_sub(entries.len() + 1).map_or(i64::MIN, |i| all[i].time_ms);
+    let before = all
+        .len()
+        .checked_sub(entries.len() + 1)
+        .map(|i| all[i].snap);
+    let before_ms = all
+        .len()
+        .checked_sub(entries.len() + 1)
+        .map_or(i64::MIN, |i| all[i].time_ms);
     if entries.is_empty() {
         println!("no history yet (run `xin build`)");
         return Ok(());
@@ -601,7 +805,10 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
     let older = total - entries.len();
     let more = || {
         if older > 0 {
-            let cmd = job.map_or_else(|| "snapshot list".to_owned(), |j| format!("job history {j}"));
+            let cmd = job.map_or_else(
+                || "snapshot list".to_owned(),
+                |j| format!("job history {j}"),
+            );
             let hint = format!("… {older} older snapshot(s) not shown: `xin {cmd} -n {total}`");
             if tty() {
                 println!("{hint}");
@@ -631,7 +838,10 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 counts.push(c);
                 // Inputs whose content differs from the snapshot before (or that are new).
                 let now = inputs(&jobs);
-                let changed = now.iter().filter(|(id, o)| prev_inputs.get(*id) != Some(*o)).count();
+                let changed = now
+                    .iter()
+                    .filter(|(id, o)| prev_inputs.get(*id) != Some(*o))
+                    .count();
                 prev_inputs = now;
                 let targets = match m.get("targets") {
                     Some(Value::Array(t)) if !t.is_empty() => t
@@ -650,7 +860,11 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                     refs(store, &e.snap, head)?,
                     targets,
                     vcs_str(&m),
-                    if changed > 0 { changed.to_string() } else { String::new() },
+                    if changed > 0 {
+                        changed.to_string()
+                    } else {
+                        String::new()
+                    },
                 ]);
             }
             // The job counts as a sub-table: a column per state that occurs, in a fixed order
@@ -666,9 +880,20 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                 states.retain(|st| counts.iter().any(|c| c.contains_key(st)));
             }
             for (row, c) in rows.iter_mut().zip(&counts) {
-                row.extend(states.iter().map(|st| c.get(st).map_or_else(String::new, usize::to_string)));
+                row.extend(
+                    states
+                        .iter()
+                        .map(|st| c.get(st).map_or_else(String::new, usize::to_string)),
+                );
             }
-            let mut header = vec!["TIME (UTC)", "SNAPSHOT", "REFS", "TARGETS", "SOURCE", "INPUTS"];
+            let mut header = vec![
+                "TIME (UTC)",
+                "SNAPSHOT",
+                "REFS",
+                "TARGETS",
+                "SOURCE",
+                "INPUTS",
+            ];
             let first = header.len();
             let upper: Vec<String> = states.iter().map(|st| st.to_uppercase()).collect();
             header.extend(upper.iter().map(String::as_str));
@@ -678,7 +903,9 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             let notes = prune_notes(store, &all, before_ms, &times)?;
             table_with(&header, &rows, first - 1, Some((first, "JOBS")), &notes);
             if tty() && rows.iter().any(|r| !r[first - 1].is_empty()) {
-                println!("(INPUTS = inputs whose content changed since the row above, or that are new)");
+                println!(
+                    "(INPUTS = inputs whose content changed since the row above, or that are new)"
+                );
             }
         }
         Some(job) => {
@@ -696,7 +923,9 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
                         continue;
                     }
                     let result = format!("{}{}", outputs_str(j), s(j, "nix_path"));
-                    let changed = prev.get(id).is_some_and(|p| *p != result && !result.is_empty());
+                    let changed = prev
+                        .get(id)
+                        .is_some_and(|p| *p != result && !result.is_empty());
                     if !result.is_empty() {
                         prev.insert(id.clone(), result.clone());
                     }
@@ -754,7 +983,10 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
         Some(Value::Int(t)) => format!("{} UTC", utc(*t)),
         _ => "?".into(),
     };
-    println!("snapshot {snap}{}", markers(store, snap, store.head().pass()?)?);
+    println!(
+        "snapshot {snap}{}",
+        markers(store, snap, store.head().pass()?)?
+    );
     println!("  time    {time}");
     if let Some(Value::Str(p)) = m.get("parent") {
         println!("  parent  {}", short(p));
@@ -769,14 +1001,34 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
     println!("  graph   {}  (--graph prints it)", short(s(&m, "graph")));
     let src = sources(&m);
     if !src.is_empty() {
-        let list: Vec<String> = src.iter().map(|(p, id)| if id.is_some() { p.clone() } else { format!("{p} (gone)") }).collect();
-        println!("  sources {}  (--source <path> prints one)", list.join(", "));
+        let list: Vec<String> = src
+            .iter()
+            .map(|(p, id)| {
+                if id.is_some() {
+                    p.clone()
+                } else {
+                    format!("{p} (gone)")
+                }
+            })
+            .collect();
+        println!(
+            "  sources {}  (--source <path> prints one)",
+            list.join(", ")
+        );
     }
     let (before, after) = (s(&m, "config_before"), s(&m, "config_after"));
     println!(
         "  lock    {}{}",
-        if after.is_empty() { "(none)".to_owned() } else { short(after) },
-        if before != after { "  (changed by this run: pinned on first use)" } else { "" }
+        if after.is_empty() {
+            "(none)".to_owned()
+        } else {
+            short(after)
+        },
+        if before != after {
+            "  (changed by this run: pinned on first use)"
+        } else {
+            ""
+        }
     );
     // The result view the build assembled (D-60).
     if let Some(v) = m.get("view").and_then(obj) {
@@ -784,12 +1036,19 @@ pub fn show(store: &Store, snap: &Id) -> Res<()> {
             Some(Value::Int(n)) => *n,
             _ => 0,
         };
-        println!("  view    {}/  {linked} entr{}", s(v, "dir"), if linked == 1 { "y" } else { "ies" });
+        println!(
+            "  view    {}/  {linked} entr{}",
+            s(v, "dir"),
+            if linked == 1 { "y" } else { "ies" }
+        );
         for (at, why) in v.get("missing").and_then(obj).into_iter().flatten() {
-            println!("          left out: {at}  ({})", match why {
-                Value::Str(w) => w.as_str(),
-                _ => "?",
-            });
+            println!(
+                "          left out: {at}  ({})",
+                match why {
+                    Value::Str(w) => w.as_str(),
+                    _ => "?",
+                }
+            );
         }
     }
     for (id, j) in &jobs {
@@ -807,7 +1066,12 @@ fn changes(x: &BTreeMap<String, Value>, y: &BTreeMap<String, Value>) -> Vec<Stri
     let (ox, oy) = (outputs_str(x), outputs_str(y));
     if ox != oy && !oy.is_empty() && !ox.is_empty() {
         what.push(format!("outputs {ox} → {oy}"));
-    } else if ox == oy && !ox.is_empty() && s(x, "ih") != s(y, "ih") && !s(y, "ih").is_empty() && !s(x, "ih").is_empty() {
+    } else if ox == oy
+        && !ox.is_empty()
+        && s(x, "ih") != s(y, "ih")
+        && !s(y, "ih").is_empty()
+        && !s(x, "ih").is_empty()
+    {
         what.push("recipe changed, same outputs (early cutoff)".into());
     }
     if s(x, "nix_path") != s(y, "nix_path") {
@@ -822,11 +1086,18 @@ fn changes(x: &BTreeMap<String, Value>, y: &BTreeMap<String, Value>) -> Vec<Stri
 pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str)) -> Res<()> {
     let (ma, ja) = jobs(store, a)?;
     let (mb, jb) = jobs(store, b)?;
-    let (la, lb) = (diff_header(store, a, a_given)?, diff_header(store, b, b_given)?);
+    let (la, lb) = (
+        diff_header(store, a, a_given)?,
+        diff_header(store, b, b_given)?,
+    );
     // The times line up, then the refs.
     let w = la.0.len().max(lb.0.len());
     for (sign, snap, (when, names)) in [("---", a, la), ("+++", b, lb)] {
-        let names = if names.is_empty() { String::new() } else { format!("  {names}") };
+        let names = if names.is_empty() {
+            String::new()
+        } else {
+            format!("  {names}")
+        };
         println!("{sign} {}{when:<w$}{names}", snap8(snap));
     }
     if s(&ma, "graph") != s(&mb, "graph") {
@@ -848,7 +1119,9 @@ pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str))
     }
     let renamed: BTreeMap<&String, &String> = by_ih
         .into_iter()
-        .filter_map(|(ih, (g, n))| (!ih.is_empty() && g.len() == 1 && n.len() == 1).then(|| (n[0], g[0])))
+        .filter_map(|(ih, (g, n))| {
+            (!ih.is_empty() && g.len() == 1 && n.len() == 1).then(|| (n[0], g[0]))
+        })
         .collect();
     let was: std::collections::BTreeSet<&String> = renamed.values().copied().collect();
 
@@ -884,9 +1157,20 @@ pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str))
 /// latest appearance in any working directory's history, D-68), and its names: `HEAD`, the
 /// `HEAD~n` it was given as, and its bookmarks with when each was set.
 fn diff_header(store: &Store, snap: &Id, given: &str) -> Res<(String, String)> {
-    let times: Vec<i64> = store.all_history().pass()?.iter().filter(|e| e.snap == *snap).map(|e| e.time_ms).collect();
+    let times: Vec<i64> = store
+        .all_history()
+        .pass()?
+        .iter()
+        .filter(|e| e.snap == *snap)
+        .map(|e| e.time_ms)
+        .collect();
     let when = match (times.first(), times.last()) {
-        (Some(&f), Some(&l)) if times.len() > 1 => format!(" built {} UTC (also {} UTC, {} builds)", utc(f), utc(l), times.len()),
+        (Some(&f), Some(&l)) if times.len() > 1 => format!(
+            " built {} UTC (also {} UTC, {} builds)",
+            utc(f),
+            utc(l),
+            times.len()
+        ),
         (Some(&f), _) => format!(" built {} UTC", utc(f)),
         _ => " (not in any history)".to_owned(),
     };
@@ -899,7 +1183,10 @@ fn diff_header(store: &Store, snap: &Id, given: &str) -> Res<(String, String)> {
     }
     for (name, id) in store.bookmarks().pass()? {
         if id == *snap {
-            let set = store.bookmark_time_ms(&name).pass()?.map_or_else(|| "?".to_owned(), |ms| format!("{} UTC", utc(ms)));
+            let set = store
+                .bookmark_time_ms(&name)
+                .pass()?
+                .map_or_else(|| "?".to_owned(), |ms| format!("{} UTC", utc(ms)));
             names.push(format!("{name} (set {set})"));
         }
     }
@@ -907,7 +1194,10 @@ fn diff_header(store: &Store, snap: &Id, given: &str) -> Res<(String, String)> {
 }
 
 fn is_ok(j: &BTreeMap<String, Value>) -> bool {
-    matches!(s(j, "state"), "built" | "cached" | "ingested" | "referenced" | "fetched" | "resolved")
+    matches!(
+        s(j, "state"),
+        "built" | "cached" | "ingested" | "referenced" | "fetched" | "resolved"
+    )
 }
 
 /// What jobs gave the last time they gave something, in the finished builds of the history:
@@ -923,7 +1213,11 @@ pub struct Before<'s> {
 
 impl<'s> Before<'s> {
     pub fn new(store: &'s Store) -> Self {
-        let mut b = Before { store, history: Vec::new(), read: Default::default() };
+        let mut b = Before {
+            store,
+            history: Vec::new(),
+            read: Default::default(),
+        };
         b.refresh();
         b
     }
@@ -931,7 +1225,17 @@ impl<'s> Before<'s> {
     /// Take the builds finished since: the next version's "before" includes the last one.
     pub fn refresh(&mut self) {
         let mut seen = std::collections::BTreeSet::new();
-        self.history = self.store.history().map(|h| h.iter().rev().map(|e| e.snap).filter(|s| seen.insert(*s)).collect()).unwrap_or_default();
+        self.history = self
+            .store
+            .history()
+            .map(|h| {
+                h.iter()
+                    .rev()
+                    .map(|e| e.snap)
+                    .filter(|s| seen.insert(*s))
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 
     /// `job`'s outputs in the latest finished build in which it had outputs. A snapshot that
@@ -940,9 +1244,14 @@ impl<'s> Before<'s> {
         for i in 0..self.history.len() {
             let snap = self.history[i];
             if !self.read.contains_key(&snap) {
-                let Ok(v) = self.store.snapshot(&snap) else { continue };
+                let Ok(v) = self.store.snapshot(&snap) else {
+                    continue;
+                };
                 // Unfinished (the build being run, or one that died): its jobs aren't known.
-                if !matches!(obj(&v).and_then(|m| m.get("finished")), Some(Value::Bool(true))) {
+                if !matches!(
+                    obj(&v).and_then(|m| m.get("finished")),
+                    Some(Value::Bool(true))
+                ) {
                     continue;
                 }
                 let jobs = obj(&v).and_then(|m| m.get("jobs")).and_then(obj);
@@ -950,7 +1259,15 @@ impl<'s> Before<'s> {
                     .into_iter()
                     .flatten()
                     .filter_map(|(id, j)| {
-                        let o: BTreeMap<String, String> = obj(j)?.get("outputs").and_then(obj)?.iter().filter_map(|(n, oh)| match oh { Value::Str(s) => Some((n.clone(), s.clone())), _ => None }).collect();
+                        let o: BTreeMap<String, String> = obj(j)?
+                            .get("outputs")
+                            .and_then(obj)?
+                            .iter()
+                            .filter_map(|(n, oh)| match oh {
+                                Value::Str(s) => Some((n.clone(), s.clone())),
+                                _ => None,
+                            })
+                            .collect();
                         (!o.is_empty()).then(|| (id.clone(), o))
                     })
                     .collect();
@@ -995,28 +1312,46 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>
         },
     };
     let (m, jobs) = jobs(store, &snap)?;
-    let Ok(graph) = Id::parse_as(HashKind::Oh, s(&m, "graph")) else { return Ok(None) };
-    let Ok(text) = fs::read_to_string(store.object_path(&graph)) else { return Ok(None) };
-    let Ok(g) = xin_graph::parse(&text) else { return Ok(None) };
+    let Ok(graph) = Id::parse_as(HashKind::Oh, s(&m, "graph")) else {
+        return Ok(None);
+    };
+    let Ok(text) = fs::read_to_string(store.object_path(&graph)) else {
+        return Ok(None);
+    };
+    let Ok(g) = xin_graph::parse(&text) else {
+        return Ok(None);
+    };
     let mut found = false;
     let mut ids = std::collections::BTreeSet::new();
     for (id, node) in &g.nodes {
-        let xin_graph::Node::Build(b) = node else { continue };
+        let xin_graph::Node::Build(b) = node else {
+            continue;
+        };
         if b.fork.as_ref().is_none_or(|f| f.host != host) {
             continue;
         }
         found = true;
-        let Some(ih) = jobs.get(id).and_then(|j| parse_id(HashKind::Ih, s(j, "ih"))) else { continue };
-        let latest = store.exec_records(&ih).pass()?.into_iter().rev().find_map(|(_, r)| match r {
-            Value::Object(r) => match r.get("fork") {
-                Some(Value::Object(f)) => match f.get("host") {
-                    Some(Value::Str(h)) => parse_id(HashKind::Ih, h),
+        let Some(ih) = jobs
+            .get(id)
+            .and_then(|j| parse_id(HashKind::Ih, s(j, "ih")))
+        else {
+            continue;
+        };
+        let latest = store
+            .exec_records(&ih)
+            .pass()?
+            .into_iter()
+            .rev()
+            .find_map(|(_, r)| match r {
+                Value::Object(r) => match r.get("fork") {
+                    Some(Value::Object(f)) => match f.get("host") {
+                        Some(Value::Str(h)) => parse_id(HashKind::Ih, h),
+                        _ => None,
+                    },
                     _ => None,
                 },
                 _ => None,
-            },
-            _ => None,
-        });
+            });
         ids.extend(latest);
     }
     Ok(found.then(|| ids.into_iter().collect()))

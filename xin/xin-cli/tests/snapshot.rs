@@ -46,8 +46,17 @@ fn a_renamed_job_is_one_line_in_a_diff() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     let lines: Vec<&str> = out.lines().collect();
-    let has = |sign: &str, id: &str| lines.iter().any(|l| l.starts_with(sign) && l[2..].split_whitespace().next() == Some(id));
-    assert!(lines.iter().any(|l| l.starts_with("~ tally") && l.contains("renamed from count")), "{out}");
+    let has = |sign: &str, id: &str| {
+        lines
+            .iter()
+            .any(|l| l.starts_with(sign) && l[2..].split_whitespace().next() == Some(id))
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("~ tally") && l.contains("renamed from count")),
+        "{out}"
+    );
     assert!(!has("-", "count") && !has("+", "tally"), "{out}");
     assert!(has("-", "gone") && has("+", "fresh"), "{out}");
     for id in ["twin/a", "twin/b"] {
@@ -60,9 +69,19 @@ fn a_renamed_job_is_one_line_in_a_diff() {
 
 /// What the shell gets on a Tab: `xin` asked as fish asks it (`COMPLETE=fish xin -- <words>`).
 fn complete(dir: &Path, words: &[&str]) -> Vec<String> {
-    let o = Command::new(XIN).env("COMPLETE", "fish").arg("--").arg("xin").args(words).current_dir(dir).output().unwrap();
+    let o = Command::new(XIN)
+        .env("COMPLETE", "fish")
+        .arg("--")
+        .arg("xin")
+        .args(words)
+        .current_dir(dir)
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", text(&o));
-    String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -72,7 +91,14 @@ fn tab_completes_job_ids_and_snapshots_from_the_store() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    project(dir, &[("count", "r1", "cat $in_r > f"), ("qc/a", "r1", "cat $in_r $in_r > f"), ("qc/b", "r2", "cat $in_r > f")]);
+    project(
+        dir,
+        &[
+            ("count", "r1", "cat $in_r > f"),
+            ("qc/a", "r1", "cat $in_r $in_r > f"),
+            ("qc/b", "r2", "cat $in_r > f"),
+        ],
+    );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
 
@@ -81,14 +107,28 @@ fn tab_completes_job_ids_and_snapshots_from_the_store() {
     assert!(got.contains(&"count\tbuilt".to_owned()), "{got:?}");
     assert!(got.contains(&"qc/\t2 jobs".to_owned()), "{got:?}");
     assert!(!got.iter().any(|l| l.starts_with("qc/a")), "{got:?}");
-    assert_eq!(complete(dir, &["job", "log", "qc/"]), ["qc/a\tbuilt", "qc/b\tbuilt"]);
+    assert_eq!(
+        complete(dir, &["job", "log", "qc/"]),
+        ["qc/a\tbuilt", "qc/b\tbuilt"]
+    );
     // A job's outputs after a colon.
-    assert_eq!(complete(dir, &["job", "log", "count:"]), ["count:out\toutput"]);
+    assert_eq!(
+        complete(dir, &["job", "log", "count:"]),
+        ["count:out\toutput"]
+    );
     // Snapshots: HEAD and the ones before it, with hash and time.
     let snaps = complete(dir, &["check", "--snapshot", "HEAD"]);
-    assert!(snaps.first().is_some_and(|l| l.starts_with("HEAD\t")), "{snaps:?}");
+    assert!(
+        snaps.first().is_some_and(|l| l.starts_with("HEAD\t")),
+        "{snaps:?}"
+    );
     // Asking leaves nothing behind in the store (no lease).
-    assert_eq!(fs::read_dir(dir.join(".xin/store/roots/tmp")).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(dir.join(".xin/store/roots/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -99,7 +139,11 @@ fn a_job_that_gives_the_same_output_again_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     // `same` reads r1 but writes a constant, `copy` writes what r1 holds; `after` uses `same`.
-    let jobs = [("same", "r1", "cat $in_r > /dev/null; echo x > f"), ("copy", "r1", "cat $in_r > f"), ("after", "same", "cat $in_r/f > g")];
+    let jobs = [
+        ("same", "r1", "cat $in_r > /dev/null; echo x > f"),
+        ("copy", "r1", "cat $in_r > f"),
+        ("after", "same", "cat $in_r/f > g"),
+    ];
     project(dir, &jobs);
     let o = xin(dir, &["build"]);
     let out = text(&o);
@@ -111,9 +155,20 @@ fn a_job_that_gives_the_same_output_again_says_so() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    let line = |id: &str| out.lines().find(|l| l.split_whitespace().nth(1) == Some(id)).unwrap_or_else(|| panic!("no line for {id}:\n{out}")).to_owned();
-    assert!(line("same").starts_with("built") && line("same").ends_with("(same output as before)"), "{out}");
-    assert!(line("copy").starts_with("built") && !line("copy").contains("as before"), "{out}");
+    let line = |id: &str| {
+        out.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(id))
+            .unwrap_or_else(|| panic!("no line for {id}:\n{out}"))
+            .to_owned()
+    };
+    assert!(
+        line("same").starts_with("built") && line("same").ends_with("(same output as before)"),
+        "{out}"
+    );
+    assert!(
+        line("copy").starts_with("built") && !line("copy").contains("as before"),
+        "{out}"
+    );
     assert!(line("after").starts_with("cached"), "{out}");
 }
 
@@ -121,7 +176,16 @@ fn a_job_that_gives_the_same_output_again_says_so() {
 fn records(dir: &Path) -> usize {
     fn count(p: &Path) -> usize {
         match fs::read_dir(p) {
-            Ok(it) => it.flatten().map(|e| if e.path().is_dir() { count(&e.path()) } else { 1 }).sum(),
+            Ok(it) => it
+                .flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        count(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum(),
             Err(_) => 0,
         }
     }
@@ -130,9 +194,18 @@ fn records(dir: &Path) -> usize {
 
 /// The logs in a project's store, each a `.zst` file in a shard of `l/`.
 fn logs(dir: &Path) -> usize {
-    let Ok(shards) = fs::read_dir(dir.join(".xin/store/l")) else { return 0 };
-    let files: Vec<_> = shards.flatten().flat_map(|sh| fs::read_dir(sh.path()).unwrap().flatten()).map(|e| e.file_name()).collect();
-    assert!(files.iter().all(|f| f.to_string_lossy().ends_with(".zst")), "{files:?}");
+    let Ok(shards) = fs::read_dir(dir.join(".xin/store/l")) else {
+        return 0;
+    };
+    let files: Vec<_> = shards
+        .flatten()
+        .flat_map(|sh| fs::read_dir(sh.path()).unwrap().flatten())
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        files.iter().all(|f| f.to_string_lossy().ends_with(".zst")),
+        "{files:?}"
+    );
     files.len()
 }
 
@@ -159,7 +232,10 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     // The default keeps all of today, but the failed run has a later success.
     let o = xin(dir, &["store", "prune", "-n"]);
     let out = text(&o);
-    assert!(o.status.success() && out.contains("4 in the history, 0 would be pruned, 4 kept"), "{out}");
+    assert!(
+        o.status.success() && out.contains("4 in the history, 0 would be pruned, 4 kept"),
+        "{out}"
+    );
     assert!(out.contains("1 execution record(s) (1 of failed runs that later succeeded) and 0 recipe(s) would be removed"), "{out}");
     assert!(out.contains("logs:      1 would be removed"), "{out}");
     assert_eq!(records(dir), 3, "a dry run changes nothing");
@@ -168,7 +244,10 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     // Everything before a date in the future: HEAD and the bookmark stay.
     let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
     let out = text(&o);
-    assert!(o.status.success() && out.contains("4 in the history, 2 would be pruned"), "{out}");
+    assert!(
+        o.status.success() && out.contains("4 in the history, 2 would be pruned"),
+        "{out}"
+    );
     assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"), "{out}");
     // Version 1's result is still in the store, so its record stays; the failed one goes.
     assert_eq!(records(dir), 2);
@@ -176,14 +255,30 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     assert!(out.contains("1 record(s), 1 log(s) (13 B)"), "{out}");
     assert_eq!(logs(dir), 3);
     let o = xin(dir, &["snapshot", "list"]);
-    let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    assert_eq!(stdout.lines().count(), 3, "a header and two snapshots: {stdout}");
-    assert_eq!(stderr.matches("1 snapshot pruned on ").count(), 2, "a marker per gap: {stderr}");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr),
+    );
+    assert_eq!(
+        stdout.lines().count(),
+        3,
+        "a header and two snapshots: {stdout}"
+    );
+    assert_eq!(
+        stderr.matches("1 snapshot pruned on ").count(),
+        2,
+        "a marker per gap: {stderr}"
+    );
     // HEAD~1 is the bookmark now, and the job's log still works.
     let o = xin(dir, &["snapshot", "show", "HEAD~1"]);
     assert!(text(&o).contains("bad"), "{}", text(&o));
     let o = xin(dir, &["job", "log", "j", "--stdout"]);
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "three\n", "{}", text(&o));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "three\n",
+        "{}",
+        text(&o)
+    );
     // Nothing more to do.
     let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
     assert!(text(&o).contains("nothing to prune"), "{}", text(&o));
@@ -200,7 +295,13 @@ fn older_snapshots_keep_only_what_their_targets_need() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     for n in [1000, 2000, 3000] {
-        project(dir, &[("mid", "r1", &format!("seq 1 {n} > big")), ("top", "mid", "echo top > f")]);
+        project(
+            dir,
+            &[
+                ("mid", "r1", &format!("seq 1 {n} > big")),
+                ("top", "mid", "echo top > f"),
+            ],
+        );
         let o = xin(dir, &["build"]);
         assert!(o.status.success(), "{}", text(&o));
     }
@@ -215,7 +316,10 @@ fn older_snapshots_keep_only_what_their_targets_need() {
     assert!(o.status.success(), "{}", text(&o));
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap(), "top\n");
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/top/f")).unwrap(),
+        "top\n"
+    );
 }
 
 /// D-115: GC collects an ephemeral job's outputs even for HEAD; the next build doesn't make
@@ -244,24 +348,48 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
 
     // HEAD's own intermediate goes.
     let o = xin(dir, &["store", "gc", "-n"]);
-    assert!(text(&o).contains(" live, 1 would be deleted"), "{}", text(&o));
+    assert!(
+        text(&o).contains(" live, 1 would be deleted"),
+        "{}",
+        text(&o)
+    );
     assert!(xin(dir, &["store", "gc"]).status.success());
     // Nothing needs it: it isn't made again.
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(!out.lines().any(|l| l.contains("built") && l.contains("mid")), "{out}");
+    assert!(
+        !out.lines()
+            .any(|l| l.contains("built") && l.contains("mid")),
+        "{out}"
+    );
     let o = xin(dir, &["store", "gc", "-n"]);
-    assert!(text(&o).contains(" live, 0 would be deleted"), "{}", text(&o));
+    assert!(
+        text(&o).contains(" live, 0 would be deleted"),
+        "{}",
+        text(&o)
+    );
 
     // `top` changes and has to run: `mid` is made first, and `top` reads it.
     graph("echo v2; cat $in_r/big > f");
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    let line = out.lines().find(|l| l.starts_with("built") && l.contains("mid")).unwrap_or_else(|| panic!("{out}"));
-    assert!(line.ends_with("(ephemeral, its outputs were collected: top needs them)"), "{line}");
-    assert_eq!(fs::read_to_string(dir.join("xin-results/top/f")).unwrap().lines().count(), 3000);
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("built") && l.contains("mid"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        line.ends_with("(ephemeral, its outputs were collected: top needs them)"),
+        "{line}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/top/f"))
+            .unwrap()
+            .lines()
+            .count(),
+        3000
+    );
 }
 
 /// D-116: the program's `xin.retention` decides which snapshots GC and prune keep: here the
@@ -285,14 +413,29 @@ fn the_program_declares_its_retention() {
     let o = xin(dir, &["store", "gc", "-n", "-v"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("4 in the history, keeping the outputs of 2"), "{out}");
+    assert!(
+        out.contains("4 in the history, keeping the outputs of 2"),
+        "{out}"
+    );
     assert!(out.contains("HEAD, last 2"), "{out}");
     let o = xin(dir, &["store", "prune", "-n"]);
-    assert!(text(&o).contains("4 in the history, 2 would be pruned"), "{}", text(&o));
+    assert!(
+        text(&o).contains("4 in the history, 2 would be pruned"),
+        "{}",
+        text(&o)
+    );
     // Twice is an error, and says where.
-    fs::write(dir.join("xinfile.py"), "import xin\nxin.retention(last=2)\nxin.retention(last=3)\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.retention(last=2)\nxin.retention(last=3)\n",
+    )
+    .unwrap();
     let o = xin(dir, &["build"]);
-    assert!(!o.status.success() && text(&o).contains("xin.retention is declared twice"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("xin.retention is declared twice"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// D-115: an ephemeral job that gives another output when made again (a bug in the job) fails
@@ -325,7 +468,10 @@ fn an_ephemeral_job_that_changes_its_output_fails_loudly() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    let mid = out.lines().find(|l| l.starts_with("built") && l.contains("mid")).unwrap_or_else(|| panic!("{out}"));
+    let mid = out
+        .lines()
+        .find(|l| l.starts_with("built") && l.contains("mid"))
+        .unwrap_or_else(|| panic!("{out}"));
     assert!(mid.contains("CONFLICT"), "{mid}");
     assert!(out.contains("its input mid is ephemeral, and its outputs were collected; run again, it gave other outputs (out: oh_"), "{out}");
     assert!(out.contains("mid isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True"), "{out}");
@@ -333,5 +479,8 @@ fn an_ephemeral_job_that_changes_its_output_fails_loudly() {
     // From now on its recipe has two results: blocked until resolved (D-4).
     let o = xin(dir, &["build"]);
     let out = text(&o);
-    assert!(!o.status.success() && out.contains("BLOCKED   mid: conflicting realisations"), "{out}");
+    assert!(
+        !o.status.success() && out.contains("BLOCKED   mid: conflicting realisations"),
+        "{out}"
+    );
 }

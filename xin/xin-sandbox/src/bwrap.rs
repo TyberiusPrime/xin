@@ -83,7 +83,10 @@ impl SandboxSpec {
     /// The sandbox's files, but for `/proc`, `/dev` and `/homeless`.
     pub fn mounts(&self) -> Vec<Mount> {
         let root = self.root();
-        let mut m = vec![Mount::Ro(self.etc.clone(), "/etc".into()), Mount::Rw(self.scratch.clone(), "/tmp".into())];
+        let mut m = vec![
+            Mount::Ro(self.etc.clone(), "/etc".into()),
+            Mount::Rw(self.scratch.clone(), "/tmp".into()),
+        ];
         if let Some(base) = &self.base {
             m.push(Mount::Ro(base.clone(), "/xin-base".into()));
         }
@@ -121,8 +124,16 @@ impl SandboxSpec {
 /// Contents of the generated `/etc` files.
 pub fn etc_files() -> [(&'static str, String); 3] {
     [
-        ("passwd", format!("xin:x:{SANDBOX_UID}:{SANDBOX_GID}:xin:/homeless:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n")),
-        ("group", format!("users:x:{SANDBOX_GID}:\nnogroup:x:65534:\n")),
+        (
+            "passwd",
+            format!(
+                "xin:x:{SANDBOX_UID}:{SANDBOX_GID}:xin:/homeless:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n"
+            ),
+        ),
+        (
+            "group",
+            format!("users:x:{SANDBOX_GID}:\nnogroup:x:65534:\n"),
+        ),
         ("hosts", "127.0.0.1 localhost\n::1 localhost\n".to_owned()),
     ]
 }
@@ -145,8 +156,16 @@ pub const PROXY_VARS: [&str; 8] = [
 
 /// The host's CA bundle: `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or a usual place.
 pub fn host_ca_bundle() -> Option<PathBuf> {
-    let from_env = ["SSL_CERT_FILE", "NIX_SSL_CERT_FILE"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
-    let usual = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"].map(PathBuf::from);
+    let from_env = ["SSL_CERT_FILE", "NIX_SSL_CERT_FILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from);
+    let usual = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    ]
+    .map(PathBuf::from);
     from_env.chain(usual).find(|p| p.is_file())
 }
 
@@ -182,28 +201,36 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     // cgroups (D-91), and CAP_SYS_ADMIN in its user namespace, to build their roots.
     let unshare: &[&str] = match spec.fork_host {
         None => &["--unshare-all"],
-        Some(_) => &["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--cap-add", "CAP_SYS_ADMIN"],
+        Some(_) => &[
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-pid",
+            "--unshare-net",
+            "--unshare-uts",
+            "--cap-add",
+            "CAP_SYS_ADMIN",
+        ],
     };
     let mut a: Vec<OsString> = unshare.iter().map(|x| s(x)).collect();
     a.extend(
         [
-        "--die-with-parent",
-        "--clearenv",
-        "--hostname",
-        "xin",
-        "--uid",
-        &SANDBOX_UID.to_string(),
-        "--gid",
-        &SANDBOX_GID.to_string(),
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--dir",
-        "/homeless",
-    ]
-    .iter()
-    .map(|x| s(x)),
+            "--die-with-parent",
+            "--clearenv",
+            "--hostname",
+            "xin",
+            "--uid",
+            &SANDBOX_UID.to_string(),
+            "--gid",
+            &SANDBOX_GID.to_string(),
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--dir",
+            "/homeless",
+        ]
+        .iter()
+        .map(|x| s(x)),
     );
     if !spec.interactive {
         a.push(s("--new-session"));
@@ -222,7 +249,11 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
     if let Some(dirs) = &spec.fork_host {
         a.extend([s("--dir"), s(&spec.cwd()), s("--dir"), s(&spec.fork_root())]);
         for (i, (host, rw)) in dirs.iter().enumerate() {
-            a.extend([s(if *rw { "--bind" } else { "--ro-bind" }), p(host), s(&format!("{root}/.host/{i}"))]);
+            a.extend([
+                s(if *rw { "--bind" } else { "--ro-bind" }),
+                p(host),
+                s(&format!("{root}/.host/{i}")),
+            ]);
         }
     }
     // bwrap's own root is a tmpfs: make it read-only so nothing can be written to memory
@@ -253,9 +284,15 @@ mod tests {
             objects: vec![("/st/o/af/af00".into(), "af/af00".into())],
             base: Some("/st/o/11/1100".into()),
             bin_sh: Some("/xin-base/bin/sh".into()),
-            nix: vec![("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into(), "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into())],
+            nix: vec![(
+                "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into(),
+                "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool".into(),
+            )],
             path: "/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool/bin:/xin-base/bin".into(),
-            outputs: vec![("out".into(), "/st/tmp/l/s1/obj".into()), ("plots".into(), "/st/tmp/l/s2/obj".into())],
+            outputs: vec![
+                ("out".into(), "/st/tmp/l/s1/obj".into()),
+                ("plots".into(), "/st/tmp/l/s2/obj".into()),
+            ],
             scratch: "/st/tmp/l/s3/obj".into(),
             etc: "/st/tmp/l/s4/obj".into(),
             env: vec![
@@ -271,7 +308,11 @@ mod tests {
     }
 
     fn joined(a: &[OsString]) -> String {
-        a.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ").replace(" --", "\n--")
+        a.iter()
+            .map(|x| x.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" --", "\n--")
     }
 
     #[test]
@@ -322,14 +363,23 @@ mod tests {
         };
         let a = joined(&args(&spec));
         assert!(a.starts_with("--unshare-user\n--unshare-ipc\n--unshare-pid\n--unshare-net\n--unshare-uts\n--cap-add CAP_SYS_ADMIN\n--die-with-parent"), "{a}");
-        assert!(a.contains("--dir /xin-abc/o/_out/_host\n--dir /xin-abc/.host/root"), "{a}");
-        assert!(a.contains("--ro-bind /st/o /xin-abc/.host/0\n--bind /st/tmp /xin-abc/.host/1"), "{a}");
+        assert!(
+            a.contains("--dir /xin-abc/o/_out/_host\n--dir /xin-abc/.host/root"),
+            "{a}"
+        );
+        assert!(
+            a.contains("--ro-bind /st/o /xin-abc/.host/0\n--bind /st/tmp /xin-abc/.host/1"),
+            "{a}"
+        );
         assert!(a.contains("--chdir /xin-abc/o/_out/_host"), "{a}");
     }
 
     #[test]
     fn netbuilds_share_the_network() {
-        let a = joined(&args(&SandboxSpec { net: true, ..spec() }));
+        let a = joined(&args(&SandboxSpec {
+            net: true,
+            ..spec()
+        }));
         assert!(a.contains("--unshare-all\n--die-with-parent"));
         assert!(a.contains("--share-net"));
     }
@@ -346,6 +396,9 @@ mod tests {
     #[test]
     fn relative_paths_line_up() {
         // From /xin-n/o/_out/<name>, ../../af/af00 is /xin-n/o/af/af00.
-        assert_eq!(relative_object_path("af/af00"), OsString::from("../../af/af00"));
+        assert_eq!(
+            relative_object_path("af/af00"),
+            OsString::from("../../af/af00")
+        );
     }
 }

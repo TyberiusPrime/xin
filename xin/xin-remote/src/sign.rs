@@ -28,11 +28,15 @@ pub enum KeyError {
 
 /// A key's name: letters, digits, `.`, `_` and `-`.
 fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn parse_named(s: &str, what: &str) -> Result<(String, [u8; 32]), Report<KeyError>> {
-    let bad = || KeyError::Format { what: what.to_owned() };
+    let bad = || KeyError::Format {
+        what: what.to_owned(),
+    };
     let (name, b64) = s.trim().split_once(':').ok_or_else(bad)?;
     let bytes = B64.decode(b64).map_err(|_| bad())?;
     let bytes: [u8; 32] = bytes.try_into().map_err(|_| bad())?;
@@ -58,10 +62,15 @@ impl SecretKey {
     /// A new random key.
     pub fn generate(name: &str) -> Result<SecretKey, Report<KeyError>> {
         if !valid_name(name) {
-            return Err(Report::new(KeyError::Format { what: format!("key name {name:?}") }));
+            return Err(Report::new(KeyError::Format {
+                what: format!("key name {name:?}"),
+            }));
         }
         let mut seed = [0u8; 32];
-        fs::File::open("/dev/urandom").pass()?.read_exact(&mut seed).pass()?;
+        fs::File::open("/dev/urandom")
+            .pass()?
+            .read_exact(&mut seed)
+            .pass()?;
         Ok(SecretKey {
             name: name.to_owned(),
             key: SigningKey::from_bytes(&seed),
@@ -69,7 +78,10 @@ impl SecretKey {
     }
 
     pub fn load(path: &Path) -> Result<SecretKey, Report<KeyError>> {
-        let (name, seed) = parse_named(&fs::read_to_string(path).pass()?, &path.display().to_string())?;
+        let (name, seed) = parse_named(
+            &fs::read_to_string(path).pass()?,
+            &path.display().to_string(),
+        )?;
         Ok(SecretKey {
             name,
             key: SigningKey::from_bytes(&seed),
@@ -80,7 +92,12 @@ impl SecretKey {
     pub fn save(&self, path: &Path) -> Result<(), Report<KeyError>> {
         use fs_err::os::unix::fs::OpenOptionsExt;
         use std::io::Write;
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).pass()?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .pass()?;
         writeln!(f, "{}:{}", self.name, B64.encode(self.key.to_bytes())).pass()?;
         Ok(())
     }
@@ -109,7 +126,9 @@ pub struct PublicKey {
 
 impl PublicKey {
     pub fn parse(s: &str) -> Result<PublicKey, Report<KeyError>> {
-        let what = || KeyError::Format { what: format!("public key {s:?}") };
+        let what = || KeyError::Format {
+            what: format!("public key {s:?}"),
+        };
         let (name, bytes) = parse_named(s, &format!("public key {s:?}"))?;
         Ok(PublicKey {
             name,
@@ -121,7 +140,10 @@ impl PublicKey {
         sig.key == self.name
             && self
                 .key
-                .verify_strict(&claim_message(ih, outputs), &ed25519_dalek::Signature::from_bytes(&sig.sig))
+                .verify_strict(
+                    &claim_message(ih, outputs),
+                    &ed25519_dalek::Signature::from_bytes(&sig.sig),
+                )
                 .is_ok()
     }
 }
@@ -148,8 +170,12 @@ mod b64_sig {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 64], D::Error> {
-        let bytes = B64.decode(String::deserialize(d)?).map_err(de::Error::custom)?;
-        bytes.try_into().map_err(|_| de::Error::custom("expected 64 bytes"))
+        let bytes = B64
+            .decode(String::deserialize(d)?)
+            .map_err(de::Error::custom)?;
+        bytes
+            .try_into()
+            .map_err(|_| de::Error::custom("expected 64 bytes"))
     }
 }
 
@@ -163,7 +189,13 @@ struct ClaimRecord<'a> {
 }
 
 pub fn claim_message(ih: &Id, outputs: &BTreeMap<String, Id>) -> Vec<u8> {
-    xin_store::to_value(&ClaimRecord { version: 1, ih, outputs }).expect("a claim record is canonical").encode()
+    xin_store::to_value(&ClaimRecord {
+        version: 1,
+        ih,
+        outputs,
+    })
+    .expect("a claim record is canonical")
+    .encode()
 }
 
 #[cfg(test)]
@@ -184,10 +216,20 @@ mod tests {
         let public = PublicKey::parse(&k.public().to_string()).unwrap();
         assert_eq!(public, k.public());
         assert!(public.verify_claim(&ih, &outs, &sig));
-        assert!(public.verify_claim(&ih, &outs, &xin_store::from_value::<Signature>(&xin_store::to_value(&sig).unwrap()).unwrap()));
+        assert!(public.verify_claim(
+            &ih,
+            &outs,
+            &xin_store::from_value::<Signature>(&xin_store::to_value(&sig).unwrap()).unwrap()
+        ));
         let other: BTreeMap<String, Id> = [("out".to_owned(), id(HashKind::Oh, 3))].into();
         assert!(!public.verify_claim(&ih, &other, &sig), "another claim");
-        assert!(!SecretKey::generate("lab-1").unwrap().public().verify_claim(&ih, &outs, &sig), "another key");
+        assert!(
+            !SecretKey::generate("lab-1")
+                .unwrap()
+                .public()
+                .verify_claim(&ih, &outs, &sig),
+            "another key"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("key");

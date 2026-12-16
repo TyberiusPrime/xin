@@ -33,7 +33,10 @@ use crate::nix::NixPath;
 
 /// A record as a [`Value`]. Fails on floats and integers outside ±(2^53 − 1).
 pub fn to_value<T: Serialize + ?Sized>(t: &T) -> Result<Value, CanonError> {
-    let j = serde_json::to_value(t).map_err(|e| CanonError::Field { at: String::new(), why: e.to_string() })?;
+    let j = serde_json::to_value(t).map_err(|e| CanonError::Field {
+        at: String::new(),
+        why: e.to_string(),
+    })?;
     crate::canon::from_json(j)
 }
 
@@ -236,7 +239,10 @@ mod tests {
             ("name", Value::str("a")),
             ("count", Value::Int(3)),
             ("id", Value::id(r.id)),
-            ("argv", Value::Array(r.argv.iter().map(|a| Value::bytes(a)).collect())),
+            (
+                "argv",
+                Value::Array(r.argv.iter().map(|a| Value::bytes(a)).collect()),
+            ),
             ("env", Value::object([("K", Value::bytes(b"v"))])),
         ]);
         let v = to_value(&r).unwrap();
@@ -247,16 +253,23 @@ mod tests {
     #[test]
     fn errors_name_the_field() {
         let with = |k: &str, x: Value| {
-            let Value::Object(mut m) = to_value(&rec()).unwrap() else { panic!() };
+            let Value::Object(mut m) = to_value(&rec()).unwrap() else {
+                panic!()
+            };
             m.insert(k.into(), x);
-            from_value::<Rec>(&Value::Object(m)).unwrap_err().to_string()
+            from_value::<Rec>(&Value::Object(m))
+                .unwrap_err()
+                .to_string()
         };
         let e = with("argv", Value::Array(vec![Value::str("sh"), Value::Int(1)]));
         assert!(e.starts_with("argv[1]: "), "{e}");
         assert!(with("nope", Value::Null).contains("unknown field `nope`"));
         assert!(with("id", Value::str("oh_xyz")).starts_with("id: "));
         let b64 = Value::object([("b64", Value::str("YQ=="))]);
-        assert!(with("argv", Value::Array(vec![b64])).contains("plain string"), "b64 of UTF-8 isn't canonical");
+        assert!(
+            with("argv", Value::Array(vec![b64])).contains("plain string"),
+            "b64 of UTF-8 isn't canonical"
+        );
     }
 
     #[test]
@@ -266,8 +279,14 @@ mod tests {
             x: f64,
         }
         assert!(matches!(to_value(&F { x: 1.5 }), Err(CanonError::Float(_))));
-        assert!(matches!(to_value(&(1u64 << 53)), Err(CanonError::IntRange(_))));
+        assert!(matches!(
+            to_value(&(1u64 << 53)),
+            Err(CanonError::IntRange(_))
+        ));
         assert!(from_slice::<Value>(b"[1.5]").is_err());
-        assert_eq!(from_slice::<Value>(b"[1, null]").unwrap(), Value::Array(vec![Value::Int(1), Value::Null]));
+        assert_eq!(
+            from_slice::<Value>(b"[1, null]").unwrap(),
+            Value::Array(vec![Value::Int(1), Value::Null])
+        );
     }
 }

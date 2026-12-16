@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xin_sandbox::place::{PlaceError, copy_result};
-use xin_store::{GcOptions, GcReport, HashKind, Id, Pass, Passed, Report, Store, StoreError, Value};
+use xin_store::{
+    GcOptions, GcReport, HashKind, Id, Pass, Passed, Report, Store, StoreError, Value,
+};
 
 use crate::eval::Status;
 use crate::format::{Graph, Node};
@@ -19,7 +21,10 @@ pub enum LocationError {
     #[error(transparent)]
     Store(#[from] Passed<StoreError>),
     #[error("{job}: {source}")]
-    Place { job: String, source: Passed<PlaceError> },
+    Place {
+        job: String,
+        source: Passed<PlaceError>,
+    },
 }
 
 type Result<T, E = Report<LocationError>> = std::result::Result<T, E>;
@@ -65,17 +70,27 @@ pub type JobResult = (Id, BTreeMap<String, Id>);
 pub fn latest_results(project: &Store) -> Result<BTreeMap<String, JobResult>> {
     let mut out = BTreeMap::new();
     for e in project.history().pass()?.iter().rev() {
-        let Ok(Value::Object(snap)) = project.snapshot(&e.snap) else { continue };
-        let Some(Value::Object(jobs)) = snap.get("jobs") else { continue };
+        let Ok(Value::Object(snap)) = project.snapshot(&e.snap) else {
+            continue;
+        };
+        let Some(Value::Object(jobs)) = snap.get("jobs") else {
+            continue;
+        };
         for (job, entry) in jobs {
             if out.contains_key(job) {
                 continue;
             }
-            let Value::Object(entry) = entry else { continue };
-            let (Some(Value::Str(ih)), Some(Value::Object(outs))) = (entry.get("ih"), entry.get("outputs")) else {
+            let Value::Object(entry) = entry else {
                 continue;
             };
-            let Ok(ih) = Id::parse_as(HashKind::Ih, ih) else { continue };
+            let (Some(Value::Str(ih)), Some(Value::Object(outs))) =
+                (entry.get("ih"), entry.get("outputs"))
+            else {
+                continue;
+            };
+            let Ok(ih) = Id::parse_as(HashKind::Ih, ih) else {
+                continue;
+            };
             let outputs: Option<BTreeMap<String, Id>> = outs
                 .iter()
                 .map(|(k, v)| match v {
@@ -91,7 +106,11 @@ pub fn latest_results(project: &Store) -> Result<BTreeMap<String, JobResult>> {
     Ok(out)
 }
 
-fn store_of<'a>(project: &'a Store, stores: &'a [(String, Store)], name: &StoreName) -> Option<&'a Store> {
+fn store_of<'a>(
+    project: &'a Store,
+    stores: &'a [(String, Store)],
+    name: &StoreName,
+) -> Option<&'a Store> {
     match name {
         None => Some(project),
         Some(n) => stores.iter().find(|(s, _)| s == n).map(|(_, s)| s),
@@ -99,20 +118,31 @@ fn store_of<'a>(project: &'a Store, stores: &'a [(String, Store)], name: &StoreN
 }
 
 /// The locations of the graph's build jobs that have been built (or found) before.
-pub fn locations(project: &Store, stores: &[(String, Store)], graph: &Graph) -> Result<Vec<JobLocation>> {
+pub fn locations(
+    project: &Store,
+    stores: &[(String, Store)],
+    graph: &Graph,
+) -> Result<Vec<JobLocation>> {
     let latest = latest_results(project)?;
     let roots: Vec<(StoreName, std::path::PathBuf)> = stores
         .iter()
-        .filter_map(|(n, s)| fs_err::canonicalize(s.root()).ok().map(|r| (Some(n.clone()), r)))
+        .filter_map(|(n, s)| {
+            fs_err::canonicalize(s.root())
+                .ok()
+                .map(|r| (Some(n.clone()), r))
+        })
         .collect();
     let mut out = Vec::new();
     for (job, node) in &graph.nodes {
         let Node::Build(b) = node else { continue };
-        let Some((ih, outputs)) = latest.get(job) else { continue };
+        let Some((ih, outputs)) = latest.get(job) else {
+            continue;
+        };
         let all = |s: &Store| outputs.values().all(|o| s.has_object(o));
         let mut holders = Vec::new();
         let mut claimed = Vec::new();
-        let named = std::iter::once((None, project)).chain(stores.iter().map(|(n, s)| (Some(n.clone()), s)));
+        let named = std::iter::once((None, project))
+            .chain(stores.iter().map(|(n, s)| (Some(n.clone()), s)));
         for (name, s) in named {
             if all(s) {
                 holders.push(name.clone());
@@ -182,30 +212,55 @@ pub struct MadeSo {
 /// the project's own copy of something placed elsewhere becomes a stub (this needs the
 /// project store to ourselves), and the other stores run a GC limited to these outputs,
 /// which deletes only what no other project and no running process needs.
-pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, remove: bool) -> Result<MadeSo> {
-    let _lock = if remove { Some(project.lock_exclusive().pass()?) } else { None };
+pub fn make_it_so(
+    project: &Store,
+    stores: &[(String, Store)],
+    graph: &Graph,
+    remove: bool,
+) -> Result<MadeSo> {
+    let _lock = if remove {
+        Some(project.lock_exclusive().pass()?)
+    } else {
+        None
+    };
     let mut done = MadeSo::default();
     let mut elsewhere: BTreeMap<StoreName, BTreeSet<Id>> = BTreeMap::new();
     for loc in locations(project, stores, graph)? {
         let Some(to) = store_of(project, stores, &loc.wanted) else {
-            done.skipped.push((loc.job.clone(), "its store is not open".into()));
+            done.skipped
+                .push((loc.job.clone(), "its store is not open".into()));
             continue;
         };
         if loc.missing {
-            done.skipped.push((loc.job.clone(), "its outputs are gone (collected?); build it again".into()));
+            done.skipped.push((
+                loc.job.clone(),
+                "its outputs are gone (collected?); build it again".into(),
+            ));
             continue;
         }
         if !to.writable() {
-            done.skipped.push((loc.job.clone(), "its store is read-only for us".into()));
+            done.skipped
+                .push((loc.job.clone(), "its store is read-only for us".into()));
             continue;
         }
         let moved = !loc.placed();
         if moved {
-            copy_result(project, to, &loc.ih, &loc.outputs, Some(&loc.job), loc.used_from.as_deref(), loc.wanted.as_deref())
-                .map_err(|e| {
-                    let place = LocationError::Place { job: loc.job.clone(), source: Passed::new(e.to_string()) };
-                    e.change_context(place)
-                })?;
+            copy_result(
+                project,
+                to,
+                &loc.ih,
+                &loc.outputs,
+                Some(&loc.job),
+                loc.used_from.as_deref(),
+                loc.wanted.as_deref(),
+            )
+            .map_err(|e| {
+                let place = LocationError::Place {
+                    job: loc.job.clone(),
+                    source: Passed::new(e.to_string()),
+                };
+                e.change_context(place)
+            })?;
         }
         // The project uses the wanted copy.
         for o in loc.outputs.values() {
@@ -220,7 +275,10 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
         if remove {
             for h in loc.extra() {
                 if h.is_some() {
-                    elsewhere.entry(h.clone()).or_default().extend(loc.outputs.values().copied());
+                    elsewhere
+                        .entry(h.clone())
+                        .or_default()
+                        .extend(loc.outputs.values().copied());
                 }
             }
         }
@@ -235,7 +293,9 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
         }
     }
     for (name, only) in elsewhere {
-        let Some(s) = store_of(project, stores, &name) else { continue };
+        let Some(s) = store_of(project, stores, &name) else {
+            continue;
+        };
         if !s.writable() {
             done.removed.push((name, Err("read-only for us".into())));
             continue;
@@ -244,7 +304,9 @@ pub fn make_it_so(project: &Store, stores: &[(String, Store)], graph: &Graph, re
         if let Some(n) = &name
             && let Some(root) = project_root_path(project)
         {
-            project.refresh_root_in(s, &root, &wanted_in(project, graph, n)?).pass()?;
+            project
+                .refresh_root_in(s, &root, &wanted_in(project, graph, n)?)
+                .pass()?;
         }
         let r = s.gc(&GcOptions {
             only: Some(only),

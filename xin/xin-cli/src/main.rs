@@ -1,18 +1,18 @@
 //! `xin` command line. For now: store management and inspecting failed builds.
 
-mod error;
-mod complete;
-mod snapshot;
 mod accessed;
-mod style;
 mod check;
+mod complete;
+mod error;
 mod forget;
-mod prune;
-mod job;
-mod log;
 mod interrupt;
+mod job;
 mod keys;
+mod log;
+mod prune;
+mod snapshot;
 mod statusbar;
+mod style;
 mod watch;
 
 use crate::error::{Context, Wrap};
@@ -27,8 +27,8 @@ use std::sync::Arc;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
-use xin_sandbox::{NixSpec, Supervisor};
 use xin_sandbox::cgroup::CgroupError;
+use xin_sandbox::{NixSpec, Supervisor};
 use xin_store::{Id, InitOptions, LockFile, Pass, Report, Store, Value, passed};
 
 /// How many lines of a failed run's stderr its FAILED line shows.
@@ -759,7 +759,14 @@ fn main() -> ExitCode {
         Ok(code) => code,
         // The graph program's error is shown already, ending with its exception (Python's
         // order): nothing after it.
-        Err(e) if matches!(e.downcast_ref::<xin_py::PyError>(), Some(xin_py::PyError::Reported(_))) => ExitCode::FAILURE,
+        Err(e)
+            if matches!(
+                e.downcast_ref::<xin_py::PyError>(),
+                Some(xin_py::PyError::Reported(_))
+            ) =>
+        {
+            ExitCode::FAILURE
+        }
         Err(e) => {
             eprintln!("{} {e}", style::xin_error());
             error::print_trace(&e);
@@ -769,15 +776,49 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Res<ExitCode> {
-    if let Cmd::Build { file, targets, cores, memory, quiet } = &cli.cmd {
+    if let Cmd::Build {
+        file,
+        targets,
+        cores,
+        memory,
+        quiet,
+    } = &cli.cmd
+    {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file.as_deref(), targets, budget, false, *quiet, !cli.no_status);
+        return build(
+            cli.store.clone(),
+            file.as_deref(),
+            targets,
+            budget,
+            false,
+            *quiet,
+            !cli.no_status,
+        );
     }
-    if let Cmd::Watch { file, targets, cores, memory } = &cli.cmd {
+    if let Cmd::Watch {
+        file,
+        targets,
+        cores,
+        memory,
+    } = &cli.cmd
+    {
         let budget = xin_graph::Budget::detect().limited(*cores, *memory);
-        return build(cli.store.clone(), file.as_deref(), targets, budget, true, false, !cli.no_status);
+        return build(
+            cli.store.clone(),
+            file.as_deref(),
+            targets,
+            budget,
+            true,
+            false,
+            !cli.no_status,
+        );
     }
-    if let Cmd::PyChild { project, program, stubs } = &cli.cmd {
+    if let Cmd::PyChild {
+        project,
+        program,
+        stubs,
+    } = &cli.cmd
+    {
         xin_py::child(project, program, *stubs);
     }
     if let Cmd::Init { dir } = &cli.cmd {
@@ -785,20 +826,33 @@ fn run(cli: Cli) -> Res<ExitCode> {
     }
     if let Cmd::Eval { file } = &cli.cmd {
         let ev = run_program(file, cli.store.as_deref()).pass()?;
-        let graph = xin_graph::parse(&ev.text).wrap(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
-        println!("{}: {} node(s)", file.with_file_name("xin.json").display(), graph.nodes.len());
+        let graph = xin_graph::parse(&ev.text)
+            .wrap(|e| format!("{}: {e}", file.with_file_name("xin.json").display()))?;
+        println!(
+            "{}: {} node(s)",
+            file.with_file_name("xin.json").display(),
+            graph.nodes.len()
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let store_path = cli.store.unwrap_or_else(|| PathBuf::from(".xin/store"));
     match cli.cmd {
-        Cmd::Build { .. } | Cmd::Watch { .. } | Cmd::PyChild { .. } | Cmd::Init { .. } | Cmd::Eval { .. } => unreachable!("handled above"),
+        Cmd::Build { .. }
+        | Cmd::Watch { .. }
+        | Cmd::PyChild { .. }
+        | Cmd::Init { .. }
+        | Cmd::Eval { .. } => unreachable!("handled above"),
         Cmd::Snapshot(SnapshotCmd::List { limit }) => {
             let s = Store::open(&store_path, None).pass()?;
             snapshot::history(&s, None, limit)?;
         }
         Cmd::Job(JobCmd::History { job, limit }) => {
             let s = Store::open(&store_path, None).pass()?;
-            let job = match log::job_of_path(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &job)? {
+            let job = match log::job_of_path(
+                &s,
+                std::path::Path::new(xin_graph::results::RESULTS_DIR),
+                &job,
+            )? {
                 Some((id, output)) => {
                     eprintln!("{job}: output {output} of job {id}");
                     id
@@ -813,24 +867,68 @@ fn run(cli: Cli) -> Res<ExitCode> {
             job::show(&s, &job, snap.as_ref(), script)?;
         }
         Cmd::Check(c) => match *c {
-            CheckArgs { cmd: Some(CheckCmd::Report { targets, snap, json, kinds }), .. } => {
-            let s = Store::open(&store_path, None).pass()?;
-            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            return check::report(&s, &store_path, snap.as_ref(), &targets, &kinds.kinds(), json);
-        }
-            CheckArgs { cmd: Some(CheckCmd::Diff { job, snap }), .. } => {
-            let s = Store::open(&store_path, None).pass()?;
-            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            return check::diff(&s, &store_path, &job, snap.as_ref());
-        }
-            CheckArgs { cmd: None, targets, snap, times, vary_cores, cold, per_group, budget, skip, kinds, cores, memory } => {
-            // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
-            let sup = supervisor()?;
-            let s = Store::open(&store_path, None).pass()?;
-            let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            let args = check::RunArgs { targets, snap, cold, vary_cores, times: times as usize, per_group, budget, skip, kinds: kinds.kinds(), cores, memory };
-            return check::run(&s, &store_path, &sup, &args);
-        }
+            CheckArgs {
+                cmd:
+                    Some(CheckCmd::Report {
+                        targets,
+                        snap,
+                        json,
+                        kinds,
+                    }),
+                ..
+            } => {
+                let s = Store::open(&store_path, None).pass()?;
+                let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+                return check::report(
+                    &s,
+                    &store_path,
+                    snap.as_ref(),
+                    &targets,
+                    &kinds.kinds(),
+                    json,
+                );
+            }
+            CheckArgs {
+                cmd: Some(CheckCmd::Diff { job, snap }),
+                ..
+            } => {
+                let s = Store::open(&store_path, None).pass()?;
+                let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+                return check::diff(&s, &store_path, &job, snap.as_ref());
+            }
+            CheckArgs {
+                cmd: None,
+                targets,
+                snap,
+                times,
+                vary_cores,
+                cold,
+                per_group,
+                budget,
+                skip,
+                kinds,
+                cores,
+                memory,
+            } => {
+                // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
+                let sup = supervisor()?;
+                let s = Store::open(&store_path, None).pass()?;
+                let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
+                let args = check::RunArgs {
+                    targets,
+                    snap,
+                    cold,
+                    vary_cores,
+                    times: times as usize,
+                    per_group,
+                    budget,
+                    skip,
+                    kinds: kinds.kinds(),
+                    cores,
+                    memory,
+                };
+                return check::run(&s, &store_path, &sup, &args);
+            }
         },
         Cmd::Job(JobCmd::Enter { job, snap }) => {
             // First: it may re-execute us in a delegated scope, which would lose an open store's lease.
@@ -839,7 +937,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             return job::enter(&s, &sup, &job, snap.as_ref());
         }
-        Cmd::Snapshot(SnapshotCmd::Show { snapshot, source, graph }) => {
+        Cmd::Snapshot(SnapshotCmd::Show {
+            snapshot,
+            source,
+            graph,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snapshot::resolve_snap(&s, &snapshot)?;
             if graph || source.is_some() {
@@ -852,11 +954,17 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snapshot::resolve_snap(&s, &snapshot)?;
             if project_of(&store_path).is_none() || s.header().shared {
-                return Err(err!("not a project store (<project>/.xin/store): `xin snapshot clone` clones a project"));
+                return Err(err!(
+                    "not a project store (<project>/.xin/store): `xin snapshot clone` clones a project"
+                ));
             }
             snapshot::clone(&s, &snap, &dir)?;
         }
-        Cmd::Snapshot(SnapshotCmd::Link { snapshot, dir, jobs }) => {
+        Cmd::Snapshot(SnapshotCmd::Link {
+            snapshot,
+            dir,
+            jobs,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snapshot::resolve_snap(&s, &snapshot)?;
             let project = project_of(&store_path);
@@ -869,15 +977,28 @@ fn run(cli: Cli) -> Res<ExitCode> {
                     };
                     root.join(format!("{}{name}", xin_graph::results::VIEW_PREFIX))
                 }
-                (None, None) => return Err(err!("not a project store (<project>/.xin/store): name the directory")),
+                (None, None) => {
+                    return Err(err!(
+                        "not a project store (<project>/.xin/store): name the directory"
+                    ));
+                }
             };
             snapshot::view(&s, &snap, &dir, project.as_deref(), jobs)?;
         }
         Cmd::Snapshot(SnapshotCmd::Diff { from, to }) => {
             let s = Store::open(&store_path, None).pass()?;
-            snapshot::diff(&s, (&snapshot::resolve_snap(&s, &from)?, &from), (&snapshot::resolve_snap(&s, &to)?, &to))?;
+            snapshot::diff(
+                &s,
+                (&snapshot::resolve_snap(&s, &from)?, &from),
+                (&snapshot::resolve_snap(&s, &to)?, &to),
+            )?;
         }
-        Cmd::Snapshot(SnapshotCmd::Bookmark { name, snapshot, delete, force }) => {
+        Cmd::Snapshot(SnapshotCmd::Bookmark {
+            name,
+            snapshot,
+            delete,
+            force,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             match (name, delete) {
                 (None, _) => {
@@ -924,7 +1045,10 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         && old != id
                         && !force
                     {
-                        return Err(err!("bookmark {n} already exists (→ {}); use -f/--force to move it", snapshot::snap8(&old)));
+                        return Err(err!(
+                            "bookmark {n} already exists (→ {}); use -f/--force to move it",
+                            snapshot::snap8(&old)
+                        ));
                     }
                     // Left alone when unchanged, so its time stays when it was set.
                     if old != Some(id) {
@@ -941,18 +1065,43 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Store(StoreCmd::Gc { sweep: true, .. }) => {
             let s = Store::open(&store_path, None).pass()?;
             let r = s.sweep_all_trash();
-            println!("swept {} trash entr{} ({})", r.removed, if r.removed == 1 { "y" } else { "ies" }, human(r.bytes));
+            println!(
+                "swept {} trash entr{} ({})",
+                r.removed,
+                if r.removed == 1 { "y" } else { "ies" },
+                human(r.bytes)
+            );
             for (p, e) in &r.left {
                 eprintln!("xin: could not remove {}: {e}", p.display());
             }
             if !r.left.is_empty() {
-                eprintln!("xin: {} entr(ies) left: other users' trash needs root", r.left.len());
+                eprintln!(
+                    "xin: {} entr(ies) left: other users' trash needs root",
+                    r.left.len()
+                );
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Cmd::Store(StoreCmd::Gc { dry_run, remove_ingested, days, verbose, stale_days, sweep: false }) => {
+        Cmd::Store(StoreCmd::Gc {
+            dry_run,
+            remove_ingested,
+            days,
+            verbose,
+            stale_days,
+            sweep: false,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
-            gc(&s, &store_path, &GcArgs { dry_run, remove_ingested, days, verbose, stale_days })?;
+            gc(
+                &s,
+                &store_path,
+                &GcArgs {
+                    dry_run,
+                    remove_ingested,
+                    days,
+                    verbose,
+                    stale_days,
+                },
+            )?;
         }
         Cmd::Lock(LockCmd::List { lock }) => {
             let l = LockFile::load(&lock).pass()?;
@@ -960,7 +1109,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 let used: Vec<&str> = e.used_by.iter().map(String::as_str).collect();
                 println!(
                     "# used by {}, pinned {} UTC",
-                    if used.is_empty() { "-".to_owned() } else { used.join(", ") },
+                    if used.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        used.join(", ")
+                    },
                     log::utc(e.first_pinned * 1000)
                 );
                 let entry = Value::object([("spec", e.spec.clone()), ("pin", e.pin.clone())]);
@@ -980,7 +1133,16 @@ fn run(cli: Cli) -> Res<ExitCode> {
             l.save().pass()?;
             println!("removed {n} pin(s); the next build pins again");
         }
-        Cmd::Job(JobCmd::Log { what, stdout, stderr, list, snap, all, history, run }) => {
+        Cmd::Job(JobCmd::Log {
+            what,
+            stdout,
+            stderr,
+            list,
+            snap,
+            all,
+            history,
+            run,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             let streams: &[&str] = match (stdout, stderr) {
@@ -988,17 +1150,48 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 (_, true) => &["stderr"],
                 _ => &["stdout", "stderr"],
             };
-            let found = log::log(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, snap.as_ref(), streams, list, all, history, run)?;
-            return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            let found = log::log(
+                &s,
+                std::path::Path::new(xin_graph::results::RESULTS_DIR),
+                &what,
+                snap.as_ref(),
+                streams,
+                list,
+                all,
+                history,
+                run,
+            )?;
+            return Ok(if found {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
         Cmd::Job(JobCmd::Accessed { what, paths }) => {
             let s = Store::open(&store_path, None).pass()?;
-            let found = accessed::accessed(&s, std::path::Path::new(xin_graph::results::RESULTS_DIR), &what, paths)?;
-            return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            let found = accessed::accessed(
+                &s,
+                std::path::Path::new(xin_graph::results::RESULTS_DIR),
+                &what,
+                paths,
+            )?;
+            return Ok(if found {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
-        Cmd::Store(StoreCmd::Init { path, shared, world }) => {
+        Cmd::Store(StoreCmd::Init {
+            path,
+            shared,
+            world,
+        }) => {
             let path = path.unwrap_or(store_path.clone());
-            let read = if world { xin_store::ReadPolicy::World } else { xin_store::ReadPolicy::Group };
+            let read = if world {
+                xin_store::ReadPolicy::World
+            } else {
+                xin_store::ReadPolicy::Group
+            };
             let s = Store::init(&path, InitOptions { read, shared }).pass()?;
             println!(
                 "created {}store {} at {}",
@@ -1009,10 +1202,16 @@ fn run(cli: Cli) -> Res<ExitCode> {
             if shared {
                 let decl = xin_store::Value::object([
                     ("name", xin_store::Value::str("<name>")),
-                    ("path", xin_store::Value::str(fs::canonicalize(&path).pass()?.to_string_lossy())),
+                    (
+                        "path",
+                        xin_store::Value::str(fs::canonicalize(&path).pass()?.to_string_lossy()),
+                    ),
                     ("id", xin_store::Value::str(&s.header().store_id)),
                 ]);
-                print!("for a project's graph (`stores`):\n{}", String::from_utf8_lossy(&decl.pretty()));
+                print!(
+                    "for a project's graph (`stores`):\n{}",
+                    String::from_utf8_lossy(&decl.pretty())
+                );
             }
         }
         Cmd::Store(StoreCmd::Attach) => reattach(&store_path)?,
@@ -1020,7 +1219,11 @@ fn run(cli: Cli) -> Res<ExitCode> {
             let path = path.unwrap_or(store_path.clone());
             let u = xin_store::store::upgrade(&path).pass()?;
             if u.from == xin_store::store::STORE_FORMAT {
-                println!("{}: already of the current format ({})", path.display(), u.from);
+                println!(
+                    "{}: already of the current format ({})",
+                    path.display(),
+                    u.from
+                );
             } else {
                 println!(
                     "{}: upgraded from format {} to {}: {} manifest(s) have their tree in a file of their own",
@@ -1035,9 +1238,15 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Store(StoreCmd::Receive) => {
             let s = Store::open(&store_path, None).pass()?;
             let out = std::io::BufWriter::new(std::io::stdout().lock());
-            xin_remote::push::receive(&s, std::io::BufReader::new(std::io::stdin().lock()), out).pass()?;
+            xin_remote::push::receive(&s, std::io::BufReader::new(std::io::stdin().lock()), out)
+                .pass()?;
         }
-        Cmd::Serve { store, listen, key, threads } => {
+        Cmd::Serve {
+            store,
+            listen,
+            key,
+            threads,
+        } => {
             let key = xin_remote::SecretKey::load(&key).pass()?;
             let public = key.public();
             let s = Store::open(&store, None).pass()?;
@@ -1052,10 +1261,15 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Key(KeyCmd::Generate { name, out }) => {
             let k = xin_remote::SecretKey::generate(&name).pass()?;
             k.save(&out).pass()?;
-            eprintln!("xin: secret key written to {} (keep it there); its public key:", out.display());
+            eprintln!(
+                "xin: secret key written to {} (keep it there); its public key:",
+                out.display()
+            );
             println!("{}", k.public());
         }
-        Cmd::Key(KeyCmd::Public { key }) => println!("{}", xin_remote::SecretKey::load(&key).pass()?.public()),
+        Cmd::Key(KeyCmd::Public { key }) => {
+            println!("{}", xin_remote::SecretKey::load(&key).pass()?.public())
+        }
         Cmd::Store(StoreCmd::List) => {
             let (root, graph) = project_graph(&store_path)?;
             println!("{:<16} {}", "(project)", store_path.display());
@@ -1070,14 +1284,17 @@ fn run(cli: Cli) -> Res<ExitCode> {
             }
         }
         Cmd::Store(StoreCmd::Locations(cmd)) => return locations(&store_path, cmd),
-        Cmd::Store(StoreCmd::Nix(StoreNixCmd::Archive { jobs, dry_run })) => nix_archive(&store_path, &jobs, dry_run)?,
+        Cmd::Store(StoreCmd::Nix(StoreNixCmd::Archive { jobs, dry_run })) => {
+            nix_archive(&store_path, &jobs, dry_run)?
+        }
         Cmd::Store(StoreCmd::Roots { stale_days }) => {
             let s = Store::open(&store_path, None).pass()?;
             let roots = s.project_roots().pass()?;
             if roots.is_empty() {
                 println!("no project roots");
             }
-            let cutoff = jiff::Timestamp::now().as_second() - jiff::SignedDuration::from_hours(24 * stale_days).as_secs();
+            let cutoff = jiff::Timestamp::now().as_second()
+                - jiff::SignedDuration::from_hours(24 * stale_days).as_secs();
             for r in roots {
                 let stale = r.updated < cutoff;
                 println!(
@@ -1092,23 +1309,62 @@ fn run(cli: Cli) -> Res<ExitCode> {
                 );
             }
         }
-        Cmd::Store(StoreCmd::Prune { dry_run, yes, days, before, verbose, keep_pins }) => {
+        Cmd::Store(StoreCmd::Prune {
+            dry_run,
+            yes,
+            days,
+            before,
+            verbose,
+            keep_pins,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
-            return prune_history(&s, &store_path, &PruneArgs { dry_run, yes, days, before, verbose, keep_pins });
+            return prune_history(
+                &s,
+                &store_path,
+                &PruneArgs {
+                    dry_run,
+                    yes,
+                    days,
+                    before,
+                    verbose,
+                    keep_pins,
+                },
+            );
         }
-        Cmd::Store(StoreCmd::PrunedClone { dir, targets, snap, ingest_references }) => {
+        Cmd::Store(StoreCmd::PrunedClone {
+            dir,
+            targets,
+            snap,
+            ingest_references,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
-            prune::pruned_clone(&s, &store_path, &dir, &targets, snap.as_ref(), ingest_references)?;
+            prune::pruned_clone(
+                &s,
+                &store_path,
+                &dir,
+                &targets,
+                snap.as_ref(),
+                ingest_references,
+            )?;
         }
-        Cmd::Store(StoreCmd::Forget { what, dry_run, snap }) => {
+        Cmd::Store(StoreCmd::Forget {
+            what,
+            dry_run,
+            snap,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let snap = snap.map(|r| snapshot::resolve_snap(&s, &r)).transpose()?;
             return forget::forget(&s, &what, snap.as_ref(), dry_run);
         }
         Cmd::Store(StoreCmd::Unroot { project }) => {
             let s = Store::open(&store_path, None).pass()?;
-            let matching: Vec<_> = s.project_roots().pass()?.into_iter().filter(|r| r.project.starts_with(&project)).collect();
+            let matching: Vec<_> = s
+                .project_roots()
+                .pass()?
+                .into_iter()
+                .filter(|r| r.project.starts_with(&project))
+                .collect();
             match matching.as_slice() {
                 [] => return Err(err!("no project root matches {project:?}")),
                 [r] => {
@@ -1120,7 +1376,12 @@ fn run(cli: Cli) -> Res<ExitCode> {
                         r.objects.len()
                     );
                 }
-                _ => return Err(err!("{project:?} is ambiguous ({} projects)", matching.len())),
+                _ => {
+                    return Err(err!(
+                        "{project:?} is ambiguous ({} projects)",
+                        matching.len()
+                    ));
+                }
             }
         }
         Cmd::Store(StoreCmd::Rm { path, yes, force }) => {
@@ -1139,7 +1400,12 @@ fn run(cli: Cli) -> Res<ExitCode> {
             s.destroy(force).pass()?;
             println!("removed {summary}");
         }
-        Cmd::Nix(NixCmd::Resolve { flake, attr, expr, lock }) => {
+        Cmd::Nix(NixCmd::Resolve {
+            flake,
+            attr,
+            expr,
+            lock,
+        }) => {
             let s = Store::open(&store_path, None).pass()?;
             let spec = match &expr {
                 Some(e) => NixSpec::expr(&flake, e),
@@ -1181,8 +1447,13 @@ fn unremarkable(st: &xin_graph::Status) -> bool {
         Status::Ingested { how, .. } => matches!(how, xin_store::Ingested::Cached),
         Status::Written { new, .. } => !new,
         Status::Referenced { how, .. } => matches!(how, xin_store::Referenced::Unchanged),
-        Status::Resolved { how, .. } => matches!(how, xin_sandbox::nix::How::Pinned | xin_sandbox::nix::How::Unchanged),
-        Status::Fetched { how, from, .. } => from.is_none() && matches!(how, xin_sandbox::fetch::How::Cached),
+        Status::Resolved { how, .. } => matches!(
+            how,
+            xin_sandbox::nix::How::Pinned | xin_sandbox::nix::How::Unchanged
+        ),
+        Status::Fetched { how, from, .. } => {
+            from.is_none() && matches!(how, xin_sandbox::fetch::How::Cached)
+        }
         _ => false,
     }
 }
@@ -1208,7 +1479,16 @@ impl ProgramHost {
             cmd.arg("--store").arg(s);
         }
         // Our status line stays ours: the child's output scrolls above it.
-        cmd.args(["--color", style::child_arg(), "--no-status", "build", "--quiet", "-f"]).arg(graph).arg(export);
+        cmd.args([
+            "--color",
+            style::child_arg(),
+            "--no-status",
+            "build",
+            "--quiet",
+            "-f",
+        ])
+        .arg(graph)
+        .arg(export);
         // It ends with us: as a stop does, a SIGTERM (D-110). (The signal comes when the thread
         // that started it ends: this one, which waits for it.)
         // SAFETY: prctl(2) is async-signal-safe.
@@ -1220,7 +1500,9 @@ impl ProgramHost {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().map_err(|e| format!("can't run xin build: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("can't run xin build: {e}"))?;
         if let Some(s) = &self.stopper {
             s.started(child.id(), libc::SIGTERM);
         }
@@ -1241,12 +1523,21 @@ impl ProgramHost {
 
 impl xin_py::Host for ProgramHost {
     fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
-        println!("{}", style::header(&format!("--- IFD round {round}: building {}", jobs.join(", "))));
+        println!(
+            "{}",
+            style::header(&format!(
+                "--- IFD round {round}: building {}",
+                jobs.join(", ")
+            ))
+        );
         self.build_export(graph, xin_py::IFD_EXPORT)
     }
 
     fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String> {
-        println!("{}", style::header(&format!("--- for editors: building {}", jobs.join(", "))));
+        println!(
+            "{}",
+            style::header(&format!("--- for editors: building {}", jobs.join(", ")))
+        );
         self.build_export(graph, xin_py::editor::EDITOR_EXPORT)
     }
 
@@ -1268,13 +1559,20 @@ impl xin_py::Host for ProgramHost {
 
     fn child(&mut self, pid: u32, running: bool) {
         if let Some(s) = &self.stopper {
-            if running { s.started(pid, libc::SIGKILL) } else { s.ended(pid) }
+            if running {
+                s.started(pid, libc::SIGKILL)
+            } else {
+                s.ended(pid)
+            }
         }
     }
 }
 
 /// Run the graph program at `program`, writing its graph next to it (D-74).
-pub(crate) fn run_program(program: &Path, store: Option<&Path>) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
+pub(crate) fn run_program(
+    program: &Path,
+    store: Option<&Path>,
+) -> Result<xin_py::Evaluation, Report<xin_py::PyError>> {
     run_program_loaded(program, store, None).0
 }
 
@@ -1285,16 +1583,32 @@ pub(crate) fn run_program_loaded(
     program: &Path,
     store: Option<&Path>,
     stopper: Option<Arc<watch::Stopper>>,
-) -> (Result<xin_py::Evaluation, Report<xin_py::PyError>>, xin_py::MadeFrom) {
+) -> (
+    Result<xin_py::Evaluation, Report<xin_py::PyError>>,
+    xin_py::MadeFrom,
+) {
     let fp = xin_py::fingerprint(program);
-    let mut host = ProgramHost { store: store.map(Path::to_owned), loaded: xin_py::MadeFrom::new(), stopper };
-    let r = std::env::current_exe().pass().and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
+    let mut host = ProgramHost {
+        store: store.map(Path::to_owned),
+        loaded: xin_py::MadeFrom::new(),
+        stopper,
+    };
+    let r = std::env::current_exe()
+        .pass()
+        .and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
     let mut loaded = host.loaded;
     if loaded.is_empty() {
-        loaded.insert(fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()), fp);
+        loaded.insert(
+            fs::canonicalize(program).unwrap_or_else(|_| program.to_owned()),
+            fp,
+        );
     }
     if let Some(root) = program.parent() {
-        remove_old_own_views(if root.as_os_str().is_empty() { Path::new(".") } else { root });
+        remove_old_own_views(if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            root
+        });
     }
     (r, loaded)
 }
@@ -1304,7 +1618,10 @@ pub(crate) fn run_program_loaded(
 fn remove_old_own_views(root: &Path) {
     for export in xin_graph::format::OWN_EXPORTS {
         for suffix in ["", "-live", "-partial"] {
-            let dir = root.join(format!("{}-{export}{suffix}", xin_graph::results::RESULTS_DIR));
+            let dir = root.join(format!(
+                "{}-{export}{suffix}",
+                xin_graph::results::RESULTS_DIR
+            ));
             if dir.is_dir()
                 && let Err(e) = xin_graph::results::remove_view(&dir)
             {
@@ -1335,7 +1652,10 @@ pub(crate) struct NotLoaded {
 impl NotLoaded {
     /// Say why (unless the graph program's error was shown already).
     pub fn report(&self) {
-        if !matches!(self.error.downcast_ref::<xin_py::PyError>(), Some(xin_py::PyError::Reported(_))) {
+        if !matches!(
+            self.error.downcast_ref::<xin_py::PyError>(),
+            Some(xin_py::PyError::Reported(_))
+        ) {
             eprintln!("{} {}", style::xin_error(), self.error);
             error::print_trace(&self.error);
         }
@@ -1343,13 +1663,24 @@ impl NotLoaded {
 }
 
 /// Run the program (if `program`), read the graph file `file` and find `targets` in it.
-pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, targets: &[String]) -> Result<Loaded, NotLoaded> {
-    let fail = |error: xin_store::Report<crate::error::CliError>, watch: &xin_py::MadeFrom| NotLoaded { error, watch: watch.clone() };
+pub(crate) fn load(
+    program: Option<&Path>,
+    file: &Path,
+    store: Option<&Path>,
+    targets: &[String],
+) -> Result<Loaded, NotLoaded> {
+    let fail =
+        |error: xin_store::Report<crate::error::CliError>, watch: &xin_py::MadeFrom| NotLoaded {
+            error,
+            watch: watch.clone(),
+        };
     let (file, text, made_from) = match program {
         Some(p) => {
             let (r, loaded) = run_program_loaded(p, store, None);
             let ev = r.map_err(|e| fail(passed(e), &loaded))?;
-            let file = fs::canonicalize(p).map_err(|e| fail(passed(e), &loaded))?.with_file_name("xin.json");
+            let file = fs::canonicalize(p)
+                .map_err(|e| fail(passed(e), &loaded))?
+                .with_file_name("xin.json");
             (file, ev.text, ev.made_from)
         }
         None => {
@@ -1358,11 +1689,24 @@ pub(crate) fn load(program: Option<&Path>, file: &Path, store: Option<&Path>, ta
             (file.to_owned(), text, xin_py::MadeFrom::new())
         }
     };
-    let watch = if made_from.is_empty() { xin_py::MadeFrom::from([(file.clone(), xin_py::fingerprint(&file))]) } else { made_from.clone() };
-    let graph = xin_graph::parse(&text).map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
+    let watch = if made_from.is_empty() {
+        xin_py::MadeFrom::from([(file.clone(), xin_py::fingerprint(&file))])
+    } else {
+        made_from.clone()
+    };
+    let graph =
+        xin_graph::parse(&text).map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
     // What this build targets (D-61): checked before anything runs.
-    let target = graph.target(targets).map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
-    Ok(Loaded { file, text, made_from, graph, target })
+    let target = graph
+        .target(targets)
+        .map_err(|e| fail(err!("{}: {e}", file.display()), &watch))?;
+    Ok(Loaded {
+        file,
+        text,
+        made_from,
+        graph,
+        target,
+    })
 }
 
 fn init(dir: &Path) -> Res<ExitCode> {
@@ -1373,13 +1717,25 @@ fn init(dir: &Path) -> Res<ExitCode> {
     for w in &r.warnings {
         eprintln!("xin: {} {w}", style::warning());
     }
-    let cd = if dir == Path::new(".") { String::new() } else { format!("cd {} && ", dir.display()) };
+    let cd = if dir == Path::new(".") {
+        String::new()
+    } else {
+        format!("cd {} && ", dir.display())
+    };
     println!("next: {cd}xin build");
     Ok(ExitCode::SUCCESS)
 }
 
 /// `quiet`: `xin build -q` (D-78).
-fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget: xin_graph::Budget, watching: bool, quiet: bool, show_status: bool) -> Res<ExitCode> {
+fn build(
+    store: Option<PathBuf>,
+    file: Option<&Path>,
+    targets: &[String],
+    budget: xin_graph::Budget,
+    watching: bool,
+    quiet: bool,
+    show_status: bool,
+) -> Res<ExitCode> {
     use xin_graph::Status;
     // D-74: the program if there is one, else the graph file.
     let file = match file {
@@ -1387,22 +1743,41 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         None if Path::new(xin_py::PROGRAM).exists() => PathBuf::from(xin_py::PROGRAM),
         None => PathBuf::from("xin.json"),
     };
-    let program = file.extension().is_some_and(|e| e == "py").then(|| file.clone());
+    let program = file
+        .extension()
+        .is_some_and(|e| e == "py")
+        .then(|| file.clone());
     // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
     let sup = supervisor()?;
     // Ctrl-C stops cleanly from here on; a second one kills.
     interrupt::install();
     // What goes on now, on the terminal's last row (D-107).
     let status = statusbar::Status::new(watching);
-    let bar = statusbar::Bar::start(&status, show_status, Some(sup.scope().to_owned()), budget.cpus.len());
+    let bar = statusbar::Bar::start(
+        &status,
+        show_status,
+        Some(sup.scope().to_owned()),
+        budget.cpus.len(),
+    );
     // Keys go with the status line: both need the terminal (Enter: what runs now).
     let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
-    let stop_hint = if keys.is_some() { "Enter: what runs now, ?: more keys, Ctrl-C to stop" } else { "Ctrl-C to stop" };
+    let stop_hint = if keys.is_some() {
+        "Enter: what runs now, ?: more keys, Ctrl-C to stop"
+    } else {
+        "Ctrl-C to stop"
+    };
     let what = match &program {
         Some(p) => format!("{}, the files it loaded", p.display()),
         None => file.display().to_string(),
     };
-    let watch_header = || println!("{}", style::header(&format!("--- watching {what} and the sources of its ingest nodes ({stop_hint})")));
+    let watch_header = || {
+        println!(
+            "{}",
+            style::header(&format!(
+                "--- watching {what} and the sources of its ingest nodes ({stop_hint})"
+            ))
+        )
+    };
     let mut header_shown = false;
     let loaded = match load(program.as_deref(), &file, store.as_deref(), targets) {
         Ok(l) => l,
@@ -1411,16 +1786,30 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             e.report();
             watch_header();
             header_shown = true;
-            match watch::until_loaded(e.watch, &status, &mut || load(program.as_deref(), &file, store.as_deref(), targets)).pass()? {
+            match watch::until_loaded(e.watch, &status, &mut || {
+                load(program.as_deref(), &file, store.as_deref(), targets)
+            })
+            .pass()?
+            {
                 Some(l) => l,
                 None => return Ok(ExitCode::from(130)),
             }
         }
         Err(e) => return Err(e.error),
     };
-    let Loaded { file, text, made_from, graph, target } = loaded;
+    let Loaded {
+        file,
+        text,
+        made_from,
+        graph,
+        target,
+    } = loaded;
     let file = file.as_path();
-    let root = fs::canonicalize(file).pass()?.parent().expect("file has a parent").to_owned();
+    let root = fs::canonicalize(file)
+        .pass()?
+        .parent()
+        .expect("file has a parent")
+        .to_owned();
     let store_arg = store.clone();
     let store = match store {
         Some(p) => Store::open(&p, None).pass()?,
@@ -1446,10 +1835,14 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     };
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root).pass()?;
-    let attached = graph.open_stores(&root, &store).wrap(|e| format!("{}: {e}", file.display()))?;
+    let attached = graph
+        .open_stores(&root, &store)
+        .wrap(|e| format!("{}: {e}", file.display()))?;
     for (name, s) in &attached {
         if !s.writable() {
-            eprintln!("xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC");
+            eprintln!(
+                "xin: attached store {name} is read-only for you: what this project uses from it is not protected from its GC"
+            );
         }
     }
     let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
@@ -1470,7 +1863,11 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     // A job's outputs: the hash for a single `out`, else `name=hash` each.
     let outs = |o: &std::collections::BTreeMap<String, Id>| match o.iter().collect::<Vec<_>>()[..] {
         [(name, oh)] if name == "out" => short(oh),
-        ref all => all.iter().map(|(n, oh)| format!("{n}={}", short(oh))).collect::<Vec<_>>().join(" "),
+        ref all => all
+            .iter()
+            .map(|(n, oh)| format!("{n}={}", short(oh)))
+            .collect::<Vec<_>>()
+            .join(" "),
     };
     let lock_path = root.join("xin.lock");
     let read_lock = || fs::read(&lock_path).ok();
@@ -1487,11 +1884,26 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             leaves: Some(&target.leaves),
             ephemeral: &graph.ephemeral_jobs(),
         },
-    ).pass()?;
+    )
+    .pass()?;
     let mut watcher = match watching {
         true => {
-            let program = program.as_ref().map(|p| watch::Program::new(p.clone(), store_arg.clone(), &made_from));
-            Some(watch::FileWatch::new(file.to_owned(), root.clone(), &store, targets.to_vec(), text.clone(), &graph, program).pass()?.reporting_to(status.clone()))
+            let program = program
+                .as_ref()
+                .map(|p| watch::Program::new(p.clone(), store_arg.clone(), &made_from));
+            Some(
+                watch::FileWatch::new(
+                    file.to_owned(),
+                    root.clone(),
+                    &store,
+                    targets.to_vec(),
+                    text.clone(),
+                    &graph,
+                    program,
+                )
+                .pass()?
+                .reporting_to(status.clone()),
+            )
         }
         false => None,
     };
@@ -1516,132 +1928,249 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
         &cx,
         first,
         budget,
-        watcher.as_mut().map(|w| w as &mut dyn xin_graph::eval::Watch),
+        watcher
+            .as_mut()
+            .map(|w| w as &mut dyn xin_graph::eval::Watch),
         &mut |id, st| {
-        let line = match st {
-            Status::Ingested { oh, how } => format!(
-                "ingested  {id}  {}{}",
-                short(oh),
-                match how {
-                    xin_store::Ingested::Cached => " (unchanged)".to_owned(),
-                    xin_store::Ingested::Copied => String::new(),
-                    xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
-                }
-            ),
-            Status::Written { oh, new } => format!("written   {id}  {}{}", short(oh), if *new { "" } else { " (unchanged)" }),
-            Status::Referenced { oh, how } => format!(
-                "referenced {id}  {}{}",
-                short(oh),
-                match how {
-                    xin_store::Referenced::Unchanged => " (unchanged)",
-                    xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
-                    xin_store::Referenced::Pinned => " (pinned in xin.lock)",
-                }
-            ),
-            Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
-            Status::Fetched { oh, how, pin, from, .. } => {
-                let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
-                let how = match (how, from) {
-                    (_, Some(s)) => format!("from store {s}"),
-                    (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
-                    (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
-                    (xin_sandbox::fetch::How::Pinned, None) => "downloaded, pinned in xin.lock".to_owned(),
-                };
-                // D-111: a git fetch without a commit was just frozen at one: say which, and how
-                // to move on.
-                let frozen = match current.borrow().nodes.get(id) {
-                    Some(xin_graph::Node::Fetch(xin_sandbox::fetch::FetchSpec::Git { rev, .. })) if pinned_now => {
-                        let what = rev.as_ref().map_or_else(|| "the default branch's head now".to_owned(), |r| format!("what {r} names now"));
-                        format!(
-                            "\n          git without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
-                            &pin[..pin.len().min(12)],
-                            xin_graph::shell_word(id)
-                        )
+            let line = match st {
+                Status::Ingested { oh, how } => format!(
+                    "ingested  {id}  {}{}",
+                    short(oh),
+                    match how {
+                        xin_store::Ingested::Cached => " (unchanged)".to_owned(),
+                        xin_store::Ingested::Copied => String::new(),
+                        xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
                     }
-                    _ => String::new(),
-                };
-                format!("fetched   {id}  {}  ({how}; {}){frozen}", short(oh), &pin[..pin.len().min(12)])
-            }
-            Status::Placed { into, .. } => format!("placed    {id}  (into store {})", store_label(into)),
-            Status::Cached { from: None, outputs, .. } => format!("cached    {id}  {}", outs(outputs)),
-            Status::Cached { from: Some(s), outputs, .. } if is_remote(s) => {
-                let here = outputs.values().all(|oh| store.available(oh));
-                format!("cached    {id}  {}  (on remote {s}{})", outs(outputs), if here { ", downloaded" } else { "" })
-            }
-            Status::Cached { from: Some(s), outputs, .. } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
-            Status::Built { wall, claim, ih, into, outputs, again_for, .. } => {
-                let conflict = match claim {
-                    xin_store::ClaimOutcome::Conflict { .. } => format!("  CONFLICT: differs from an earlier build of ih {}", short(ih)),
-                    _ => String::new(),
-                };
-                let into = into.as_ref().map(|s| format!("  (into store {s})")).unwrap_or_default();
-                // An early cutoff as it happens: the job ran (its recipe is new) and gave what
-                // it gave the last time, so what uses it stays cached.
-                let same = match before.borrow_mut().outputs(id) {
-                    // D-115: why an ephemeral job that counted as cached ran after all.
-                    _ if again_for.is_some() && conflict.is_empty() => {
-                        format!("  (ephemeral, its outputs were collected: {} needs them)", again_for.as_deref().unwrap_or_default())
+                ),
+                Status::Written { oh, new } => format!(
+                    "written   {id}  {}{}",
+                    short(oh),
+                    if *new { "" } else { " (unchanged)" }
+                ),
+                Status::Referenced { oh, how } => format!(
+                    "referenced {id}  {}{}",
+                    short(oh),
+                    match how {
+                        xin_store::Referenced::Unchanged => " (unchanged)",
+                        xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
+                        xin_store::Referenced::Pinned => " (pinned in xin.lock)",
                     }
-                    Some(prev) if conflict.is_empty() => {
-                        let same: Vec<&str> = outputs.iter().filter(|(n, oh)| prev.get(*n).is_some_and(|p| *p == oh.to_string())).map(|(n, _)| n.as_str()).collect();
-                        match (same.len(), outputs.len()) {
-                            (0, _) => String::new(),
-                            (k, n) if k == n && n == 1 => "  (same output as before)".to_owned(),
-                            (k, n) if k == n => "  (same outputs as before)".to_owned(),
-                            _ => format!("  (same as before: {})", same.join(", ")),
+                ),
+                Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
+                Status::Fetched {
+                    oh, how, pin, from, ..
+                } => {
+                    let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
+                    let how = match (how, from) {
+                        (_, Some(s)) => format!("from store {s}"),
+                        (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
+                        (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
+                        (xin_sandbox::fetch::How::Pinned, None) => {
+                            "downloaded, pinned in xin.lock".to_owned()
                         }
-                    }
-                    _ => String::new(),
-                };
-                format!("built     {id}  {}  {:.1}s{into}{same}{conflict}", outs(outputs), wall.as_secs_f64())
+                    };
+                    // D-111: a git fetch without a commit was just frozen at one: say which, and how
+                    // to move on.
+                    let frozen = match current.borrow().nodes.get(id) {
+                        Some(xin_graph::Node::Fetch(xin_sandbox::fetch::FetchSpec::Git {
+                            rev,
+                            ..
+                        })) if pinned_now => {
+                            let what = rev.as_ref().map_or_else(
+                                || "the default branch's head now".to_owned(),
+                                |r| format!("what {r} names now"),
+                            );
+                            format!(
+                                "\n          git without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
+                                &pin[..pin.len().min(12)],
+                                xin_graph::shell_word(id)
+                            )
+                        }
+                        _ => String::new(),
+                    };
+                    format!(
+                        "fetched   {id}  {}  ({how}; {}){frozen}",
+                        short(oh),
+                        &pin[..pin.len().min(12)]
+                    )
+                }
+                Status::Placed { into, .. } => {
+                    format!("placed    {id}  (into store {})", store_label(into))
+                }
+                Status::Cached {
+                    from: None,
+                    outputs,
+                    ..
+                } => format!("cached    {id}  {}", outs(outputs)),
+                Status::Cached {
+                    from: Some(s),
+                    outputs,
+                    ..
+                } if is_remote(s) => {
+                    let here = outputs.values().all(|oh| store.available(oh));
+                    format!(
+                        "cached    {id}  {}  (on remote {s}{})",
+                        outs(outputs),
+                        if here { ", downloaded" } else { "" }
+                    )
+                }
+                Status::Cached {
+                    from: Some(s),
+                    outputs,
+                    ..
+                } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
+                Status::Built {
+                    wall,
+                    claim,
+                    ih,
+                    into,
+                    outputs,
+                    again_for,
+                    ..
+                } => {
+                    let conflict = match claim {
+                        xin_store::ClaimOutcome::Conflict { .. } => format!(
+                            "  CONFLICT: differs from an earlier build of ih {}",
+                            short(ih)
+                        ),
+                        _ => String::new(),
+                    };
+                    let into = into
+                        .as_ref()
+                        .map(|s| format!("  (into store {s})"))
+                        .unwrap_or_default();
+                    // An early cutoff as it happens: the job ran (its recipe is new) and gave what
+                    // it gave the last time, so what uses it stays cached.
+                    let same = match before.borrow_mut().outputs(id) {
+                        // D-115: why an ephemeral job that counted as cached ran after all.
+                        _ if again_for.is_some() && conflict.is_empty() => {
+                            format!(
+                                "  (ephemeral, its outputs were collected: {} needs them)",
+                                again_for.as_deref().unwrap_or_default()
+                            )
+                        }
+                        Some(prev) if conflict.is_empty() => {
+                            let same: Vec<&str> = outputs
+                                .iter()
+                                .filter(|(n, oh)| {
+                                    prev.get(*n).is_some_and(|p| *p == oh.to_string())
+                                })
+                                .map(|(n, _)| n.as_str())
+                                .collect();
+                            match (same.len(), outputs.len()) {
+                                (0, _) => String::new(),
+                                (k, n) if k == n && n == 1 => {
+                                    "  (same output as before)".to_owned()
+                                }
+                                (k, n) if k == n => "  (same outputs as before)".to_owned(),
+                                _ => format!("  (same as before: {})", same.join(", ")),
+                            }
+                        }
+                        _ => String::new(),
+                    };
+                    format!(
+                        "built     {id}  {}  {:.1}s{into}{same}{conflict}",
+                        outs(outputs),
+                        wall.as_secs_f64()
+                    )
+                }
+                Status::Failed {
+                    why,
+                    ih,
+                    kept,
+                    record,
+                } => {
+                    // The job and where it was declared, then the error on lines of its own, under
+                    // the job id (a command xin ran first, on one line), then where to look.
+                    let why = why
+                        .trim_end()
+                        .lines()
+                        .map(|l| {
+                            if l.is_empty() {
+                                String::new()
+                            } else {
+                                format!("          {l}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    // D-78: each command in double quotes, the job id shell-quoted in it.
+                    let q = xin_graph::shell_word(id);
+                    let enter = if kept.is_some() {
+                        format!("    inspect: \"xin job enter {q}\"")
+                    } else {
+                        String::new()
+                    };
+                    // D-79: where its outputs are.
+                    let outputs = match kept {
+                        Some(rel) => format!("\n          outputs: {}", job::kept_dir(&store, rel)),
+                        None => String::new(),
+                    };
+                    // Without an ih nothing ran (a nix node, an input that failed to resolve): no
+                    // log or script to point to, the error above is all there is.
+                    let hints = if ih.is_some() {
+                        format!(
+                            "\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    // Where the graph program declared it: innermost call first.
+                    let declared = current
+                        .borrow()
+                        .declared(id)
+                        .map(|d| format!(" ({d})"))
+                        .unwrap_or_default();
+                    // The end of its stderr, which usually says what went wrong.
+                    let tail = match record
+                        .as_deref()
+                        .and_then(|r| log::stderr_tail(&store, r, STDERR_TAIL))
+                    {
+                        Some((lines, more)) => format!(
+                            "\n          stderr{}:\n{}",
+                            if more {
+                                format!(", last {} lines", lines.len())
+                            } else {
+                                String::new()
+                            },
+                            lines
+                                .iter()
+                                .map(|l| format!("          │ {l}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        ),
+                        None => String::new(),
+                    };
+                    format!("FAILED    {id}{declared}\n{why}{tail}{outputs}{hints}")
+                }
+                Status::Blocked { ih } => format!(
+                    "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
+                    short(ih)
+                ),
+                Status::Skipped { because } => {
+                    let declared = current
+                        .borrow()
+                        .declared(id)
+                        .map(|d| format!(" ({d})"))
+                        .unwrap_or_default();
+                    format!("skipped   {id}{declared}: {because}")
+                }
+                // Only a check (`xin check`) runs a pinned netbuild or fetch again to compare.
+                Status::Differs { .. } => {
+                    format!("DIFFERS   {id}: the network gave other content than its pin")
+                }
+                Status::Superseded { .. } => return,
+            };
+            status.settled(id, st);
+            if !(quiet && unremarkable(st)) {
+                println!("{}", style::status(&line));
             }
-            Status::Failed { why, ih, kept, record } => {
-                // The job and where it was declared, then the error on lines of its own, under
-                // the job id (a command xin ran first, on one line), then where to look.
-                let why = why.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("          {l}") }).collect::<Vec<_>>().join("\n");
-                // D-78: each command in double quotes, the job id shell-quoted in it.
-                let q = xin_graph::shell_word(id);
-                let enter = if kept.is_some() { format!("    inspect: \"xin job enter {q}\"") } else { String::new() };
-                // D-79: where its outputs are.
-                let outputs = match kept {
-                    Some(rel) => format!("\n          outputs: {}", job::kept_dir(&store, rel)),
-                    None => String::new(),
-                };
-                // Without an ih nothing ran (a nix node, an input that failed to resolve): no
-                // log or script to point to, the error above is all there is.
-                let hints = if ih.is_some() { format!("\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}") } else { String::new() };
-                // Where the graph program declared it: innermost call first.
-                let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
-                // The end of its stderr, which usually says what went wrong.
-                let tail = match record.as_deref().and_then(|r| log::stderr_tail(&store, r, STDERR_TAIL)) {
-                    Some((lines, more)) => format!(
-                        "\n          stderr{}:\n{}",
-                        if more { format!(", last {} lines", lines.len()) } else { String::new() },
-                        lines.iter().map(|l| format!("          │ {l}")).collect::<Vec<_>>().join("\n")
-                    ),
-                    None => String::new(),
-                };
-                format!("FAILED    {id}{declared}\n{why}{tail}{outputs}{hints}")
+            // Its results can be looked at now, not only when the whole graph is done.
+            if let Some(l) = live.borrow().as_ref()
+                && let Err(e) = l.settled(&store, id, st)
+            {
+                eprintln!("xin: {id}: can't update {}/: {e}", l.dir().display());
             }
-            Status::Blocked { ih } => format!("BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)", short(ih)),
-            Status::Skipped { because } => {
-                let declared = current.borrow().declared(id).map(|d| format!(" ({d})")).unwrap_or_default();
-                format!("skipped   {id}{declared}: {because}")
-            }
-            // Only a check (`xin check`) runs a pinned netbuild or fetch again to compare.
-            Status::Differs { .. } => format!("DIFFERS   {id}: the network gave other content than its pin"),
-            Status::Superseded { .. } => return,
-        };
-        status.settled(id, st);
-        if !(quiet && unremarkable(st)) {
-            println!("{}", style::status(&line));
-        }
-        // Its results can be looked at now, not only when the whole graph is done.
-        if let Some(l) = live.borrow().as_ref()
-            && let Err(e) = l.settled(&store, id, st)
-        {
-            eprintln!("xin: {id}: can't update {}/: {e}", l.dir().display());
-        }
         },
         &mut |version, carried| {
             status.version_started();
@@ -1666,8 +2195,17 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
             let lock_after = read_lock();
             if eval.interrupted {
                 xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval).pass()?;
-                let open: Vec<&str> = eval.nodes.iter().filter(|(_, s)| matches!(s, Status::Superseded { .. })).map(|(id, _)| id.as_str()).collect();
-                failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. })).count();
+                let open: Vec<&str> = eval
+                    .nodes
+                    .iter()
+                    .filter(|(_, s)| matches!(s, Status::Superseded { .. }))
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                failed_nodes = eval
+                    .nodes
+                    .iter()
+                    .filter(|(_, s)| !s.ok() && !matches!(s, Status::Superseded { .. }))
+                    .count();
                 println!(
                     "{}",
                     style::header(&format!(
@@ -1680,62 +2218,129 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
                 );
                 // What it interrupted: the running jobs it cancelled first, then what hadn't started.
                 const SHOWN: usize = 20;
-                let running = eval.cancelled.iter().map(|id| format!("    {id}  (was running: cancelled)"));
-                let waiting = open.iter().filter(|id| !eval.cancelled.iter().any(|c| c == *id)).map(|id| format!("    {id}  (not started)"));
+                let running = eval
+                    .cancelled
+                    .iter()
+                    .map(|id| format!("    {id}  (was running: cancelled)"));
+                let waiting = open
+                    .iter()
+                    .filter(|id| !eval.cancelled.iter().any(|c| c == *id))
+                    .map(|id| format!("    {id}  (not started)"));
                 let lines: Vec<String> = running.chain(waiting).collect();
                 for l in lines.iter().take(SHOWN) {
                     println!("{l}");
                 }
                 if lines.len() > SHOWN {
-                    println!("    … and {} more (xin snapshot show {})", lines.len() - SHOWN, snapshot::snap8(&snap));
+                    println!(
+                        "    … and {} more (xin snapshot show {})",
+                        lines.len() - SHOWN,
+                        snapshot::snap8(&snap)
+                    );
                 }
                 return Ok(());
             }
             if eval.superseded {
                 xin_graph::snapshot::finish(&store, &snap, lock_after.as_deref(), &eval).pass()?;
-                let kept = eval.nodes.iter().filter(|(_, s)| matches!(s, Status::Superseded { .. })).count() - eval.cancelled.len();
+                let kept = eval
+                    .nodes
+                    .iter()
+                    .filter(|(_, s)| matches!(s, Status::Superseded { .. }))
+                    .count()
+                    - eval.cancelled.len();
                 let cancelled = match eval.cancelled.as_slice() {
                     [] => String::new(),
                     c => format!("; cancelled: {}", c.join(" ")),
                 };
-                println!("{}", style::header(&format!("--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})", snapshot::snap8(&snap))));
+                println!(
+                    "{}",
+                    style::header(&format!(
+                        "--- snapshot {} superseded ({kept} unfinished job(s) carried over{cancelled})",
+                        snapshot::snap8(&snap)
+                    ))
+                );
                 return Ok(());
             }
             refresh_roots(&store, &attached, &root, &version.graph);
             let view = match live.borrow_mut().take() {
-                Some(l) => Some(l.finish(&store, &eval).pass::<xin_store::StoreError>().pass()?),
+                Some(l) => Some(
+                    l.finish(&store, &eval)
+                        .pass::<xin_store::StoreError>()
+                        .pass()?,
+                ),
                 None => None,
             };
-            xin_graph::snapshot::finish_with_view(&store, &snap, lock_after.as_deref(), &eval, view.as_ref()).pass()?;
+            xin_graph::snapshot::finish_with_view(
+                &store,
+                &snap,
+                lock_after.as_deref(),
+                &eval,
+                view.as_ref(),
+            )
+            .pass()?;
             for (name, t) in &eval.transfers {
-                let resumed = if t.resumed > 0 { format!(", {} resumed", t.resumed) } else { String::new() };
-                println!("downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}", t.objects, human(t.bytes), human(t.received));
+                let resumed = if t.resumed > 0 {
+                    format!(", {} resumed", t.resumed)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "downloaded {} object(s), {} ({} transferred) from remote {name}{resumed}",
+                    t.objects,
+                    human(t.bytes),
+                    human(t.received)
+                );
             }
             for (name, m) in &eval.soft_misses {
                 eprintln!("xin: remote {name} was down: {}", m.why);
                 if !m.jobs.is_empty() {
-                    eprintln!("xin: decided without it (it may have had them): {}", m.jobs.join(" "));
+                    eprintln!(
+                        "xin: decided without it (it may have had them): {}",
+                        m.jobs.join(" ")
+                    );
                 }
             }
             failed_nodes = eval.nodes.iter().filter(|(_, s)| !s.ok()).count();
             let failed = format!("{failed_nodes} failed");
-            let failed = if failed_nodes > 0 { style::paint(style::Stream::Out, style::RED, &failed) } else { failed };
+            let failed = if failed_nodes > 0 {
+                style::paint(style::Stream::Out, style::RED, &failed)
+            } else {
+                failed
+            };
             if quiet && failed_nodes == 0 {
                 return Ok(());
             }
-            println!("{} {} node(s), {failed}; snapshot {}", style::header("--- graph done:"), eval.nodes.len(), snapshot::snap8(&snap));
+            println!(
+                "{} {} node(s), {failed}; snapshot {}",
+                style::header("--- graph done:"),
+                eval.nodes.len(),
+                snapshot::snap8(&snap)
+            );
             if let Some(v) = &view {
-                let name = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let name = v
+                    .dir
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if v.complete() {
-                    println!("    {name}/: {} entr{}", v.linked, if v.linked == 1 { "y" } else { "ies" });
+                    println!(
+                        "    {name}/: {} entr{}",
+                        v.linked,
+                        if v.linked == 1 { "y" } else { "ies" }
+                    );
                 } else {
-                    println!("    {name}/: {} of {} entries; left out:", v.linked, v.linked + v.missing.len());
+                    println!(
+                        "    {name}/: {} of {} entries; left out:",
+                        v.linked,
+                        v.linked + v.missing.len()
+                    );
                     const SHOWN: usize = 20;
                     for (at, why) in v.missing.iter().take(SHOWN) {
                         println!("      {at}: {why}");
                     }
                     if v.missing.len() > SHOWN {
-                        println!("      … and {} more (xin snapshot show)", v.missing.len() - SHOWN);
+                        println!(
+                            "      … and {} more (xin snapshot show)",
+                            v.missing.len() - SHOWN
+                        );
                     }
                 }
             }
@@ -1753,17 +2358,35 @@ fn build(store: Option<PathBuf>, file: Option<&Path>, targets: &[String], budget
     if interrupt::interrupted() {
         return Ok(ExitCode::from(130));
     }
-    Ok(if failed_nodes == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if failed_nodes == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// A line per fork host (D-91): when its prelude has run, or why its jobs run cold.
 pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
-    let cpus = if e.cpus > 1 { format!(" ({} cpus)", e.cpus) } else { String::new() };
+    let cpus = if e.cpus > 1 {
+        format!(" ({} cpus)", e.cpus)
+    } else {
+        String::new()
+    };
     let line = match &e.what {
-        xin_graph::hosts::HostWhat::Started(after) => format!("host      {}{cpus}  started in {:.1}s", e.id, after.as_secs_f64()),
+        xin_graph::hosts::HostWhat::Started(after) => format!(
+            "host      {}{cpus}  started in {:.1}s",
+            e.id,
+            after.as_secs_f64()
+        ),
         xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
-            let log = stderr.lines().map(|l| format!("\n          {l}")).collect::<String>();
-            format!("host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}", e.id)
+            let log = stderr
+                .lines()
+                .map(|l| format!("\n          {l}"))
+                .collect::<String>();
+            format!(
+                "host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}",
+                e.id
+            )
         }
     };
     println!("{}", style::status(&line));
@@ -1774,7 +2397,10 @@ pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
 pub(crate) fn supervisor() -> Res<Supervisor> {
     match Supervisor::enter() {
         Ok(sup) => Ok(sup),
-        Err(e) if matches!(e.current_context(), CgroupError::NotDelegated(_)) && std::env::var_os("XIN_SCOPED").is_none() => {
+        Err(e)
+            if matches!(e.current_context(), CgroupError::NotDelegated(_))
+                && std::env::var_os("XIN_SCOPED").is_none() =>
+        {
             let err = Command::new("systemd-run")
                 .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
                 .arg(std::env::current_exe().pass()?)
@@ -1789,7 +2415,9 @@ pub(crate) fn supervisor() -> Res<Supervisor> {
 
 fn confirm(question: &str) -> Res<bool> {
     if !std::io::stdin().is_terminal() {
-        return Err(err!("refusing without confirmation on a non-terminal; pass --yes"));
+        return Err(err!(
+            "refusing without confirmation on a non-terminal; pass --yes"
+        ));
     }
     print!("{question} [y/N] ");
     std::io::stdout().flush().pass()?;
@@ -1805,24 +2433,40 @@ fn confirm(question: &str) -> Res<bool> {
 pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
     let all = s.list_failed().pass()?;
     let trimmed = which.trim_end_matches('/');
-    let in_failed = trimmed.rfind("failed/").filter(|&i| i == 0 || trimmed[..i].ends_with('/')).map(|i| &trimmed[i + "failed/".len()..]);
+    let in_failed = trimmed
+        .rfind("failed/")
+        .filter(|&i| i == 0 || trimmed[..i].ends_with('/'))
+        .map(|i| &trimmed[i + "failed/".len()..]);
     if let Some(rest) = in_failed {
-        let (name, attempt) = rest.split_once('/').map_or((rest, None), |(n, a)| (n, Some(a)));
+        let (name, attempt) = rest
+            .split_once('/')
+            .map_or((rest, None), |(n, a)| (n, Some(a)));
         let dir = format!("failed/{name}/");
         let mut of_dir = all.iter().filter(|(_, _, rel)| rel.starts_with(&dir));
         return match attempt {
-            Some(a) => of_dir.find(|(_, at, _)| at == a).map(|(_, _, rel)| rel.clone()),
+            Some(a) => of_dir
+                .find(|(_, at, _)| at == a)
+                .map(|(_, _, rel)| rel.clone()),
             None => of_dir.next_back().map(|(_, _, rel)| rel.clone()),
         }
-        .ok_or_else(|| err!("no failed attempt {which:?} (see `xin failed list`; deleted by `xin failed gc`?)"));
+        .ok_or_else(|| {
+            err!("no failed attempt {which:?} (see `xin failed list`; deleted by `xin failed gc`?)")
+        });
     }
     let prefix = which.strip_prefix("ih_").unwrap_or(which);
-    let matching: Vec<_> = all.iter().filter(|(ih, _, _)| ih.digest.to_hex().starts_with(prefix)).collect();
+    let matching: Vec<_> = all
+        .iter()
+        .filter(|(ih, _, _)| ih.digest.to_hex().starts_with(prefix))
+        .collect();
     let ihs: std::collections::BTreeSet<_> = matching.iter().map(|(ih, _, _)| ih).collect();
     match ihs.len() {
-        0 => Err(err!("no failed attempt matches {which:?} (see `xin failed list`)")),
+        0 => Err(err!(
+            "no failed attempt matches {which:?} (see `xin failed list`)"
+        )),
         1 => Ok(matching.last().expect("non-empty").2.clone()),
-        n => Err(err!("{which:?} is ambiguous ({n} jobs' attempts): give more of the ih")),
+        n => Err(err!(
+            "{which:?} is ambiguous ({n} jobs' attempts): give more of the ih"
+        )),
     }
 }
 
@@ -1830,7 +2474,9 @@ pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
 fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
     let dir = s.root().join("x").join(ih.digest.sharded_path());
     for e in fs::read_dir(dir).ok()?.flatten() {
-        let Ok(Value::Object(m)) = Value::decode_lenient(&fs::read(e.path()).ok()?) else { continue };
+        let Ok(Value::Object(m)) = Value::decode_lenient(&fs::read(e.path()).ok()?) else {
+            continue;
+        };
         if m.get("failed") != Some(&Value::str(rel)) {
             continue;
         }
@@ -1861,7 +2507,11 @@ pub(crate) fn human(bytes: u64) -> String {
         v /= 1024.0;
         u += 1;
     }
-    if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", units[u]) }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", units[u])
+    }
 }
 
 /// The project root of the project store at `store_path`, and its graph (`xin.json`),
@@ -1874,11 +2524,17 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         .iter()
         .find(|r| r.name == remote)
         .with_context(|| format!("no remote {remote:?} in the graph's `remotes`"))?;
-    let (host, path) = decl.ssh_target().with_context(|| format!("remote {remote} has no `ssh` (`[user@]host:/path/of/its/store`)"))?;
+    let (host, path) = decl.ssh_target().with_context(|| {
+        format!("remote {remote} has no `ssh` (`[user@]host:/path/of/its/store`)")
+    })?;
     let project = Store::open(store_path, None).pass()?;
     let latest = xin_graph::locations::latest_results(&project).pass()?;
     let wanted: Vec<&String> = if jobs.is_empty() {
-        graph.nodes.keys().filter(|j| latest.contains_key(*j)).collect()
+        graph
+            .nodes
+            .keys()
+            .filter(|j| latest.contains_key(*j))
+            .collect()
     } else {
         let mut wanted = Vec::new();
         for j in jobs {
@@ -1929,8 +2585,17 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         .stdout(std::process::Stdio::piped())
         .spawn()
         .wrap(|e| format!("running {program}: {e}"))?;
-    let (r, w) = (child.stdout.take().expect("piped"), child.stdin.take().expect("piped"));
-    let pushed = xin_remote::push::send(&project, &todo, remote, std::io::BufReader::new(r), std::io::BufWriter::new(w));
+    let (r, w) = (
+        child.stdout.take().expect("piped"),
+        child.stdin.take().expect("piped"),
+    );
+    let pushed = xin_remote::push::send(
+        &project,
+        &todo,
+        remote,
+        std::io::BufReader::new(r),
+        std::io::BufWriter::new(w),
+    );
     let status = child.wait().pass()?;
     let pushed = pushed.wrap(|e| format!("pushing to {remote} ({host}:{path}): {e}"))?;
     if !status.success() {
@@ -1950,12 +2615,20 @@ fn push(store_path: &std::path::Path, remote: &str, jobs: &[String]) -> Res<Exit
         pushed.nix,
         human(pushed.bytes)
     );
-    Ok(if conflicts == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if conflicts == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn project_graph(store_path: &std::path::Path) -> Res<(PathBuf, xin_graph::Graph)> {
-    let root = project_of(store_path)
-        .with_context(|| format!("{}: not a project store (<project>/.xin/store)", store_path.display()))?;
+    let root = project_of(store_path).with_context(|| {
+        format!(
+            "{}: not a project store (<project>/.xin/store)",
+            store_path.display()
+        )
+    })?;
     let file = root.join("xin.json");
     let text = fs::read_to_string(&file).pass()?;
     let graph = xin_graph::parse(&text).wrap(|e| format!("{}: {e}", file.display()))?;
@@ -1971,7 +2644,8 @@ fn reattach(store_path: &std::path::Path) -> Res<()> {
     let project = Store::open(store_path, None).pass()?;
     let (root, graph) = project_graph(store_path)?;
     let attached = graph.open_stores(&root, &project).pass()?;
-    let stores = std::iter::once(("(project)", &project)).chain(attached.iter().map(|(n, s)| (n.as_str(), s)));
+    let stores = std::iter::once(("(project)", &project))
+        .chain(attached.iter().map(|(n, s)| (n.as_str(), s)));
     for (name, s) in stores {
         if !s.writable() {
             continue;
@@ -1994,12 +2668,21 @@ fn reattach(store_path: &std::path::Path) -> Res<()> {
 /// Rewrite this project's root in each of its stores (D-42): its stubs there, plus the
 /// outputs of jobs the graph places there (D-43). Failures are reported, not fatal: the
 /// next build or gc tries again. Returns (store, objects rooted) for the stores done.
-fn refresh_roots(project: &Store, attached: &[(String, Store)], root: &std::path::Path, graph: &xin_graph::Graph) -> Vec<(String, usize)> {
+fn refresh_roots(
+    project: &Store,
+    attached: &[(String, Store)],
+    root: &std::path::Path,
+    graph: &xin_graph::Graph,
+) -> Vec<(String, usize)> {
     let mut done = Vec::new();
     for (name, s) in attached.iter().filter(|(_, s)| s.writable()) {
         let r = xin_graph::locations::wanted_in(project, graph, name)
             .map_err(|e| e.to_string())
-            .and_then(|wanted| project.refresh_root_in(s, root, &wanted).map_err(|e| e.to_string()));
+            .and_then(|wanted| {
+                project
+                    .refresh_root_in(s, root, &wanted)
+                    .map_err(|e| e.to_string())
+            });
         match r {
             Ok(n) => done.push((name.clone(), n)),
             Err(e) => eprintln!("xin: could not register this project's root in store {name}: {e}"),
@@ -2015,14 +2698,19 @@ fn declared_retention(s: &Store) -> Option<xin_graph::format::RetentionDecl> {
     let head = s.head().ok()??;
     let snap = s.snapshot(&head).ok()?;
     let Value::Object(m) = snap else { return None };
-    let Some(Value::Str(g)) = m.get("graph") else { return None };
+    let Some(Value::Str(g)) = m.get("graph") else {
+        return None;
+    };
     let oh = Id::parse_as(xin_store::HashKind::Oh, g).ok()?;
     let text = fs::read_to_string(s.object_path(&oh)).ok()?;
     xin_graph::parse(&text).ok()?.retention
 }
 
 /// The declared retention, `--days` overriding its window.
-fn retention_with(declared: Option<xin_graph::format::RetentionDecl>, days: Option<usize>) -> xin_store::Retention {
+fn retention_with(
+    declared: Option<xin_graph::format::RetentionDecl>,
+    days: Option<usize>,
+) -> xin_store::Retention {
     let mut r = declared.map(|d| d.keep).unwrap_or_default();
     if days.is_some() {
         r.days = days;
@@ -2034,14 +2722,19 @@ fn retention_with(declared: Option<xin_graph::format::RetentionDecl>, days: Opti
 fn retention_words(r: &xin_store::Retention) -> String {
     let mut w = vec![];
     match r.days {
-        Some(d) => w.push(format!("today, the last day with changes and {d} earlier ones")),
+        Some(d) => w.push(format!(
+            "today, the last day with changes and {d} earlier ones"
+        )),
         None => w.push("no days with changes".to_owned()),
     }
     if r.last > 0 {
         w.push(format!("the last {}", r.last));
     }
     if r.last_per_target > 0 {
-        w.push(format!("the last {} of each set of targets", r.last_per_target));
+        w.push(format!(
+            "the last {} of each set of targets",
+            r.last_per_target
+        ));
     }
     w.join(", ")
 }
@@ -2078,10 +2771,15 @@ fn local_time_ms(s: &str) -> Res<i64> {
         Ok(dt) => dt,
         Err(_) => t
             .parse::<jiff::civil::Date>()
-            .map_err(|_| err!("{s:?}: not a date (2026-11-30) or a date and time (2026-11-30 14:00)"))?
+            .map_err(|_| {
+                err!("{s:?}: not a date (2026-11-30) or a date and time (2026-11-30 14:00)")
+            })?
             .to_datetime(jiff::civil::Time::midnight()),
     };
-    Ok(jiff::tz::TimeZone::system().to_timestamp(dt).pass()?.as_millisecond())
+    Ok(jiff::tz::TimeZone::system()
+        .to_timestamp(dt)
+        .pass()?
+        .as_millisecond())
 }
 
 /// The snapshots the result views of the project and its clones are named after
@@ -2092,12 +2790,20 @@ fn view_snapshots(s: &Store, store_path: &std::path::Path) -> Res<Vec<Id>> {
     let all = s.all_history().pass()?;
     let mut out = vec![];
     for root in roots {
-        let Ok(it) = fs::read_dir(&root) else { continue };
+        let Ok(it) = fs::read_dir(&root) else {
+            continue;
+        };
         for e in it.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let Some(hex) = name.strip_prefix(xin_graph::results::VIEW_PREFIX) else { continue };
+            let Some(hex) = name.strip_prefix(xin_graph::results::VIEW_PREFIX) else {
+                continue;
+            };
             if hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                out.extend(all.iter().filter(|h| h.snap.digest.to_hex().starts_with(hex)).map(|h| h.snap));
+                out.extend(
+                    all.iter()
+                        .filter(|h| h.snap.digest.to_hex().starts_with(hex))
+                        .map(|h| h.snap),
+                );
             }
         }
     }
@@ -2117,7 +2823,14 @@ struct PruneArgs {
 }
 
 fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<ExitCode> {
-    let PruneArgs { dry_run, yes, days, ref before, verbose, keep_pins } = *a;
+    let PruneArgs {
+        dry_run,
+        yes,
+        days,
+        ref before,
+        verbose,
+        keep_pins,
+    } = *a;
     let before = before.as_deref();
     let declared = declared_retention(s);
     let retention = retention_with(declared, days);
@@ -2145,27 +2858,46 @@ fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<
         let all = s.all_history().pass()?;
         for e in all.iter().filter(|e| r.kept.contains_key(&e.snap)) {
             let why: Vec<xin_store::Keep> = r.kept[&e.snap].iter().copied().collect();
-            println!("  {} UTC  {}  {}", log::utc(e.time_ms), &e.snap.to_string()[..17], keep_words(&why, &retention));
+            println!(
+                "  {} UTC  {}  {}",
+                log::utc(e.time_ms),
+                &e.snap.to_string()[..17],
+                keep_words(&why, &retention)
+            );
         }
     }
     let failed = match r.failed_records {
         0 => String::new(),
         n => format!(" ({n} of failed runs that later succeeded)"),
     };
-    println!("records:   {} execution record(s){failed} and {} recipe(s) {would}removed", r.records, r.recipes);
-    println!("logs:      {} {would}removed ({})", r.logs, human(r.log_bytes));
+    println!(
+        "records:   {} execution record(s){failed} and {} recipe(s) {would}removed",
+        r.records, r.recipes
+    );
+    println!(
+        "logs:      {} {would}removed ({})",
+        r.logs,
+        human(r.log_bytes)
+    );
     if r.attempts > 0 {
         println!("failed:    {} kept attempt(s) {would}removed", r.attempts);
     }
     // D-113: the pins only pruned snapshots used.
-    let pins = match project_of(store_path).map(|root| root.join("xin.lock")).filter(|l| l.exists()) {
+    let pins = match project_of(store_path)
+        .map(|root| root.join("xin.lock"))
+        .filter(|l| l.exists())
+    {
         Some(_) if keep_pins => {
             println!("pins:      kept (--keep-pins)");
             None
         }
         Some(lock) => {
             let p = pins_to_prune(s, &lock, &r.kept)?;
-            println!("pins:      {} in xin.lock, {} {would}removed (used only by pruned snapshots)", p.of, p.gone.len());
+            println!(
+                "pins:      {} in xin.lock, {} {would}removed (used only by pruned snapshots)",
+                p.of,
+                p.gone.len()
+            );
             if verbose {
                 for (kind, jobs) in p.gone.values() {
                     println!("  {kind}  {jobs}");
@@ -2187,13 +2919,22 @@ fn prune_history(s: &Store, store_path: &std::path::Path, a: &PruneArgs) -> Res<
         println!("not pruned");
         return Ok(ExitCode::FAILURE);
     }
-    let r = s.prune_history(&xin_store::PruneOptions { dry_run: false, ..opts }).pass()?;
+    let r = s
+        .prune_history(&xin_store::PruneOptions {
+            dry_run: false,
+            ..opts
+        })
+        .pass()?;
     let mut forgot = 0;
     if let Some((lock, p)) = pins
         && !p.gone.is_empty()
     {
         let mut l = LockFile::load(&lock).pass()?;
-        let keep: BTreeSet<Id> = l.entries().map(|(k, _)| *k).filter(|k| !p.gone.contains_key(k)).collect();
+        let keep: BTreeSet<Id> = l
+            .entries()
+            .map(|(k, _)| *k)
+            .filter(|k| !p.gone.contains_key(k))
+            .collect();
         forgot = l.retain_keys(&keep);
         l.save().pass()?;
     }
@@ -2218,7 +2959,11 @@ struct PinsToPrune {
 /// D-113: an entry of `lock` stays if a snapshot in `kept` used it (by its result's lock keys,
 /// by job id for results from before those, by the lock it started with for one without a
 /// result), or if it was pinned since the oldest kept snapshot.
-fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store::Keep>>) -> Res<PinsToPrune> {
+fn pins_to_prune(
+    s: &Store,
+    lock: &Path,
+    kept: &BTreeMap<Id, BTreeSet<xin_store::Keep>>,
+) -> Res<PinsToPrune> {
     let l = LockFile::load(lock).pass()?;
     let (mut keys, mut jobs) = (BTreeSet::new(), BTreeSet::new());
     let lock_key = |v: &xin_store::Value| match v {
@@ -2228,7 +2973,9 @@ fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store:
     for snap in kept.keys() {
         match s.snapshot_result(snap).pass()? {
             Some(xin_store::Value::Object(r)) => {
-                let Some(xin_store::Value::Object(js)) = r.get("jobs") else { continue };
+                let Some(xin_store::Value::Object(js)) = r.get("jobs") else {
+                    continue;
+                };
                 let per_job = r.get("lock_per_job") == Some(&xin_store::Value::Bool(true));
                 for (id, j) in js {
                     match (per_job, j) {
@@ -2249,16 +2996,27 @@ fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store:
                     && let Some(xin_store::Value::Str(oh)) = rec.get("config_before")
                     && let Ok(oh) = Id::parse_as(xin_store::HashKind::Oh, oh)
                 {
-                    let before = LockFile::parse(lock, &fs::read(s.object_path(&oh)).pass()?).pass()?;
+                    let before =
+                        LockFile::parse(lock, &fs::read(s.object_path(&oh)).pass()?).pass()?;
                     keys.extend(before.entries().map(|(k, _)| *k));
                 }
             }
         }
     }
-    let oldest_s = s.all_history().pass()?.iter().filter(|h| kept.contains_key(&h.snap)).map(|h| h.time_ms / 1000).min();
+    let oldest_s = s
+        .all_history()
+        .pass()?
+        .iter()
+        .filter(|h| kept.contains_key(&h.snap))
+        .map(|h| h.time_ms / 1000)
+        .min();
     let gone = l
         .entries()
-        .filter(|(k, e)| !keys.contains(*k) && e.used_by.is_disjoint(&jobs) && oldest_s.is_some_and(|t| e.first_pinned < t))
+        .filter(|(k, e)| {
+            !keys.contains(*k)
+                && e.used_by.is_disjoint(&jobs)
+                && oldest_s.is_some_and(|t| e.first_pinned < t)
+        })
         .map(|(k, e)| {
             let kind = match &e.spec {
                 xin_store::Value::Object(m) => match m.get("kind") {
@@ -2267,10 +3025,19 @@ fn pins_to_prune(s: &Store, lock: &Path, kept: &BTreeMap<Id, BTreeSet<xin_store:
                 },
                 _ => "?".into(),
             };
-            (*k, (kind, e.used_by.iter().cloned().collect::<Vec<_>>().join(", ")))
+            (
+                *k,
+                (
+                    kind,
+                    e.used_by.iter().cloned().collect::<Vec<_>>().join(", "),
+                ),
+            )
         })
         .collect();
-    Ok(PinsToPrune { of: l.entries().count(), gone })
+    Ok(PinsToPrune {
+        of: l.entries().count(),
+        gone,
+    })
 }
 
 struct GcArgs {
@@ -2282,24 +3049,35 @@ struct GcArgs {
 }
 
 fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
-    let GcArgs { dry_run, remove_ingested, days, verbose, stale_days } = *a;
+    let GcArgs {
+        dry_run,
+        remove_ingested,
+        days,
+        verbose,
+        stale_days,
+    } = *a;
     // Every working directory's result links (D-55): the project's and its clones' (D-68).
     let mut extra_roots = Vec::new();
     match xin_graph::results::project_root(&fs::canonicalize(store_path).pass()?) {
         Some(root) => extra_roots.extend(xin_graph::results::linked_objects(&root).pass()?),
         None if s.header().shared => {}
-        None => eprintln!("xin: not a project store (<project>/.xin/store): no result view to keep alive"),
+        None => eprintln!(
+            "xin: not a project store (<project>/.xin/store): no result view to keep alive"
+        ),
     }
     for wt in s.worktrees().pass()? {
         let here = wt.root.as_ref().filter(|r| {
-            fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE)).is_ok_and(|id| id.trim() == wt.id)
+            fs::read_to_string(r.join(".xin").join(xin_store::history::WORKTREE_FILE))
+                .is_ok_and(|id| id.trim() == wt.id)
         });
         match here {
             Some(root) => extra_roots.extend(xin_graph::results::linked_objects(root).pass()?),
             None => eprintln!(
                 "xin: clone {} ({}) is gone: its HEAD and history are kept, its result links can't be read",
                 wt.id,
-                wt.root.as_deref().map_or("no path recorded".into(), |p| p.display().to_string())
+                wt.root
+                    .as_deref()
+                    .map_or("no path recorded".into(), |p| p.display().to_string())
             ),
         }
     }
@@ -2308,20 +3086,35 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
     if declared.is_some() || days.is_some() {
         println!("retention: {}", retention_words(&retention));
     }
-    let r = s.gc(&xin_store::GcOptions {
-        dry_run,
-        remove_ingested,
-        retention,
-        extra_roots,
-        stale_days,
-        only: None,
-    }).pass()?;
+    let r = s
+        .gc(&xin_store::GcOptions {
+            dry_run,
+            remove_ingested,
+            retention,
+            extra_roots,
+            stale_days,
+            only: None,
+        })
+        .pass()?;
     let would = if dry_run { "would be " } else { "" };
-    println!("snapshots: {} in the history, keeping the outputs of {}", r.snapshots, r.kept.len());
+    println!(
+        "snapshots: {} in the history, keeping the outputs of {}",
+        r.snapshots,
+        r.kept.len()
+    );
     if verbose {
         for (t, snap, why) in &r.kept {
-            let what = if r.full.contains(snap) { "build closure" } else { "targets" };
-            println!("  {} UTC  {}  {} ({what})", log::utc(*t), &snap.to_string()[..17], keep_words(why, &retention));
+            let what = if r.full.contains(snap) {
+                "build closure"
+            } else {
+                "targets"
+            };
+            println!(
+                "  {} UTC  {}  {} ({what})",
+                log::utc(*t),
+                &snap.to_string()[..17],
+                keep_words(why, &retention)
+            );
         }
     }
     println!(
@@ -2343,19 +3136,31 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
             );
         }
         for d in &r.dead_ingests {
-            let (path, first) = d.sources.iter().max_by_key(|(_, t)| *t).cloned().unwrap_or_default();
+            let (path, first) = d
+                .sources
+                .iter()
+                .max_by_key(|(_, t)| *t)
+                .cloned()
+                .unwrap_or_default();
             println!(
                 "  {}  {:>9}  {} (ingested {} UTC{})",
                 &d.oh.to_string()[..15],
                 human(d.bytes),
                 String::from_utf8_lossy(&path),
                 log::utc(first * 1000),
-                if d.sources.len() > 1 { format!(", +{} more source(s)", d.sources.len() - 1) } else { String::new() }
+                if d.sources.len() > 1 {
+                    format!(", +{} more source(s)", d.sources.len() - 1)
+                } else {
+                    String::new()
+                }
             );
         }
     }
     if !r.nix_released.is_empty() {
-        println!("nix roots: {} {would}released (`nix-collect-garbage` may then delete them):", r.nix_released.len());
+        println!(
+            "nix roots: {} {would}released (`nix-collect-garbage` may then delete them):",
+            r.nix_released.len()
+        );
         for n in &r.nix_released {
             println!("  /nix/store/{n}");
         }
@@ -2366,7 +3171,10 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
         if s.header().shared { "of your " } else { "" }
     );
     if r.partials_removed > 0 {
-        println!("partial:   {} unfinished download(s) removed", r.partials_removed);
+        println!(
+            "partial:   {} unfinished download(s) removed",
+            r.partials_removed
+        );
     }
     if !r.project_roots.is_empty() || r.temp_roots > 0 {
         let stale: Vec<_> = r.project_roots.iter().filter(|x| x.stale).collect();
@@ -2376,7 +3184,10 @@ fn gc(s: &Store, store_path: &std::path::Path, a: &GcArgs) -> Res<()> {
             r.temp_roots
         );
         if !stale.is_empty() {
-            println!("\n{} project root(s) not refreshed for {stale_days} days; still honoured. `xin store unroot <id>` drops one:", stale.len());
+            println!(
+                "\n{} project root(s) not refreshed for {stale_days} days; still honoured. `xin store unroot <id>` drops one:",
+                stale.len()
+            );
             for x in stale {
                 println!(
                     "  {}  {} object(s), updated {} UTC by uid {} on {}: {}",
@@ -2415,18 +3226,36 @@ fn store_label(n: &Option<String>) -> String {
 /// `xin store nix archive` (D-106).
 fn nix_archive(store_path: &std::path::Path, jobs: &[String], dry_run: bool) -> Res<()> {
     use xin_sandbox::nix_archive as na;
-    let root = project_of(store_path).context("`xin store nix archive` works on a project's store: run it in the project")?;
+    let root = project_of(store_path)
+        .context("`xin store nix archive` works on a project's store: run it in the project")?;
     let lock = xin_store::LockFile::load(&root.join("xin.lock")).pass()?;
     let nodes = na::pinned_nodes(&lock, &root, jobs).pass()?;
     if nodes.is_empty() {
-        println!("no nix nodes pinned in xin.lock{}", if jobs.is_empty() { "" } else { " for these jobs" });
+        println!(
+            "no nix nodes pinned in xin.lock{}",
+            if jobs.is_empty() {
+                ""
+            } else {
+                " for these jobs"
+            }
+        );
         return Ok(());
     }
     let store = Store::open(store_path, None).pass()?;
-    let label = |n: &na::Pinned| if n.used_by.is_empty() { n.describe() } else { n.used_by.iter().cloned().collect::<Vec<_>>().join(", ") };
+    let label = |n: &na::Pinned| {
+        if n.used_by.is_empty() {
+            n.describe()
+        } else {
+            n.used_by.iter().cloned().collect::<Vec<_>>().join(", ")
+        }
+    };
     let (mut already, mut failed) = (0, 0);
     for n in &nodes {
-        let todo: Vec<&xin_store::NixPath> = n.paths.iter().filter(|p| !matches!(store.nix_archive(p), Ok(Some(_)))).collect();
+        let todo: Vec<&xin_store::NixPath> = n
+            .paths
+            .iter()
+            .filter(|p| !matches!(store.nix_archive(p), Ok(Some(_))))
+            .collect();
         already += n.paths.len() - todo.len();
         if todo.is_empty() {
             continue;
@@ -2449,10 +3278,17 @@ fn nix_archive(store_path: &std::path::Path, jobs: &[String], dry_run: bool) -> 
                             a.fods,
                             a.sources
                         ),
-                        None => println!("  no derivation makes it (a source or a written file); {} flake source(s)", a.sources),
+                        None => println!(
+                            "  no derivation makes it (a source or a written file); {} flake source(s)",
+                            a.sources
+                        ),
                     }
                     if a.copied > 0 {
-                        println!("  copied {} Nix path(s), {}", a.copied, human(a.copied_bytes));
+                        println!(
+                            "  copied {} Nix path(s), {}",
+                            a.copied,
+                            human(a.copied_bytes)
+                        );
                     }
                 }
             }
@@ -2486,34 +3322,57 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                     continue;
                 }
                 let held: Vec<String> = l.holders.iter().map(store_label).collect();
-                let extra = if l.extra().is_empty() { String::new() } else { "  (copies elsewhere)".into() };
+                let extra = if l.extra().is_empty() {
+                    String::new()
+                } else {
+                    "  (copies elsewhere)".into()
+                };
                 println!(
                     "{:<9} {}  wants {}  held by: {}{}{}",
                     if ok { "ok" } else { "MISPLACED" },
                     l.job,
                     store_label(&l.wanted),
-                    if held.is_empty() { "-".into() } else { held.join(", ") },
-                    if l.missing { "  (outputs gone: rebuild)" } else { "" },
+                    if held.is_empty() {
+                        "-".into()
+                    } else {
+                        held.join(", ")
+                    },
+                    if l.missing {
+                        "  (outputs gone: rebuild)"
+                    } else {
+                        ""
+                    },
                     extra
                 );
             }
             if misplaced == 0 {
                 println!("every job is where the graph wants it");
             }
-            Ok(if misplaced == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if misplaced == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         LocationsCmd::MakeItSo { remove } => {
             let done = loc::make_it_so(&project, &stores, &graph, remove).pass()?;
             for (job, st) in &done.placed {
                 if let xin_graph::Status::Placed { from, into, .. } = st {
-                    println!("placed    {job}  {} -> {}", store_label(from), store_label(into));
+                    println!(
+                        "placed    {job}  {} -> {}",
+                        store_label(from),
+                        store_label(into)
+                    );
                 }
             }
             for (job, why) in &done.skipped {
                 eprintln!("skipped   {job}: {why}");
             }
             if done.unglued_local > 0 {
-                println!("removed   {} local cop(ies) of results placed elsewhere", done.unglued_local);
+                println!(
+                    "removed   {} local cop(ies) of results placed elsewhere",
+                    done.unglued_local
+                );
             }
             for (name, r) in &done.removed {
                 match r {
@@ -2532,7 +3391,10 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                 let text = fs::read(root.join("xin.json")).pass()?;
                 let lock = fs::read(root.join("xin.lock")).ok();
                 let targets: Vec<String> = done.placed.iter().map(|(j, _)| j.clone()).collect();
-                let eval = xin_graph::Evaluation { nodes: done.placed, ..Default::default() };
+                let eval = xin_graph::Evaluation {
+                    nodes: done.placed,
+                    ..Default::default()
+                };
                 let (snap, _) = xin_graph::snapshot::record(
                     &project,
                     &xin_graph::snapshot::SnapshotInput {
@@ -2546,18 +3408,24 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
                     },
                     lock.as_deref(),
                     &eval,
-                ).pass()?;
+                )
+                .pass()?;
                 println!("snapshot {}", snapshot::snap8(&snap));
             } else if done.skipped.is_empty() {
                 println!("nothing to do: every job is where the graph wants it");
             }
-            Ok(if done.skipped.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if done.skipped.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
     }
 }
 
 fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
-    xin_graph::format::parse_duration(s).ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h)"))
+    xin_graph::format::parse_duration(s)
+        .ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h)"))
 }
 
 fn parse_memory(s: &str) -> Result<u64, String> {
@@ -2579,16 +3447,31 @@ mod tests {
     fn quiet_leaves_out() {
         use xin_graph::Status;
         let ih = xin_store::Id::new(xin_store::HashKind::Ih, xin_store::Digest::of(b"x"));
-        let cached = |from: Option<&str>| Status::Cached { ih, outputs: Default::default(), from: from.map(str::to_owned) };
+        let cached = |from: Option<&str>| Status::Cached {
+            ih,
+            outputs: Default::default(),
+            from: from.map(str::to_owned),
+        };
         assert!(unremarkable(&cached(None)));
         assert!(!unremarkable(&cached(Some("shared"))));
-        assert!(!unremarkable(&Status::Failed { why: "x".into(), ih: None, record: None, kept: None }));
-        assert!(!unremarkable(&Status::Skipped { because: "x".into() }));
+        assert!(!unremarkable(&Status::Failed {
+            why: "x".into(),
+            ih: None,
+            record: None,
+            kept: None
+        }));
+        assert!(!unremarkable(&Status::Skipped {
+            because: "x".into()
+        }));
         assert!(!unremarkable(&Status::Blocked { ih }));
     }
 
     #[test]
     fn child_command_name() {
-        assert!(Cli::command().find_subcommand(xin_py::CHILD_COMMAND).is_some());
+        assert!(
+            Cli::command()
+                .find_subcommand(xin_py::CHILD_COMMAND)
+                .is_some()
+        );
     }
 }

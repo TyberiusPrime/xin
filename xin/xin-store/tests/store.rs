@@ -144,7 +144,9 @@ fn an_old_store_is_refused_until_upgraded() {
     as_format_1(&Store::open(&root, None).unwrap());
 
     match Store::open(&root, None).as_context() {
-        Err(e @ StoreError::OldFormat(_)) => snap!(e.to_string(), @"[tmp]/store: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`"),
+        Err(e @ StoreError::OldFormat(_)) => {
+            snap!(e.to_string(), @"[tmp]/store: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`")
+        }
         other => panic!("{:?}", other.map(|_| ())),
     }
     // In use: refused.
@@ -1217,7 +1219,10 @@ fn opening_declared_stores() {
         Err(StoreError::WrongStore { .. })
     ));
     // The same store twice, or the project store itself.
-     let twice = [decl("a", shared.root(), None), decl("b", shared.root(), None)];
+    let twice = [
+        decl("a", shared.root(), None),
+        decl("b", shared.root(), None),
+    ];
     snap!(open_attached(&project, &twice).unwrap_err().to_string(), @r#"stores "a" and "b" are the same store ([uuid])"#);
     snap!(open_attached(&project, &[decl("me", project.root(), None)]).unwrap_err().to_string(), @r#"store "me" is the project store itself"#);
     let twice = [
@@ -1592,7 +1597,6 @@ fn failed_dirs_are_short() {
     let log = s.put_log_file(&log_file).unwrap();
     s.link_failed_logs(&first, &log, &log).unwrap();
 
-
     let stderr_content = s.read_log(&log).unwrap();
 
     assert_eq!(stderr_content, "oops\n");
@@ -1620,7 +1624,14 @@ fn failed_dirs_are_short() {
 fn logs_are_stored_compressed_with_the_read_mode() {
     for read in [ReadPolicy::Group, ReadPolicy::World] {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Store::init(&tmp.path().join("store"), InitOptions { read, ..Default::default() }).unwrap();
+        let s = Store::init(
+            &tmp.path().join("store"),
+            InitOptions {
+                read,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let src = tmp.path().join("stderr");
         let text = "a line\n".repeat(1000);
         fs::write(&src, &text).unwrap();
@@ -1630,7 +1641,11 @@ fn logs_are_stored_compressed_with_the_read_mode() {
         assert!(p.to_string_lossy().ends_with(".zst"), "{}", p.display());
         let stored = fs::read(&p).unwrap();
         assert_eq!(&stored[..4], &[0x28, 0xb5, 0x2f, 0xfd], "a zstd frame");
-        assert!(stored.len() < text.len(), "compressed: {} bytes", stored.len());
+        assert!(
+            stored.len() < text.len(),
+            "compressed: {} bytes",
+            stored.len()
+        );
         assert_eq!(mode(&p), read.file_mode(), "{read:?}");
         assert_eq!(s.read_log(&log).unwrap(), text);
         assert!(!src.exists(), "the source is moved, not copied");

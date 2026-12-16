@@ -14,9 +14,14 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
         Target::Job(ih) => ih,
-        Target::Hosts(_) => return Err(err!("{what} is a fork host: it runs its jobs' prelude, which is not traced")),
+        Target::Hosts(_) => {
+            return Err(err!(
+                "{what} is a fork host: it runs its jobs' prelude, which is not traced"
+            ));
+        }
         Target::Object(oh) | Target::Ingested { oh, .. } => store
-            .producers(&oh).pass()?
+            .producers(&oh)
+            .pass()?
             .into_iter()
             .find_map(|p| match p {
                 Producer::Job(ih) => Some(ih),
@@ -26,13 +31,16 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
     };
     // The latest successful traced run.
     let run = store
-        .exec_records(&ih).pass()?
+        .exec_records(&ih)
+        .pass()?
         .into_iter()
         .filter_map(|(_, r)| match r {
-            Value::Object(m) if m.get("status") == Some(&Value::str("ok")) => match m.get("accessed") {
-                Some(Value::Object(a)) => Some((m.clone(), a.clone())),
-                _ => None,
-            },
+            Value::Object(m) if m.get("status") == Some(&Value::str("ok")) => {
+                match m.get("accessed") {
+                    Some(Value::Object(a)) => Some((m.clone(), a.clone())),
+                    _ => None,
+                }
+            }
             _ => None,
         })
         .max_by_key(|(m, _)| int(m.get("start_ms")));
@@ -70,13 +78,22 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
     for (name, input) in &job.inputs {
         match input {
             Input::One(r) => rows.push((name.clone(), r.clone())),
-            Input::List(v) => rows.extend(v.iter().enumerate().map(|(i, r)| (format!("{name}[{i}]"), r.clone()))),
-            Input::Labelled(m) => rows.extend(m.iter().map(|(l, r)| (format!("{name}.{l}"), r.clone()))),
+            Input::List(v) => rows.extend(
+                v.iter()
+                    .enumerate()
+                    .map(|(i, r)| (format!("{name}[{i}]"), r.clone())),
+            ),
+            Input::Labelled(m) => {
+                rows.extend(m.iter().map(|(l, r)| (format!("{name}.{l}"), r.clone())))
+            }
         }
     }
     rows.push(("(base)".into(), job.base.clone()));
     let width = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(0).max(5);
-    println!("\n  {:width$}  {:>7}  {:>9}  ref", "input", "opened", "looked up");
+    println!(
+        "\n  {:width$}  {:>7}  {:>9}  ref",
+        "input", "opened", "looked up"
+    );
     let mut never = Vec::new();
     for (name, r) in &rows {
         let e = objects.get(&ref_key(r)).map(entry);
@@ -84,7 +101,10 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
             Some(e) => (e.opened.to_string(), e.looked_up.to_string()),
             None => ("-".to_owned(), "-".to_owned()),
         };
-        println!("  {name:width$}  {opened:>7}  {looked_up:>9}  {}", display(r));
+        println!(
+            "  {name:width$}  {opened:>7}  {looked_up:>9}  {}",
+            display(r)
+        );
         match e {
             None if name != "(base)" => never.push(name.as_str()),
             Some(e) if show_paths => print_paths(&e),
@@ -93,8 +113,11 @@ pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> 
     }
     // What was opened in the closure of the inputs, not in the inputs themselves.
     let declared: Vec<String> = rows.iter().map(|(_, r)| ref_key(r)).collect();
-    let others: Vec<(&String, Entry)> =
-        objects.iter().filter(|(k, _)| !declared.contains(k)).map(|(k, v)| (k, entry(v))).collect();
+    let others: Vec<(&String, Entry)> = objects
+        .iter()
+        .filter(|(k, _)| !declared.contains(k))
+        .map(|(k, v)| (k, entry(v)))
+        .collect();
     if !others.is_empty() {
         let n: usize = others.iter().map(|(_, e)| e.opened).sum();
         println!(
@@ -147,11 +170,21 @@ struct Entry {
 }
 
 fn entry(v: &Value) -> Entry {
-    let Value::Object(m) = v else { return Entry { opened: 0, paths: vec![], looked_up: 0 } };
+    let Value::Object(m) = v else {
+        return Entry {
+            opened: 0,
+            paths: vec![],
+            looked_up: 0,
+        };
+    };
     let paths = match m.get("paths") {
         Some(Value::Array(a)) => a
             .iter()
-            .map(|p| p.as_bytes().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
+            .map(|p| {
+                p.as_bytes()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+            })
             .collect(),
         _ => vec![],
     };

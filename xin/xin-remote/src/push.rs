@@ -26,11 +26,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
-use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, io_kind, passed};
+use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
+use xin_store::{
+    ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, Pass, Passed, Report, ScanSpec,
+    Store, StoreError, Value, io_kind, passed,
+};
 
 use crate::proto::{IhId, OhId};
 
@@ -41,7 +44,11 @@ pub enum PushError {
     #[error(transparent)]
     Archive(#[from] Passed<ArchiveError>),
     #[error("{path}: its NAR hash is {got}, but Nix recorded {want}")]
-    NarHash { path: NixPath, got: String, want: String },
+    NarHash {
+        path: NixPath,
+        got: String,
+        want: String,
+    },
     #[error(transparent)]
     Io(#[from] Passed<io::Error>),
     #[error("push protocol: {0}")]
@@ -82,7 +89,10 @@ pub struct Pushed {
 
 fn write_msg(w: &mut impl Write, v: &Value) -> io::Result<()> {
     let b = v.pretty();
-    let n = u32::try_from(b.len()).ok().filter(|n| *n <= MAX_MESSAGE).ok_or_else(|| io::Error::other("message too big"))?;
+    let n = u32::try_from(b.len())
+        .ok()
+        .filter(|n| *n <= MAX_MESSAGE)
+        .ok_or_else(|| io::Error::other("message too big"))?;
     w.write_all(&n.to_be_bytes())?;
     w.write_all(&b)
 }
@@ -97,14 +107,20 @@ fn read_msg(r: &mut impl Read) -> Result<Option<BTreeMap<String, Value>>> {
     }
     let n = u32::from_be_bytes(len);
     if n > MAX_MESSAGE {
-        return Err(Report::new(PushError::Protocol(format!("a message of {n} bytes"))));
+        return Err(Report::new(PushError::Protocol(format!(
+            "a message of {n} bytes"
+        ))));
     }
     let mut b = vec![0u8; n as usize];
     r.read_exact(&mut b).pass()?;
     match Value::decode_lenient(&b) {
         Ok(Value::Object(m)) => Ok(Some(m)),
-        Ok(_) => Err(Report::new(PushError::Protocol("a message that is not an object".into()))),
-        Err(e) => Err(Report::new(PushError::Protocol(format!("unreadable message: {e}")))),
+        Ok(_) => Err(Report::new(PushError::Protocol(
+            "a message that is not an object".into(),
+        ))),
+        Err(e) => Err(Report::new(PushError::Protocol(format!(
+            "unreadable message: {e}"
+        )))),
     }
 }
 
@@ -158,7 +174,10 @@ struct ManifestRefs {
 
 /// A message `{key: t}`.
 fn msg<T: Serialize>(key: &str, t: &T) -> Result<Value> {
-    Ok(Value::object([(key, xin_store::to_value(t).pass::<StoreError>().pass()?)]))
+    Ok(Value::object([(
+        key,
+        xin_store::to_value(t).pass::<StoreError>().pass()?,
+    )]))
 }
 
 fn dec<T: DeserializeOwned>(v: &Value) -> Result<T> {
@@ -172,11 +191,20 @@ fn now_ms() -> i64 {
 /// Push `jobs` from `project` to the receiver at the other end of `r`/`w`, which `to`
 /// names for the log. Each job's outputs must be in `project` (real objects or glue).
 /// Writes an execution record per job in `project` too.
-pub fn send(project: &Store, jobs: &[PushJob], to: &str, mut r: impl Read, mut w: impl Write) -> Result<Pushed> {
+pub fn send(
+    project: &Store,
+    jobs: &[PushJob],
+    to: &str,
+    mut r: impl Read,
+    mut w: impl Write,
+) -> Result<Pushed> {
     let result = send_inner(project, jobs, to, &mut r, &mut w);
     // A receiver that stopped mid-stream says why; a broken pipe on our side doesn't.
     match result {
-        Err(e) if matches!(e.current_context(), PushError::Io(_)) && io_kind(&e) == Some(io::ErrorKind::BrokenPipe) => {
+        Err(e)
+            if matches!(e.current_context(), PushError::Io(_))
+                && io_kind(&e) == Some(io::ErrorKind::BrokenPipe) =>
+        {
             match read_msg(&mut r) {
                 Ok(Some(m)) => match m.get("error") {
                     Some(Value::Str(why)) => Err(e.change_context(PushError::Refused(why.clone()))),
@@ -189,11 +217,21 @@ pub fn send(project: &Store, jobs: &[PushJob], to: &str, mut r: impl Read, mut w
     }
 }
 
-fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w: &mut impl Write) -> Result<Pushed> {
+fn send_inner(
+    project: &Store,
+    jobs: &[PushJob],
+    to: &str,
+    r: &mut impl Read,
+    w: &mut impl Write,
+) -> Result<Pushed> {
     let start_ms = now_ms();
     let t0 = Instant::now();
     let mut done = Pushed::default();
-    write_msg(w, &Value::object([("v", Value::Int(1)), ("xin-push", Value::Int(1))])).pass()?;
+    write_msg(
+        w,
+        &Value::object([("v", Value::Int(1)), ("xin-push", Value::Int(1))]),
+    )
+    .pass()?;
     w.flush().pass()?;
     done.store_id = match answer(r)?.get("store_id") {
         Some(Value::Str(s)) => s.clone(),
@@ -208,36 +246,68 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
             }));
         }
     }
-    let objects = project.closure(jobs.iter().flat_map(|j| j.outputs.values().copied())).pass()?;
+    let objects = project
+        .closure(jobs.iter().flat_map(|j| j.outputs.values().copied()))
+        .pass()?;
     let mut nix = BTreeSet::new();
     for oh in &objects {
         nix.extend(project.nix_refs(oh).pass()?);
     }
     let nix = project.nix_closure(nix).pass()?;
-    write_msg(w, &msg("have?", &Lists { objects: objects.iter().copied().collect(), nix: nix.iter().cloned().collect() })?).pass()?;
+    write_msg(
+        w,
+        &msg(
+            "have?",
+            &Lists {
+                objects: objects.iter().copied().collect(),
+                nix: nix.iter().cloned().collect(),
+            },
+        )?,
+    )
+    .pass()?;
     w.flush().pass()?;
     let missing = answer(r)?;
     let Some(missing) = missing.get("missing") else {
-        return Err(Report::new(PushError::Protocol("expected `missing`".into())));
+        return Err(Report::new(PushError::Protocol(
+            "expected `missing`".into(),
+        )));
     };
-    let Lists { objects: missing_objects, nix: missing_nix } = dec(missing)?;
+    let Lists {
+        objects: missing_objects,
+        nix: missing_nix,
+    } = dec(missing)?;
     let missing_objects: BTreeSet<Id> = missing_objects.into_iter().collect();
 
     // Nix paths first: objects that reference them can only be committed after. A path
     // in /nix/store is read once, as it is sent: no hash of ours is needed, the receiver
     // checks Nix's NAR hash.
     for p in &missing_nix {
-        let rec = project.nix_import(p).pass()?.ok_or_else(|| StoreError::NixNotImported(p.clone())).pass()?;
+        let rec = project
+            .nix_import(p)
+            .pass()?
+            .ok_or_else(|| StoreError::NixNotImported(p.clone()))
+            .pass()?;
         let mut stream = match rec.mode {
             ImportMode::Copied(oh) => {
                 let manifest = project.wire_manifest(&oh).pass()?;
                 let node = tree_from_manifest(&Value::Object(manifest.clone())).pass()?;
-                write_msg(w, &Value::object([("nix", rec.to_value()), ("manifest", Value::Object(manifest))])).pass()?;
+                write_msg(
+                    w,
+                    &Value::object([
+                        ("nix", rec.to_value()),
+                        ("manifest", Value::Object(manifest)),
+                    ]),
+                )
+                .pass()?;
                 ContentReader::new(&project.mount_source(&oh).pass()?, &node, 0)
             }
             ImportMode::Rooted => {
                 let layout = Layout::of(p.as_path()).pass()?;
-                write_msg(w, &Value::object([("nix", rec.to_value()), ("layout", layout.to_value())])).pass()?;
+                write_msg(
+                    w,
+                    &Value::object([("nix", rec.to_value()), ("layout", layout.to_value())]),
+                )
+                .pass()?;
                 ContentReader::of_layout(p.as_path(), &layout)
             }
         };
@@ -247,17 +317,32 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
 
     // Objects, references before the objects that reference them.
     if let Some(oh) = missing_objects.iter().find(|oh| !objects.contains(oh)) {
-        return Err(Report::new(PushError::Protocol(format!("the receiver asked for {oh}, which wasn't offered"))));
+        return Err(Report::new(PushError::Protocol(format!(
+            "the receiver asked for {oh}, which wasn't offered"
+        ))));
     }
     // Only objects the receiver misses are followed.
     let order = xin_store::walk::post_order(missing_objects.iter().copied(), |oh| {
-        Ok::<_, Report<StoreError>>(project.refs(oh)?.into_iter().filter(|r| missing_objects.contains(r)))
-    }).pass()?;
+        Ok::<_, Report<StoreError>>(
+            project
+                .refs(oh)?
+                .into_iter()
+                .filter(|r| missing_objects.contains(r)),
+        )
+    })
+    .pass()?;
     for oh in order {
         let manifest = project.wire_manifest(&oh).pass()?;
         let node = tree_from_manifest(&Value::Object(manifest.clone())).pass()?;
         let src = project.mount_source(&oh).pass()?;
-        write_msg(w, &Value::object([("object", Value::id(oh)), ("manifest", Value::Object(manifest))])).pass()?;
+        write_msg(
+            w,
+            &Value::object([
+                ("object", Value::id(oh)),
+                ("manifest", Value::Object(manifest)),
+            ]),
+        )
+        .pass()?;
         done.bytes += io::copy(&mut ContentReader::new(&src, &node, 0), w).pass()?;
         done.objects += 1;
     }
@@ -283,7 +368,13 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
             ("outputs", outputs.clone()),
         ]);
         let recipe = project.recipe(&j.ih).pass()?.unwrap_or(Value::Null);
-        let claim = ClaimMsg { job: j.job.clone(), ih: j.ih, outputs: j.outputs.clone(), recipe, record: record.clone() };
+        let claim = ClaimMsg {
+            job: j.job.clone(),
+            ih: j.ih,
+            outputs: j.outputs.clone(),
+            recipe,
+            record: record.clone(),
+        };
         write_msg(w, &msg("claim", &claim)?).pass()?;
         records.push(record);
     }
@@ -296,7 +387,12 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
     for (j, record) in jobs.iter().zip(&records) {
         let outcome = match claims.get(&j.ih.to_string()) {
             Some(Value::Str(s)) => s.clone(),
-            _ => return Err(Report::new(PushError::Protocol(format!("no claim outcome for {}", j.ih)))),
+            _ => {
+                return Err(Report::new(PushError::Protocol(format!(
+                    "no claim outcome for {}",
+                    j.ih
+                ))));
+            }
         };
         project.put_exec_record(&j.ih, record).pass()?;
         done.claims.push((j.job.clone(), outcome));
@@ -309,32 +405,65 @@ fn send_inner(project: &Store, jobs: &[PushJob], to: &str, r: &mut impl Read, w:
 pub fn receive(store: &Store, mut r: impl Read, mut w: impl Write) -> Result<()> {
     let result = receive_inner(store, &mut r, &mut w);
     if let Err(e) = &result {
-        let _ = write_msg(&mut w, &Value::object([("error", Value::str(e.to_string()))]));
+        let _ = write_msg(
+            &mut w,
+            &Value::object([("error", Value::str(e.to_string()))]),
+        );
         let _ = w.flush();
     }
     result
 }
 
 fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result<()> {
-    let next = |r: &mut _| read_msg(r)?.ok_or_else(|| Report::new(PushError::Protocol("the sender hung up".into())));
+    let next = |r: &mut _| {
+        read_msg(r)?.ok_or_else(|| Report::new(PushError::Protocol("the sender hung up".into())))
+    };
     let hello = next(r)?;
     if hello.get("xin-push") != Some(&Value::Int(1)) {
-        return Err(Report::new(PushError::Protocol("not a version 1 push".into())));
+        return Err(Report::new(PushError::Protocol(
+            "not a version 1 push".into(),
+        )));
     }
-    write_msg(w, &Value::object([("v", Value::Int(1)), ("store_id", Value::str(&store.header().store_id))])).pass()?;
+    write_msg(
+        w,
+        &Value::object([
+            ("v", Value::Int(1)),
+            ("store_id", Value::str(&store.header().store_id)),
+        ]),
+    )
+    .pass()?;
     w.flush().pass()?;
 
     let have = next(r)?;
     let Some(have) = have.get("have?") else {
         return Err(Report::new(PushError::Protocol("expected `have?`".into())));
     };
-    let Lists { objects, nix: offered } = dec(have)?;
+    let Lists {
+        objects,
+        nix: offered,
+    } = dec(have)?;
     // In a shared store, GC must not take what we are about to count as present (D-42).
     store.protect(objects.iter().copied()).pass()?;
     store.protect_nix(&offered).pass()?;
-    let want_objects: Vec<Id> = objects.into_iter().filter(|oh| !store.available(oh)).collect();
-    let want_nix: Vec<NixPath> = offered.into_iter().filter(|p| !store.nix_available(p)).collect();
-    write_msg(w, &msg("missing", &Lists { objects: want_objects.clone(), nix: want_nix.clone() })?).pass()?;
+    let want_objects: Vec<Id> = objects
+        .into_iter()
+        .filter(|oh| !store.available(oh))
+        .collect();
+    let want_nix: Vec<NixPath> = offered
+        .into_iter()
+        .filter(|p| !store.nix_available(p))
+        .collect();
+    write_msg(
+        w,
+        &msg(
+            "missing",
+            &Lists {
+                objects: want_objects.clone(),
+                nix: want_nix.clone(),
+            },
+        )?,
+    )
+    .pass()?;
     w.flush().pass()?;
 
     let mut claims = BTreeMap::new();
@@ -346,27 +475,44 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
         if let Some(rec) = m.get("nix") {
             let rec = NixImport::from_value(rec).map_err(PushError::Protocol)?;
             if !want_nix.contains(&rec.path) {
-                return Err(Report::new(PushError::Protocol(format!("{} was not asked for", rec.path))));
+                return Err(Report::new(PushError::Protocol(format!(
+                    "{} was not asked for",
+                    rec.path
+                ))));
             }
             let shape = match (m.get("manifest"), m.get("layout")) {
                 (Some(manifest), None) => Shape::Tree(tree_from_manifest(manifest).pass()?),
                 (None, Some(layout)) => Shape::Layout(Layout::from_value(layout).pass()?),
-                _ => return Err(Report::new(PushError::Protocol(format!("{}: expected a manifest or a layout", rec.path)))),
+                _ => {
+                    return Err(Report::new(PushError::Protocol(format!(
+                        "{}: expected a manifest or a layout",
+                        rec.path
+                    ))));
+                }
             };
             let oh = receive_object(store, None, shape, r, ScanSpec::default(), Some(&rec))?;
             // Stored as a copy here, whatever it was at the sender (D-47).
-            store.put_nix_import(&NixImport {
-                mode: ImportMode::Copied(oh),
-                ..rec
-            }).pass()?;
+            store
+                .put_nix_import(&NixImport {
+                    mode: ImportMode::Copied(oh),
+                    ..rec
+                })
+                .pass()?;
         } else if m.contains_key("object") {
-            let Some(Value::Str(oh)) = m.get("object") else { return Err(Report::new(PushError::Protocol("expected an id".into()))) };
-            let oh = Id::parse_as(HashKind::Oh, oh).map_err(|e| PushError::Protocol(e.to_string()))?;
+            let Some(Value::Str(oh)) = m.get("object") else {
+                return Err(Report::new(PushError::Protocol("expected an id".into())));
+            };
+            let oh =
+                Id::parse_as(HashKind::Oh, oh).map_err(|e| PushError::Protocol(e.to_string()))?;
             if !want_objects.contains(&oh) {
-                return Err(Report::new(PushError::Protocol(format!("{oh} was not asked for"))));
+                return Err(Report::new(PushError::Protocol(format!(
+                    "{oh} was not asked for"
+                ))));
             }
             let Some(Value::Object(manifest)) = m.get("manifest") else {
-                return Err(Report::new(PushError::Protocol("expected a manifest".into())));
+                return Err(Report::new(PushError::Protocol(
+                    "expected a manifest".into(),
+                )));
             };
             let ManifestRefs { refs, nix_refs } = dec(&Value::Object(manifest.clone()))?;
             let scan = ScanSpec {
@@ -377,14 +523,24 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
             let node = tree_from_manifest(&Value::Object(manifest.clone())).pass()?;
             receive_object(store, Some(oh), Shape::Tree(node), r, scan, None)?;
         } else if let Some(c) = m.get("claim") {
-            let ClaimMsg { ih, outputs, recipe, record, .. } = dec(c)?;
+            let ClaimMsg {
+                ih,
+                outputs,
+                recipe,
+                record,
+                ..
+            } = dec(c)?;
             for oh in outputs.values() {
                 if !store.available(oh) {
-                    return Err(Report::new(PushError::Protocol(format!("claim of {ih}: output {oh} is not here"))));
+                    return Err(Report::new(PushError::Protocol(format!(
+                        "claim of {ih}: output {oh} is not here"
+                    ))));
                 }
             }
             if recipe != Value::Null && store.put_recipe(&recipe).pass()? != ih {
-                return Err(Report::new(PushError::Protocol(format!("the recipe sent for {ih} hashes differently"))));
+                return Err(Report::new(PushError::Protocol(format!(
+                    "the recipe sent for {ih} hashes differently"
+                ))));
             }
             let record = match &record {
                 Value::Object(_) => Some(store.put_exec_record(&ih, &record).pass()?),
@@ -397,7 +553,10 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
             };
             claims.insert(ih.to_string(), Value::str(outcome));
         } else {
-            return Err(Report::new(PushError::Protocol(format!("unknown message with {:?}", m.keys().collect::<Vec<_>>()))));
+            return Err(Report::new(PushError::Protocol(format!(
+                "unknown message with {:?}",
+                m.keys().collect::<Vec<_>>()
+            ))));
         }
     }
     write_msg(w, &Value::object([("claims", Value::Object(claims))])).pass()?;
@@ -415,18 +574,34 @@ enum Shape {
 /// Unpack an object from its shape and the content stream that follows on `r`, check it,
 /// and commit it. `expect`: the OH it must have (by its manifest, and again sealed). `nix`:
 /// the Nix path it is a copy of: its NAR hash must be the record's. Returns its OH.
-fn receive_object(store: &Store, expect: Option<Id>, shape: Shape, r: &mut impl Read, scan: ScanSpec, nix: Option<&NixImport>) -> Result<Id> {
+fn receive_object(
+    store: &Store,
+    expect: Option<Id>,
+    shape: Shape,
+    r: &mut impl Read,
+    scan: ScanSpec,
+    nix: Option<&NixImport>,
+) -> Result<Id> {
     let stage = store.stage().pass()?;
     let (mut u, mut left) = match &shape {
         Shape::Tree(node) => {
             if let Some(oh) = expect
                 && node.oh() != oh
             {
-                return Err(Report::new(PushError::Protocol(format!("the manifest sent for {oh} describes {}", node.oh()))));
+                return Err(Report::new(PushError::Protocol(format!(
+                    "the manifest sent for {oh} describes {}",
+                    node.oh()
+                ))));
             }
-            (Unpacker::new(&stage.payload(), node).pass()?, node.total_size())
+            (
+                Unpacker::new(&stage.payload(), node).pass()?,
+                node.total_size(),
+            )
         }
-        Shape::Layout(layout) => (Unpacker::of_layout(&stage.payload(), layout).pass()?, layout.total_size()),
+        Shape::Layout(layout) => (
+            Unpacker::of_layout(&stage.payload(), layout).pass()?,
+            layout.total_size(),
+        ),
     };
     let mut buf = vec![0u8; 1 << 20];
     while left > 0 {
@@ -449,7 +624,9 @@ fn receive_object(store: &Store, expect: Option<Id>, shape: Shape, r: &mut impl 
     if let Some(oh) = expect
         && got != oh
     {
-        return Err(passed(StoreError::Invalid(format!("{oh} pushed hashes as {got}"))));
+        return Err(passed(StoreError::Invalid(format!(
+            "{oh} pushed hashes as {got}"
+        ))));
     }
     Ok(got)
 }

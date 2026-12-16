@@ -67,8 +67,17 @@ pub struct Supervisor {
 /// [`Supervisor::scope`]. For a status line: `None` if its files can't be read.
 pub fn cpu_and_memory(cgroup: &Path) -> Option<(u64, u64)> {
     let cpu = fs::read_to_string(cgroup.join("cpu.stat")).ok()?;
-    let usec = cpu.lines().find_map(|l| l.strip_prefix("usage_usec "))?.trim().parse().ok()?;
-    let mem = fs::read_to_string(cgroup.join("memory.current")).ok()?.trim().parse().ok()?;
+    let usec = cpu
+        .lines()
+        .find_map(|l| l.strip_prefix("usage_usec "))?
+        .trim()
+        .parse()
+        .ok()?;
+    let mem = fs::read_to_string(cgroup.join("memory.current"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     Some((usec, mem))
 }
 
@@ -91,10 +100,14 @@ impl Supervisor {
         if scope.file_name().is_some_and(|n| n == "supervisor") {
             scope.pop();
         }
-        let meta = fs::metadata(&scope).map_err(|e| CgroupError::NotDelegated(format!("{}: {e}", scope.display())))?;
+        let meta = fs::metadata(&scope)
+            .map_err(|e| CgroupError::NotDelegated(format!("{}: {e}", scope.display())))?;
         // systemd chowns a delegated scope to the user.
         if meta.uid() != unsafe { libc::geteuid() } {
-            return Err(Report::new(CgroupError::NotDelegated(format!("{} is not owned by us", scope.display()))));
+            return Err(Report::new(CgroupError::NotDelegated(format!(
+                "{} is not owned by us",
+                scope.display()
+            ))));
         }
         // A scope we can take over contains only us. An owned cgroup with other processes
         // in it (e.g. a login session or a container's init cgroup) is not delegated to us.
@@ -126,13 +139,20 @@ impl Supervisor {
         }
         // Writing "0" moves the writing process (all its threads).
         write(&sup.join("cgroup.procs"), "0")?;
-        let cores_method = if has("cpuset") { CoresMethod::Cpuset } else { CoresMethod::Affinity };
+        let cores_method = if has("cpuset") {
+            CoresMethod::Cpuset
+        } else {
+            CoresMethod::Affinity
+        };
         let mut enable = String::from("+memory +pids +cpu +io");
         if cores_method == CoresMethod::Cpuset {
             enable.push_str(" +cpuset");
         }
         write(&scope.join("cgroup.subtree_control"), &enable)?;
-        Ok(Supervisor { scope, cores_method })
+        Ok(Supervisor {
+            scope,
+            cores_method,
+        })
     }
 
     pub fn cores_method(&self) -> CoresMethod {
@@ -223,7 +243,10 @@ impl JobCgroup {
             }
             CoresMethod::Affinity => {
                 let period = 100_000u64;
-                write(&d.join("cpu.max"), &format!("{} {period}", period * l.cpus.len() as u64))?;
+                write(
+                    &d.join("cpu.max"),
+                    &format!("{} {period}", period * l.cpus.len() as u64),
+                )?;
                 Ok(Some(l.cpus.clone()))
             }
         }
@@ -231,7 +254,10 @@ impl JobCgroup {
 
     /// The processes in the cgroup (pids as xin sees them).
     pub fn procs(&self) -> Result<Vec<i32>> {
-        Ok(read(&self.dir.join("cgroup.procs"))?.lines().filter_map(|l| l.parse().ok()).collect())
+        Ok(read(&self.dir.join("cgroup.procs"))?
+            .lines()
+            .filter_map(|l| l.parse().ok())
+            .collect())
     }
 
     /// An open handle on `cgroup.procs`, for the child to move itself in before exec.
@@ -255,7 +281,11 @@ impl JobCgroup {
             if r != 1 {
                 return Err(io::Error::last_os_error());
             }
-            if pin && unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) } != 0 {
+            if pin
+                && unsafe {
+                    libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set)
+                } != 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -280,7 +310,10 @@ impl JobCgroup {
 
     /// The memory it holds now (`memory.current`).
     pub fn memory_current(&self) -> Result<u64> {
-        Ok(read(&self.dir.join("memory.current"))?.trim().parse().unwrap_or(0))
+        Ok(read(&self.dir.join("memory.current"))?
+            .trim()
+            .parse()
+            .unwrap_or(0))
     }
 
     pub fn usage(&self) -> Result<Usage> {
@@ -293,7 +326,8 @@ impl JobCgroup {
                 .filter_map(|c| Some((c.first()?.to_string(), c.get(1)?.parse().ok()?)))
                 .collect())
         };
-        let get = |v: &[(String, u64)], k: &str| v.iter().find(|(n, _)| n == k).map_or(0, |(_, x)| *x);
+        let get =
+            |v: &[(String, u64)], k: &str| v.iter().find(|(n, _)| n == k).map_or(0, |(_, x)| *x);
         let cpu = kv("cpu.stat")?;
         let mem_events = kv("memory.events")?;
         let mut u = Usage {

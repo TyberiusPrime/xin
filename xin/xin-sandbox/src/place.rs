@@ -20,7 +20,10 @@ pub enum PlaceError {
     #[error(transparent)]
     Store(#[from] Passed<xin_store::StoreError>),
     #[error("importing Nix paths into {store}: {source}")]
-    Nix { store: String, source: Passed<NixError> },
+    Nix {
+        store: String,
+        source: Passed<NixError>,
+    },
     #[error("{0}")]
     Invalid(String),
 }
@@ -55,7 +58,9 @@ pub fn copy_result(
     let outs: Vec<Id> = outputs.values().copied().collect();
     for oh in &outs {
         if !project.available(oh) {
-            return Err(Report::new(PlaceError::Invalid(format!("{oh} is not available in the project store"))));
+            return Err(Report::new(PlaceError::Invalid(format!(
+                "{oh} is not available in the project store"
+            ))));
         }
     }
     // The Nix paths the outputs' closure references need a GC root at the destination.
@@ -63,11 +68,16 @@ pub fn copy_result(
     for oh in project.closure(outs.iter().copied()).pass()? {
         nix.extend(project.nix_refs(&oh).pass()?);
     }
-    let unrooted: Vec<NixPath> =
-        nix.into_iter().filter(|p| !to.root().join("roots/nix").join(p.basename()).exists()).collect();
+    let unrooted: Vec<NixPath> = nix
+        .into_iter()
+        .filter(|p| !to.root().join("roots/nix").join(p.basename()).exists())
+        .collect();
     if !unrooted.is_empty() {
         crate::nix::import_rooted(to, &unrooted).map_err(|e| {
-            let nix = PlaceError::Nix { store: to.root().display().to_string(), source: Passed::new(e.to_string()) };
+            let nix = PlaceError::Nix {
+                store: to.root().display().to_string(),
+                source: Passed::new(e.to_string()),
+            };
             e.change_context(nix)
         })?;
     }
@@ -75,7 +85,17 @@ pub fn copy_result(
     if let Some(recipe) = project.recipe(ih).pass()? {
         to.put_recipe(&recipe).pass()?;
     }
-    let rec = copy_record(ih, job_id, from, to_name, &to.header().store_id, objects, start, t0.elapsed().as_millis(), outputs);
+    let rec = copy_record(
+        ih,
+        job_id,
+        from,
+        to_name,
+        &to.header().store_id,
+        objects,
+        start,
+        t0.elapsed().as_millis(),
+        outputs,
+    );
     let record = project.put_exec_record(ih, &rec).pass()?;
     let at_dest = if to.header().store_id == project.header().store_id {
         record.clone()
@@ -83,7 +103,11 @@ pub fn copy_result(
         to.put_exec_record(ih, &rec).pass()?
     };
     let claim = to.claim(ih, outputs, Some(&at_dest)).pass()?;
-    Ok(Copied { objects, claim, record })
+    Ok(Copied {
+        objects,
+        claim,
+        record,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -133,4 +157,3 @@ fn copy_record(
     })
     .expect("a record is plain data")
 }
-

@@ -49,7 +49,10 @@ fn main() {
         .output()
         .unwrap_or_else(|e| panic!("xin-py: can't run PYO3_PYTHON={py}: {e}"));
     if !res.status.success() {
-        panic!("xin-py: compiling py/xin with {py} failed:\n{}", String::from_utf8_lossy(&res.stderr));
+        panic!(
+            "xin-py: compiling py/xin with {py} failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
     }
     let text = String::from_utf8(res.stdout).unwrap();
     let mut modules = Vec::new();
@@ -66,16 +69,23 @@ fn main() {
         }
     }
     if version.as_deref() != Some("3 14") {
-        panic!("xin-py: PYO3_PYTHON={py} is Python {version:?}, the graph program needs 3.14 (t-strings)");
+        panic!(
+            "xin-py: PYO3_PYTHON={py} is Python {version:?}, the graph program needs 3.14 (t-strings)"
+        );
     }
     println!("cargo:rustc-env=XIN_PY_HOME={}", home.unwrap());
     println!("cargo:rustc-env=XIN_PY_LIBRARY_HASH={}", hash.unwrap());
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libdir.unwrap());
-    let mut table = String::from("/// The `xin` package: (module, is a package, file name, source, code).\n");
+    let mut table =
+        String::from("/// The `xin` package: (module, is a package, file name, source, code).\n");
     table.push_str("pub static MODULES: &[(&str, bool, &str, &str, &[u8])] = &[\n");
     for m in &modules {
         let stem = m.strip_suffix(".py").unwrap();
-        let (name, pkg) = if stem == "__init__" { ("xin".to_owned(), true) } else { (format!("xin.{stem}"), false) };
+        let (name, pkg) = if stem == "__init__" {
+            ("xin".to_owned(), true)
+        } else {
+            (format!("xin.{stem}"), false)
+        };
         writeln!(
             table,
             "    ({name:?}, {pkg}, \"<xin>/xin/{m}\", include_str!({:?}), include_bytes!({:?})),",

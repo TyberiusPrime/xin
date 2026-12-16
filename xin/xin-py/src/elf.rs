@@ -28,7 +28,10 @@ struct Object {
 }
 
 fn bad(path: &Path, why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: {why}", path.display()),
+    )
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -45,15 +48,23 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 
 fn read_at(f: &fs::File, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
     let mut b = vec![0u8; len];
-    f.file().read_exact_at(&mut b, offset).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    f.file()
+        .read_exact_at(&mut b, offset)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     Ok(b)
 }
 
 /// A NUL-terminated string at `offset`.
 fn string_at(f: &fs::File, path: &Path, offset: u64) -> io::Result<String> {
     let mut b = vec![0u8; 4096];
-    let n = f.file().read_at(&mut b, offset).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    let end = b[..n].iter().position(|&c| c == 0).ok_or_else(|| bad(path, "unterminated string"))?;
+    let n = f
+        .file()
+        .read_at(&mut b, offset)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    let end = b[..n]
+        .iter()
+        .position(|&c| c == 0)
+        .ok_or_else(|| bad(path, "unterminated string"))?;
     String::from_utf8(b[..end].to_vec()).map_err(|_| bad(path, "a string isn't UTF-8"))
 }
 
@@ -63,7 +74,11 @@ fn read_object(path: &Path) -> io::Result<Object> {
     if &h[..4] != b"\x7fELF" || h[4] != 2 || h[5] != 1 {
         return Err(bad(path, "not a 64-bit little-endian ELF file"));
     }
-    let (phoff, phentsize, phnum) = (u64_at(&h, 0x20), u16_at(&h, 0x36) as usize, u16_at(&h, 0x38) as usize);
+    let (phoff, phentsize, phnum) = (
+        u64_at(&h, 0x20),
+        u16_at(&h, 0x36) as usize,
+        u16_at(&h, 0x38) as usize,
+    );
     let ph = read_at(&f, path, phoff, phentsize * phnum)?;
     let mut loads = Vec::new();
     let mut dynamic = None;
@@ -78,7 +93,9 @@ fn read_object(path: &Path) -> io::Result<Object> {
             _ => {}
         }
     }
-    let Some((offset, size)) = dynamic else { return Ok(obj) };
+    let Some((offset, size)) = dynamic else {
+        return Ok(obj);
+    };
     let d = read_at(&f, path, offset, size as usize)?;
     let (mut strtab, mut needed, mut runpath, mut rpath) = (None, Vec::new(), None, None);
     for e in d.chunks_exact(16) {
@@ -102,10 +119,20 @@ fn read_object(path: &Path) -> io::Result<Object> {
     for n in needed {
         obj.needed.push(string_at(&f, path, strtab + n)?);
     }
-    let origin = path.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let origin = path
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .to_string_lossy()
+        .into_owned();
     if let Some(r) = runpath.or(rpath) {
-        for dir in string_at(&f, path, strtab + r)?.split(':').filter(|d| !d.is_empty()) {
-            obj.search.push(PathBuf::from(dir.replace("$ORIGIN", &origin).replace("${ORIGIN}", &origin)));
+        for dir in string_at(&f, path, strtab + r)?
+            .split(':')
+            .filter(|d| !d.is_empty())
+        {
+            obj.search.push(PathBuf::from(
+                dir.replace("$ORIGIN", &origin)
+                    .replace("${ORIGIN}", &origin),
+            ));
         }
     }
     Ok(obj)
@@ -129,7 +156,12 @@ pub fn closure(roots: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
         let obj = read_object(path)?;
         let mut next: Vec<PathBuf> = obj.interp.into_iter().collect();
         for name in obj.needed {
-            match obj.search.iter().map(|d| d.join(&name)).find(|p| p.exists()) {
+            match obj
+                .search
+                .iter()
+                .map(|d| d.join(&name))
+                .find(|p| p.exists())
+            {
                 Some(p) => {
                     by_name.entry(name).or_insert_with(|| p.clone());
                     next.push(p);
@@ -142,7 +174,10 @@ pub fn closure(roots: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
     files.extend(leads_to);
     for (of, name) in missing {
         if !by_name.contains_key(&name) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{}: needs {name}, which it doesn't find", of.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: needs {name}, which it doesn't find", of.display()),
+            ));
         }
     }
     Ok(files)
@@ -159,16 +194,41 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let files = closure(std::slice::from_ref(&exe)).unwrap();
         assert!(files.contains(&exe));
-        assert!(files.iter().any(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libc.so"))), "{files:?}");
-        assert!(files.iter().any(|f| f.to_string_lossy().contains("ld-linux")), "{files:?}");
+        assert!(
+            files.iter().any(|f| f
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("libc.so"))),
+            "{files:?}"
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains("ld-linux")),
+            "{files:?}"
+        );
         for f in &files {
-            assert!(fs::canonicalize(f).ok().as_ref().is_some_and(|r| files.contains(r)), "{f:?} leads outside: {files:?}");
+            assert!(
+                fs::canonicalize(f)
+                    .ok()
+                    .as_ref()
+                    .is_some_and(|r| files.contains(r)),
+                "{f:?} leads outside: {files:?}"
+            );
         }
     }
 
     #[test]
     fn not_elf() {
-        let e = read_object(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path()).unwrap_err();
-        assert!(e.to_string().contains("not a 64-bit little-endian ELF file"), "{e}");
+        let e = read_object(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("Cargo.toml")
+                .as_path(),
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("not a 64-bit little-endian ELF file"),
+            "{e}"
+        );
     }
 }

@@ -17,7 +17,7 @@ use serde_with::serde_as;
 use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, Id};
 use crate::history::utc;
-use crate::ingest::{FileStat, Scan, read_stat_cache, stat_cache_value, scan, still_current};
+use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat_cache_value, still_current};
 use crate::report::{Pass, Report, io_kind, passed};
 use crate::store::{Result, Store, StoreError, manifest_value, random_hex};
 
@@ -82,14 +82,35 @@ fn short(id: &Id) -> String {
 }
 
 impl RefChanged {
-    fn new(path: &Path, pinned: Id, scan: &Scan, prev: Option<&BTreeMap<Vec<u8>, FileStat>>) -> Self {
+    fn new(
+        path: &Path,
+        pinned: Id,
+        scan: &Scan,
+        prev: Option<&BTreeMap<Vec<u8>, FileStat>>,
+    ) -> Self {
         let (changed, added, removed) = prev.map(|p| scan.changes(p)).unwrap_or_default();
-        let pick = |m: &BTreeMap<Vec<u8>, FileStat>, keys: &[&Vec<Vec<u8>>]| -> BTreeMap<Vec<u8>, FileStat> {
-            keys.iter().flat_map(|k| k.iter()).filter_map(|r| Some((r.clone(), m.get(r)?.clone()))).collect()
+        let pick = |m: &BTreeMap<Vec<u8>, FileStat>,
+                    keys: &[&Vec<Vec<u8>>]|
+         -> BTreeMap<Vec<u8>, FileStat> {
+            keys.iter()
+                .flat_map(|k| k.iter())
+                .filter_map(|r| Some((r.clone(), m.get(r)?.clone())))
+                .collect()
         };
-        let old = prev.map(|p| pick(p, &[&changed, &removed])).unwrap_or_default();
+        let old = prev
+            .map(|p| pick(p, &[&changed, &removed]))
+            .unwrap_or_default();
         let new = pick(&scan.files, &[&changed, &added]);
-        RefChanged { path: path.to_owned(), pinned, now: scan.node.oh(), changed, added, removed, old, new }
+        RefChanged {
+            path: path.to_owned(),
+            pinned,
+            now: scan.node.oh(),
+            changed,
+            added,
+            removed,
+            old,
+            new,
+        }
     }
 
     /// A short account, one line: `3 files (changed: a, b; added: c)`, `the file changed`.
@@ -103,19 +124,38 @@ impl RefChanged {
         }
         let n = self.changed.len() + self.added.len() + self.removed.len();
         if n == 0 {
-            return format!("content {} instead of the pinned {}", short(&self.now), short(&self.pinned));
+            return format!(
+                "content {} instead of the pinned {}",
+                short(&self.now),
+                short(&self.pinned)
+            );
         }
         let list = |what: &str, v: &[Vec<u8>]| {
             (!v.is_empty()).then(|| {
-                let mut names: Vec<String> = v.iter().take(5).map(|r| String::from_utf8_lossy(r).into_owned()).collect();
+                let mut names: Vec<String> = v
+                    .iter()
+                    .take(5)
+                    .map(|r| String::from_utf8_lossy(r).into_owned())
+                    .collect();
                 if v.len() > 5 {
                     names.push(format!("… {} more", v.len() - 5));
                 }
                 format!("{what}: {}", names.join(", "))
             })
         };
-        let parts: Vec<String> = [list("changed", &self.changed), list("added", &self.added), list("removed", &self.removed)].into_iter().flatten().collect();
-        format!("{n} file{} ({})", if n == 1 { "" } else { "s" }, parts.join("; "))
+        let parts: Vec<String> = [
+            list("changed", &self.changed),
+            list("added", &self.added),
+            list("removed", &self.removed),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        format!(
+            "{n} file{} ({})",
+            if n == 1 { "" } else { "s" },
+            parts.join("; ")
+        )
     }
 
     /// The details, one line each (indented by two): where the data is, the pinned and the
@@ -123,12 +163,19 @@ impl RefChanged {
     pub fn details(&self) -> Vec<String> {
         let mut out = vec![format!("  data     {}", self.path.display())];
         if self.removed != [Vec::<u8>::new()] {
-            out.push(format!("  pinned   {}, now {}", short(&self.pinned), short(&self.now)));
+            out.push(format!(
+                "  pinned   {}, now {}",
+                short(&self.pinned),
+                short(&self.now)
+            ));
         } else {
             out.push(format!("  pinned   {}", short(&self.pinned)));
         }
         let name = |r: &[u8]| match r {
-            [] => self.path.file_name().map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned()),
+            [] => self
+                .path
+                .file_name()
+                .map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned()),
             r => String::from_utf8_lossy(r).into_owned(),
         };
         let mut lines = Vec::new();
@@ -147,20 +194,32 @@ impl RefChanged {
             lines.push(format!("  changed  {}  {line}", name(r)));
         }
         for r in &self.added {
-            let line = self.new.get(r).map_or_else(String::new, |n| format!("{}, modified {} UTC", bytes(n.size()), mtime(n)));
+            let line = self.new.get(r).map_or_else(String::new, |n| {
+                format!("{}, modified {} UTC", bytes(n.size()), mtime(n))
+            });
             lines.push(format!("  added    {}  {line}", name(r)));
         }
         for r in &self.removed {
-            let line = self.old.get(r).map_or_else(String::new, |o| format!("(was {}, modified {} UTC)", bytes(o.size()), mtime(o)));
+            let line = self.old.get(r).map_or_else(String::new, |o| {
+                format!("(was {}, modified {} UTC)", bytes(o.size()), mtime(o))
+            });
             lines.push(format!("  removed  {}  {line}", name(r)));
         }
         let n = lines.len();
-        out.extend(lines.into_iter().take(MAX_LISTED).map(|l| l.trim_end().to_owned()));
+        out.extend(
+            lines
+                .into_iter()
+                .take(MAX_LISTED)
+                .map(|l| l.trim_end().to_owned()),
+        );
         if n > MAX_LISTED {
             out.push(format!("  … and {} more file(s)", n - MAX_LISTED));
         }
         if n == 0 {
-            out.push("  (which files differ is not known here: no stat list of the pinned content)".to_owned());
+            out.push(
+                "  (which files differ is not known here: no stat list of the pinned content)"
+                    .to_owned(),
+            );
         }
         out
     }
@@ -168,20 +227,32 @@ impl RefChanged {
 
 fn cache_path(store: &Store, src: &Path) -> PathBuf {
     let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
-    store.root().join("cache/reference").join(format!("{key}.json"))
+    store
+        .root()
+        .join("cache/reference")
+        .join(format!("{key}.json"))
 }
 
 impl Store {
     fn ext_path(&self, oh: &Id) -> PathBuf {
-        self.root().join("ext").join(format!("{}.json", oh.digest.sharded_path()))
+        self.root()
+            .join("ext")
+            .join(format!("{}.json", oh.digest.sharded_path()))
     }
 
     /// Check the data at `src` against `pin` (or, without one, take its content as the
     /// pin), and make it available as an object (D-62). The data is read only where the
     /// stat of a file differs from what was seen last.
-    pub fn reference(&self, src: &Path, pin: Option<&Id>) -> Result<std::result::Result<(Id, Referenced), RefChanged>> {
+    pub fn reference(
+        &self,
+        src: &Path,
+        pin: Option<&Id>,
+    ) -> Result<std::result::Result<(Id, Referenced), RefChanged>> {
         if self.header().shared {
-            return Err(Report::new(StoreError::Invalid(format!("{}: a shared store can't hold references: it must hold its data itself (use ingest)", self.root().display()))));
+            return Err(Report::new(StoreError::Invalid(format!(
+                "{}: a shared store can't hold references: it must hold its data itself (use ingest)",
+                self.root().display()
+            ))));
         }
         let src = fs::canonicalize(src).pass()?;
         let cache_path = cache_path(self, &src);
@@ -230,14 +301,25 @@ impl Store {
             fs::rename(&tmp, &link).pass()?;
         }
         // Older content of the same path is gone: its stub would show the new data.
-        let stale: Vec<Id> = self.references()?.into_iter().filter(|(o, p)| *o != oh && p == src).map(|(o, _)| o).collect();
+        let stale: Vec<Id> = self
+            .references()?
+            .into_iter()
+            .filter(|(o, p)| *o != oh && p == src)
+            .map(|(o, _)| o)
+            .collect();
         for o in &stale {
             self.trash(o)?;
         }
         if !stale.is_empty() {
             self.sweep_trash();
         }
-        let rec = to_value(&ExtRec { v: 1, oh: Some(oh), path: src.as_os_str().as_bytes().to_vec() }).pass()?.pretty();
+        let rec = to_value(&ExtRec {
+            v: 1,
+            oh: Some(oh),
+            path: src.as_os_str().as_bytes().to_vec(),
+        })
+        .pass()?
+        .pretty();
         let ext = self.ext_path(&oh);
         if fs::read(&ext).ok().as_deref() != Some(&rec[..]) {
             self.write_cache_entry(&ext, &rec)?;
@@ -245,14 +327,19 @@ impl Store {
         if self.manifest_path(&oh).exists() {
             return Ok(());
         }
-        self.write_manifest(&oh, &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()))
+        self.write_manifest(
+            &oh,
+            &manifest_value(&scan.node, &BTreeSet::new(), &BTreeSet::new()),
+        )
     }
 
     /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points
     /// where its `ext/` record says.
     pub fn reference_path(&self, oh: &Id) -> Option<PathBuf> {
         let rec: ExtRec = from_slice(&fs::read(self.ext_path(oh)).ok()?).ok()?;
-        let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(&rec.path)));
+        let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(
+            &rec.path,
+        )));
         (fs::read_link(self.object_path(oh)).ok()? == path).then_some(path)
     }
 
@@ -263,12 +350,17 @@ impl Store {
     /// After a job that read reference `oh` finished: does its data still have that content?
     /// `Some(what changed)` if not. Reads only the files whose stat changed.
     pub fn reference_changed(&self, oh: &Id) -> Result<Option<RefChanged>> {
-        let Some(src) = self.reference_path(oh) else { return Ok(None) };
+        let Some(src) = self.reference_path(oh) else {
+            return Ok(None);
+        };
         let cache_path = cache_path(self, &src);
         let (cached_oh, prev) = read_stat_cache(&cache_path);
         let scan = match scan(&src, &prev) {
             Ok(s) => s,
-            Err(e) if matches!(e.current_context(), StoreError::Io(_)) && io_kind(&e) == Some(io::ErrorKind::NotFound) => {
+            Err(e)
+                if matches!(e.current_context(), StoreError::Io(_))
+                    && io_kind(&e) == Some(io::ErrorKind::NotFound) =>
+            {
                 return Ok(Some(RefChanged {
                     path: src,
                     pinned: *oh,
@@ -300,8 +392,12 @@ impl Store {
         for sh in shards {
             for e in fs::read_dir(sh.pass()?.path()).pass()? {
                 let name = e.pass()?.file_name();
-                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-                let Ok(d) = Digest::from_hex(hex) else { continue };
+                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                    continue;
+                };
+                let Ok(d) = Digest::from_hex(hex) else {
+                    continue;
+                };
                 let oh = Id::new(crate::hash::HashKind::Oh, d);
                 if let Some(p) = self.reference_path(&oh) {
                     out.insert(oh, p);

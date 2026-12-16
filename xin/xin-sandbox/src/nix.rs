@@ -11,7 +11,10 @@ use std::process::Command;
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
-use xin_store::{Id, ImportMode, LockError, LockFile, NixImport, NixPath, Pass, Passed, Report, Store, StoreError, Value, from_value, to_value};
+use xin_store::{
+    Id, ImportMode, LockError, LockFile, NixImport, NixPath, Pass, Passed, Report, Store,
+    StoreError, Value, from_value, to_value,
+};
 
 use crate::exec::PLATFORM;
 
@@ -43,12 +46,19 @@ pub enum NixError {
         "the expression's pinned result was {pinned:?}, but evaluating it now gives {got:?}; \
          its inputs are the same, so the expression is not pure (`xin lock update <job>` re-pins)"
     )]
-    ExprPinMismatch { pinned: Vec<NixPath>, got: Vec<NixPath> },
+    ExprPinMismatch {
+        pinned: Vec<NixPath>,
+        got: Vec<NixPath>,
+    },
     #[error(
         "{node}: evaluating it again gives {drvs:?}, which doesn't make the pinned {path}; \
          the lock file is stale or was edited (`xin lock update` re-pins)"
     )]
-    ArchiveMismatch { node: String, path: NixPath, drvs: Vec<NixPath> },
+    ArchiveMismatch {
+        node: String,
+        path: NixPath,
+        drvs: Vec<NixPath>,
+    },
     #[error("input {name}: {why}")]
     Input { name: String, why: String },
     #[error("unexpected output from `{cmd}`: {why}")]
@@ -125,15 +135,23 @@ impl NixSpec {
             #[serde(skip_serializing_if = "BTreeMap::is_empty")]
             inputs: &'a BTreeMap<String, ExprInput>,
         }
-        to_value(&Key { kind: "nix", flake: &self.flake, select: &self.select, system: PLATFORM, inputs: &self.inputs })
-            .expect("a key is plain data")
+        to_value(&Key {
+            kind: "nix",
+            flake: &self.flake,
+            select: &self.select,
+            system: PLATFORM,
+            inputs: &self.inputs,
+        })
+        .expect("a key is plain data")
     }
 
     /// A local flake is re-checked on every resolve: editing it (or its `flake.lock`)
     /// changes its NAR hash. Remote refs stay pinned until the lock entry is updated.
     pub fn is_local(&self) -> bool {
         let f = self.flake.as_str();
-        ["path:", "git+file:", "file:", "/", "."].iter().any(|p| f.starts_with(p))
+        ["path:", "git+file:", "file:", "/", "."]
+            .iter()
+            .any(|p| f.starts_with(p))
     }
 }
 
@@ -159,15 +177,25 @@ pub struct ExprSpec {
 pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -> Result<String> {
     let mut attrs = String::new();
     for (name, input) in inputs {
-        let failed = |why: String| NixError::Input { name: name.clone(), why };
+        let failed = |why: String| NixError::Input {
+            name: name.clone(),
+            why,
+        };
         let (path, nar_hash) = match input {
             ExprInput::Object(oh) => {
                 let p = store.mount_source(oh).pass()?;
-                (p.to_string_lossy().into_owned(), store.object_nar_hash(oh).pass()?)
+                (
+                    p.to_string_lossy().into_owned(),
+                    store.object_nar_hash(oh).pass()?,
+                )
             }
             ExprInput::Nix(p) => match store.nix_import(p).pass()? {
                 Some(rec) => (p.as_str().to_owned(), rec.nar_hash),
-                None => return Err(Report::new(failed(format!("{p} is not imported into this store")))),
+                None => {
+                    return Err(Report::new(failed(format!(
+                        "{p} is not imported into this store"
+                    ))));
+                }
             },
         };
         attrs.push_str(&format!(
@@ -197,20 +225,35 @@ impl ExprSpec {
             inputs: &'a BTreeMap<String, ExprInput>,
             system: &'a str,
         }
-        to_value(&Key { kind: "nix", expr: &self.expr, inputs: &self.inputs, system: PLATFORM }).expect("a key is plain data")
+        to_value(&Key {
+            kind: "nix",
+            expr: &self.expr,
+            inputs: &self.inputs,
+            system: PLATFORM,
+        })
+        .expect("a key is plain data")
     }
 
     /// The expression Nix evaluates: `expr` applied to the inputs and `system`.
     pub(crate) fn wrapped(&self, store: &Store) -> Result<String> {
         let attrs = input_attrs(store, &self.inputs)?;
-        Ok(format!("let inputs = {{ {attrs}system = {}; }}; in ({}) inputs", nix_string(PLATFORM), self.expr))
+        Ok(format!(
+            "let inputs = {{ {attrs}system = {}; }}; in ({}) inputs",
+            nix_string(PLATFORM),
+            self.expr
+        ))
     }
 }
 
 /// Resolve a plain-expression `nix` node (D-84): from the lock when its paths are still
 /// there, otherwise evaluate purely and build. Everything it reads is content-addressed,
 /// so the pin is a cache: a different answer later is an impure expression.
-pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by: Option<&str>) -> Result<Resolved> {
+pub fn resolve_expr(
+    store: &Store,
+    lock: &mut LockFile,
+    spec: &ExprSpec,
+    used_by: Option<&str>,
+) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_paths(&e.pin)).transpose()?;
     store.protect(input_objects(&spec.inputs)).pass()?;
@@ -218,7 +261,14 @@ pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by
         Some(p) if p.iter().all(|p| present(store, p)) => (p, How::Pinned),
         pinned => {
             let mut cmd = nix_cmd();
-            cmd.args(["build", "--no-link", "--json", "--pure-eval", "--expr", &spec.wrapped(store)?]);
+            cmd.args([
+                "build",
+                "--no-link",
+                "--json",
+                "--pure-eval",
+                "--expr",
+                &spec.wrapped(store)?,
+            ]);
             let got = build_json(&mut cmd)?;
             if let Some(p) = pinned
                 && p != got
@@ -228,7 +278,14 @@ pub fn resolve_expr(store: &Store, lock: &mut LockFile, spec: &ExprSpec, used_by
             (got, How::Resolved)
         }
     };
-    lock.pin(&key, to_value(&PathsPin { paths: paths.clone() }).expect("a pin is plain data"), used_by);
+    lock.pin(
+        &key,
+        to_value(&PathsPin {
+            paths: paths.clone(),
+        })
+        .expect("a pin is plain data"),
+        used_by,
+    );
     import_rooted(store, &paths)?;
     Ok(Resolved {
         paths,
@@ -245,7 +302,10 @@ struct PathsPin {
 }
 
 fn bad_pin(e: impl std::fmt::Display) -> NixError {
-    NixError::Parse { cmd: "xin.lock".into(), why: e.to_string() }
+    NixError::Parse {
+        cmd: "xin.lock".into(),
+        why: e.to_string(),
+    }
 }
 
 pub(crate) fn parse_paths(v: &Value) -> Result<Vec<NixPath>> {
@@ -277,18 +337,36 @@ pub struct Resolved {
 /// Resolve `spec`: answer from `lock` when possible, otherwise evaluate and build with
 /// Nix and pin the result. The paths and their closures are then imported into
 /// `store` (rooted, D-35). The lock is modified in memory only; the caller saves it.
-pub fn resolve(store: &Store, lock: &mut LockFile, spec: &NixSpec, used_by: Option<&str>) -> Result<Resolved> {
+pub fn resolve(
+    store: &Store,
+    lock: &mut LockFile,
+    spec: &NixSpec,
+    used_by: Option<&str>,
+) -> Result<Resolved> {
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_pin(&e.pin)).transpose()?;
     store.protect(input_objects(&spec.inputs)).pass()?;
-    let build = |locked: &str| build(spec.dir.as_deref(), locked, &spec.select, &input_attrs(store, &spec.inputs)?);
+    let build = |locked: &str| {
+        build(
+            spec.dir.as_deref(),
+            locked,
+            &spec.select,
+            &input_attrs(store, &spec.inputs)?,
+        )
+    };
 
     let resolved = match pinned {
-        Some(p) if !spec.is_local() => Resolved { how: How::Pinned, ..p },
+        Some(p) if !spec.is_local() => Resolved {
+            how: How::Pinned,
+            ..p
+        },
         _ => {
             let (url, nar_hash) = flake_metadata(spec.dir.as_deref(), &spec.flake)?;
             match pinned {
-                Some(p) if p.source_nar_hash == nar_hash => Resolved { how: How::Unchanged, ..p },
+                Some(p) if p.source_nar_hash == nar_hash => Resolved {
+                    how: How::Unchanged,
+                    ..p
+                },
                 _ => Resolved {
                     paths: build(&url)?,
                     locked: url,
@@ -324,13 +402,22 @@ struct Pin {
 }
 
 fn pin_value(r: &Resolved) -> Value {
-    to_value(&Pin { locked: r.locked.clone(), source_nar_hash: r.source_nar_hash.clone(), paths: r.paths.clone() })
-        .expect("a pin is plain data")
+    to_value(&Pin {
+        locked: r.locked.clone(),
+        source_nar_hash: r.source_nar_hash.clone(),
+        paths: r.paths.clone(),
+    })
+    .expect("a pin is plain data")
 }
 
 pub(crate) fn parse_pin(v: &Value) -> Result<Resolved> {
     let p: Pin = from_value(v).map_err(bad_pin)?;
-    Ok(Resolved { paths: p.paths, locked: p.locked, source_nar_hash: p.source_nar_hash, how: How::Pinned })
+    Ok(Resolved {
+        paths: p.paths,
+        locked: p.locked,
+        source_nar_hash: p.source_nar_hash,
+        how: How::Pinned,
+    })
 }
 
 /// Is `p` there to use: copied into `store` (D-106), or in the host's `/nix/store`?
@@ -347,7 +434,11 @@ pub(crate) fn copied(store: &Store, p: &NixPath) -> bool {
 /// record per path, one indirect Nix GC root per requested path (Nix keeps the rest
 /// of each closure alive). Paths already copied (D-106) are left as they are.
 pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
-    let paths: Vec<NixPath> = paths.iter().filter(|p| !copied(store, p)).cloned().collect();
+    let paths: Vec<NixPath> = paths
+        .iter()
+        .filter(|p| !copied(store, p))
+        .cloned()
+        .collect();
     if paths.is_empty() {
         return Ok(());
     }
@@ -357,15 +448,24 @@ pub fn import_rooted(store: &Store, paths: &[NixPath]) -> Result<()> {
     for p in paths {
         let link = store.nix_root_link(p).pass()?;
         if !link.exists() {
-            nix(Command::new("nix-store").arg("--realise").arg(p.as_str()).arg("--add-root").arg(&link))?;
+            nix(Command::new("nix-store")
+                .arg("--realise")
+                .arg(p.as_str())
+                .arg("--add-root")
+                .arg(&link))?;
         }
     }
     let mut cmd = nix_cmd();
-    cmd.args(["path-info", "--json", "--recursive"]).args(paths.iter().map(NixPath::as_str));
+    cmd.args(["path-info", "--json", "--recursive"])
+        .args(paths.iter().map(NixPath::as_str));
     let infos = path_info(&mut cmd)?;
     for rec in infos {
         // An existing copied import stays copied.
-        if store.nix_import(&rec.path).pass()?.is_none_or(|old| old.mode == ImportMode::Rooted) {
+        if store
+            .nix_import(&rec.path)
+            .pass()?
+            .is_none_or(|old| old.mode == ImportMode::Rooted)
+        {
             store.put_nix_import(&rec).pass()?;
         }
     }
@@ -389,7 +489,9 @@ pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
     let mut known = std::collections::BTreeSet::new();
     if let Ok(it) = fs::read_dir(AUTO_ROOTS) {
         for e in it.flatten() {
-            let Ok(t) = fs::read_link(e.path()) else { continue };
+            let Ok(t) = fs::read_link(e.path()) else {
+                continue;
+            };
             if let (Some(dir), Some(name)) = (t.parent(), t.file_name())
                 && let Ok(dir) = fs::canonicalize(dir)
             {
@@ -397,14 +499,20 @@ pub fn reregister_roots(store: &Store) -> Result<Vec<NixPath>> {
             }
         }
     }
-    let dir = fs::canonicalize(store.root().join("roots/nix")).pass::<StoreError>().pass()?;
+    let dir = fs::canonicalize(store.root().join("roots/nix"))
+        .pass::<StoreError>()
+        .pass()?;
     let mut done = Vec::new();
     for (link, p) in links {
         if known.contains(&dir.join(link.file_name().expect("a root link has a name"))) {
             continue;
         }
         store.protect_nix([&p]).pass()?;
-        nix(Command::new("nix-store").arg("--realise").arg(p.as_str()).arg("--add-root").arg(&link))?;
+        nix(Command::new("nix-store")
+            .arg("--realise")
+            .arg(p.as_str())
+            .arg("--add-root")
+            .arg(&link))?;
         done.push(p);
     }
     Ok(done)
@@ -425,7 +533,10 @@ pub(crate) fn describe(cmd: &Command) -> String {
 }
 
 fn shell_quote(a: &str) -> String {
-    if !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=+@#^,%".contains(&b)) {
+    if !a.is_empty()
+        && a.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:=+@#^,%".contains(&b))
+    {
         a.to_owned()
     } else if a.chars().any(char::is_control) {
         let mut q = String::from("$'");
@@ -452,9 +563,13 @@ fn shell_quote(a: &str) -> String {
 /// `~/.config/nixpkgs`) doesn't reach a xin node, so say what does (D-89).
 fn config_hint(stderr: &str) -> Option<&'static str> {
     if stderr.contains("has an unfree license") {
-        Some("In xin, take it from a package set that allows it: `nixpkgs.with_(under=\"/unfree\", allow_unfree=True).pkg(…)`.")
+        Some(
+            "In xin, take it from a package set that allows it: `nixpkgs.with_(under=\"/unfree\", allow_unfree=True).pkg(…)`.",
+        )
     } else if stderr.contains("is marked as insecure") {
-        Some("In xin, allow it in a package set: `nixpkgs.with_(config={\"permittedInsecurePackages\": [\"<name>-<version>\"]})`.")
+        Some(
+            "In xin, allow it in a package set: `nixpkgs.with_(config={\"permittedInsecurePackages\": [\"<name>-<version>\"]})`.",
+        )
     } else if stderr.contains("is marked as broken") {
         Some("In xin, allow it in a package set: `nixpkgs.with_(config={\"allowBroken\": True})`.")
     } else {
@@ -476,7 +591,10 @@ pub(crate) fn nix(cmd: &mut Command) -> Result<Vec<u8>> {
             stderr.push_str("\n\n");
             stderr.push_str(hint);
         }
-        return Err(Report::new(NixError::Failed { cmd: describe(cmd), stderr }));
+        return Err(Report::new(NixError::Failed {
+            cmd: describe(cmd),
+            stderr,
+        }));
     }
     Ok(out.stdout)
 }
@@ -499,13 +617,27 @@ pub(crate) fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String,
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    cmd.args(["flake", "metadata", "--json", "--no-update-lock-file", flake]);
+    cmd.args([
+        "flake",
+        "metadata",
+        "--json",
+        "--no-update-lock-file",
+        flake,
+    ]);
     let v = match json(&mut cmd) {
-        Err(e) if matches!(e.current_context(), NixError::Failed { stderr, .. } if needs_relock(stderr)) => {
-            let NixError::Failed { cmd, stderr } = e.current_context() else { unreachable!() };
+        Err(e) if matches!(e.current_context(), NixError::Failed { stderr, .. } if needs_relock(stderr)) =>
+        {
+            let NixError::Failed { cmd, stderr } = e.current_context() else {
+                unreachable!()
+            };
             return Err(match lock_changes(dir, flake) {
                 Some(changes) => {
-                    let stale = NixError::StaleFlakeLock { cmd: cmd.clone(), stderr: stderr.clone(), flake: flake.to_owned(), changes };
+                    let stale = NixError::StaleFlakeLock {
+                        cmd: cmd.clone(),
+                        stderr: stderr.clone(),
+                        flake: flake.to_owned(),
+                        changes,
+                    };
                     e.change_context(stale)
                 }
                 None => e,
@@ -517,10 +649,18 @@ pub(crate) fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String,
         cmd: describe(&cmd),
         why: why.to_owned(),
     };
-    let Value::Object(m) = v else { return Err(Report::new(bad("not an object"))) };
-    let Some(Value::Str(url)) = m.get("url") else { return Err(Report::new(bad("no locked url"))) };
-    let Some(Value::Object(locked)) = m.get("locked") else { return Err(Report::new(bad("no locked"))) };
-    let Some(Value::Str(nar_hash)) = locked.get("narHash") else { return Err(Report::new(bad("no narHash"))) };
+    let Value::Object(m) = v else {
+        return Err(Report::new(bad("not an object")));
+    };
+    let Some(Value::Str(url)) = m.get("url") else {
+        return Err(Report::new(bad("no locked url")));
+    };
+    let Some(Value::Object(locked)) = m.get("locked") else {
+        return Err(Report::new(bad("no locked")));
+    };
+    let Some(Value::Str(nar_hash)) = locked.get("narHash") else {
+        return Err(Report::new(bad("no narHash")));
+    };
     Ok((url.clone(), nar_hash.clone()))
 }
 
@@ -547,9 +687,13 @@ fn lock_changes(dir: Option<&Path>, flake: &str) -> Option<String> {
 /// The change list of Nix's `warning: not writing modified lock file …:` (bullets and
 /// their indented continuation lines).
 fn parse_lock_changes(stderr: &str) -> Option<String> {
-    let mut lines = stderr.lines().skip_while(|l| !l.starts_with("warning: not writing modified lock file"));
+    let mut lines = stderr
+        .lines()
+        .skip_while(|l| !l.starts_with("warning: not writing modified lock file"));
     lines.next()?;
-    let changes: Vec<&str> = lines.take_while(|l| l.starts_with('•') || l.starts_with(char::is_whitespace)).collect();
+    let changes: Vec<&str> = lines
+        .take_while(|l| l.starts_with('•') || l.starts_with(char::is_whitespace))
+        .collect();
     (!changes.is_empty()).then(|| changes.join("\n"))
 }
 
@@ -570,7 +714,12 @@ fn nix_string(s: &str) -> String {
 
 /// Evaluate and build the selection from the locked flake; the output paths. `inputs`: Nix
 /// attributes the expression sees as `inputs` (D-87).
-pub(crate) fn build(dir: Option<&Path>, locked: &str, select: &Select, inputs: &str) -> Result<Vec<NixPath>> {
+pub(crate) fn build(
+    dir: Option<&Path>,
+    locked: &str,
+    select: &Select,
+    inputs: &str,
+) -> Result<Vec<NixPath>> {
     let mut cmd = nix_cmd();
     if let Some(d) = dir {
         cmd.current_dir(d);
@@ -607,7 +756,9 @@ pub(crate) fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {
         cmd: describe(cmd),
         why: why.to_owned(),
     };
-    let Value::Array(results) = v else { return Err(Report::new(bad("not an array"))) };
+    let Value::Array(results) = v else {
+        return Err(Report::new(bad("not an array")));
+    };
     let mut paths = Vec::new();
     for r in &results {
         // A store path that is no derivation's output (`builtins.toFile`, a source) is itself.
@@ -615,10 +766,16 @@ pub(crate) fn build_json(cmd: &mut Command) -> Result<Vec<NixPath>> {
             paths.push(NixPath::new(p).map_err(|e| bad(&e.to_string()))?);
             continue;
         }
-        let Value::Object(m) = r else { return Err(Report::new(bad("result is not an object"))) };
-        let Some(Value::Object(outputs)) = m.get("outputs") else { return Err(Report::new(bad("no outputs"))) };
+        let Value::Object(m) = r else {
+            return Err(Report::new(bad("result is not an object")));
+        };
+        let Some(Value::Object(outputs)) = m.get("outputs") else {
+            return Err(Report::new(bad("no outputs")));
+        };
         for p in outputs.values() {
-            let Value::Str(p) = p else { return Err(Report::new(bad("output path"))) };
+            let Value::Str(p) = p else {
+                return Err(Report::new(bad("output path")));
+            };
             paths.push(NixPath::new(p).map_err(|e| bad(&e.to_string()))?);
         }
     }
@@ -654,7 +811,9 @@ pub(crate) fn path_info(cmd: &mut Command) -> Result<Vec<NixImport>> {
         .into_iter()
         .map(|(p, info)| {
             let path = NixPath::new(&p).map_err(|e| bad(e.to_string()))?;
-            let Value::Object(m) = info else { return Err(Report::new(bad(format!("{p}: not valid in the Nix store")))) };
+            let Value::Object(m) = info else {
+                return Err(Report::new(bad(format!("{p}: not valid in the Nix store"))));
+            };
             let strs = |k: &str| match m.get(k) {
                 Some(Value::Array(a)) => a
                     .iter()
@@ -691,7 +850,11 @@ pub(crate) fn path_info(cmd: &mut Command) -> Result<Vec<NixImport>> {
 
 /// Is `nix` usable here (for tests and diagnostics)?
 pub fn available() -> bool {
-    Path::new("/nix/store").is_dir() && nix_cmd().arg("--version").output().is_ok_and(|o| o.status.success())
+    Path::new("/nix/store").is_dir()
+        && nix_cmd()
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
 }
 
 #[cfg(test)]
@@ -713,7 +876,10 @@ mod tests {
         assert_eq!(shell_quote("build"), "build");
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("x:\n  f 'a' \\ b\tc"), "$'x:\\n  f \\'a\\' \\\\ b\\tc'");
+        assert_eq!(
+            shell_quote("x:\n  f 'a' \\ b\tc"),
+            "$'x:\\n  f \\'a\\' \\\\ b\\tc'"
+        );
         assert_eq!(shell_quote("\u{7}"), "$'\\x07'");
     }
 
@@ -726,12 +892,21 @@ mod tests {
             {\"locked\": {}}\n";
         assert_eq!(
             parse_lock_changes(stderr).as_deref(),
-            Some("• Added input 'nixpkgs_26_05':\n    'github:NixOS/nixpkgs/8c50?narHash=sha256-md0' (2026-05-30)\n• Removed input 'old'")
+            Some(
+                "• Added input 'nixpkgs_26_05':\n    'github:NixOS/nixpkgs/8c50?narHash=sha256-md0' (2026-05-30)\n• Removed input 'old'"
+            )
         );
-        assert_eq!(parse_lock_changes("warning: not writing modified lock file of flake 'x':\n"), None);
+        assert_eq!(
+            parse_lock_changes("warning: not writing modified lock file of flake 'x':\n"),
+            None
+        );
         assert_eq!(parse_lock_changes("error: something else"), None);
-        assert!(needs_relock("error: cannot write modified lock file of flake 'github:o/r' (use '--no-write-lock-file' to ignore)"));
-        assert!(needs_relock("error: flake 'path:/f' requires lock file changes but they're not allowed due to '--no-update-lock-file'"));
+        assert!(needs_relock(
+            "error: cannot write modified lock file of flake 'github:o/r' (use '--no-write-lock-file' to ignore)"
+        ));
+        assert!(needs_relock(
+            "error: flake 'path:/f' requires lock file changes but they're not allowed due to '--no-update-lock-file'"
+        ));
         assert!(!needs_relock("error: attribute 'x' missing"));
     }
 }

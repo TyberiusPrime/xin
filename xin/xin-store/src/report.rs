@@ -17,8 +17,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
 
-pub use error_stack::{IntoReport, Report};
 use error_stack::FrameKind;
+pub use error_stack::{IntoReport, Report};
 
 /// The message of an error of type `E` that a module passed on; the error itself stays in
 /// the report, one layer down (`report.downcast_ref::<E>()` finds it).
@@ -29,7 +29,10 @@ pub struct Passed<E: ?Sized> {
 
 impl<E: ?Sized> Passed<E> {
     pub fn new(message: String) -> Self {
-        Passed { message, from: PhantomData }
+        Passed {
+            message,
+            from: PhantomData,
+        }
     }
 }
 
@@ -41,7 +44,12 @@ impl<E: ?Sized> fmt::Display for Passed<E> {
 
 impl<E: ?Sized> fmt::Debug for Passed<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Passed<{}>({:?})", std::any::type_name::<E>(), self.message)
+        write!(
+            f,
+            "Passed<{}>({:?})",
+            std::any::type_name::<E>(),
+            self.message
+        )
     }
 }
 
@@ -109,7 +117,9 @@ impl<T, C: Error + Send + Sync + 'static> AsContext<T, C> for Result<T, Report<C
 
 /// The kind of the I/O error the report began with, if it began with one.
 pub fn io_kind<C: ?Sized>(report: &Report<C>) -> Option<std::io::ErrorKind> {
-    report.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+    report
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
 }
 
 /// The report for showing to someone debugging xin: each layer's message (only where it
@@ -124,7 +134,10 @@ pub fn trace<C: ?Sized>(report: &Report<C>) -> String {
     for frame in report.frames() {
         match frame.kind() {
             FrameKind::Context(c) => {
-                let at = location.take().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+                let at = location
+                    .take()
+                    .map(|l| format!("{}:{}", l.file(), l.line()))
+                    .unwrap_or_default();
                 layers.push((at, c.to_string()));
             }
             FrameKind::Attachment(_) => {

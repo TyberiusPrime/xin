@@ -21,7 +21,10 @@ pub const WORKTREE_FILE: &str = "worktree";
 /// The clone a store path belongs to (D-68): the id in `worktree` next to `<dir>/.xin/store`,
 /// read from the path as given (not where a symlinked store leads).
 pub(crate) fn worktree_of(store: &Path) -> Result<Option<String>> {
-    let Some(xin) = store.parent().filter(|_| store.file_name().is_some_and(|n| n == "store")) else {
+    let Some(xin) = store
+        .parent()
+        .filter(|_| store.file_name().is_some_and(|n| n == "store"))
+    else {
         return Ok(None);
     };
     match fs::read_to_string(xin.join(WORKTREE_FILE)) {
@@ -37,7 +40,9 @@ pub(crate) fn worktree_of(store: &Path) -> Result<Option<String>> {
 
 fn check_worktree(id: &str) -> Result<()> {
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Report::new(StoreError::Invalid(format!("bad worktree id {id:?} (16 hex digits)"))));
+        return Err(Report::new(StoreError::Invalid(format!(
+            "bad worktree id {id:?} (16 hex digits)"
+        ))));
     }
     Ok(())
 }
@@ -68,7 +73,9 @@ impl Store {
     }
 
     fn snapshot_path(&self, snap: &Id) -> PathBuf {
-        self.root().join("s").join(format!("{}.json", snap.digest.sharded_path()))
+        self.root()
+            .join("s")
+            .join(format!("{}.json", snap.digest.sharded_path()))
     }
 
     /// Store a snapshot record; returns its `snap_` id.
@@ -84,7 +91,9 @@ impl Store {
     }
 
     fn result_path(&self, snap: &Id) -> PathBuf {
-        self.root().join("s").join(format!("{}.result.json", snap.digest.sharded_path()))
+        self.root()
+            .join("s")
+            .join(format!("{}.result.json", snap.digest.sharded_path()))
     }
 
     /// Record what happened to a snapshot's jobs (D-53), once: `jobs` and `config_after`.
@@ -105,17 +114,27 @@ impl Store {
     /// result, and `finished` (false: running, or interrupted; then `jobs` is empty).
     pub fn snapshot(&self, snap: &Id) -> Result<Value> {
         let Value::Object(mut m) = self.snapshot_record(snap)? else {
-            return Err(Report::new(StoreError::Invalid(format!("{snap}: not an object"))));
+            return Err(Report::new(StoreError::Invalid(format!(
+                "{snap}: not an object"
+            ))));
         };
         let result = match self.snapshot_result(snap)? {
             Some(Value::Object(r)) => Some(r),
-            Some(_) => return Err(Report::new(StoreError::Invalid(format!("{snap}: its result is not an object")))),
+            Some(_) => {
+                return Err(Report::new(StoreError::Invalid(format!(
+                    "{snap}: its result is not an object"
+                ))));
+            }
             None => None,
         };
         m.insert("finished".into(), Value::Bool(result.is_some()));
         let mut r = result.unwrap_or_default();
         for k in ["jobs", "config_after", "end_ms"] {
-            let empty = if k == "jobs" { Value::object::<&str>([]) } else { Value::Null };
+            let empty = if k == "jobs" {
+                Value::object::<&str>([])
+            } else {
+                Value::Null
+            };
             m.insert(k.into(), r.remove(k).unwrap_or(empty));
         }
         // The result view the build assembled (D-60), when it had one.
@@ -179,7 +198,9 @@ impl Store {
             if check_worktree(&id).is_err() {
                 continue;
             }
-            let root = fs::read(e.path().join("root")).ok().map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)));
+            let root = fs::read(e.path().join("root"))
+                .ok()
+                .map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)));
             out.push(Worktree { id, root });
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -191,17 +212,34 @@ impl Store {
     pub fn advance_head(&self, snap: &Id) -> Result<HistoryEntry> {
         let time_ms = jiff::Timestamp::now().as_millisecond();
         let refs = Self::wt_refs(self.worktree());
-        let entry = self.root().join("refs").join(&refs).join("history").join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
+        let entry = self
+            .root()
+            .join("refs")
+            .join(&refs)
+            .join("history")
+            .join(format!("{time_ms:015}-{}", snap.digest.to_hex()));
         self.put_immutable(&entry, b"")?;
         self.set_ref(&refs.join("HEAD"), snap)?;
-        Ok(HistoryEntry { time_ms, snap: *snap })
+        Ok(HistoryEntry {
+            time_ms,
+            snap: *snap,
+        })
     }
 
     /// Record `entry` (a snapshot made elsewhere, at its time) as our newest state: a history
     /// entry, then HEAD.
     pub(crate) fn adopt_head(&self, entry: &HistoryEntry) -> Result<()> {
         let refs = Self::wt_refs(self.worktree());
-        let path = self.root().join("refs").join(&refs).join("history").join(format!("{:015}-{}", entry.time_ms, entry.snap.digest.to_hex()));
+        let path = self
+            .root()
+            .join("refs")
+            .join(&refs)
+            .join("history")
+            .join(format!(
+                "{:015}-{}",
+                entry.time_ms,
+                entry.snap.digest.to_hex()
+            ));
         self.put_immutable(&path, b"")?;
         self.set_ref(&refs.join("HEAD"), &entry.snap)
     }
@@ -234,7 +272,11 @@ impl Store {
 
     /// The history of a working directory (see [`Store::head_of`]), oldest first.
     pub fn history_of(&self, wt: Option<&str>) -> Result<Vec<HistoryEntry>> {
-        let dir = self.root().join("refs").join(Self::wt_refs(wt)).join("history");
+        let dir = self
+            .root()
+            .join("refs")
+            .join(Self::wt_refs(wt))
+            .join("history");
         let mut out = Vec::new();
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
@@ -271,7 +313,9 @@ impl Store {
     pub fn bookmark_time_ms(&self, name: &str) -> Result<Option<i64>> {
         check_bookmark(name)?;
         match fs::metadata(self.root().join("refs/bookmarks").join(name)) {
-            Ok(m) => Ok(jiff::Timestamp::try_from(m.modified().pass()?).ok().map(|t| t.as_millisecond())),
+            Ok(m) => Ok(jiff::Timestamp::try_from(m.modified().pass()?)
+                .ok()
+                .map(|t| t.as_millisecond())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(passed(e)),
         }
@@ -319,7 +363,10 @@ impl Store {
     pub fn check_sessions(&self) -> Result<Vec<(String, Value)>> {
         let dir = self.root().join("refs/checks");
         let mut names: Vec<String> = match fs::read_dir(&dir) {
-            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>().pass()?,
+            Ok(it) => it
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<io::Result<_>>()
+                .pass()?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(passed(e)),
         };
@@ -327,8 +374,15 @@ impl Store {
         names.sort();
         let mut out = vec![];
         for n in names {
-            let session = n.trim_end_matches(".json").split_once('-').map_or("", |(_, s)| s).to_owned();
-            out.push((session, Value::decode_lenient(&fs::read(dir.join(&n)).pass()?).pass()?));
+            let session = n
+                .trim_end_matches(".json")
+                .split_once('-')
+                .map_or("", |(_, s)| s)
+                .to_owned();
+            out.push((
+                session,
+                Value::decode_lenient(&fs::read(dir.join(&n)).pass()?).pass()?,
+            ));
         }
         Ok(out)
     }
@@ -365,11 +419,15 @@ pub fn utc(ms: i64) -> String {
 fn check_bookmark(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && !name.starts_with('.')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
     if ok {
         Ok(())
     } else {
-        Err(Report::new(StoreError::Invalid(format!("invalid bookmark name {name:?} ([A-Za-z0-9._+-]+)"))))
+        Err(Report::new(StoreError::Invalid(format!(
+            "invalid bookmark name {name:?} ([A-Za-z0-9._+-]+)"
+        ))))
     }
 }
 

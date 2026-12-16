@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fs_err as fs;
-use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
 use serde::{Deserialize, Deserializer, Serialize};
-use xin_store::{HashKind, Id, NixPath, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed};
+use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
+use xin_store::{
+    HashKind, Id, NixPath, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed,
+};
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
 use crate::sign::PublicKey;
@@ -102,7 +104,9 @@ pub fn default_marks_dir() -> PathBuf {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        });
     cache.join("xin/down")
 }
 
@@ -162,7 +166,8 @@ impl Remote {
 
     /// The down mark of this remote: keyed by its URL.
     pub fn mark_path(&self) -> PathBuf {
-        self.marks.join(&blake3::hash(self.url.as_bytes()).to_hex()[..32])
+        self.marks
+            .join(&blake3::hash(self.url.as_bytes()).to_hex()[..32])
     }
 
     /// Why the remote is marked down, if it is and the mark hasn't expired.
@@ -179,9 +184,18 @@ impl Remote {
     /// the next process one more failed attempt.
     fn mark_down(&self, why: &str) {
         let until = now_s() + DOWN_FOR.as_secs() as i64;
-        let mark = DownMark { v: 1, url: self.url.clone(), until, why: why.to_owned() };
-        let Ok(v) = xin_store::to_value(&mark) else { return };
-        let tmp = self.marks.join(format!(".{}.{}", std::process::id(), until));
+        let mark = DownMark {
+            v: 1,
+            url: self.url.clone(),
+            until,
+            why: why.to_owned(),
+        };
+        let Ok(v) = xin_store::to_value(&mark) else {
+            return;
+        };
+        let tmp = self
+            .marks
+            .join(format!(".{}.{}", std::process::id(), until));
         let _ = fs::create_dir_all(&self.marks)
             .and_then(|()| fs::write(&tmp, v.pretty()))
             .and_then(|()| fs::rename(&tmp, self.mark_path()));
@@ -200,8 +214,14 @@ impl Remote {
             .send(body.pretty())
             .map_err(|e| format!("{url}: {e}"))?;
         let status = resp.status().as_u16();
-        let data = resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
-        let v = Value::decode_lenient(&data).map_err(|e| format!("{url}: status {status}, unreadable answer: {e}"))?;
+        let data = resp
+            .body_mut()
+            .with_config()
+            .limit(1 << 30)
+            .read_to_vec()
+            .map_err(|e| format!("{url}: {e}"))?;
+        let v = Value::decode_lenient(&data)
+            .map_err(|e| format!("{url}: status {status}, unreadable answer: {e}"))?;
         if status != 200 {
             let why = match &v {
                 Value::Object(m) => match m.get("error") {
@@ -230,7 +250,10 @@ impl Remote {
             let answer = proto::lookup_request(chunk)
                 .map_err(|e| e.to_string())
                 .and_then(|req| self.post("/v1/lookup", &req))
-                .and_then(|v| LookupAnswer::from_value(&v).map_err(|e| format!("{}: bad answer: {e}", self.url)));
+                .and_then(|v| {
+                    LookupAnswer::from_value(&v)
+                        .map_err(|e| format!("{}: bad answer: {e}", self.url))
+                });
             let answer = match answer {
                 Ok(a) => a,
                 Err(why) => {
@@ -239,7 +262,15 @@ impl Remote {
                     return out;
                 }
             };
-            for (ih, Claim { outputs, conflicted, sigs }) in answer.hits {
+            for (
+                ih,
+                Claim {
+                    outputs,
+                    conflicted,
+                    sigs,
+                },
+            ) in answer.hits
+            {
                 let signer = self
                     .trusted
                     .iter()
@@ -261,7 +292,11 @@ impl Remote {
             // Keep only the closure of trusted hits.
             out.objects.extend(answer.objects);
         }
-        let mut wanted: Vec<Id> = out.hits.values().flat_map(|h| h.outputs.values().copied()).collect();
+        let mut wanted: Vec<Id> = out
+            .hits
+            .values()
+            .flat_map(|h| h.outputs.values().copied())
+            .collect();
         let mut keep = std::collections::BTreeSet::new();
         while let Some(oh) = wanted.pop() {
             if keep.insert(oh)
@@ -277,9 +312,18 @@ impl Remote {
 
     fn get_json(&self, path: &str) -> Result<Value, String> {
         let url = format!("{}{path}", self.url);
-        let mut resp = self.agent.get(&url).call().map_err(|e| format!("{url}: {e}"))?;
+        let mut resp = self
+            .agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("{url}: {e}"))?;
         let status = resp.status().as_u16();
-        let data = resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
+        let data = resp
+            .body_mut()
+            .with_config()
+            .limit(1 << 30)
+            .read_to_vec()
+            .map_err(|e| format!("{url}: {e}"))?;
         if status != 200 {
             return Err(format!("{url}: status {status}"));
         }
@@ -299,7 +343,11 @@ impl Remote {
     /// resumed where a broken connection left it, then committed like any object (it must
     /// hash the same). Objects `store` has are skipped. The Nix paths they reference must be
     /// on this machine already.
-    pub fn fetch_closure(&self, store: &Store, ohs: impl IntoIterator<Item = Id>) -> Result<Fetched, Report<FetchError>> {
+    pub fn fetch_closure(
+        &self,
+        store: &Store,
+        ohs: impl IntoIterator<Item = Id>,
+    ) -> Result<Fetched, Report<FetchError>> {
         if let Some(why) = self.down() {
             return Err(Report::new(FetchError::Remote {
                 name: self.name.clone(),
@@ -328,23 +376,47 @@ impl Remote {
         if store.has_object(&oh) {
             return Ok(());
         }
-        let manifest = self.get_json(&format!("/v1/m/{oh}")).map_err(|why| self.failed(why))?;
+        let manifest = self
+            .get_json(&format!("/v1/m/{oh}"))
+            .map_err(|why| self.failed(why))?;
         let node = tree_from_manifest(&manifest).pass()?;
         if node.oh() != oh {
-            return Err(Report::new(FetchError::WrongManifest { oh, got: node.oh() }));
+            return Err(Report::new(FetchError::WrongManifest {
+                oh,
+                got: node.oh(),
+            }));
         }
         let strings = |k: &str| -> Vec<String> {
             match &manifest {
                 Value::Object(m) => match m.get(k) {
-                    Some(Value::Array(a)) => a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect(),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| {
+                            if let Value::Str(s) = v {
+                                Some(s.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
                     _ => vec![],
                 },
                 _ => vec![],
             }
         };
-        let refs: Vec<Id> = strings("refs").iter().filter_map(|s| Id::parse_as(HashKind::Oh, s).ok()).collect();
-        let nix: Vec<NixPath> = strings("nix_refs").iter().filter_map(|s| NixPath::new(s).ok()).collect();
-        let missing: Vec<NixPath> = nix.iter().filter(|p| !store.nix_available(p)).cloned().collect();
+        let refs: Vec<Id> = strings("refs")
+            .iter()
+            .filter_map(|s| Id::parse_as(HashKind::Oh, s).ok())
+            .collect();
+        let nix: Vec<NixPath> = strings("nix_refs")
+            .iter()
+            .filter_map(|s| NixPath::new(s).ok())
+            .collect();
+        let missing: Vec<NixPath> = nix
+            .iter()
+            .filter(|p| !store.nix_available(p))
+            .cloned()
+            .collect();
         if !missing.is_empty() {
             return Err(Report::new(FetchError::MissingNix { oh, paths: missing }));
         }
@@ -390,7 +462,9 @@ impl Remote {
         }
         drop(u);
         let stage = store.stage().pass()?;
-        fs::rename(partial.payload(), stage.payload()).pass::<StoreError>().pass()?;
+        fs::rename(partial.payload(), stage.payload())
+            .pass::<StoreError>()
+            .pass()?;
         partial.finish();
         let scan = ScanSpec {
             candidates: refs.iter().map(|r| r.digest).collect(),
@@ -399,7 +473,10 @@ impl Remote {
         };
         let got = store.commit(&stage, &scan).pass()?.oh;
         if got != oh {
-            return Err(passed(StoreError::Invalid(format!("{oh} downloaded from {} hashes as {got}", self.url))));
+            return Err(passed(StoreError::Invalid(format!(
+                "{oh} downloaded from {} hashes as {got}",
+                self.url
+            ))));
         }
         stats.objects += 1;
         stats.bytes += node.total_size();
@@ -409,7 +486,12 @@ impl Remote {
 
     /// Feed `u` from the content stream at its offset until the stream ends; `received`
     /// counts the bytes that came over the wire.
-    fn stream_into(&self, oh: &Id, u: &mut Unpacker, received: &mut u64) -> Result<(), StreamError> {
+    fn stream_into(
+        &self,
+        oh: &Id,
+        u: &mut Unpacker,
+        received: &mut u64,
+    ) -> Result<(), StreamError> {
         let url = format!("{}/v1/o/{oh}?offset={}", self.url, u.offset());
         let resp = self
             .transfer
@@ -421,20 +503,31 @@ impl Remote {
         if status != 200 {
             return Err(StreamError::Transport(format!("{url}: status {status}")));
         }
-        let zstd = resp.headers().get("Content-Encoding").is_some_and(|v| v.as_bytes() == b"zstd");
+        let zstd = resp
+            .headers()
+            .get("Content-Encoding")
+            .is_some_and(|v| v.as_bytes() == b"zstd");
         let raw = Counting {
             inner: resp.into_body().into_reader(),
             n: received,
         };
         let mut r: Box<dyn Read + '_> = match zstd {
-            true => Box::new(zstd::stream::read::Decoder::new(raw).map_err(|e| StreamError::Transport(format!("{url}: zstd: {e}")))?),
+            true => Box::new(
+                zstd::stream::read::Decoder::new(raw)
+                    .map_err(|e| StreamError::Transport(format!("{url}: zstd: {e}")))?,
+            ),
             false => Box::new(raw),
         };
         let mut buf = vec![0u8; 1 << 20];
         loop {
             match r.read(&mut buf) {
                 Ok(0) if u.done() => return Ok(()),
-                Ok(0) => return Err(StreamError::Transport(format!("{url}: ended at {}", u.offset()))),
+                Ok(0) => {
+                    return Err(StreamError::Transport(format!(
+                        "{url}: ended at {}",
+                        u.offset()
+                    )));
+                }
                 Ok(n) => u.write(&buf[..n]).map_err(StreamError::Archive)?,
                 Err(e) => return Err(StreamError::Transport(format!("{url}: {e}"))),
             }

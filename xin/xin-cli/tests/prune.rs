@@ -16,10 +16,24 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     // An earlier version, whose results the clone must not carry.
-    project(dir, &[("a", "r1", "echo old; cat $in_r > f"), ("b", "r2", "cat $in_r > f"), ("c", "a", "cat $in_r/f $in_r/f > g")]);
+    project(
+        dir,
+        &[
+            ("a", "r1", "echo old; cat $in_r > f"),
+            ("b", "r2", "cat $in_r > f"),
+            ("c", "a", "cat $in_r/f $in_r/f > g"),
+        ],
+    );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    project(dir, &[("a", "r1", "echo new; cat $in_r > f"), ("b", "r2", "cat $in_r > f"), ("c", "a", "cat $in_r/f $in_r/f > g")]);
+    project(
+        dir,
+        &[
+            ("a", "r1", "echo new; cat $in_r > f"),
+            ("b", "r2", "cat $in_r > f"),
+            ("c", "a", "cat $in_r/f $in_r/f > g"),
+        ],
+    );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
 
@@ -27,7 +41,10 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     let o = xin(dir, &["store", "pruned-clone", "pruned", "c"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains(": snapshot ") && out.contains(", 4 of 6 job(s), what c needs"), "{out}");
+    assert!(
+        out.contains(": snapshot ") && out.contains(", 4 of 6 job(s), what c needs"),
+        "{out}"
+    );
     assert!(out.contains("2 execution record(s)"), "{out}");
 
     // One snapshot, cut from the latest build's.
@@ -36,9 +53,24 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     assert!(o.status.success(), "{list}");
     let head = text(&xin(dir, &["snapshot", "list"]));
     // `TIME (UTC)  SNAPSHOT …`: the time is two words.
-    let snap = |t: &str| t.lines().last().unwrap().split_whitespace().nth(2).unwrap().to_owned();
+    let snap = |t: &str| {
+        t.lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .to_owned()
+    };
     assert_eq!(list.lines().count(), 2, "{list}");
-    assert!(out.contains(&format!("snapshot {} (cut from {})", snap(&list), snap(&head))), "{out}\n{list}\n{head}");
+    assert!(
+        out.contains(&format!(
+            "snapshot {} (cut from {})",
+            snap(&list),
+            snap(&head)
+        )),
+        "{out}\n{list}\n{head}"
+    );
 
     // As the project's store: `c` is all there (nothing runs), `b` is not (it runs).
     fs::rename(dir.join(".xin/store"), dir.join("full")).unwrap();
@@ -49,10 +81,17 @@ fn a_pruned_clone_builds_its_targets_and_nothing_else() {
     assert!(!out.contains("built "), "{out}");
     let o = xin(dir, &["build", "b"]);
     let out = text(&o);
-    assert!(o.status.success() && out.contains("built ") && out.contains(" b"), "{out}");
+    assert!(
+        o.status.success() && out.contains("built ") && out.contains(" b"),
+        "{out}"
+    );
     // Its snapshot's view is what was cloned: `c`, not the plain build's `b` and `c`.
     let o = xin(dir, &["snapshot", "link", "HEAD~1", "view"]);
-    assert!(text(&o).contains("view/: 1 entry of snapshot"), "{}", text(&o));
+    assert!(
+        text(&o).contains("view/: 1 entry of snapshot"),
+        "{}",
+        text(&o)
+    );
     // The log of `a`'s run came along.
     let o = xin(dir, &["job", "log", "a", "--stdout"]);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "new\n", "{}", text(&o));
@@ -65,12 +104,22 @@ fn a_pruned_clone_needs_every_result() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    project(dir, &[("ok", "r1", "cat $in_r > f"), ("bad", "r1", "exit 1"), ("after", "bad", "cat $in_r/f > g")]);
+    project(
+        dir,
+        &[
+            ("ok", "r1", "cat $in_r > f"),
+            ("bad", "r1", "exit 1"),
+            ("after", "bad", "cat $in_r/f > g"),
+        ],
+    );
     assert!(!xin(dir, &["build"]).status.success());
     let o = xin(dir, &["store", "pruned-clone", "pruned", "after"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("for 2 job(s) the clone needs: after (skipped), bad (failed)"), "{out}");
+    assert!(
+        out.contains("for 2 job(s) the clone needs: after (skipped), bad (failed)"),
+        "{out}"
+    );
     assert!(!dir.join("pruned").exists());
     // What the failure doesn't touch can be cloned.
     let o = xin(dir, &["store", "pruned-clone", "pruned", "ok"]);
@@ -114,19 +163,37 @@ fn references_stay_references_unless_ingested() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     // Of the two pins, the one `c` used: in the lock the clone's snapshot keeps.
-    assert!(out.contains("1 of 2 lock pin(s), the ones these jobs used"), "{out}");
-    let result = fs::read_dir(dir.join("kept/s")).unwrap().flat_map(|sh| fs::read_dir(sh.unwrap().path()).unwrap()).map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(".result.json")).unwrap();
+    assert!(
+        out.contains("1 of 2 lock pin(s), the ones these jobs used"),
+        "{out}"
+    );
+    let result = fs::read_dir(dir.join("kept/s"))
+        .unwrap()
+        .flat_map(|sh| fs::read_dir(sh.unwrap().path()).unwrap())
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".result.json"))
+        .unwrap();
     let result = fs::read_to_string(result).unwrap();
-    let at = result.find("\"config_after\": \"oh_").expect(&result) + "\"config_after\": \"oh_".len();
+    let at =
+        result.find("\"config_after\": \"oh_").expect(&result) + "\"config_after\": \"oh_".len();
     let hex = &result[at..at + 64];
     let lock = fs::read_to_string(dir.join("kept/o").join(&hex[..2]).join(hex)).unwrap();
     assert_eq!(lock.matches("\"key\"").count(), 1, "{lock}");
-    assert!(lock.contains("\"path\": \"data\"") && !lock.contains("\"more\""), "{lock}");
-    assert!(out.contains("1 reference(s): their data is not in the store") && out.contains("/data\n"), "{out}");
+    assert!(
+        lock.contains("\"path\": \"data\"") && !lock.contains("\"more\""),
+        "{lock}"
+    );
+    assert!(
+        out.contains("1 reference(s): their data is not in the store") && out.contains("/data\n"),
+        "{out}"
+    );
     assert_eq!(stubs("kept"), 1);
 
     // Ingested: the data is in the store.
-    let o = xin(dir, &["store", "pruned-clone", "whole", "c", "--ingest-references"]);
+    let o = xin(
+        dir,
+        &["store", "pruned-clone", "whole", "c", "--ingest-references"],
+    );
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("1 reference(s) ingested"), "{out}");
@@ -134,9 +201,15 @@ fn references_stay_references_unless_ingested() {
 
     // Only the content the build read.
     fs::write(dir.join("data/x"), "2").unwrap();
-    let o = xin(dir, &["store", "pruned-clone", "late", "c", "--ingest-references"]);
+    let o = xin(
+        dir,
+        &["store", "pruned-clone", "late", "c", "--ingest-references"],
+    );
     let out = text(&o);
-    assert!(!o.status.success() && out.contains("the data changed since the build read it"), "{out}");
+    assert!(
+        !o.status.success() && out.contains("the data changed since the build read it"),
+        "{out}"
+    );
     assert!(!dir.join("late").exists());
 }
 
@@ -153,16 +226,30 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
         fs::write(dir.join(format!("{n}.txt")), n).unwrap();
     }
     let graph = |ids: &[&str]| {
-        let nodes: Vec<String> =
-            ids.iter().map(|n| format!(r#""{n}": {{"kind": "fetch", "drv": {{"url": "file://{}/{n}.txt"}}}}"#, dir.display())).collect();
-        fs::write(dir.join("xin.json"), format!(r#"{{"xin": 1, "nodes": {{{}}}}}"#, nodes.join(", "))).unwrap();
+        let nodes: Vec<String> = ids
+            .iter()
+            .map(|n| {
+                format!(
+                    r#""{n}": {{"kind": "fetch", "drv": {{"url": "file://{}/{n}.txt"}}}}"#,
+                    dir.display()
+                )
+            })
+            .collect();
+        fs::write(
+            dir.join("xin.json"),
+            format!(r#"{{"xin": 1, "nodes": {{{}}}}}"#, nodes.join(", ")),
+        )
+        .unwrap();
     };
     // The old snapshot fetched a and b, the new one only a.
     graph(&["a", "b"]);
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    let cut = jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%Y-%m-%d %H:%M:%S").to_string();
+    let cut = jiff::tz::TimeZone::system()
+        .to_datetime(jiff::Timestamp::now())
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     graph(&["a"]);
     let o = xin(dir, &["build"]);
@@ -173,15 +260,26 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     let o = xin(dir, &["store", "prune", "-n", "-v", "--before", &cut]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("pins:      2 in xin.lock, 1 would be removed (used only by pruned snapshots)"), "{out}");
+    assert!(
+        out.contains(
+            "pins:      2 in xin.lock, 1 would be removed (used only by pruned snapshots)"
+        ),
+        "{out}"
+    );
     assert!(out.contains("  fetch  b"), "{out}");
     assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
     // --keep-pins: the history goes, the lock stays.
-    let o = xin(dir, &["store", "prune", "-y", "--keep-pins", "--before", &cut]);
+    let o = xin(
+        dir,
+        &["store", "prune", "-y", "--keep-pins", "--before", &cut],
+    );
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("pins:      kept (--keep-pins)") && out.contains("0 pin(s)"), "{out}");
+    assert!(
+        out.contains("pins:      kept (--keep-pins)") && out.contains("0 pin(s)"),
+        "{out}"
+    );
     assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
     // Without: the pins that only the pruned snapshot used go too, also when it is gone already.
@@ -190,8 +288,14 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     assert!(o.status.success(), "{out}");
     assert!(out.contains("1 pin(s)"), "{out}");
     let after = fs::read_to_string(dir.join("xin.lock")).unwrap();
-    assert!(after.contains("a.txt") && !after.contains("b.txt"), "{after}");
+    assert!(
+        after.contains("a.txt") && !after.contains("b.txt"),
+        "{after}"
+    );
     // Nothing more to forget.
     let out = text(&xin(dir, &["store", "prune", "-n", "--before", &cut]));
-    assert!(out.contains("pins:      1 in xin.lock, 0 would be removed"), "{out}");
+    assert!(
+        out.contains("pins:      1 in xin.lock, 0 would be removed"),
+        "{out}"
+    );
 }

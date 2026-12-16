@@ -27,7 +27,11 @@ fn short(oh: &Id) -> String {
 fn outs(o: &BTreeMap<String, Id>) -> String {
     match o.iter().collect::<Vec<_>>()[..] {
         [(name, oh)] if name == "out" => short(oh),
-        ref all => all.iter().map(|(n, oh)| format!("{n}={}", short(oh))).collect::<Vec<_>>().join(" "),
+        ref all => all
+            .iter()
+            .map(|(n, oh)| format!("{n}={}", short(oh)))
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -82,8 +86,14 @@ fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
 /// The evidence for `ih`: its claim in `claims` (`None` if there is none), the runs recorded in
 /// `store`. A job placed in another store (D-43) is claimed there, its runs are recorded here.
 pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>> {
-    let Some(real) = claims.lookup(ih).pass()? else { return Ok(None) };
-    let mut e = Evidence { outputs: real.outputs, conflicted: real.conflicted, ..Evidence::default() };
+    let Some(real) = claims.lookup(ih).pass()? else {
+        return Ok(None);
+    };
+    let mut e = Evidence {
+        outputs: real.outputs,
+        conflicted: real.conflicted,
+        ..Evidence::default()
+    };
     for (_, r) in store.exec_records(ih).pass()? {
         let Value::Object(r) = r else { continue };
         // A netbuild or fetch the network answered with other content than its pin.
@@ -94,7 +104,9 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>>
         if str_of(&r, "status") != "ok" {
             continue;
         }
-        let Some(Value::Object(o)) = get(&r, "outputs") else { continue };
+        let Some(Value::Object(o)) = get(&r, "outputs") else {
+            continue;
+        };
         let got: Option<BTreeMap<String, Id>> = o
             .iter()
             .map(|(k, v)| match v {
@@ -186,7 +198,10 @@ impl Kinds {
     /// runs nothing (ingest, literal, Nix).
     fn admit(&self, n: &Node) -> Option<Result<(), Kind>> {
         let (kind, placed) = match n {
-            Node::Build(b) => (if b.net { Kind::Netbuilds } else { Kind::Builds }, b.store.is_some()),
+            Node::Build(b) => (
+                if b.net { Kind::Netbuilds } else { Kind::Builds },
+                b.store.is_some(),
+            ),
             Node::Fetch(_) => (Kind::Fetches, false),
             _ => return None,
         };
@@ -217,7 +232,9 @@ struct Scope {
 
 impl Scope {
     fn ih(&self, id: &str) -> Option<Id> {
-        self.entries.get(id).and_then(|e| parse_id(HashKind::Ih, str_of(e, "ih")))
+        self.entries
+            .get(id)
+            .and_then(|e| parse_id(HashKind::Ih, str_of(e, "ih")))
     }
 
     fn build(&self, id: &str) -> Option<&BuildNode> {
@@ -247,7 +264,10 @@ impl Scope {
 
     /// What was left out, for a note: "2 netbuilds (--include netbuilds)".
     fn left_notes(&self) -> Vec<String> {
-        self.left.iter().map(|(k, n)| format!("{} left out (--include {})", k.plural(*n), k.flag())).collect()
+        self.left
+            .iter()
+            .map(|(k, n)| format!("{} left out (--include {})", k.plural(*n), k.flag()))
+            .collect()
     }
 }
 
@@ -257,7 +277,12 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
         Some(Value::Str(g)) => {
             let oh = Id::parse_as(HashKind::Oh, g).pass()?;
             let text = fs::read_to_string(store.object_path(&oh)).pass()?;
-            Ok(xin_graph::parse(&text).wrap(|e| format!("the graph of snapshot {} doesn't parse any more: {e}", snap8(snap)))?)
+            Ok(xin_graph::parse(&text).wrap(|e| {
+                format!(
+                    "the graph of snapshot {} doesn't parse any more: {e}",
+                    snap8(snap)
+                )
+            })?)
         }
         _ => Err(err!("snapshot {} has no graph", snap8(snap))),
     }
@@ -265,25 +290,44 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
 
 /// `targets` (as `xin build` takes them, with what they need) in snapshot `given` (default: the
 /// latest build); without targets, every job that build evaluated. Only jobs of `kinds`.
-fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String], kinds: &Kinds) -> Res<Scope> {
+fn scope(
+    store: &Store,
+    store_path: &Path,
+    given: Option<&Id>,
+    targets: &[String],
+    kinds: &Kinds,
+) -> Res<Scope> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history().pass()?.last().map(|e| e.snap).context("nothing built yet: no snapshot to check")?,
+        None => store
+            .history()
+            .pass()?
+            .last()
+            .map(|e| e.snap)
+            .context("nothing built yet: no snapshot to check")?,
     };
     let (m, entries) = jobs(store, &snap)?;
     let graph = snapshot_graph(store, &snap, &m)?;
-    let lock = ["config_after", "config_before"].iter().find_map(|k| match m.get(*k) {
-        Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
-        _ => None,
-    });
+    let lock = ["config_after", "config_before"]
+        .iter()
+        .find_map(|k| match m.get(*k) {
+            Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+            _ => None,
+        });
     let time_ms = match m.get("time_ms") {
         Some(Value::Int(t)) => Some(*t),
         _ => None,
     };
     let all: Vec<String> = if targets.is_empty() {
-        entries.keys().filter(|id| graph.nodes.contains_key(*id)).cloned().collect()
+        entries
+            .keys()
+            .filter(|id| graph.nodes.contains_key(*id))
+            .cloned()
+            .collect()
     } else {
-        let t = graph.target(targets).wrap(|e| format!("in snapshot {}: {e}", snap8(&snap)))?;
+        let t = graph
+            .target(targets)
+            .wrap(|e| format!("in snapshot {}: {e}", snap8(&snap)))?;
         xin_graph::topo_order(&graph, Some(&t.jobs)).pass()?
     };
     let mut ids = vec![];
@@ -296,19 +340,42 @@ fn scope(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String
         }
     }
     if ids.is_empty() {
-        let what = if targets.is_empty() { "the snapshot".to_owned() } else { targets.join(" ") };
+        let what = if targets.is_empty() {
+            "the snapshot".to_owned()
+        } else {
+            targets.join(" ")
+        };
         let mut why = "ingest, literal and Nix nodes run nothing".to_owned();
         for (k, n) in &left {
-            why.push_str(&format!("; {} left out (--include {})", k.plural(*n), k.flag()));
+            why.push_str(&format!(
+                "; {} left out (--include {})",
+                k.plural(*n),
+                k.flag()
+            ));
         }
         return Err(err!("{what}: no job to check ({why})"));
     }
     ids.sort();
     let attached = match crate::project_of(store_path) {
-        Some(root) if ids.iter().any(|id| matches!(&graph.nodes[id], Node::Build(b) if b.store.is_some())) => graph.open_stores(&root, store).pass()?,
+        Some(root)
+            if ids
+                .iter()
+                .any(|id| matches!(&graph.nodes[id], Node::Build(b) if b.store.is_some())) =>
+        {
+            graph.open_stores(&root, store).pass()?
+        }
         _ => vec![],
     };
-    Ok(Scope { snap, time_ms, graph, lock, entries, ids, left, attached })
+    Ok(Scope {
+        snap,
+        time_ms,
+        graph,
+        lock,
+        entries,
+        ids,
+        left,
+        attached,
+    })
 }
 
 /// The evidence for each job in scope that has a result (`Err`: why there's none to look at).
@@ -319,7 +386,8 @@ fn evidences(store: &Store, sc: &Scope) -> Res<BTreeMap<String, Result<Evidence,
         let ev = match (sc.ih(id), sc.claims(store, id)) {
             (None, _) => Err(format!("no recipe in that build (state {state})")),
             (_, Err(why)) => Err(why),
-            (Some(ih), Ok(claims)) => evidence(store, claims, &ih)?.ok_or_else(|| format!("no result to compare with (state {state})")),
+            (Some(ih), Ok(claims)) => evidence(store, claims, &ih)?
+                .ok_or_else(|| format!("no result to compare with (state {state})")),
         };
         out.insert(id.clone(), ev);
     }
@@ -328,12 +396,19 @@ fn evidences(store: &Store, sc: &Scope) -> Res<BTreeMap<String, Result<Evidence,
 
 /// The jobs whose evidence says they differ.
 fn known_set(ev: &BTreeMap<String, Result<Evidence, String>>) -> BTreeSet<String> {
-    ev.iter().filter(|(_, e)| e.as_ref().is_ok_and(|e| e.state() == "differs")).map(|(id, _)| id.clone()).collect()
+    ev.iter()
+        .filter(|(_, e)| e.as_ref().is_ok_and(|e| e.state() == "differs"))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// A job of `bad` that `id` needs (directly or not), if any.
 fn upstream_of(needs: &Needs, id: &str, bad: &BTreeSet<String>) -> Option<String> {
-    Dfs::new(needs, id).iter(needs).skip(1).find(|d| bad.contains(*d)).map(str::to_owned)
+    Dfs::new(needs, id)
+        .iter(needs)
+        .skip(1)
+        .find(|d| bad.contains(*d))
+        .map(str::to_owned)
 }
 
 /// What `xin check` was asked.
@@ -371,7 +446,10 @@ enum Outcome {
     Pending,
     Same,
     /// Before and now: output names (or `sha256`, `commit`) to what they were.
-    Differs { before: Value, now: Value },
+    Differs {
+        before: Value,
+        now: Value,
+    },
     Failed(String),
     Unchecked(String),
     Skipped(String),
@@ -405,10 +483,21 @@ fn varied(ran: usize) -> usize {
 }
 
 /// `xin check [targets…]`: see the module.
-pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &RunArgs) -> Res<ExitCode> {
-    let root = crate::project_of(store_path).context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
+pub fn run(
+    store: &Store,
+    store_path: &Path,
+    sup: &xin_sandbox::Supervisor,
+    a: &RunArgs,
+) -> Res<ExitCode> {
+    let root = crate::project_of(store_path)
+        .context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
     let sc = scope(store, store_path, a.snap.as_ref(), &a.targets, &a.kinds)?;
-    let skip: Vec<xin_graph::glob::Glob> = a.skip.iter().map(|g| xin_graph::glob::Glob::new(g)).collect::<Result<_, _>>().map_err(|e| err!("{e}"))?;
+    let skip: Vec<xin_graph::glob::Glob> = a
+        .skip
+        .iter()
+        .map(|g| xin_graph::glob::Glob::new(g))
+        .collect::<Result<_, _>>()
+        .map_err(|e| err!("{e}"))?;
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
 
     // What there is to know already, and what to run.
@@ -438,7 +527,10 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             continue;
         }
         if let Some(d) = upstream_of(&needs, id, &conflicted) {
-            not_checkable.push((id.clone(), format!("its input {d} differs: fixing that gives it a new recipe")));
+            not_checkable.push((
+                id.clone(),
+                format!("its input {d} differs: fixing that gives it a new recipe"),
+            ));
             continue;
         }
         let need = (a.times + 1).saturating_sub(ev.agree);
@@ -465,11 +557,11 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             fork: b.is_some_and(|b| b.fork.is_some()),
         });
     }
-    if a.vary_cores
-        && budget.cpus.len() < 2
-        && todo.iter().any(|t| t.cpus == Some(Cpus::Count(2)))
+    if a.vary_cores && budget.cpus.len() < 2 && todo.iter().any(|t| t.cpus == Some(Cpus::Count(2)))
     {
-        return Err(err!("--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)"));
+        return Err(err!(
+            "--vary-cores runs a job that had 1 CPU on 2, but this check may use only 1 (-j)"
+        ));
     }
 
     // The order (D-93): least checked first; in a group, the cheapest first, and the groups'
@@ -480,18 +572,36 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
     }
     let mut place = vec![0usize; todo.len()];
     for members in by_group.values_mut() {
-        members.sort_by_key(|&i| (todo[i].ev.agree, todo[i].ev.wall_ms.unwrap_or(u64::MAX), todo[i].id.clone()));
+        members.sort_by_key(|&i| {
+            (
+                todo[i].ev.agree,
+                todo[i].ev.wall_ms.unwrap_or(u64::MAX),
+                todo[i].id.clone(),
+            )
+        });
         for (n, &i) in members.iter().enumerate() {
             place[i] = n;
         }
     }
-    let mut order: Vec<usize> = (0..todo.len()).filter(|&i| a.per_group.is_none_or(|k| place[i] < k)).collect();
+    let mut order: Vec<usize> = (0..todo.len())
+        .filter(|&i| a.per_group.is_none_or(|k| place[i] < k))
+        .collect();
     let left_out = todo.len() - order.len();
-    order.sort_by_key(|&i| (todo[i].ev.agree, place[i], todo[i].ev.wall_ms.unwrap_or(u64::MAX), todo[i].id.clone()));
+    order.sort_by_key(|&i| {
+        (
+            todo[i].ev.agree,
+            place[i],
+            todo[i].ev.wall_ms.unwrap_or(u64::MAX),
+            todo[i].id.clone(),
+        )
+    });
 
     let session = format!("{:016x}", rand_u64());
     let start_ms = jiff::Timestamp::now().as_millisecond();
-    let mut outcomes: BTreeMap<String, Outcome> = order.iter().map(|&i| (todo[i].id.clone(), Outcome::Pending)).collect();
+    let mut outcomes: BTreeMap<String, Outcome> = order
+        .iter()
+        .map(|&i| (todo[i].id.clone(), Outcome::Pending))
+        .collect();
     let record = |outcomes: &BTreeMap<String, Outcome>, end: Option<i64>| -> Res<()> {
         let jobs = order.iter().map(|&i| {
             let t = &todo[i];
@@ -501,7 +611,9 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
                 ("outcome", Value::str(outcomes[&t.id].word())),
             ];
             match &outcomes[&t.id] {
-                Outcome::Failed(why) | Outcome::Unchecked(why) | Outcome::Skipped(why) => fields.push(("why", Value::str(why))),
+                Outcome::Failed(why) | Outcome::Unchecked(why) | Outcome::Skipped(why) => {
+                    fields.push(("why", Value::str(why)))
+                }
                 Outcome::Differs { before, now } => {
                     fields.push(("before", before.clone()));
                     fields.push(("outputs", now.clone()));
@@ -519,14 +631,33 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
             ("start_ms", Value::Int(start_ms)),
             ("end_ms", end.map_or(Value::Null, Value::Int)),
             ("snapshot", Value::id(sc.snap)),
-            ("argv", Value::Array(std::env::args().skip(1).map(Value::str).collect())),
-            ("host", Value::str(fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim())),
+            (
+                "argv",
+                Value::Array(std::env::args().skip(1).map(Value::str).collect()),
+            ),
+            (
+                "host",
+                Value::str(
+                    fs::read_to_string("/proc/sys/kernel/hostname")
+                        .unwrap_or_default()
+                        .trim(),
+                ),
+            ),
             ("times", Value::Int(a.times as i64)),
             ("cold", Value::Bool(a.cold)),
             ("vary_cores", Value::Bool(a.vary_cores)),
-            ("kinds", Value::Array(a.kinds.0.iter().map(|k| Value::str(k.flag())).collect())),
-            ("skip", Value::Array(a.skip.iter().map(Value::str).collect())),
-            ("skipped", Value::Array(skipped_by_user.iter().map(Value::str).collect())),
+            (
+                "kinds",
+                Value::Array(a.kinds.0.iter().map(|k| Value::str(k.flag())).collect()),
+            ),
+            (
+                "skip",
+                Value::Array(a.skip.iter().map(Value::str).collect()),
+            ),
+            (
+                "skipped",
+                Value::Array(skipped_by_user.iter().map(Value::str).collect()),
+            ),
             ("jobs", Value::Object(jobs.collect())),
         ]);
         store.write_check_session(start_ms, &session, &v).pass()?;
@@ -536,10 +667,16 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
     // What it is about to do.
     let mut notes = vec![];
     if done > 0 {
-        notes.push(format!("{} already reproduced", plural(done, "job", "jobs")));
+        notes.push(format!(
+            "{} already reproduced",
+            plural(done, "job", "jobs")
+        ));
     }
     if !known.is_empty() {
-        notes.push(format!("{} known to differ", plural(known.len(), "job", "jobs")));
+        notes.push(format!(
+            "{} known to differ",
+            plural(known.len(), "job", "jobs")
+        ));
     }
     if left_out > 0 {
         notes.push(format!("{left_out} left out by --per-group"));
@@ -548,25 +685,50 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
         notes.push(format!("{} skipped by --skip", skipped_by_user.len()));
     }
     notes.extend(sc.left_notes());
-    let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join(", "))
+    };
     println!(
         "{}",
-        style::header(&format!("--- checking {} of snapshot {}{notes}", plural(order.len(), "job", "jobs"), snap8(&sc.snap)))
+        style::header(&format!(
+            "--- checking {} of snapshot {}{notes}",
+            plural(order.len(), "job", "jobs"),
+            snap8(&sc.snap)
+        ))
     );
     for id in &known {
-        println!("{}", style::status(&format!("DIFFERS   {id}  known: an earlier run differs    files: \"xin check diff {}\"", xin_graph::shell_word(id))));
+        println!(
+            "{}",
+            style::status(&format!(
+                "DIFFERS   {id}  known: an earlier run differs    files: \"xin check diff {}\"",
+                xin_graph::shell_word(id)
+            ))
+        );
     }
     for (id, why) in &not_checkable {
         println!("{}", style::status(&format!("unchecked {id}: {why}")));
     }
     if a.cold && !order.iter().any(|&i| todo[i].fork) && !order.is_empty() {
-        println!("{}", style::quiet("none of them has a prelude: --cold changes nothing"));
+        println!(
+            "{}",
+            style::quiet("none of them has a prelude: --cold changes nothing")
+        );
     }
 
     if !order.is_empty() {
         record(&outcomes, None)?;
-        let attached = if sc.attached.is_empty() { sc.graph.open_stores(&root, store).pass()? } else { vec![] };
-        let attached = if sc.attached.is_empty() { &attached } else { &sc.attached };
+        let attached = if sc.attached.is_empty() {
+            sc.graph.open_stores(&root, store).pass()?
+        } else {
+            vec![]
+        };
+        let attached = if sc.attached.is_empty() {
+            &attached
+        } else {
+            &sc.attached
+        };
         let remotes = sc.graph.open_remotes(&xin_remote::default_marks_dir());
         let lock = TempLock(root.join(format!(".xin/check-{session}.lock")));
         if let Some(oh) = &sc.lock {
@@ -574,26 +736,47 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
         }
         let host_line = crate::host_line;
         let deadline = a.budget.map(|d| Instant::now() + d);
-        let by_id: HashMap<&str, &Todo> = order.iter().map(|&i| (todo[i].id.as_str(), &todo[i])).collect();
+        let by_id: HashMap<&str, &Todo> = order
+            .iter()
+            .map(|&i| (todo[i].id.as_str(), &todo[i]))
+            .collect();
         let rounds = order.iter().map(|&i| todo[i].need).max().unwrap_or(0);
         for round in 1..=rounds {
             // Each round runs every job once that still needs a run; one that differed is done.
             let this: Vec<&Todo> = order
                 .iter()
                 .map(|&i| &todo[i])
-                .filter(|t| t.need >= round && matches!(outcomes[&t.id], Outcome::Pending | Outcome::Same))
+                .filter(|t| {
+                    t.need >= round && matches!(outcomes[&t.id], Outcome::Pending | Outcome::Same)
+                })
                 .collect();
             if this.is_empty() {
                 break;
             }
             if round > 1 {
-                println!("{}", style::header(&format!("--- round {round}: {} again", plural(this.len(), "job", "jobs"))));
+                println!(
+                    "{}",
+                    style::header(&format!(
+                        "--- round {round}: {} again",
+                        plural(this.len(), "job", "jobs")
+                    ))
+                );
             }
             let plan = xin_graph::Check {
                 jobs: this
                     .iter()
                     .enumerate()
-                    .map(|(rank, t)| (t.id.clone(), xin_graph::CheckJob { ih: t.ih, rank: rank as u64, cpus: t.cpus, placed: t.placed.clone() }))
+                    .map(|(rank, t)| {
+                        (
+                            t.id.clone(),
+                            xin_graph::CheckJob {
+                                ih: t.ih,
+                                rank: rank as u64,
+                                cpus: t.cpus,
+                                placed: t.placed.clone(),
+                            },
+                        )
+                    })
                     .collect(),
                 session: session.clone(),
                 cold: a.cold,
@@ -651,12 +834,26 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
 
     // The summary.
     let count = |w: &str| outcomes.values().filter(|o| o.word() == w).count();
-    let (same, differs, failed, unchecked, skipped) = (count("same"), count("differs"), count("failed"), count("unchecked"), count("skipped"));
+    let (same, differs, failed, unchecked, skipped) = (
+        count("same"),
+        count("differs"),
+        count("failed"),
+        count("unchecked"),
+        count("skipped"),
+    );
     let mut parts = vec![format!("{same} same")];
     let differ_text = format!("{} differ", differs + known.len());
-    parts.push(if differs + known.len() > 0 { style::paint(style::Stream::Out, style::RED, &differ_text) } else { differ_text });
+    parts.push(if differs + known.len() > 0 {
+        style::paint(style::Stream::Out, style::RED, &differ_text)
+    } else {
+        differ_text
+    });
     if failed > 0 {
-        parts.push(style::paint(style::Stream::Out, style::RED, &format!("{failed} failed")));
+        parts.push(style::paint(
+            style::Stream::Out,
+            style::RED,
+            &format!("{failed} failed"),
+        ));
     }
     if unchecked + not_checkable.len() > 0 {
         parts.push(format!("{} unchecked", unchecked + not_checkable.len()));
@@ -667,19 +864,43 @@ pub fn run(store: &Store, store_path: &Path, sup: &xin_sandbox::Supervisor, a: &
     if done > 0 {
         parts.push(format!("{done} reproduced before"));
     }
-    let session_note = if order.is_empty() { String::new() } else { format!("; session {session}") };
-    println!("{} {}{session_note}", style::header("--- check done:"), parts.join(", "));
+    let session_note = if order.is_empty() {
+        String::new()
+    } else {
+        format!("; session {session}")
+    };
+    println!(
+        "{} {}{session_note}",
+        style::header("--- check done:"),
+        parts.join(", ")
+    );
     // Builds that differ are conflicts; a netbuild or fetch keeps its pin (D-93).
-    let differing = outcomes.iter().filter(|(_, o)| o.word() == "differs").map(|(id, _)| id).chain(&known);
+    let differing = outcomes
+        .iter()
+        .filter(|(_, o)| o.word() == "differs")
+        .map(|(id, _)| id)
+        .chain(&known);
     let (pinned, built): (Vec<&String>, Vec<&String>) =
-        differing.partition(|id| match &sc.graph.nodes[id.as_str()] { Node::Fetch(_) => true, Node::Build(b) => b.net, _ => false });
+        differing.partition(|id| match &sc.graph.nodes[id.as_str()] {
+            Node::Fetch(_) => true,
+            Node::Build(b) => b.net,
+            _ => false,
+        });
     if !built.is_empty() {
-        println!("    a job that differs blocks the jobs that use it until it is deterministic: fix its recipe (a seed, a thread count as a parameter, a sorted listing)");
+        println!(
+            "    a job that differs blocks the jobs that use it until it is deterministic: fix its recipe (a seed, a thread count as a parameter, a sorted listing)"
+        );
     }
     if !pinned.is_empty() {
-        println!("    a netbuild or fetch that differs keeps its pin: its source changed, or doesn't give the same twice; \"xin lock update <job>\" takes what it gives now");
+        println!(
+            "    a netbuild or fetch that differs keeps its pin: its source changed, or doesn't give the same twice; \"xin lock update <job>\" takes what it gives now"
+        );
     }
-    Ok(if differs + known.len() + failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(if differs + known.len() + failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// A random session id.
@@ -696,7 +917,11 @@ fn rand_u64() -> u64 {
 fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String) {
     let q = xin_graph::shell_word(id);
     let cores = match t.cpus {
-        Some(Cpus::Count(n)) => format!(", {} (vs {})", plural(n, "cpu", "cpus"), t.ev.cpus.map_or("?".to_owned(), |c| c.to_string())),
+        Some(Cpus::Count(n)) => format!(
+            ", {} (vs {})",
+            plural(n, "cpu", "cpus"),
+            t.ev.cpus.map_or("?".to_owned(), |c| c.to_string())
+        ),
         _ => String::new(),
     };
     // A cold check of a job whose result ran in a host (D-91): how that one ran.
@@ -705,12 +930,28 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
         _ => String::new(),
     };
     match st {
-        Status::Built { outputs, claim: ClaimOutcome::Same | ClaimOutcome::New, wall, .. } => (
+        Status::Built {
+            outputs,
+            claim: ClaimOutcome::Same | ClaimOutcome::New,
+            wall,
+            ..
+        } => (
             Outcome::Same,
-            format!("same      {id}  {}  {:.1}s{cores}{how}", outs(outputs), wall.as_secs_f64()),
+            format!(
+                "same      {id}  {}  {:.1}s{cores}{how}",
+                outs(outputs),
+                wall.as_secs_f64()
+            ),
         ),
-        Status::Built { outputs, claim: ClaimOutcome::Conflict { canonical }, .. } => (
-            Outcome::Differs { before: ids(canonical), now: ids(outputs) },
+        Status::Built {
+            outputs,
+            claim: ClaimOutcome::Conflict { canonical },
+            ..
+        } => (
+            Outcome::Differs {
+                before: ids(canonical),
+                now: ids(outputs),
+            },
             format!(
                 "DIFFERS   {id}  before {}, now {}{cores}{how}\n          files: \"xin check diff {q}\"    logs: \"xin job log {q} --all\"",
                 outs(canonical),
@@ -718,10 +959,20 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             ),
         ),
         Status::Differs { before, now, .. } => {
-            let strs = |m: &BTreeMap<String, String>| Value::object(m.iter().map(|(k, v)| (k.clone(), Value::str(v))));
-            let text = |m: &BTreeMap<String, String>| m.iter().map(|(k, v)| format!("{k} {}", abbrev(v))).collect::<Vec<_>>().join(", ");
+            let strs = |m: &BTreeMap<String, String>| {
+                Value::object(m.iter().map(|(k, v)| (k.clone(), Value::str(v))))
+            };
+            let text = |m: &BTreeMap<String, String>| {
+                m.iter()
+                    .map(|(k, v)| format!("{k} {}", abbrev(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             (
-                Outcome::Differs { before: strs(before), now: strs(now) },
+                Outcome::Differs {
+                    before: strs(before),
+                    now: strs(now),
+                },
                 format!(
                     "DIFFERS   {id}  the network gave other content: pinned {}, now {}{cores}\n          \
                      files: \"xin check diff {q}\"    logs: \"xin job log {q} --all\"",
@@ -734,25 +985,45 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             let why = why.trim_end().lines().next().unwrap_or("").to_owned();
             (
                 Outcome::Failed(why.clone()),
-                format!("FAILED    {id}: {why}\n          a failed run says nothing about reproducibility    logs: \"xin job log {q}\""),
+                format!(
+                    "FAILED    {id}: {why}\n          a failed run says nothing about reproducibility    logs: \"xin job log {q}\""
+                ),
             )
         }
         Status::Cached { from: None, .. } | Status::Fetched { .. } => {
             let why = "the time budget (--budget) was used up".to_owned();
-            (Outcome::Unchecked(why.clone()), format!("unchecked {id}: {why}"))
+            (
+                Outcome::Unchecked(why.clone()),
+                format!("unchecked {id}: {why}"),
+            )
         }
         Status::Cached { from: Some(s), .. } => {
             let why = format!("its result is in store {s}");
-            (Outcome::Unchecked(why.clone()), format!("unchecked {id}: {why}"))
+            (
+                Outcome::Unchecked(why.clone()),
+                format!("unchecked {id}: {why}"),
+            )
         }
         Status::Blocked { .. } => {
             let why = "a conflict: an earlier run differs".to_owned();
-            (Outcome::Differs { before: ids(&t.ev.outputs), now: Value::Null }, format!("DIFFERS   {id}  known: {why}"))
+            (
+                Outcome::Differs {
+                    before: ids(&t.ev.outputs),
+                    now: Value::Null,
+                },
+                format!("DIFFERS   {id}  known: {why}"),
+            )
         }
-        Status::Skipped { because } => (Outcome::Skipped(because.clone()), format!("skipped   {id}: {because}")),
+        Status::Skipped { because } => (
+            Outcome::Skipped(because.clone()),
+            format!("skipped   {id}: {because}"),
+        ),
         other => {
             let why = format!("not run ({})", other.state());
-            (Outcome::Unchecked(why.clone()), format!("unchecked {id}: {why}"))
+            (
+                Outcome::Unchecked(why.clone()),
+                format!("unchecked {id}: {why}"),
+            )
         }
     }
 }
@@ -774,23 +1045,44 @@ fn abbrev(v: &str) -> String {
 /// forgotten), failed, skipped.
 fn needed_line(id: &str, st: &Status) -> Option<String> {
     match st {
-        Status::Built { outputs, claim, wall, .. } => {
+        Status::Built {
+            outputs,
+            claim,
+            wall,
+            ..
+        } => {
             let c = match claim {
                 ClaimOutcome::Conflict { .. } => "  CONFLICT: differs from its result".to_owned(),
                 _ => "  (its outputs were gone)".to_owned(),
             };
-            Some(format!("built     {id}  {}  {:.1}s{c}", outs(outputs), wall.as_secs_f64()))
+            Some(format!(
+                "built     {id}  {}  {:.1}s{c}",
+                outs(outputs),
+                wall.as_secs_f64()
+            ))
         }
-        Status::Failed { why, .. } => Some(format!("FAILED    {id}: {}", why.trim_end().lines().next().unwrap_or(""))),
+        Status::Failed { why, .. } => Some(format!(
+            "FAILED    {id}: {}",
+            why.trim_end().lines().next().unwrap_or("")
+        )),
         Status::Blocked { .. } => Some(format!("BLOCKED   {id}: an earlier run of it differs")),
-        Status::Differs { .. } => Some(format!("DIFFERS   {id}: the network gave other content than its pin")),
+        Status::Differs { .. } => Some(format!(
+            "DIFFERS   {id}: the network gave other content than its pin"
+        )),
         Status::Skipped { because } => Some(format!("skipped   {id}: {because}")),
         _ => None,
     }
 }
 
 /// `xin check report [targets…]`: how far the jobs are checked, by group.
-pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[String], kinds: &Kinds, json: bool) -> Res<ExitCode> {
+pub fn report(
+    store: &Store,
+    store_path: &Path,
+    given: Option<&Id>,
+    targets: &[String],
+    kinds: &Kinds,
+    json: bool,
+) -> Res<ExitCode> {
     let sc = scope(store, store_path, given, targets, kinds)?;
     let mut rows: Vec<(String, String, Option<Evidence>)> = vec![];
     for (id, ev) in evidences(store, &sc)? {
@@ -801,23 +1093,43 @@ pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[S
     let differ = rows.iter().filter(|r| state(&r.2) == "differs").count();
     if json {
         let jobs = rows.iter().map(|(id, group, ev)| {
-            let mut f = vec![("group", Value::str(group)), ("state", Value::str(state(ev)))];
+            let mut f = vec![
+                ("group", Value::str(group)),
+                ("state", Value::str(state(ev))),
+            ];
             if let Some(e) = ev {
                 f.push(("runs", Value::Int(e.agree as i64)));
                 f.push(("differing_runs", Value::Int(e.differ as i64)));
-                f.push(("hosts", Value::Array(e.hosts.iter().map(Value::str).collect())));
+                f.push((
+                    "hosts",
+                    Value::Array(e.hosts.iter().map(Value::str).collect()),
+                ));
             }
             if let Some(ih) = sc.ih(id) {
                 f.push(("ih", Value::id(ih)));
             }
             (id.clone(), Value::object(f))
         });
-        let v = Value::object([("snapshot", Value::id(sc.snap)), ("jobs", Value::Object(jobs.collect()))]);
+        let v = Value::object([
+            ("snapshot", Value::id(sc.snap)),
+            ("jobs", Value::Object(jobs.collect())),
+        ]);
         print!("{}", String::from_utf8_lossy(&v.pretty()));
-        return Ok(if differ > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+        return Ok(if differ > 0 {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
     }
-    let when = sc.time_ms.map(|t| format!(", built {} UTC", crate::log::utc(t))).unwrap_or_default();
-    println!("snapshot {}{when}: {}", snap8(&sc.snap), plural(rows.len(), "job", "jobs"));
+    let when = sc
+        .time_ms
+        .map(|t| format!(", built {} UTC", crate::log::utc(t)))
+        .unwrap_or_default();
+    println!(
+        "snapshot {}{when}: {}",
+        snap8(&sc.snap),
+        plural(rows.len(), "job", "jobs")
+    );
     // By group: counts per state.
     let mut groups: BTreeMap<&str, [usize; 5]> = BTreeMap::new();
     let col = |s: &str| match s {
@@ -830,15 +1142,47 @@ pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[S
     for (_, g, ev) in &rows {
         groups.entry(g.as_str()).or_default()[col(state(ev))] += 1;
     }
-    let n = |c: usize| if c == 0 { "-".to_owned() } else { c.to_string() };
+    let n = |c: usize| {
+        if c == 0 {
+            "-".to_owned()
+        } else {
+            c.to_string()
+        }
+    };
     // A result without local runs (pushed, or from a remote) is unchecked here.
     let table: Vec<Vec<String>> = groups
         .iter()
-        .map(|(g, c)| vec![(*g).to_owned(), c.iter().sum::<usize>().to_string(), n(c[0]), n(c[1] + c[3]), n(c[2]), n(c[4])])
+        .map(|(g, c)| {
+            vec![
+                (*g).to_owned(),
+                c.iter().sum::<usize>().to_string(),
+                n(c[0]),
+                n(c[1] + c[3]),
+                n(c[2]),
+                n(c[4]),
+            ]
+        })
         .collect();
-    crate::snapshot::table(&["GROUP", "JOBS", "REPRODUCED", "UNCHECKED", "DIFFER", "NO RESULT"], &table);
+    crate::snapshot::table(
+        &[
+            "GROUP",
+            "JOBS",
+            "REPRODUCED",
+            "UNCHECKED",
+            "DIFFER",
+            "NO RESULT",
+        ],
+        &table,
+    );
     if differ > 0 {
-        println!("\n{}", style::paint(style::Stream::Out, style::RED, &format!("{}:", plural(differ, "job differs", "jobs differ"))));
+        println!(
+            "\n{}",
+            style::paint(
+                style::Stream::Out,
+                style::RED,
+                &format!("{}:", plural(differ, "job differs", "jobs differ"))
+            )
+        );
         for (id, _, ev) in rows.iter().filter(|r| state(&r.2) == "differs") {
             let e = ev.as_ref().expect("differs has evidence");
             println!(
@@ -849,15 +1193,23 @@ pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[S
             );
         }
     }
-    let unchecked = rows.iter().filter(|r| matches!(state(&r.2), "unchecked" | "no local runs")).count();
+    let unchecked = rows
+        .iter()
+        .filter(|r| matches!(state(&r.2), "unchecked" | "no local runs"))
+        .count();
     if unchecked > 0 {
-        println!("\n{} not run again yet: \"xin check\"", plural(unchecked, "job", "jobs"));
+        println!(
+            "\n{} not run again yet: \"xin check\"",
+            plural(unchecked, "job", "jobs")
+        );
     }
     for note in sc.left_notes() {
         println!("{note}");
     }
     if let Some((session, v)) = store.check_sessions().pass()?.last() {
-        let Value::Object(m) = v else { return Ok(ExitCode::SUCCESS) };
+        let Value::Object(m) = v else {
+            return Ok(ExitCode::SUCCESS);
+        };
         let start = match m.get("start_ms") {
             Some(Value::Int(t)) => crate::log::utc(*t),
             _ => "?".into(),
@@ -866,10 +1218,21 @@ pub fn report(store: &Store, store_path: &Path, given: Option<&Id>, targets: &[S
             Some(Value::Object(j)) => j.len(),
             _ => 0,
         };
-        let open = if matches!(m.get("end_ms"), Some(Value::Null) | None) { ", interrupted" } else { "" };
-        println!("last check: {start} UTC, {} (session {session}{open})", plural(jobs, "job", "jobs"));
+        let open = if matches!(m.get("end_ms"), Some(Value::Null) | None) {
+            ", interrupted"
+        } else {
+            ""
+        };
+        println!(
+            "last check: {start} UTC, {} (session {session}{open})",
+            plural(jobs, "job", "jobs")
+        );
     }
-    Ok(if differ > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(if differ > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// A file's kind and content, for a diff: `(what, size)`.
@@ -878,11 +1241,22 @@ type FileInfo = (String, u64);
 fn files(n: &xin_store::tree::Node, prefix: &str, out: &mut BTreeMap<String, FileInfo>) {
     use xin_store::tree::Node as T;
     match n {
-        T::File { exec, size, blob, .. } => {
-            out.insert(prefix.to_owned(), (format!("{}{}", blob.to_hex(), if *exec { "x" } else { "" }), *size));
+        T::File {
+            exec, size, blob, ..
+        } => {
+            out.insert(
+                prefix.to_owned(),
+                (
+                    format!("{}{}", blob.to_hex(), if *exec { "x" } else { "" }),
+                    *size,
+                ),
+            );
         }
         T::Symlink { target, .. } => {
-            out.insert(prefix.to_owned(), (format!("-> {}", String::from_utf8_lossy(target)), 0));
+            out.insert(
+                prefix.to_owned(),
+                (format!("-> {}", String::from_utf8_lossy(target)), 0),
+            );
         }
         T::Dir { entries, .. } => {
             if entries.is_empty() && !prefix.is_empty() {
@@ -890,7 +1264,11 @@ fn files(n: &xin_store::tree::Node, prefix: &str, out: &mut BTreeMap<String, Fil
             }
             for (name, child) in entries {
                 let name = String::from_utf8_lossy(name);
-                let p = if prefix.is_empty() { name.into_owned() } else { format!("{prefix}/{name}") };
+                let p = if prefix.is_empty() {
+                    name.into_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                };
                 files(child, &p, out);
             }
         }
@@ -908,20 +1286,36 @@ fn tree_of(store: &Store, oh: &Id) -> Option<BTreeMap<String, FileInfo>> {
 /// its runs gave.
 pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> Res<ExitCode> {
     let (snap, entry) = match given {
-        Some(s) => (*s, jobs(store, s)?.1.remove(job).with_context(|| format!("{job} is not a job of snapshot {}", snap8(s)))?),
-        None => latest_job(store, job)?.with_context(|| format!("{job}: not a job of any snapshot in the history (built yet?)"))?,
+        Some(s) => (
+            *s,
+            jobs(store, s)?
+                .1
+                .remove(job)
+                .with_context(|| format!("{job} is not a job of snapshot {}", snap8(s)))?,
+        ),
+        None => latest_job(store, job)?.with_context(|| {
+            format!("{job}: not a job of any snapshot in the history (built yet?)")
+        })?,
     };
-    let ih = parse_id(HashKind::Ih, str_of(&entry, "ih")).with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
+    let ih = parse_id(HashKind::Ih, str_of(&entry, "ih"))
+        .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
     // A placed job (D-43) is claimed in the store it is placed in.
     let attached = match (str_of(&entry, "store"), crate::project_of(store_path)) {
         ("", _) | (_, None) => vec![],
-        (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?.open_stores(&root, store).pass()?,
+        (_, Some(root)) => snapshot_graph(store, &snap, &jobs(store, &snap)?.0)?
+            .open_stores(&root, store)
+            .pass()?,
     };
     let claims = match str_of(&entry, "store") {
         "" => store,
-        name => attached.iter().find(|(n, _)| n == name).map(|(_, s)| s).with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
+        name => attached
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| s)
+            .with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
     };
-    let ev = evidence(store, claims, &ih)?.with_context(|| format!("{job} has no result in this store"))?;
+    let ev = evidence(store, claims, &ih)?
+        .with_context(|| format!("{job} has no result in this store"))?;
     let mut alternates = claims.alternates(&ih).pass()?;
     // Netbuilds and fetches the network answered differently (D-93): their records say what came.
     let mut unkept = vec![];
@@ -930,24 +1324,45 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
         if str_of(&r, "status") != "mismatch" {
             continue;
         }
-        let Some(Value::Object(d)) = get(&r, "detail") else { continue };
+        let Some(Value::Object(d)) = get(&r, "detail") else {
+            continue;
+        };
         match parse_id(HashKind::Oh, str_of(d, "got")) {
             Some(oh) => alternates.push([("out".to_owned(), oh)].into()),
-            None => unkept.push((str_of(&r, "source").to_owned(), str_of(d, "expected").to_owned(), str_of(d, "got").to_owned())),
+            None => unkept.push((
+                str_of(&r, "source").to_owned(),
+                str_of(d, "expected").to_owned(),
+                str_of(d, "got").to_owned(),
+            )),
         }
     }
     alternates.sort();
     alternates.dedup();
     if alternates.is_empty() && unkept.is_empty() {
-        println!("{job}: no run gave other outputs ({}; {})", plural(ev.agree, "run", "runs"), ev.state());
+        println!(
+            "{job}: no run gave other outputs ({}; {})",
+            plural(ev.agree, "run", "runs"),
+            ev.state()
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let q = xin_graph::shell_word(job);
-    println!("{job}: its result {}; {}", outs(&ev.outputs), plural(alternates.len() + unkept.len(), "run gave other outputs", "other outputs were given"));
+    println!(
+        "{job}: its result {}; {}",
+        outs(&ev.outputs),
+        plural(
+            alternates.len() + unkept.len(),
+            "run gave other outputs",
+            "other outputs were given"
+        )
+    );
     for (source, expected, got) in &unkept {
-        println!("\n{source}: served content with hash {got}, pinned {expected}; a check doesn't keep content that isn't the pin");
+        println!(
+            "\n{source}: served content with hash {got}, pinned {expected}; a check doesn't keep content that isn't the pin"
+        );
     }
-    let diffoscope = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("diffoscope").exists()));
+    let diffoscope = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("diffoscope").exists()));
     for alt in &alternates {
         println!("\nother result: {}", outs(alt));
         for (name, before) in &ev.outputs {
@@ -960,7 +1375,11 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
                 continue;
             }
             let (Some(a), Some(b)) = (tree_of(store, before), tree_of(store, now)) else {
-                println!("  {name}: {} vs {}: one of them is no longer in the store (collected)", short(before), short(now));
+                println!(
+                    "  {name}: {} vs {}: one of them is no longer in the store (collected)",
+                    short(before),
+                    short(now)
+                );
                 continue;
             };
             println!("  {name}: {} vs {}", short(before), short(now));
@@ -969,7 +1388,11 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
                 match b.get(p) {
                     None => println!("    only in the result: {}", show(p)),
                     Some(y) if y != x => {
-                        let sizes = if x.1 == y.1 { format!("{} B each", x.1) } else { format!("{} B vs {} B", x.1, y.1) };
+                        let sizes = if x.1 == y.1 {
+                            format!("{} B each", x.1)
+                        } else {
+                            format!("{} B vs {} B", x.1, y.1)
+                        };
                         println!("    differs: {}  ({sizes})", show(p));
                         changed.push(p.clone());
                     }
@@ -985,7 +1408,11 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
                     if p.is_empty() { base } else { base.join(p) }
                 };
                 let tool = if diffoscope { "diffoscope" } else { "diff" };
-                println!("    compare: \"{tool} {} {}\"", at(before).display(), at(now).display());
+                println!(
+                    "    compare: \"{tool} {} {}\"",
+                    at(before).display(),
+                    at(now).display()
+                );
             }
         }
     }
@@ -994,5 +1421,9 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
 }
 
 fn show(p: &str) -> &str {
-    if p.is_empty() { "(the output itself)" } else { p }
+    if p.is_empty() {
+        "(the output itself)"
+    } else {
+        p
+    }
 }

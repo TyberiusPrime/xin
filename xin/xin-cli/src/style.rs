@@ -35,7 +35,10 @@ pub fn init(when: When) {
         When::Auto if env_on("CLICOLOR_FORCE") => true,
         When::Auto => tty && std::env::var_os("TERM").is_none_or(|t| t != "dumb"),
     };
-    let _ = ON.set((decide(std::io::stdout().is_terminal()), decide(std::io::stderr().is_terminal())));
+    let _ = ON.set((
+        decide(std::io::stdout().is_terminal()),
+        decide(std::io::stderr().is_terminal()),
+    ));
 }
 
 fn on(stream: Stream) -> bool {
@@ -61,7 +64,11 @@ pub const BOLD: &str = "1";
 
 /// `text` in the colour `sgr`, if `stream` has colour.
 pub fn paint(stream: Stream, sgr: &str, text: &str) -> String {
-    if on(stream) && !text.is_empty() { format!("\x1b[{sgr}m{text}\x1b[0m") } else { text.to_owned() }
+    if on(stream) && !text.is_empty() {
+        format!("\x1b[{sgr}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// A `---` header line (stdout).
@@ -76,10 +83,16 @@ pub fn file_link(path: &std::path::Path, text: &str) -> String {
     if !on(Stream::Out) {
         return text.to_owned();
     }
-    let spec = std::env::var_os("XIN_LINK_PREFIX").unwrap_or_default().to_string_lossy().into_owned();
+    let spec = std::env::var_os("XIN_LINK_PREFIX")
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let (path, bad) = rewrite(path, &spec);
     for b in bad {
-        eprintln!("{} XIN_LINK_PREFIX: {b:?} is not <from>=<to>; ignored", warning());
+        eprintln!(
+            "{} XIN_LINK_PREFIX: {b:?} is not <from>=<to>; ignored",
+            warning()
+        );
     }
     osc8(&file_url(&path), text)
 }
@@ -95,12 +108,16 @@ fn rewrite<'s>(path: &std::path::Path, spec: &'s str) -> (std::path::PathBuf, Ve
             continue;
         };
         let from = std::path::Path::new(from);
-        if path.starts_with(from) && best.is_none_or(|(b, _)| from.components().count() > b.components().count()) {
+        if path.starts_with(from)
+            && best.is_none_or(|(b, _)| from.components().count() > b.components().count())
+        {
             best = Some((from, to));
         }
     }
     let path = match best {
-        Some((from, to)) => std::path::Path::new(to).join(path.strip_prefix(from).expect("starts with it")),
+        Some((from, to)) => {
+            std::path::Path::new(to).join(path.strip_prefix(from).expect("starts with it"))
+        }
         None => path.to_owned(),
     };
     (path, bad)
@@ -164,7 +181,11 @@ pub fn message(level: xin_py::Level, text: &str) -> String {
         xin_py::Level::Warning => ("warning:", YELLOW),
     };
     let mut lines = text.split('\n');
-    let mut out = format!("{} {}", paint(Stream::Err, sgr, label), lines.next().unwrap_or(""));
+    let mut out = format!(
+        "{} {}",
+        paint(Stream::Err, sgr, label),
+        lines.next().unwrap_or("")
+    );
     for line in lines {
         out.push('\n');
         out.push_str(&location(line));
@@ -175,7 +196,12 @@ pub fn message(level: xin_py::Level, text: &str) -> String {
 /// `line` with a location (`file:line`, maybe followed by `:`) at its start in cyan.
 fn location(line: &str) -> String {
     match location_span(line) {
-        Some((a, b)) => format!("{}{}{}", &line[..a], paint(Stream::Err, CYAN, &line[a..b]), &line[b..]),
+        Some((a, b)) => format!(
+            "{}{}{}",
+            &line[..a],
+            paint(Stream::Err, CYAN, &line[a..b]),
+            &line[b..]
+        ),
         None => line.to_owned(),
     }
 }
@@ -183,10 +209,13 @@ fn location(line: &str) -> String {
 /// Where the location at the start of `line` is, if it starts with one.
 fn location_span(line: &str) -> Option<(usize, usize)> {
     let start = line.len() - line.trim_start().len();
-    let end = line[start..].find(char::is_whitespace).map_or(line.len(), |i| start + i);
+    let end = line[start..]
+        .find(char::is_whitespace)
+        .map_or(line.len(), |i| start + i);
     let word = &line[start..end];
     let (file, n) = word.strip_suffix(':').unwrap_or(word).rsplit_once(':')?;
-    (!file.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((start, end))
+    (!file.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .then_some((start, end))
 }
 
 /// The status line (D-107) on the bottom row of a terminal of `rows` rows: keep that row
@@ -223,7 +252,10 @@ mod tests {
     #[test]
     fn colour_never_changes_the_text() {
         // Without init (as in tests, and like a pipe): no colour at all.
-        assert_eq!(status("built     a/b  1234  0.1s"), "built     a/b  1234  0.1s");
+        assert_eq!(
+            status("built     a/b  1234  0.1s"),
+            "built     a/b  1234  0.1s"
+        );
         assert_eq!(program_line("hello"), "│ hello");
         let m = "conflict\n  declared:\n    xinfile.py:3   x = 1\nxinfile.py:5: two literals";
         assert_eq!(message(xin_py::Level::Error, m), format!("error: {m}"));
@@ -232,12 +264,24 @@ mod tests {
     #[test]
     fn links() {
         let p = std::path::Path::new("/home/a b/.xin/store/failed/a7a8fc30/1-x");
-        assert_eq!(file_url(p), "file:///home/a%20b/.xin/store/failed/a7a8fc30/1-x");
-        assert_eq!(osc8("file://box/x", "x"), "\x1b]8;;file://box/x\x1b\\x\x1b]8;;\x1b\\");
+        assert_eq!(
+            file_url(p),
+            "file:///home/a%20b/.xin/store/failed/a7a8fc30/1-x"
+        );
+        assert_eq!(
+            osc8("file://box/x", "x"),
+            "\x1b]8;;file://box/x\x1b\\x\x1b]8;;\x1b\\"
+        );
         let p = std::path::Path::new("/data/proj/.xin/store");
         let spec = "/data=/mnt/a:/data/proj=/mnt/b:oops:/dat=/never";
-        assert_eq!(rewrite(p, spec), (std::path::PathBuf::from("/mnt/b/.xin/store"), vec!["oops"]));
-        assert_eq!(rewrite(std::path::Path::new("/database/x"), spec).0, std::path::PathBuf::from("/database/x"));
+        assert_eq!(
+            rewrite(p, spec),
+            (std::path::PathBuf::from("/mnt/b/.xin/store"), vec!["oops"])
+        );
+        assert_eq!(
+            rewrite(std::path::Path::new("/database/x"), spec).0,
+            std::path::PathBuf::from("/database/x")
+        );
         assert_eq!(rewrite(p, "").0, p);
         // Without colour (tests, pipes): the text alone.
         assert_eq!(file_link(p, "here"), "here");

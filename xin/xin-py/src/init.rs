@@ -6,8 +6,8 @@ use std::path::Path;
 use fs_err as fs;
 use toml_edit::{Array, DocumentMut, Item, Table, Value as TomlValue};
 
-use xin_store::{Pass, passed};
 use crate::{PROGRAM, PyError, Result};
+use xin_store::{Pass, passed};
 
 /// The example program (D-74): builds as written.
 pub const EXAMPLE: &str = include_str!("../templates/xinfile.py");
@@ -35,7 +35,8 @@ pub fn init(dir: &Path) -> Result<Report> {
         r.done.push(format!("{PROGRAM}: kept"));
     } else {
         fs::write(&program, EXAMPLE).pass()?;
-        r.done.push(format!("{PROGRAM}: an example (`xin build` runs it)"));
+        r.done
+            .push(format!("{PROGRAM}: an example (`xin build` runs it)"));
     }
 
     let path = dir.join("pyproject.toml");
@@ -44,17 +45,23 @@ pub fn init(dir: &Path) -> Result<Report> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(passed(e)),
     };
-    let (new, warnings) = pyproject(old.as_deref()).map_err(|why| PyError::Toml { path: path.clone(), why })?;
-    r.warnings.extend(warnings.into_iter().map(|w| format!("pyproject.toml: {w}")));
+    let (new, warnings) = pyproject(old.as_deref()).map_err(|why| PyError::Toml {
+        path: path.clone(),
+        why,
+    })?;
+    r.warnings
+        .extend(warnings.into_iter().map(|w| format!("pyproject.toml: {w}")));
     match &old {
         Some(o) if *o == new => r.done.push("pyproject.toml: up to date".into()),
         Some(_) => {
             fs::write(&path, &new).pass()?;
-            r.done.push("pyproject.toml: updated (type checkers and ruff)".into());
+            r.done
+                .push("pyproject.toml: updated (type checkers and ruff)".into());
         }
         None => {
             fs::write(&path, &new).pass()?;
-            r.done.push("pyproject.toml: written (type checkers and ruff)".into());
+            r.done
+                .push("pyproject.toml: written (type checkers and ruff)".into());
         }
     }
 
@@ -67,12 +74,15 @@ pub fn init(dir: &Path) -> Result<Report> {
     let new = gitignore(&old);
     if new != old {
         fs::write(&path, &new).pass()?;
-        r.done.push(format!(".gitignore: ignores {}", IGNORED.join(", ")));
+        r.done
+            .push(format!(".gitignore: ignores {}", IGNORED.join(", ")));
     }
 
     crate::ignore_xin_dir(dir).pass()?;
     if crate::ensure_stubs(dir)? {
-        r.done.push(format!("{PY_TREE}/xin: stubs for editors and type checkers"));
+        r.done.push(format!(
+            "{PY_TREE}/xin: stubs for editors and type checkers"
+        ));
     }
     Ok(r)
 }
@@ -80,7 +90,11 @@ pub fn init(dir: &Path) -> Result<Report> {
 /// `.gitignore` with the generated files added (those not listed already).
 pub fn gitignore(old: &str) -> String {
     let have: Vec<&str> = old.lines().map(str::trim).collect();
-    let missing: Vec<&str> = IGNORED.iter().copied().filter(|l| !have.contains(l)).collect();
+    let missing: Vec<&str> = IGNORED
+        .iter()
+        .copied()
+        .filter(|l| !have.contains(l))
+        .collect();
     if missing.is_empty() {
         return old.to_owned();
     }
@@ -99,9 +113,14 @@ pub fn gitignore(old: &str) -> String {
 /// `pyproject.toml` (or a new one) with what the graph program needs, formatting kept, and
 /// the warnings. `Err` when a value it needs to change has an unexpected type.
 pub fn pyproject(old: Option<&str>) -> Result<(String, Vec<String>), String> {
-    let mut doc: DocumentMut = old.unwrap_or("").parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc: DocumentMut = old
+        .unwrap_or("")
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut warnings = Vec::new();
-    if let Some(Item::Value(TomlValue::String(s))) = doc.get("project").and_then(|p| p.get("requires-python")) {
+    if let Some(Item::Value(TomlValue::String(s))) =
+        doc.get("project").and_then(|p| p.get("requires-python"))
+    {
         let spec = s.value();
         if admits(spec, &[3, 14]) == Some(false) {
             warnings.push(format!(
@@ -131,7 +150,10 @@ pub fn pyproject(old: Option<&str>) -> Result<(String, Vec<String>), String> {
 }
 
 /// The table at `path`, created (without a header of its own for the parents) if missing.
-fn table<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut dyn toml_edit::TableLike, String> {
+fn table<'a>(
+    doc: &'a mut DocumentMut,
+    path: &[&str],
+) -> Result<&'a mut dyn toml_edit::TableLike, String> {
     let mut t: &mut dyn toml_edit::TableLike = doc.as_table_mut();
     for (i, key) in path.iter().enumerate() {
         if t.get(key).is_none() {
@@ -141,13 +163,20 @@ fn table<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut dyn toml
             t.insert(key, Item::Table(new));
         }
         let at = path[..=i].join(".");
-        t = t.get_mut(key).and_then(Item::as_table_like_mut).ok_or_else(|| format!("{at} is not a table"))?;
+        t = t
+            .get_mut(key)
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| format!("{at} is not a table"))?;
     }
     Ok(t)
 }
 
 /// Add `values` to the string array `key` (created if missing), each unless it is there.
-fn add_to_array(t: &mut dyn toml_edit::TableLike, key: &str, values: &[&str]) -> Result<(), String> {
+fn add_to_array(
+    t: &mut dyn toml_edit::TableLike,
+    key: &str,
+    values: &[&str],
+) -> Result<(), String> {
     if t.get(key).is_none() {
         t.insert(key, toml_edit::value(Array::new()));
     }
@@ -163,7 +192,12 @@ fn add_to_array(t: &mut dyn toml_edit::TableLike, key: &str, values: &[&str]) ->
 }
 
 /// Set the Python version `key` to 3.14, warning when it replaces another one.
-fn set_version(t: &mut dyn toml_edit::TableLike, key: &str, at: &str, warnings: &mut Vec<String>) -> Result<(), String> {
+fn set_version(
+    t: &mut dyn toml_edit::TableLike,
+    key: &str,
+    at: &str,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     match t.get(key) {
         None => {}
         Some(Item::Value(TomlValue::String(s))) if s.value() == PYTHON => return Ok(()),
@@ -183,18 +217,29 @@ fn admits(spec: &str, version: &[u64]) -> Option<bool> {
     let cmp = |v: &[u64]| {
         let n = v.len().max(version.len());
         let at = |x: &[u64], i: usize| x.get(i).copied().unwrap_or(0);
-        (0..n).map(|i| at(version, i).cmp(&at(v, i))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+        (0..n)
+            .map(|i| at(version, i).cmp(&at(v, i)))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
     };
-    let prefix = |v: &[u64]| version.iter().take(v.len()).eq(v.iter()) || v.len() > version.len() && v[version.len()..].iter().all(|&x| x == 0);
+    let prefix = |v: &[u64]| {
+        version.iter().take(v.len()).eq(v.iter())
+            || v.len() > version.len() && v[version.len()..].iter().all(|&x| x == 0)
+    };
     for clause in spec.split(',').map(str::trim).filter(|c| !c.is_empty()) {
-        let op_len = clause.find(|c: char| c.is_ascii_digit() || c.is_whitespace()).unwrap_or(clause.len());
+        let op_len = clause
+            .find(|c: char| c.is_ascii_digit() || c.is_whitespace())
+            .unwrap_or(clause.len());
         let (op, v) = clause.split_at(op_len);
         let v = v.trim();
         let (v, wildcard) = match v.strip_suffix(".*") {
             Some(v) => (v, true),
             None => (v, false),
         };
-        let parts: Vec<u64> = v.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        let parts: Vec<u64> = v
+            .split('.')
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
         use std::cmp::Ordering::*;
         let ok = match (op, wildcard) {
             (">=", false) => cmp(&parts) != Less,
@@ -205,7 +250,9 @@ fn admits(spec: &str, version: &[u64]) -> Option<bool> {
             ("!=", false) => cmp(&parts) != Equal,
             ("==", true) => prefix(&parts),
             ("!=", true) => !prefix(&parts),
-            ("~=", false) if parts.len() >= 2 => cmp(&parts) != Less && prefix(&parts[..parts.len() - 1]),
+            ("~=", false) if parts.len() >= 2 => {
+                cmp(&parts) != Less && prefix(&parts[..parts.len() - 1])
+            }
             _ => return None,
         };
         if !ok {
@@ -314,7 +361,11 @@ python-version = "3.12"
         "#);
         let (again, warnings) = pyproject(Some(&text)).unwrap();
         assert_eq!(again, text);
-        assert_eq!(warnings.len(), 1, "only requires-python is left: {warnings:?}");
+        assert_eq!(
+            warnings.len(),
+            1,
+            "only requires-python is left: {warnings:?}"
+        );
     }
 
     #[test]
@@ -346,12 +397,16 @@ python-version = "3.12"
     #[test]
     fn example_uses_xins_nixpkgs() {
         let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../flake.lock");
-        let Ok(lock) = fs::read_to_string(&lock) else { return };
+        let Ok(lock) = fs::read_to_string(&lock) else {
+            return;
+        };
         let lock = xin_store::Value::decode_lenient(lock.as_bytes()).unwrap();
         let rev = |v: &xin_store::Value| -> Option<String> {
             let mut v = v;
             for k in ["nodes", "nixpkgs", "locked", "rev"] {
-                let xin_store::Value::Object(o) = v else { return None };
+                let xin_store::Value::Object(o) = v else {
+                    return None;
+                };
                 v = o.get(k)?;
             }
             match v {
@@ -360,6 +415,9 @@ python-version = "3.12"
             }
         };
         let rev = rev(&lock).expect("flake.lock has nixpkgs' rev");
-        assert!(EXAMPLE.contains(&format!("github:NixOS/nixpkgs/{rev}\"")), "update the example's nixpkgs to {rev}");
+        assert!(
+            EXAMPLE.contains(&format!("github:NixOS/nixpkgs/{rev}\"")),
+            "update the example's nixpkgs to {rev}"
+        );
     }
 }

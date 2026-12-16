@@ -5,8 +5,8 @@
 //! re-executes itself inside `systemd-run --user --scope -p Delegate=yes`.
 //! Set `XIN_SKIP_SANDBOX_TESTS=1` where none of this exists (e.g. the Nix build sandbox).
 
-use std::collections::BTreeMap;
 use fs_err as fs;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -27,7 +27,13 @@ fn scoped(name: &str) -> bool {
     let st = Command::new("systemd-run")
         .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
         .arg(exe)
-        .args([name, "--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            name,
+            "--exact",
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("XIN_IN_SCOPE", "1")
         .status()
         .expect("systemd-run");
@@ -36,8 +42,8 @@ fn scoped(name: &str) -> bool {
 }
 
 const APPLETS: &[&str] = &[
-    "sh", "echo", "cat", "wc", "id", "nproc", "pwd", "ls", "ln", "head", "dd", "sleep", "od", "touch", "mkdir",
-    "date", "printf", "tr", "tail", "cut", "grep", "wget",
+    "sh", "echo", "cat", "wc", "id", "nproc", "pwd", "ls", "ln", "head", "dd", "sleep", "od",
+    "touch", "mkdir", "date", "printf", "tr", "tail", "cut", "grep", "wget",
 ];
 
 struct Env {
@@ -48,7 +54,9 @@ struct Env {
 }
 
 fn env() -> Env {
-    let busybox = PathBuf::from(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP (static busybox) must be set"));
+    let busybox = PathBuf::from(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP (static busybox) must be set"),
+    );
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
     let sup = Supervisor::enter().unwrap();
@@ -64,9 +72,16 @@ fn env() -> Env {
 fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJob {
     BuildJob {
         base: e.base.into(),
-        argv: vec![b"/bin/sh".to_vec(), b"-ec".to_vec(), script.as_bytes().to_vec()],
+        argv: vec![
+            b"/bin/sh".to_vec(),
+            b"-ec".to_vec(),
+            script.as_bytes().to_vec(),
+        ],
         env: BTreeMap::new(),
-        inputs: inputs.iter().map(|(n, id)| (n.to_string(), Input::one(*id))).collect(),
+        inputs: inputs
+            .iter()
+            .map(|(n, id)| (n.to_string(), Input::one(*id)))
+            .collect(),
         path: vec![],
         outputs: outputs.iter().map(|s| s.to_string()).collect(),
         salt: String::new(),
@@ -96,7 +111,12 @@ fn hello_and_rebuild_is_same() {
         return;
     }
     let e = env();
-    let job = sh(&e, "echo hello > greeting; echo to-stderr >&2", &[], &["out"]);
+    let job = sh(
+        &e,
+        "echo hello > greeting; echo to-stderr >&2",
+        &[],
+        &["out"],
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let (outs, claim) = built(&o);
     assert_eq!(claim, &ClaimOutcome::New);
@@ -105,7 +125,9 @@ fn hello_and_rebuild_is_same() {
     assert_eq!(e.store.lookup(&o.ih).unwrap().unwrap().outputs, *outs);
     // The execution record is canonical and names the outputs.
     let rec = fs::read(e.store.root().join(&o.record)).unwrap();
-    let Value::Object(m) = Value::decode_lenient(&rec).unwrap() else { panic!() };
+    let Value::Object(m) = Value::decode_lenient(&rec).unwrap() else {
+        panic!()
+    };
     assert_eq!(m["status"], Value::str("ok"));
 
     let again = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
@@ -132,8 +154,16 @@ fn identity_inside_the_sandbox() {
     assert_eq!(read_out(&e, &out, "uid"), "1000\n");
     assert_eq!(read_out(&e, &out, "gid"), "100\n");
     assert_eq!(read_out(&e, &out, "env"), "/homeless UTC C 315532800\n");
-    assert_eq!(read_out(&e, &out, "netdevs"), "lo\n", "no network but loopback (D-29)");
-    assert_eq!(read_out(&e, &out, "base_year"), "1980\n", "inputs carry normalized mtimes");
+    assert_eq!(
+        read_out(&e, &out, "netdevs"),
+        "lo\n",
+        "no network but loopback (D-29)"
+    );
+    assert_eq!(
+        read_out(&e, &out, "base_year"),
+        "1980\n",
+        "inputs carry normalized mtimes"
+    );
 }
 
 #[test]
@@ -142,7 +172,13 @@ fn inputs_are_relative_readonly_and_referenced() {
         return;
     }
     let e = env();
-    let a = run_build(&e.store, &e.sup, &sh(&e, "printf 'a\\nb\\nc\\n' > lines", &[], &["out"]), &Hints::default()).unwrap();
+    let a = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "printf 'a\\nb\\nc\\n' > lines", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     let data = built(&a).0["out"];
 
     let job = sh(
@@ -155,11 +191,21 @@ fn inputs_are_relative_readonly_and_referenced() {
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "count").trim(), "3");
-    assert_eq!(read_out(&e, &out, "where"), format!("../../{}\n", data.digest.sharded_path()));
+    assert_eq!(
+        read_out(&e, &out, "where"),
+        format!("../../{}\n", data.digest.sharded_path())
+    );
     assert_eq!(read_out(&e, &out, "ro"), "readonly\n");
     // The relative symlink works outside the sandbox too (same store).
-    assert_eq!(fs::read_to_string(e.store.object_path(&out).join("link")).unwrap(), "a\nb\nc\n");
-    assert_eq!(e.store.refs(&out).unwrap(), vec![data], "reference recorded (runtime closure)");
+    assert_eq!(
+        fs::read_to_string(e.store.object_path(&out).join("link")).unwrap(),
+        "a\nb\nc\n"
+    );
+    assert_eq!(
+        e.store.refs(&out).unwrap(),
+        vec![data],
+        "reference recorded (runtime closure)"
+    );
 }
 
 #[test]
@@ -168,7 +214,12 @@ fn multiple_outputs() {
         return;
     }
     let e = env();
-    let job = sh(&e, "echo table > t.tsv; echo plot > $out_plots/p.svg", &[], &["out", "plots"]);
+    let job = sh(
+        &e,
+        "echo table > t.tsv; echo plot > $out_plots/p.svg",
+        &[],
+        &["out", "plots"],
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let outs = built(&o).0;
     assert_eq!(read_out(&e, &outs["out"], "t.tsv"), "table\n");
@@ -195,21 +246,44 @@ fn captured_absolute_path_fails() {
         return;
     }
     let e = env();
-    let o = run_build(&e.store, &e.sup, &sh(&e, "echo fine > ok; pwd > where", &[], &["out"]), &Hints::default()).unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "echo fine > ok; pwd > where", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     match &o.status {
-        Status::Failed(Failure::Commit(msg)) => assert!(msg.contains("absolute path captured"), "{msg}"),
+        Status::Failed(Failure::Commit(msg)) => {
+            assert!(msg.contains("absolute path captured"), "{msg}")
+        }
         other => panic!("{other:?}"),
     }
-    assert!(e.store.lookup(&o.ih).unwrap().is_none(), "no realisation for a failed build");
+    assert!(
+        e.store.lookup(&o.ih).unwrap().is_none(),
+        "no realisation for a failed build"
+    );
     // The capture is reported with location and context ...
     assert_eq!(o.captures_total, 1);
     let c = &o.captures[0];
-    assert_eq!((c.path.to_str().unwrap(), c.offset, c.pattern.as_str()), ("where", 0, "sandbox root"));
-    assert!(c.excerpt.starts_with("/xin-") && c.excerpt.ends_with("/o/_out/out\n"), "{}", c.excerpt);
+    assert_eq!(
+        (c.path.to_str().unwrap(), c.offset, c.pattern.as_str()),
+        ("where", 0, "sandbox root")
+    );
+    assert!(
+        c.excerpt.starts_with("/xin-") && c.excerpt.ends_with("/o/_out/out\n"),
+        "{}",
+        c.excerpt
+    );
     let rec = Value::decode_lenient(&fs::read(e.store.root().join(&o.record)).unwrap()).unwrap();
     let Value::Object(rec) = rec else { panic!() };
-    let Some(Value::Array(caps)) = rec.get("captures") else { panic!("{rec:?}") };
-    assert!(matches!(&caps[0], Value::Object(c) if c.contains_key("excerpt")), "{caps:?}");
+    let Some(Value::Array(caps)) = rec.get("captures") else {
+        panic!("{rec:?}")
+    };
+    assert!(
+        matches!(&caps[0], Value::Object(c) if c.contains_key("excerpt")),
+        "{caps:?}"
+    );
     // ... and the output is kept for inspection, writable again.
     let kept = e.store.root().join(o.failed.as_ref().unwrap()).join("out");
     assert_eq!(fs::read_to_string(kept.join("ok")).unwrap(), "fine\n");
@@ -222,10 +296,19 @@ fn failing_job() {
         return;
     }
     let e = env();
-    let o = run_build(&e.store, &e.sup, &sh(&e, "echo oops >&2; exit 3", &[], &["out"]), &Hints::default()).unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "echo oops >&2; exit 3", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     assert_eq!(o.status, Status::Failed(Failure::Exit(3)));
     assert_eq!(log(&e, &o.stderr), "oops\n");
-    assert!(o.failed.is_some(), "failed outputs are kept for every failure");
+    assert!(
+        o.failed.is_some(),
+        "failed outputs are kept for every failure"
+    );
 }
 
 #[test]
@@ -235,8 +318,13 @@ fn list_and_labelled_inputs() {
     }
     let e = env();
     let mk = |content: &str| {
-        let o = run_build(&e.store, &e.sup, &sh(&e, &format!("echo {content} > x"), &[], &["out"]), &Hints::default())
-            .unwrap();
+        let o = run_build(
+            &e.store,
+            &e.sup,
+            &sh(&e, &format!("echo {content} > x"), &[], &["out"]),
+            &Hints::default(),
+        )
+        .unwrap();
         built(&o).0["out"]
     };
     let (a, b, c) = (mk("a"), mk("b"), mk("c"));
@@ -248,17 +336,36 @@ fn list_and_labelled_inputs() {
         &["out"],
     );
     job.inputs.insert("samples".into(), Input::list([c, a, b]));
-    job.inputs
-        .insert("lab".into(), Input::labelled([("s2".into(), b), ("s1".into(), a)]));
+    job.inputs.insert(
+        "lab".into(),
+        Input::labelled([("s2".into(), b), ("s1".into(), a)]),
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
-    assert_eq!(read_out(&e, &out, "list"), "c\na\nb\n", "list order is kept");
-    assert_eq!(read_out(&e, &out, "lab"), "a\nb\n", "labelled inputs in label order");
+    assert_eq!(
+        read_out(&e, &out, "list"),
+        "c\na\nb\n",
+        "list order is kept"
+    );
+    assert_eq!(
+        read_out(&e, &out, "lab"),
+        "a\nb\n",
+        "labelled inputs in label order"
+    );
     assert_eq!(read_out(&e, &out, "labels"), "s1 s2\n");
-    let rel = |id: Id| format!("{{\"kind\":\"xin\",\"path\":\"../../{}\"}}", id.digest.sharded_path());
+    let rel = |id: Id| {
+        format!(
+            "{{\"kind\":\"xin\",\"path\":\"../../{}\"}}",
+            id.digest.sharded_path()
+        )
+    };
     let expect = format!(
         "{{\"lab\":{{\"s1\":{},\"s2\":{}}},\"samples\":[{},{},{}]}}",
-        rel(a), rel(b), rel(c), rel(a), rel(b)
+        rel(a),
+        rel(b),
+        rel(c),
+        rel(a),
+        rel(b)
     );
     assert_eq!(json(&read_out(&e, &out, "inputs.json")), json(&expect));
     // The copied inputs.json contains the input paths, so all three are references.
@@ -275,7 +382,13 @@ fn xin_root_for_scripts_that_cd() {
         return;
     }
     let e = env();
-    let a = run_build(&e.store, &e.sup, &sh(&e, "printf '1\\n2\\n' > lines", &[], &["out"]), &Hints::default()).unwrap();
+    let a = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "printf '1\\n2\\n' > lines", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     let data = built(&a).0["out"];
     let job = sh(
         &e,
@@ -293,23 +406,42 @@ fn enter_failed_attempt_and_gc() {
         return;
     }
     let e = env();
-    let a = run_build(&e.store, &e.sup, &sh(&e, "echo input > x", &[], &["out"]), &Hints::default()).unwrap();
+    let a = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "echo input > x", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     let data = built(&a).0["out"];
-    let job = sh(&e, "cat $in_data/x > partial; echo to-stderr >&2; exit 1", &[("data", data)], &["out"]);
+    let job = sh(
+        &e,
+        "cat $in_data/x > partial; echo to-stderr >&2; exit 1",
+        &[("data", data)],
+        &["out"],
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let failed = o.failed.clone().unwrap();
     // Its logs next to its outputs (D-79).
-    assert_eq!(
-        log(&e, &o.stderr), "to-stderr\n");
+    assert_eq!(log(&e, &o.stderr), "to-stderr\n");
     assert_eq!(log(&e, &o.stdout), "");
 
     // Same sandbox again: inputs at the same relative paths, outputs writable from the
     // kept failure, the job's command in /etc/xin/rerun.
     let cmd = "cat partial > seen; cat $in_data/x >> seen; echo fixed > fixed; grep -q 'exit 1' /etc/xin/rerun && echo rerun-ok >> seen";
-    let st = enter_failed(&e.store, &e.sup, &failed, Some(vec!["/bin/sh".into(), "-ec".into(), cmd.into()])).unwrap();
+    let st = enter_failed(
+        &e.store,
+        &e.sup,
+        &failed,
+        Some(vec!["/bin/sh".into(), "-ec".into(), cmd.into()]),
+    )
+    .unwrap();
     assert!(st.success());
     let dir = e.store.root().join(&failed).join("out");
-    assert_eq!(fs::read_to_string(dir.join("seen")).unwrap(), "input\ninput\nrerun-ok\n");
+    assert_eq!(
+        fs::read_to_string(dir.join("seen")).unwrap(),
+        "input\ninput\nrerun-ok\n"
+    );
     assert_eq!(fs::read_to_string(dir.join("fixed")).unwrap(), "fixed\n");
 
     // gc failed: keep the newest N per IH.
@@ -338,7 +470,12 @@ fn inputs_from_another_store_via_glue() {
     e.store.add_glue(&genome, &shared).unwrap();
     assert!(e.store.available(&genome) && !e.store.has_object(&genome));
 
-    let job = sh(&e, "cat $in_genome/genome.fa > copy; ln -s $in_genome/genome.fa link", &[("genome", genome)], &["out"]);
+    let job = sh(
+        &e,
+        "cat $in_genome/genome.fa > copy; ln -s $in_genome/genome.fa link",
+        &[("genome", genome)],
+        &["out"],
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "copy"), ">chr1\nACGT\n");
@@ -360,16 +497,40 @@ fn memory_limit_kills_with_oom() {
         },
         ..Hints::default()
     };
-    let o = run_build(&e.store, &e.sup, &sh(&e, "dd if=/dev/zero of=/dev/null bs=256M count=1", &[], &["out"]), &hints)
-        .unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(
+            &e,
+            "dd if=/dev/zero of=/dev/null bs=256M count=1",
+            &[],
+            &["out"],
+        ),
+        &hints,
+    )
+    .unwrap();
     assert_eq!(o.status, Status::Failed(Failure::OutOfMemory));
     assert!(o.usage.memory_peak_bytes <= 64 << 20);
 
     // The same job within its limit succeeds, and the peak is measured.
-    let o = run_build(&e.store, &e.sup, &sh(&e, "dd if=/dev/zero of=/dev/null bs=32M count=1", &[], &["out"]), &hints)
-        .unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(
+            &e,
+            "dd if=/dev/zero of=/dev/null bs=32M count=1",
+            &[],
+            &["out"],
+        ),
+        &hints,
+    )
+    .unwrap();
     built(&o);
-    assert!(o.usage.memory_peak_bytes >= 32 << 20, "peak {}", o.usage.memory_peak_bytes);
+    assert!(
+        o.usage.memory_peak_bytes >= 32 << 20,
+        "peak {}",
+        o.usage.memory_peak_bytes
+    );
 }
 
 #[test]
@@ -385,7 +546,13 @@ fn cores_limit() {
         },
         ..Hints::default()
     };
-    let o = run_build(&e.store, &e.sup, &sh(&e, "nproc > n; echo $OMP_NUM_THREADS > omp", &[], &["out"]), &hints).unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "nproc > n; echo $OMP_NUM_THREADS > omp", &[], &["out"]),
+        &hints,
+    )
+    .unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "n"), "2\n");
     assert_eq!(read_out(&e, &out, "omp"), "2\n");
@@ -402,7 +569,13 @@ fn walltime_kills_the_whole_tree() {
         walltime: Some(Duration::from_millis(500)),
         ..Hints::default()
     };
-    let o = run_build(&e.store, &e.sup, &sh(&e, "sleep 100 & sleep 100", &[], &["out"]), &hints).unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "sleep 100 & sleep 100", &[], &["out"]),
+        &hints,
+    )
+    .unwrap();
     assert_eq!(o.status, Status::Failed(Failure::Timeout));
     assert!(o.wall < Duration::from_secs(5));
 }
@@ -445,10 +618,19 @@ fn deadlock_is_killed() {
     fs::copy(std::env::current_exe().unwrap(), dir.join("exe")).unwrap();
     let mut ld = None;
     for line in fs::read_to_string("/proc/self/maps").unwrap().lines() {
-        let Some(path) = line.split_whitespace().nth(5).filter(|p| p.starts_with('/') && p.contains(".so")) else {
+        let Some(path) = line
+            .split_whitespace()
+            .nth(5)
+            .filter(|p| p.starts_with('/') && p.contains(".so"))
+        else {
             continue;
         };
-        let name = Path::new(path).file_name().unwrap().to_str().unwrap().to_owned();
+        let name = Path::new(path)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
         if name.starts_with("ld-linux") {
             ld = Some(name.clone());
         }
@@ -458,7 +640,8 @@ fn deadlock_is_killed() {
     }
     let ld = ld.expect("the dynamic loader is mapped");
     let (helper, _) = e.store.ingest(&dir).unwrap();
-    let script = format!("$in_h/{ld} --library-path $in_h $in_h/exe deadlock_helper --exact --nocapture");
+    let script =
+        format!("$in_h/{ld} --library-path $in_h $in_h/exe deadlock_helper --exact --nocapture");
     let mut job = sh(&e, &script, &[("h", helper)], &["out"]);
     job.env.insert("XIN_DEADLOCK_HELPER".into(), b"1".to_vec());
     let hints = Hints {
@@ -470,11 +653,19 @@ fn deadlock_is_killed() {
     let o = run_build(&e.store, &e.sup, &job, &hints).unwrap();
     match &o.status {
         Status::Failed(Failure::Deadlock(d)) => {
-            assert!(d.starts_with("deadlock_helper (pid ") && d.ends_with("): its thread waits on a lock nothing can release"), "{d}");
+            assert!(
+                d.starts_with("deadlock_helper (pid ")
+                    && d.ends_with("): its thread waits on a lock nothing can release"),
+                "{d}"
+            );
         }
         s => panic!("expected a deadlock, got {s:?}\n{}", log(&e, &o.stderr)),
     }
-    assert!(o.wall < Duration::from_secs(20), "killed long before its walltime: {:?}", o.wall);
+    assert!(
+        o.wall < Duration::from_secs(20),
+        "killed long before its walltime: {:?}",
+        o.wall
+    );
     let rec = fs::read_to_string(e.store.root().join(&o.record)).unwrap();
     assert!(rec.contains("\"deadlock\""), "{rec}");
 
@@ -494,14 +685,24 @@ fn background_processes_do_not_survive() {
     let o = run_build(
         &e.store,
         &e.sup,
-        &sh(&e, "(sleep 0.3; echo late > late) & echo done > done", &[], &["out"]),
+        &sh(
+            &e,
+            "(sleep 0.3; echo late > late) & echo done > done",
+            &[],
+            &["out"],
+        ),
         &Hints::default(),
     )
     .unwrap();
     let out = built(&o).0["out"];
     std::thread::sleep(Duration::from_millis(600));
     assert!(!e.store.object_path(&out).join("late").exists());
-    assert_eq!(xin_store::hash_path(&e.store.object_path(&out)).unwrap().oh(), out);
+    assert_eq!(
+        xin_store::hash_path(&e.store.object_path(&out))
+            .unwrap()
+            .oh(),
+        out
+    );
 }
 
 // ---- nix nodes (D-35) ----
@@ -510,8 +711,13 @@ fn background_processes_do_not_survive() {
 /// takes busybox from there, so it needs neither nixpkgs nor network).
 fn nix_ok(name: &str) -> bool {
     let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
-    if std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !bb.starts_with("/nix/store/") || !nix::available() {
-        eprintln!("{name}: skipped (needs Nix and XIN_BOOTSTRAP in /nix/store; or XIN_SKIP_NIX_TESTS)");
+    if std::env::var_os("XIN_SKIP_NIX_TESTS").is_some()
+        || !bb.starts_with("/nix/store/")
+        || !nix::available()
+    {
+        eprintln!(
+            "{name}: skipped (needs Nix and XIN_BOOTSTRAP in /nix/store; or XIN_SKIP_NIX_TESTS)"
+        );
         return false;
     }
     true
@@ -548,12 +754,20 @@ fn test_flake(dir: &Path, message: &str) -> String {
     fs::create_dir_all(dir).unwrap();
     fs::write(
         dir.join("flake.nix"),
-        TEST_FLAKE.replace("@BB@", bb.to_str().unwrap()).replace("@MESSAGE@", message),
+        TEST_FLAKE
+            .replace("@BB@", bb.to_str().unwrap())
+            .replace("@MESSAGE@", message),
     )
     .unwrap();
     let flake = format!("path:{}", dir.display());
     let st = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock", &flake])
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "lock",
+            &flake,
+        ])
         .status()
         .unwrap();
     assert!(st.success());
@@ -563,7 +777,8 @@ fn test_flake(dir: &Path, message: &str) -> String {
 fn nix_job(e: &Env, script: &str, tools: &[(&str, &NixPath)]) -> BuildJob {
     let mut job = sh(e, script, &[], &["out"]);
     for (name, p) in tools {
-        job.inputs.insert(name.to_string(), Input::one((*p).clone()));
+        job.inputs
+            .insert(name.to_string(), Input::one((*p).clone()));
         job.path.push(name.to_string());
     }
     job
@@ -571,7 +786,9 @@ fn nix_job(e: &Env, script: &str, tools: &[(&str, &NixPath)]) -> BuildJob {
 
 #[test]
 fn nix_tool_on_path_with_its_closure_only() {
-    if !nix_ok("nix_tool_on_path_with_its_closure_only") || !scoped("nix_tool_on_path_with_its_closure_only") {
+    if !nix_ok("nix_tool_on_path_with_its_closure_only")
+        || !scoped("nix_tool_on_path_with_its_closure_only")
+    {
         return;
     }
     let e = env();
@@ -581,43 +798,79 @@ fn nix_tool_on_path_with_its_closure_only() {
     let spec = NixSpec::attr(&flake, None);
     let r = resolve(&e.store, &mut lock, &spec, Some("tools.greet")).unwrap();
     assert_eq!(r.how, How::Resolved);
-    let [greet] = &r.paths[..] else { panic!("{:?}", r.paths) };
+    let [greet] = &r.paths[..] else {
+        panic!("{:?}", r.paths)
+    };
     assert!(greet.basename().ends_with("-greet"));
 
     // Imported and rooted: one record per closure path, one GC root for the top.
     let rec = e.store.nix_import(greet).unwrap().unwrap();
-    let [msg] = &rec.refs[..] else { panic!("{:?}", rec.refs) };
+    let [msg] = &rec.refs[..] else {
+        panic!("{:?}", rec.refs)
+    };
     assert!(e.store.nix_import(msg).unwrap().is_some());
     let root = e.store.root().join("roots/nix").join(greet.basename());
     assert_eq!(fs::read_link(&root).unwrap(), greet.as_path());
 
-    let job = nix_job(&e, "greet > said; echo $in_greet > where; ls /nix/store > visible; cat $XIN_INPUTS > inputs", &[("greet", greet)]);
+    let job = nix_job(
+        &e,
+        "greet > said; echo $in_greet > where; ls /nix/store > visible; cat $XIN_INPUTS > inputs",
+        &[("greet", greet)],
+    );
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "said"), "hello-from-nix\n");
     assert_eq!(read_out(&e, &out, "where"), format!("{greet}\n"));
     let mut want = [greet.basename(), msg.basename()];
     want.sort();
-    assert_eq!(read_out(&e, &out, "visible"), want.join("\n") + "\n", "only the closure is mounted");
-    assert_eq!(json(&read_out(&e, &out, "inputs")), json(&format!("{{\"greet\":{{\"kind\":\"nix\",\"path\":\"{greet}\"}}}}")));
+    assert_eq!(
+        read_out(&e, &out, "visible"),
+        want.join("\n") + "\n",
+        "only the closure is mounted"
+    );
+    assert_eq!(
+        json(&read_out(&e, &out, "inputs")),
+        json(&format!(
+            "{{\"greet\":{{\"kind\":\"nix\",\"path\":\"{greet}\"}}}}"
+        ))
+    );
     // `where` names greet and `visible` both basenames: runtime Nix references.
     let mut refs = vec![greet.clone(), msg.clone()];
     refs.sort();
     assert_eq!(e.store.nix_refs(&out).unwrap(), refs);
 
     // A downstream job gets that runtime dependency mounted without declaring it.
-    let down = sh(&e, "p=$(cat $in_up/where); $p/bin/greet > again", &[("up", out)], &["out"]);
+    let down = sh(
+        &e,
+        "p=$(cat $in_up/where); $p/bin/greet > again",
+        &[("up", out)],
+        &["out"],
+    );
     let o2 = run_build(&e.store, &e.sup, &down, &Hints::default()).unwrap();
-    assert_eq!(read_out(&e, &built(&o2).0["out"], "again"), "hello-from-nix\n");
+    assert_eq!(
+        read_out(&e, &built(&o2).0["out"], "again"),
+        "hello-from-nix\n"
+    );
 
     // The recipe records the store path, so IH follows the Nix path.
-    let recipe = fs::read_to_string(e.store.root().join("d").join(format!("{}.json", o.ih.digest.sharded_path()))).unwrap();
-    assert!(recipe.contains(&format!("\"greet\":\"{greet}\"")), "{recipe}");
+    let recipe = fs::read_to_string(
+        e.store
+            .root()
+            .join("d")
+            .join(format!("{}.json", o.ih.digest.sharded_path())),
+    )
+    .unwrap();
+    assert!(
+        recipe.contains(&format!("\"greet\":\"{greet}\"")),
+        "{recipe}"
+    );
 }
 
 #[test]
 fn nix_lock_pins_and_local_flakes_are_rechecked() {
-    if !nix_ok("nix_lock_pins_and_local_flakes_are_rechecked") || !scoped("nix_lock_pins_and_local_flakes_are_rechecked") {
+    if !nix_ok("nix_lock_pins_and_local_flakes_are_rechecked")
+        || !scoped("nix_lock_pins_and_local_flakes_are_rechecked")
+    {
         return;
     }
     let e = env();
@@ -641,10 +894,16 @@ fn nix_lock_pins_and_local_flakes_are_rechecked() {
     let changed = resolve(&e.store, &mut lock, &spec, Some("j")).unwrap();
     assert_eq!(changed.how, How::Resolved);
     assert_ne!(changed.paths, first.paths);
-    assert_eq!(fs::read_to_string(changed.paths[0].as_path()).unwrap(), "second\n");
+    assert_eq!(
+        fs::read_to_string(changed.paths[0].as_path()).unwrap(),
+        "second\n"
+    );
     lock.save().unwrap();
     let text = fs::read_to_string(&lock_path).unwrap();
-    assert!(text.contains(changed.paths[0].as_str()) && !text.contains(first.paths[0].as_str()), "{text}");
+    assert!(
+        text.contains(changed.paths[0].as_str()) && !text.contains(first.paths[0].as_str()),
+        "{text}"
+    );
 
     // A remote (non-local) ref is answered from its pin without asking Nix.
     let remote = NixSpec::attr("github:example/does-not-exist", Some("x"));
@@ -653,7 +912,10 @@ fn nix_lock_pins_and_local_flakes_are_rechecked() {
         Value::object([
             ("locked", Value::str("github:example/does-not-exist/0000")),
             ("source_nar_hash", Value::str("sha256-x")),
-            ("paths", Value::Array(vec![Value::str(changed.paths[0].as_str())])),
+            (
+                "paths",
+                Value::Array(vec![Value::str(changed.paths[0].as_str())]),
+            ),
         ]),
         None,
     );
@@ -663,7 +925,9 @@ fn nix_lock_pins_and_local_flakes_are_rechecked() {
 
 #[test]
 fn nix_stale_flake_lock_names_the_changes() {
-    if !nix_ok("nix_stale_flake_lock_names_the_changes") || !scoped("nix_stale_flake_lock_names_the_changes") {
+    if !nix_ok("nix_stale_flake_lock_names_the_changes")
+        || !scoped("nix_stale_flake_lock_names_the_changes")
+    {
         return;
     }
     let e = env();
@@ -674,11 +938,25 @@ fn nix_stale_flake_lock_names_the_changes() {
     fs::remove_file(dir.join("flake.lock")).unwrap();
     let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
     let spec = NixSpec::attr(&flake, None);
-    let err = resolve(&e.store, &mut lock, &spec, None).unwrap_err().to_string();
-    assert!(err.contains("requires lock file changes but they're not allowed"), "{err}");
-    assert!(err.contains("flake.lock is missing or stale") && err.contains("• Added input 'bb'"), "{err}");
-    assert!(!dir.join("flake.lock").exists(), "the probe doesn't write the lock file");
-    assert!(lock.get(&spec.value()).is_none(), "a failed resolve pins nothing");
+    let err = resolve(&e.store, &mut lock, &spec, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("requires lock file changes but they're not allowed"),
+        "{err}"
+    );
+    assert!(
+        err.contains("flake.lock is missing or stale") && err.contains("• Added input 'bb'"),
+        "{err}"
+    );
+    assert!(
+        !dir.join("flake.lock").exists(),
+        "the probe doesn't write the lock file"
+    );
+    assert!(
+        lock.get(&spec.value()).is_none(),
+        "a failed resolve pins nothing"
+    );
 }
 
 #[test]
@@ -689,14 +967,30 @@ fn nix_base_environment() {
     let e = env();
     let flake = test_flake(&e._tmp.path().join("flake"), "unused");
     let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
-    let base = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, Some("base")), None).unwrap().paths[0].clone();
-    let mut job = sh(&e, "echo $PATH > path; ls /bin/sh /xin-base > ls 2>&1 || true", &[], &["out"]);
+    let base = resolve(
+        &e.store,
+        &mut lock,
+        &NixSpec::attr(&flake, Some("base")),
+        None,
+    )
+    .unwrap()
+    .paths[0]
+        .clone();
+    let mut job = sh(
+        &e,
+        "echo $PATH > path; ls /bin/sh /xin-base > ls 2>&1 || true",
+        &[],
+        &["out"],
+    );
     job.base = base.clone().into();
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
     assert_eq!(read_out(&e, &out, "path"), format!("{base}/bin\n"));
     let ls = read_out(&e, &out, "ls");
-    assert!(ls.contains("/bin/sh") && ls.contains("/xin-base: No such file"), "{ls}");
+    assert!(
+        ls.contains("/bin/sh") && ls.contains("/xin-base: No such file"),
+        "{ls}"
+    );
 }
 
 /// A job with a prelude (D-91), run cold: the runner runs the prelude and then the body in
@@ -708,7 +1002,10 @@ fn prelude_runs_cold() {
     if !nix_ok("prelude_runs_cold") || !scoped("prelude_runs_cold") {
         return;
     }
-    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+    let Some(python) = std::env::var("PYO3_PYTHON")
+        .ok()
+        .filter(|p| p.starts_with("/nix/store/"))
+    else {
         eprintln!("prelude_runs_cold: skipped (needs PYO3_PYTHON in /nix/store)");
         return;
     };
@@ -720,7 +1017,9 @@ fn prelude_runs_cold() {
             host: "h".into(),
             lang: "python".into(),
             interpreter: "$in_py/bin/python3".into(),
-            prelude: vec![Part::Text("import sys\nseen = sys.argv[:]\nX = 41\n".into())],
+            prelude: vec![Part::Text(
+                "import sys\nseen = sys.argv[:]\nX = 41\n".into(),
+            )],
             body: Part::Text(body.into()),
             args: "a b".into(),
             inputs: vec!["py".into()],
@@ -730,15 +1029,29 @@ fn prelude_runs_cold() {
         job.inputs.insert("py".into(), Input::one(py.clone()));
         job
     };
-    let ok = job("import sys\nwith open('out.txt', 'w') as f:\n    print(X + 1, seen, sys.argv, __name__, __file__, file=f)\n");
+    let ok = job(
+        "import sys\nwith open('out.txt', 'w') as f:\n    print(X + 1, seen, sys.argv, __name__, __file__, file=f)\n",
+    );
     let o = run_build(&e.store, &e.sup, &ok, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
-    assert_eq!(read_out(&e, &out, "out.txt"), "42 ['/tmp/xin-prelude-1.py'] ['/tmp/xin-script.py', 'a', 'b'] __main__ /tmp/xin-script.py\n");
+    assert_eq!(
+        read_out(&e, &out, "out.txt"),
+        "42 ['/tmp/xin-prelude-1.py'] ['/tmp/xin-script.py', 'a', 'b'] __main__ /tmp/xin-script.py\n"
+    );
 
-    let o = run_build(&e.store, &e.sup, &job("x = X\nraise ValueError('boom')\n"), &Hints::default()).unwrap();
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &job("x = X\nraise ValueError('boom')\n"),
+        &Hints::default(),
+    )
+    .unwrap();
     assert_eq!(o.status, Status::Failed(Failure::Exit(1)));
     let err = log(&e, &o.stderr);
-    assert!(err.contains("File \"/tmp/xin-script.py\", line 2") && err.contains("ValueError: boom"), "{err}");
+    assert!(
+        err.contains("File \"/tmp/xin-script.py\", line 2") && err.contains("ValueError: boom"),
+        "{err}"
+    );
     assert!(!err.contains("xin-run.py"), "{err}");
 }
 
@@ -754,7 +1067,10 @@ fn fork_host_runs_jobs_as_cold() {
     if !nix_ok("fork_host_runs_jobs_as_cold") || !scoped("fork_host_runs_jobs_as_cold") {
         return;
     }
-    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+    let Some(python) = std::env::var("PYO3_PYTHON")
+        .ok()
+        .filter(|p| p.starts_with("/nix/store/"))
+    else {
         eprintln!("fork_host_runs_jobs_as_cold: skipped (needs PYO3_PYTHON in /nix/store)");
         return;
     };
@@ -762,7 +1078,13 @@ fn fork_host_runs_jobs_as_cold() {
     let py = NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
     nix::import_rooted(&e.store, std::slice::from_ref(&py)).unwrap();
     let data = |text: &str| {
-        let o = run_build(&e.store, &e.sup, &sh(&e, &format!("printf '{text}' > d"), &[], &["out"]), &Hints::default()).unwrap();
+        let o = run_build(
+            &e.store,
+            &e.sup,
+            &sh(&e, &format!("printf '{text}' > d"), &[], &["out"]),
+            &Hints::default(),
+        )
+        .unwrap();
         built(&o).0["out"]
     };
     let (index, reads1, reads2) = (data("index"), data("r1"), data("r2"));
@@ -793,12 +1115,21 @@ with open('seen.json', 'w') as f:
             inputs: vec!["index".into(), "py".into()],
             env: vec![],
         };
-        let mut job = sh(&e, &fork.script(true), &[("index", index), ("reads", reads)], &["out"]);
+        let mut job = sh(
+            &e,
+            &fork.script(true),
+            &[("index", index), ("reads", reads)],
+            &["out"],
+        );
         job.inputs.insert("py".into(), Input::one(py.clone()));
         (job, fork)
     };
     let hint = |fork: &Fork, host: Option<Arc<Host>>| Hints {
-        fork: Some(ForkHint { fork: fork.clone(), host, cold: None }),
+        fork: Some(ForkHint {
+            fork: fork.clone(),
+            host,
+            cold: None,
+        }),
         ..Hints::default()
     };
 
@@ -810,21 +1141,45 @@ with open('seen.json', 'w') as f:
 
     let spec = HostSpec::of(&job1, &fork, 0);
     let host = Arc::new(Host::start(&e.store, &e.sup, spec, &Limits::default()).unwrap());
-    assert_eq!(host.wait_ready(Duration::from_secs(30)), Phase::Ready, "{:?}", host.phase());
+    assert_eq!(
+        host.wait_ready(Duration::from_secs(30)),
+        Phase::Ready,
+        "{:?}",
+        host.phase()
+    );
 
     // Forked: the same output (claimed as the same), for this job and another one.
     let forked = run_build(&e.store, &e.sup, &job1, &hint(&fork, Some(host.clone()))).unwrap();
-    assert_eq!(forked.fork.as_deref(), Some("forked"), "{}", log(&e, &forked.stderr));
+    assert_eq!(
+        forked.fork.as_deref(),
+        Some("forked"),
+        "{}",
+        log(&e, &forked.stderr)
+    );
     let (outs, claim) = built(&forked);
     if outs["out"] != cold_out {
-        let (c, f) = (read_out(&e, &cold_out, "seen.json"), read_out(&e, &outs["out"], "seen.json"));
-        let diff: Vec<String> = c.lines().zip(f.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("cold:   {a}\nforked: {b}")).collect();
+        let (c, f) = (
+            read_out(&e, &cold_out, "seen.json"),
+            read_out(&e, &outs["out"], "seen.json"),
+        );
+        let diff: Vec<String> = c
+            .lines()
+            .zip(f.lines())
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| format!("cold:   {a}\nforked: {b}"))
+            .collect();
         panic!("forked and cold differ:\n{}", diff.join("\n"));
     }
     assert!(matches!(claim, ClaimOutcome::Same), "{claim:?}");
     let seen = read_out(&e, &cold_out, "seen.json");
-    assert!(seen.contains("\"index\": \"index\"") && seen.contains("\"reads\": \"r1\""), "{seen}");
-    assert!(seen.contains(r"CapEff:\t0000000000000000") && seen.contains(r"NoNewPrivs:\t1"), "{seen}");
+    assert!(
+        seen.contains("\"index\": \"index\"") && seen.contains("\"reads\": \"r1\""),
+        "{seen}"
+    );
+    assert!(
+        seen.contains(r"CapEff:\t0000000000000000") && seen.contains(r"NoNewPrivs:\t1"),
+        "{seen}"
+    );
 
     let (job2, fork2) = job(prelude, reads2);
     let o = run_build(&e.store, &e.sup, &job2, &hint(&fork2, Some(host.clone()))).unwrap();
@@ -838,16 +1193,37 @@ with open('seen.json', 'w') as f:
     let o = run_build(&e.store, &e.sup, &bad, &hint(&badfork, Some(host.clone()))).unwrap();
     assert_eq!(o.fork.as_deref(), Some("forked"));
     assert_eq!(o.status, Status::Failed(Failure::Exit(1)));
-    assert!(log(&e, &o.stderr).contains("File \"/tmp/xin-script.py\", line 2"), "{}", log(&e, &o.stderr));
+    assert!(
+        log(&e, &o.stderr).contains("File \"/tmp/xin-script.py\", line 2"),
+        "{}",
+        log(&e, &o.stderr)
+    );
 
     // A forked job that deadlocks: the host forks no more, and the job runs cold, where it
     // deadlocks again: its own deadlock.
     let (mut stuck, mut stuckfork) = job(prelude, reads1);
-    stuckfork.body = Part::Text("import threading\nl = threading.Lock()\nl.acquire()\nl.acquire()\n".into());
+    stuckfork.body =
+        Part::Text("import threading\nl = threading.Lock()\nl.acquire()\nl.acquire()\n".into());
     *stuck.argv.last_mut().unwrap() = stuckfork.script(true).into_bytes();
-    let o = run_build(&e.store, &e.sup, &stuck, &Hints { deadlock_after: Some(Duration::from_secs(1)), ..hint(&stuckfork, Some(host.clone())) }).unwrap();
-    assert!(matches!(o.status, Status::Failed(Failure::Deadlock(_))), "{:?}", o.status);
-    assert_eq!(o.fork.as_deref(), Some("cold: it deadlocked in the fork host"));
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &stuck,
+        &Hints {
+            deadlock_after: Some(Duration::from_secs(1)),
+            ..hint(&stuckfork, Some(host.clone()))
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(o.status, Status::Failed(Failure::Deadlock(_))),
+        "{:?}",
+        o.status
+    );
+    assert_eq!(
+        o.fork.as_deref(),
+        Some("cold: it deadlocked in the fork host")
+    );
     assert!(matches!(host.phase(), Phase::Unsafe(_)));
 
     let rec = host.stop(&e.store).unwrap();
@@ -855,17 +1231,39 @@ with open('seen.json', 'w') as f:
     assert_eq!(rec.forked, 4);
     assert!(rec.ready_after.is_some());
     let x = fs::read_to_string(e.store.root().join(&rec.record)).unwrap();
-    assert!(x.contains("\"kind\": \"fork-host\"") && x.contains("\"forked\": 4"), "{x}");
+    assert!(
+        x.contains("\"kind\": \"fork-host\"") && x.contains("\"forked\": 4"),
+        "{x}"
+    );
 
     // A prelude that leaves a thread running: the host is unsafe, the job runs cold.
     let threads = "import threading, time\nthreading.Thread(target=time.sleep, args=(60,), name='stray', daemon=True).start()\n";
     let (job3, fork3) = job(&format!("{prelude}{threads}"), reads1);
-    let host = Arc::new(Host::start(&e.store, &e.sup, HostSpec::of(&job3, &fork3, 0), &Limits::default()).unwrap());
+    let host = Arc::new(
+        Host::start(
+            &e.store,
+            &e.sup,
+            HostSpec::of(&job3, &fork3, 0),
+            &Limits::default(),
+        )
+        .unwrap(),
+    );
     let phase = host.wait_ready(Duration::from_secs(30));
-    assert!(matches!(&phase, Phase::Unsafe(w) if w.contains("stray")), "{phase:?}");
+    assert!(
+        matches!(&phase, Phase::Unsafe(w) if w.contains("stray")),
+        "{phase:?}"
+    );
     let o = run_build(&e.store, &e.sup, &job3, &hint(&fork3, Some(host.clone()))).unwrap();
-    assert!(o.fork.as_deref().is_some_and(|f| f.starts_with("cold: ")), "{:?}", o.fork);
-    assert!(matches!(o.status, Status::Built { .. }), "{}", log(&e, &o.stderr));
+    assert!(
+        o.fork.as_deref().is_some_and(|f| f.starts_with("cold: ")),
+        "{:?}",
+        o.fork
+    );
+    assert!(
+        matches!(o.status, Status::Built { .. }),
+        "{}",
+        log(&e, &o.stderr)
+    );
     host.stop(&e.store).unwrap();
 }
 
@@ -887,25 +1285,56 @@ fn nix_paths_must_be_imported() {
 /// claim end up in the target store; the project store gets stubs.
 #[test]
 fn placed_build_brings_its_runtime_closure() {
-    if !nix_ok("placed_build_brings_its_runtime_closure") || !scoped("placed_build_brings_its_runtime_closure") {
+    if !nix_ok("placed_build_brings_its_runtime_closure")
+        || !scoped("placed_build_brings_its_runtime_closure")
+    {
         return;
     }
     let e = env();
-    let target = Store::init(&e._tmp.path().join("lab"), InitOptions { shared: true, ..Default::default() }).unwrap();
+    let target = Store::init(
+        &e._tmp.path().join("lab"),
+        InitOptions {
+            shared: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let flake = test_flake(&e._tmp.path().join("flake"), "placed");
     let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
-    let greet = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, None), None).unwrap().paths[0].clone();
-    let up = run_build(&e.store, &e.sup, &sh(&e, "echo up > f", &[], &["out"]), &Hints::default()).unwrap();
+    let greet = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, None), None)
+        .unwrap()
+        .paths[0]
+        .clone();
+    let up = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "echo up > f", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     let up = built(&up).0["out"];
-    let mut job = nix_job(&e, "greet > said; echo $in_greet > where; echo $in_up > up", &[("greet", &greet)]);
+    let mut job = nix_job(
+        &e,
+        "greet > said; echo $in_greet > where; echo $in_up > up",
+        &[("greet", &greet)],
+    );
     job.inputs.insert("up".into(), Input::one(up));
     let o = run_build_into(&e.store, &target, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
 
-    assert!(target.has_object(&out) && target.has_object(&up), "the output and what it references");
+    assert!(
+        target.has_object(&out) && target.has_object(&up),
+        "the output and what it references"
+    );
     assert!(!target.has_object(&e.base), "the build closure stays home");
     assert!(target.nix_available(&greet));
-    assert!(target.root().join("roots/nix").join(greet.basename()).exists());
+    assert!(
+        target
+            .root()
+            .join("roots/nix")
+            .join(greet.basename())
+            .exists()
+    );
     assert_eq!(target.lookup(&o.ih).unwrap().unwrap().outputs["out"], out);
     assert!(e.store.is_glue(&out) && e.store.lookup(&o.ih).unwrap().is_none());
     assert_eq!(read_out(&e, &out, "said"), "placed\n");
@@ -922,14 +1351,24 @@ fn nix_roots_are_reregistered_after_a_move() {
     let bb = PathBuf::from(std::env::var("XIN_BOOTSTRAP").unwrap());
     let p = NixPath::new(bb.parent().unwrap().parent().unwrap().to_str().unwrap()).unwrap();
     nix::import_rooted(&store, std::slice::from_ref(&p)).unwrap();
-    assert_eq!(nix::reregister_roots(&store).unwrap(), Vec::<NixPath>::new(), "registered where it is");
+    assert_eq!(
+        nix::reregister_roots(&store).unwrap(),
+        Vec::<NixPath>::new(),
+        "registered where it is"
+    );
     drop(store);
 
     fs::rename(tmp.path().join("store"), tmp.path().join("moved")).unwrap();
     let store = Store::open(&tmp.path().join("moved"), None).unwrap();
     assert_eq!(nix::reregister_roots(&store).unwrap(), vec![p.clone()]);
-    assert_eq!(nix::reregister_roots(&store).unwrap(), Vec::<NixPath>::new());
-    assert_eq!(fs::read_link(store.root().join("roots/nix").join(p.basename())).unwrap(), p.as_path());
+    assert_eq!(
+        nix::reregister_roots(&store).unwrap(),
+        Vec::<NixPath>::new()
+    );
+    assert_eq!(
+        fs::read_link(store.root().join("roots/nix").join(p.basename())).unwrap(),
+        p.as_path()
+    );
 }
 
 /// The real thing: tools and a base environment from pinned nixpkgs.
@@ -942,10 +1381,25 @@ fn nix_from_nixpkgs() {
     let e = env();
     let nixpkgs = "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b";
     let mut lock = LockFile::load(&e._tmp.path().join("xin.lock")).unwrap();
-    let base = NixSpec::expr(nixpkgs, "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils ]; }");
+    let base = NixSpec::expr(
+        nixpkgs,
+        "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils ]; }",
+    );
     let base = resolve(&e.store, &mut lock, &base, None).unwrap().paths[0].clone();
-    let hello = resolve(&e.store, &mut lock, &NixSpec::attr(nixpkgs, Some("hello")), None).unwrap().paths[0].clone();
-    let mut job = nix_job(&e, "hello > said; bash --version | head -1 > bash", &[("hello", &hello)]);
+    let hello = resolve(
+        &e.store,
+        &mut lock,
+        &NixSpec::attr(nixpkgs, Some("hello")),
+        None,
+    )
+    .unwrap()
+    .paths[0]
+        .clone();
+    let mut job = nix_job(
+        &e,
+        "hello > said; bash --version | head -1 > bash",
+        &[("hello", &hello)],
+    );
     job.base = base.into();
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let out = built(&o).0["out"];
@@ -964,38 +1418,89 @@ fn traced_execution_records_what_was_used() {
     }
     let e = env();
     let make = |content: &str| {
-        let o = run_build(&e.store, &e.sup, &sh(&e, &format!("echo {content} > f; echo {content} > g"), &[], &["out"]), &Hints::default()).unwrap();
+        let o = run_build(
+            &e.store,
+            &e.sup,
+            &sh(
+                &e,
+                &format!("echo {content} > f; echo {content} > g"),
+                &[],
+                &["out"],
+            ),
+            &Hints::default(),
+        )
+        .unwrap();
         built(&o).0["out"]
     };
-    let [used, listed, statted, probed, linked, unused] = ["used", "listed", "statted", "probed", "linked", "unused"].map(make);
+    let [used, listed, statted, probed, linked, unused] =
+        ["used", "listed", "statted", "probed", "linked", "unused"].map(make);
     // `linked` is reached through a symlink in /tmp: it counts for its target.
     let job = sh(
         &e,
         "cat $in_used/f > copy; cat $in_used/missing 2>/dev/null || true; ls $in_listed > /dev/null; \
          test -e $in_statted/g; test -e $in_probed/nothing/deeper || true; \
          ln -s $PWD/$in_linked/g /tmp/lnk; cat /tmp/lnk >> copy",
-        &[("used", used), ("listed", listed), ("statted", statted), ("probed", probed), ("linked", linked), ("unused", unused)],
+        &[
+            ("used", used),
+            ("listed", listed),
+            ("statted", statted),
+            ("probed", probed),
+            ("linked", linked),
+            ("unused", unused),
+        ],
         &["out"],
     );
     // Untraced: `accessed` is null.
     let plain = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let rec = |o: &Outcome| {
-        let Value::Object(m) = Value::decode_lenient(&fs::read(e.store.root().join(&o.record)).unwrap()).unwrap() else { panic!() };
+        let Value::Object(m) =
+            Value::decode_lenient(&fs::read(e.store.root().join(&o.record)).unwrap()).unwrap()
+        else {
+            panic!()
+        };
         m["accessed"].clone()
     };
     assert_eq!(rec(&plain), Value::Null);
 
-    let traced = run_build(&e.store, &e.sup, &job, &Hints { trace: true, ..Hints::default() }).unwrap();
-    assert_eq!(built(&traced), (built(&plain).0, &ClaimOutcome::Same), "tracing doesn't change the result");
-    let Value::Object(acc) = rec(&traced) else { panic!("no accessed: {:?}", rec(&traced)) };
+    let traced = run_build(
+        &e.store,
+        &e.sup,
+        &job,
+        &Hints {
+            trace: true,
+            ..Hints::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        built(&traced),
+        (built(&plain).0, &ClaimOutcome::Same),
+        "tracing doesn't change the result"
+    );
+    let Value::Object(acc) = rec(&traced) else {
+        panic!("no accessed: {:?}", rec(&traced))
+    };
     assert_eq!(acc["method"], Value::str("seccomp-notify-2"));
-    let Value::Object(objects) = &acc["objects"] else { panic!() };
+    let Value::Object(objects) = &acc["objects"] else {
+        panic!()
+    };
     // (opened paths, number only looked up); None: not used at all.
     let used_how = |id: &Id| -> Option<(Vec<String>, i64)> {
-        let Value::Object(o) = objects.get(&id.to_string())? else { panic!() };
-        let Value::Array(a) = &o["paths"] else { panic!() };
-        let Value::Int(n) = o["looked_up"] else { panic!() };
-        Some((a.iter().map(|p| String::from_utf8(p.as_bytes().unwrap()).unwrap()).collect(), n))
+        let Value::Object(o) = objects.get(&id.to_string())? else {
+            panic!()
+        };
+        let Value::Array(a) = &o["paths"] else {
+            panic!()
+        };
+        let Value::Int(n) = o["looked_up"] else {
+            panic!()
+        };
+        Some((
+            a.iter()
+                .map(|p| String::from_utf8(p.as_bytes().unwrap()).unwrap())
+                .collect(),
+            n,
+        ))
     };
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     // A missing file is looked up: in its nearest existing directory.
@@ -1007,7 +1512,14 @@ fn traced_execution_records_what_was_used() {
     assert_eq!(used_how(&linked), Some((s(&["g"]), 0)));
     assert_eq!(used_how(&unused), None);
     // The shell and its applets come from the base environment, by exec.
-    assert!(used_how(&e.base).unwrap().0.contains(&"bin/busybox".to_string()), "{:?}", used_how(&e.base));
+    assert!(
+        used_how(&e.base)
+            .unwrap()
+            .0
+            .contains(&"bin/busybox".to_string()),
+        "{:?}",
+        used_how(&e.base)
+    );
     assert!(matches!(acc["calls"], Value::Int(n) if n > 3));
 }
 
@@ -1020,16 +1532,39 @@ fn big_lists_and_scripts() {
         return;
     }
     let e = env();
-    let one = run_build(&e.store, &e.sup, &sh(&e, "echo 1 > n.txt", &[], &["out"]), &Hints::default()).unwrap();
+    let one = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, "echo 1 > n.txt", &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
     let one = built(&one).0["out"];
     let padding = format!("# {}\n", "x".repeat(200 * 1024)); // more than 128 KiB of script
-    let script = format!("{padding}grep -c '\"path\"' \"$XIN_INPUTS\" > count; test -z \"${{in_many+set}}\"; echo \"$0\" > zero\n");
+    let script = format!(
+        "{padding}grep -c '\"path\"' \"$XIN_INPUTS\" > count; test -z \"${{in_many+set}}\"; echo \"$0\" > zero\n"
+    );
     let mut job = sh(&e, "", &[], &["out"]);
-    job.argv = [b"/bin/sh".as_slice(), b"-e", b"-o", b"pipefail", b"-c", script.as_bytes()].iter().map(|a| a.to_vec()).collect();
+    job.argv = [
+        b"/bin/sh".as_slice(),
+        b"-e",
+        b"-o",
+        b"pipefail",
+        b"-c",
+        script.as_bytes(),
+    ]
+    .iter()
+    .map(|a| a.to_vec())
+    .collect();
     job.inputs = [("many".to_string(), Input::List(vec![one.into(); 2000]))].into();
 
-    let err = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap_err().to_string();
-    assert!(err.contains("input many") && err.contains("list_env=False"), "{err}");
+    let err = run_build(&e.store, &e.sup, &job, &Hints::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("input many") && err.contains("list_env=False"),
+        "{err}"
+    );
 
     job.list_env = false;
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
@@ -1037,8 +1572,13 @@ fn big_lists_and_scripts() {
     assert_eq!(read_out(&e, &outs["out"], "count"), "2000\n");
     assert_eq!(read_out(&e, &outs["out"], "zero"), "/etc/xin/script\n");
     // The recipe says so, and only then: older recipes keep their IH.
-    assert_eq!(BuildJob::from_recipe(&e.store.recipe(&o.ih).unwrap().unwrap()).unwrap(), job);
-    let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else { panic!() };
+    assert_eq!(
+        BuildJob::from_recipe(&e.store.recipe(&o.ih).unwrap().unwrap()).unwrap(),
+        job
+    );
+    let Value::Object(m) = sh(&e, "true", &[], &["out"]).recipe() else {
+        panic!()
+    };
     assert!(!m.contains_key("list_env"));
 }
 
@@ -1052,7 +1592,11 @@ fn serve(body: &'static str) -> u16 {
             let Ok(mut c) = c else { return };
             let mut buf = [0u8; 4096];
             let _ = c.read(&mut buf);
-            let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let _ = write!(
+                c,
+                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
         }
     });
     port
@@ -1067,15 +1611,31 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
     let port = serve("resolved");
     let script = format!("wget -q -O got http://127.0.0.1:{port}/");
     // A build has no network.
-    let o = run_build(&e.store, &e.sup, &sh(&e, &script, &[], &["out"]), &Hints::default()).unwrap();
-    assert!(matches!(o.status, Status::Failed(Failure::Exit(_))), "{:?}", o.status);
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &sh(&e, &script, &[], &["out"]),
+        &Hints::default(),
+    )
+    .unwrap();
+    assert!(
+        matches!(o.status, Status::Failed(Failure::Exit(_))),
+        "{:?}",
+        o.status
+    );
 
-    let job = BuildJob { net: true, ..sh(&e, &script, &[], &["out"]) };
+    let job = BuildJob {
+        net: true,
+        ..sh(&e, &script, &[], &["out"])
+    };
     let recipe_ih = job.recipe().encode_with_id(xin_store::HashKind::Ih).1;
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let (outputs, _) = built(&o);
     let oh = outputs["out"];
-    assert_eq!(fs::read_to_string(e.store.object_path(&oh).join("got")).unwrap(), "resolved");
+    assert_eq!(
+        fs::read_to_string(e.store.object_path(&oh).join("got")).unwrap(),
+        "resolved"
+    );
     // Identified by its output (D-83), not by its recipe.
     assert_eq!(o.ih, exec::netbuild_ih(&oh));
     assert_ne!(o.ih, recipe_ih);
@@ -1083,10 +1643,34 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
     assert!(e.store.lookup(&recipe_ih).unwrap().is_none());
 
     // The expected output: the same is fine, another one is a mismatch.
-    let again = run_build(&e.store, &e.sup, &job, &Hints { expected: Some(oh), ..Hints::default() }).unwrap();
+    let again = run_build(
+        &e.store,
+        &e.sup,
+        &job,
+        &Hints {
+            expected: Some(oh),
+            ..Hints::default()
+        },
+    )
+    .unwrap();
     assert_eq!(built(&again).0["out"], oh);
     let other = Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
-    let o = run_build(&e.store, &e.sup, &job, &Hints { expected: Some(other), ..Hints::default() }).unwrap();
-    assert_eq!(o.status, Status::Failed(Failure::Mismatch { expected: other, got: oh }));
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &job,
+        &Hints {
+            expected: Some(other),
+            ..Hints::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        o.status,
+        Status::Failed(Failure::Mismatch {
+            expected: other,
+            got: oh
+        })
+    );
     assert_eq!(o.ih, exec::netbuild_ih(&other));
 }

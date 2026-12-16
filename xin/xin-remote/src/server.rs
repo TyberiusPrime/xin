@@ -61,7 +61,12 @@ fn err(status: u16, why: impl Into<String>) -> Reply {
 
 impl Server {
     /// Listen on `addr` (`host:port`; port 0 picks one), serving `store`.
-    pub fn bind(addr: &str, store: Store, key: SecretKey, threads: usize) -> Result<Server, Report<ServerError>> {
+    pub fn bind(
+        addr: &str,
+        store: Store,
+        key: SecretKey,
+        threads: usize,
+    ) -> Result<Server, Report<ServerError>> {
         let http = tiny_http::Server::http(addr).map_err(|e| ServerError::Listen {
             addr: addr.to_owned(),
             why: e.to_string(),
@@ -109,11 +114,18 @@ impl Server {
             Body::Json(v) => {
                 let b = v.pretty();
                 let n = b.len() as u64;
-                ("application/json", Box::new(std::io::Cursor::new(b)), Some(n))
+                (
+                    "application/json",
+                    Box::new(std::io::Cursor::new(b)),
+                    Some(n),
+                )
             }
             Body::Stream(r, n) => ("application/octet-stream", r, Some(n)),
             Body::Zstd(r) => {
-                headers.push(tiny_http::Header::from_bytes("Content-Encoding", "zstd").expect("a valid header"));
+                headers.push(
+                    tiny_http::Header::from_bytes("Content-Encoding", "zstd")
+                        .expect("a valid header"),
+                );
                 ("application/octet-stream", r, None)
             }
         };
@@ -138,17 +150,24 @@ impl Server {
         }
         if let Some(rest) = path.strip_prefix("/v1/o/") {
             let zstd = rq.headers().iter().any(|h| {
-                h.field.equiv("Accept-Encoding") && h.value.as_str().split(',').any(|e| e.split(';').next().unwrap_or("").trim() == "zstd")
+                h.field.equiv("Accept-Encoding")
+                    && h.value
+                        .as_str()
+                        .split(',')
+                        .any(|e| e.split(';').next().unwrap_or("").trim() == "zstd")
             });
             return self.content(rq.method(), rest, query, zstd);
         }
         match (rq.method(), path) {
             (Get, "/v1/info") => json(Value::object([
-                    ("v", Value::Int(1)),
-                    ("store_id", Value::str(&self.store.header().store_id)),
-                    ("keys", Value::Array(vec![Value::str(self.key.public().to_string())])),
-                    ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
-                ])),
+                ("v", Value::Int(1)),
+                ("store_id", Value::str(&self.store.header().store_id)),
+                (
+                    "keys",
+                    Value::Array(vec![Value::str(self.key.public().to_string())]),
+                ),
+                ("xin", Value::str(env!("CARGO_PKG_VERSION"))),
+            ])),
             (Post, "/v1/lookup") => {
                 let mut body = Vec::new();
                 if let Err(e) = rq.as_reader().take(MAX_BODY + 1).read_to_end(&mut body) {
@@ -157,11 +176,18 @@ impl Server {
                 if body.len() as u64 > MAX_BODY {
                     return err(413, "request too big");
                 }
-                let ihs = match Value::decode_lenient(&body).map_err(|e| e.to_string()).and_then(|v| proto::parse_lookup_request(&v)) {
+                let ihs = match Value::decode_lenient(&body)
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| proto::parse_lookup_request(&v))
+                {
                     Ok(ihs) => ihs,
                     Err(e) => return err(400, e),
                 };
-                match self.lookup(&ihs).map_err(|e| e.to_string()).and_then(|a| a.to_value().map_err(|e| e.to_string())) {
+                match self
+                    .lookup(&ihs)
+                    .map_err(|e| e.to_string())
+                    .and_then(|a| a.to_value().map_err(|e| e.to_string()))
+                {
                     Ok(v) => json(v),
                     Err(e) => err(500, e),
                 }
@@ -212,16 +238,23 @@ impl Server {
                 _ => return err(400, format!("unknown parameter {kv:?}")),
             }
         }
-        let opened = self.store.tree(&oh).map_err(|e| e.to_string()).and_then(|node| {
-            let root = self.store.mount_source(&oh).map_err(|e| e.to_string())?;
-            Ok((node, root))
-        });
+        let opened = self
+            .store
+            .tree(&oh)
+            .map_err(|e| e.to_string())
+            .and_then(|node| {
+                let root = self.store.mount_source(&oh).map_err(|e| e.to_string())?;
+                Ok((node, root))
+            });
         let (node, root) = match opened {
             Ok(x) => x,
             Err(e) => return err(500, e),
         };
         if offset > node.total_size() {
-            return err(416, format!("offset {offset} beyond the end ({})", node.total_size()));
+            return err(
+                416,
+                format!("offset {offset} beyond the end ({})", node.total_size()),
+            );
         }
         let stream = archive::ContentReader::new(&root, &node, offset);
         let body = match zstd {
@@ -229,7 +262,10 @@ impl Server {
                 Ok(z) => Body::Zstd(Box::new(z)),
                 Err(e) => return err(500, format!("zstd: {e}")),
             },
-            false => Body::Stream(Box::new(stream), archive::ContentReader::len_from(&node, offset)),
+            false => Body::Stream(
+                Box::new(stream),
+                archive::ContentReader::len_from(&node, offset),
+            ),
         };
         Reply { status: 200, body }
     }

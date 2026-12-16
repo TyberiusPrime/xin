@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 
+use crate::archive::TreeRec;
 use crate::canon::{CanonError, Value};
 use crate::codec::{CanonBytes, from_slice, to_value};
-use crate::archive::TreeRec;
 use crate::hash::{Digest, HashKind, Id, IdError, Ih, Oh, SHARD_CHARS};
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
 use crate::report::{Pass, Passed, Report, passed};
@@ -30,8 +30,27 @@ pub const HEADER: &str = "xin-store.json";
 
 /// Directories created by `init`. Shard directories below them are created lazily.
 const DIRS: &[&str] = &[
-    "o", "m", "d", "r", "p", "x", "l", "s", "n", "ext", "b", "acks", "refs", "refs/history",
-    "refs/bookmarks", "roots", "roots/tmp", "glue", "tmp", "cache", "failed",
+    "o",
+    "m",
+    "d",
+    "r",
+    "p",
+    "x",
+    "l",
+    "s",
+    "n",
+    "ext",
+    "b",
+    "acks",
+    "refs",
+    "refs/history",
+    "refs/bookmarks",
+    "roots",
+    "roots/tmp",
+    "glue",
+    "tmp",
+    "cache",
+    "failed",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -44,7 +63,9 @@ pub enum StoreError {
     NotEmpty(PathBuf),
     #[error("{path}: unsupported store header: {why}")]
     BadHeader { path: PathBuf, why: String },
-    #[error("{path}: expected store {expected}, found {found}: store moved? run `xin store attach`")]
+    #[error(
+        "{path}: expected store {expected}, found {found}: store moved? run `xin store attach`"
+    )]
     WrongStore {
         path: PathBuf,
         expected: String,
@@ -56,7 +77,9 @@ pub enum StoreError {
     ReadOnly,
     #[error("store is in use by {0} other process(es); refusing to remove it")]
     InUse(usize),
-    #[error("{0}: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`")]
+    #[error(
+        "{0}: the store has an older format (its manifests hold their file tree); convert it with `xin store upgrade`"
+    )]
     OldFormat(PathBuf),
     #[error("store is in use by {0} other process(es); upgrade it when nothing else uses it")]
     UpgradeInUse(usize),
@@ -67,12 +90,18 @@ pub enum StoreError {
         captures[0].path.display(), captures[0].offset, captures[0].pattern
     )]
     Capture { captures: Vec<Capture>, total: u64 },
-    #[error("object references {0}, which is not committed in this store (a store must hold everything its objects reference)")]
+    #[error(
+        "object references {0}, which is not committed in this store (a store must hold everything its objects reference)"
+    )]
     MissingRef(Id),
     #[error("object references Nix path {0}, which is not imported into this store")]
     NixNotImported(NixPath),
     #[error("{path}: the copy's NAR hash is {got}, but Nix reports {expected}; not imported")]
-    NixCopyMismatch { path: NixPath, expected: String, got: String },
+    NixCopyMismatch {
+        path: NixPath,
+        expected: String,
+        got: String,
+    },
     #[error("realisation output {0} is not committed in this store")]
     OutputNotCommitted(Id),
     #[error("{path}: corrupt record: {why}")]
@@ -142,7 +171,9 @@ impl Header {
     fn from_bytes(path: &Path, data: &[u8]) -> Result<Self> {
         match Self::from_bytes_any(path, data)? {
             (STORE_FORMAT, h) => Ok(h),
-            _ => Err(Report::new(StoreError::OldFormat(path.parent().unwrap_or(path).to_owned()))),
+            _ => Err(Report::new(StoreError::OldFormat(
+                path.parent().unwrap_or(path).to_owned(),
+            ))),
         }
     }
 
@@ -154,9 +185,16 @@ impl Header {
         };
         let h: HeaderRec = from_slice(data).map_err(|e| bad(&e.to_string()))?;
         if !matches!(h.xin_store, 1 | STORE_FORMAT) {
-            return Err(Report::new(bad(&format!("unknown format version {}", h.xin_store))));
+            return Err(Report::new(bad(&format!(
+                "unknown format version {}",
+                h.xin_store
+            ))));
         }
-        for (k, got, want) in [("kind", &h.kind, "materialized"), ("hash", &h.hash, "blake3-256"), ("encoding", &h.encoding, "hex")] {
+        for (k, got, want) in [
+            ("kind", &h.kind, "materialized"),
+            ("hash", &h.hash, "blake3-256"),
+            ("encoding", &h.encoding, "hex"),
+        ] {
             if got != want {
                 return Err(Report::new(bad(&format!("{k} must be {want:?}"))));
             }
@@ -165,7 +203,15 @@ impl Header {
             return Err(Report::new(bad("unsupported shard_chars")));
         }
         let read = ReadPolicy::parse(&h.read).ok_or_else(|| bad("bad read policy"))?;
-        Ok((h.xin_store, Header { store_id: h.store_id, read, shared: h.shared, created: h.created }))
+        Ok((
+            h.xin_store,
+            Header {
+                store_id: h.store_id,
+                read,
+                shared: h.shared,
+                created: h.created,
+            },
+        ))
     }
 }
 
@@ -264,7 +310,10 @@ fn flock(f: &fs::File, path: &Path, op: libc::c_int) -> io::Result<bool> {
     if e.kind() == io::ErrorKind::WouldBlock {
         return Ok(false);
     }
-    Err(io::Error::new(e.kind(), format!("flock {}: {e}", path.display())))
+    Err(io::Error::new(
+        e.kind(),
+        format!("flock {}: {e}", path.display()),
+    ))
 }
 
 #[derive(Debug)]
@@ -285,16 +334,16 @@ const FAILED_IH: &str = "ih";
 pub(crate) struct Lease {
     file: PathBuf,
     tmp: PathBuf,
-    next: std::sync::atomic::AtomicU64
+    next: std::sync::atomic::AtomicU64,
 }
 
 impl Lease {
-    pub (crate) fn tmp_path(&self, prefix: &str) -> PathBuf {
+    pub(crate) fn tmp_path(&self, prefix: &str) -> PathBuf {
         let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tmp.join(format!("{prefix}-{n}"))
     }
 
-    pub (crate) fn tmp(&self) -> &Path {
+    pub(crate) fn tmp(&self) -> &Path {
         &self.tmp
     }
 }
@@ -308,9 +357,7 @@ impl Store {
                     return Err(Report::new(StoreError::NotEmpty(root.to_owned())));
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(root).pass()?
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root).pass()?,
             Err(e) => return Err(passed(e)),
         }
         let header = Header {
@@ -370,7 +417,8 @@ impl Store {
         // store, the use of objects waits instead (temp roots, D-42).
         while !store.header.shared
             && store.lease.is_some()
-            && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some() {
+            && crate::gc::gc_lock_held(&root.join(crate::gc::GC_LOCK)).is_some()
+        {
             store.drop_lease();
             crate::gc::wait_for_gc(root);
             store.lease = store.take_lease().ok();
@@ -385,7 +433,9 @@ impl Store {
         let hpath = root.join(HEADER);
         let data = match fs::read(&hpath) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Report::new(StoreError::NotAStore(root.to_owned()))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(Report::new(StoreError::NotAStore(root.to_owned())));
+            }
             Err(e) => return Err(passed(e)),
         };
         Ok(Store {
@@ -413,7 +463,7 @@ impl Store {
     // pub(crate) fn lease_dir(&self) -> Option<&Path> {
     //     self.lease.as_ref().map(|l| l.tmp.as_path())
     // }
-    pub (crate) fn lease(&self) -> Result<&Lease> {
+    pub(crate) fn lease(&self) -> Result<&Lease> {
         Ok(self.lease.as_ref().ok_or(StoreError::ReadOnly)?)
     }
 
@@ -422,16 +472,22 @@ impl Store {
     }
 
     pub fn manifest_path(&self, oh: &Id) -> PathBuf {
-        self.root.join("m").join(format!("{}.json", oh.digest.sharded_path()))
+        self.root
+            .join("m")
+            .join(format!("{}.json", oh.digest.sharded_path()))
     }
 
     /// The file holding the tree of `oh`'s manifest (D-94).
     pub fn tree_path(&self, oh: &Id) -> PathBuf {
-        self.root.join("m").join(format!("{}.tree", oh.digest.sharded_path()))
+        self.root
+            .join("m")
+            .join(format!("{}.tree", oh.digest.sharded_path()))
     }
 
     pub(crate) fn claim_path(&self, ih: &Id) -> PathBuf {
-        self.root.join("r").join(format!("{}.json", ih.digest.sharded_path()))
+        self.root
+            .join("r")
+            .join(format!("{}.json", ih.digest.sharded_path()))
     }
 
     /// An object exists iff its manifest exists (§4.4).
@@ -446,7 +502,12 @@ impl Store {
     pub fn partial(&self, oh: &Id) -> Result<Partial> {
         let dir = self.partials_dir()?;
         let lock_path = dir.join(format!("{}.lock", oh.digest.to_hex()));
-        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).pass()?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .pass()?;
         flock(&lock, &lock_path, libc::LOCK_EX).pass()?;
         Ok(Partial {
             path: dir.join(oh.digest.to_hex()),
@@ -469,11 +530,15 @@ impl Store {
     /// the download is ever needed again, come again. Returns what was removed.
     pub fn clear_partials(&self) -> Result<usize> {
         let dir = self.root.join("cache/partial");
-        let Ok(it) = fs::read_dir(&dir) else { return Ok(0) };
+        let Ok(it) = fs::read_dir(&dir) else {
+            return Ok(0);
+        };
         let mut n = 0;
         for e in it.flatten() {
             let name = e.file_name();
-            let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else { continue };
+            let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
+                continue;
+            };
             let lock_path = e.path();
             let lock = fs::OpenOptions::new().write(true).open(&lock_path).pass()?;
             if flock(&lock, &lock_path, libc::LOCK_EX | libc::LOCK_NB).pass()? {
@@ -503,7 +568,11 @@ impl Store {
     /// [`Store::commit`] an unscanned stage some of whose files are hard links of files of
     /// committed objects, with known content (`known`: path in the stage → `blob_` hash,
     /// D-62): those are not read again.
-    pub fn commit_reusing(&self, stage: &Stage, known: &HashMap<PathBuf, Digest>) -> Result<Committed> {
+    pub fn commit_reusing(
+        &self,
+        stage: &Stage,
+        known: &HashMap<PathBuf, Digest>,
+    ) -> Result<Committed> {
         self.commit_inner(stage, &ScanSpec::default(), None, known)
     }
 
@@ -514,12 +583,26 @@ impl Store {
         self.commit_inner(stage, scan, Some(from), &HashMap::new())
     }
 
-    fn commit_inner(&self, stage: &Stage, scan: &ScanSpec, from: Option<&Store>, known: &HashMap<PathBuf, Digest>) -> Result<Committed> {
+    fn commit_inner(
+        &self,
+        stage: &Stage,
+        scan: &ScanSpec,
+        from: Option<&Store>,
+        known: &HashMap<PathBuf, Digest>,
+    ) -> Result<Committed> {
         let payload = stage.payload();
         let policy = self.header.read;
 
         // 2. Seal.
-        let (node, ScanResult { refs, nix_refs, captures, captures_total }) = seal::seal_reusing(&payload, policy, scan, known).pass()?;
+        let (
+            node,
+            ScanResult {
+                refs,
+                nix_refs,
+                captures,
+                captures_total,
+            },
+        ) = seal::seal_reusing(&payload, policy, scan, known).pass()?;
         if !captures.is_empty() {
             return Err(Report::new(StoreError::Capture {
                 captures,
@@ -571,7 +654,14 @@ impl Store {
                     seal::finish_root(&dst, policy).pass()?;
                     false
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty) => true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    true
+                }
                 Err(e) => return Err(passed(e)),
             }
         } else {
@@ -639,7 +729,10 @@ impl Store {
     pub(crate) fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {
         let target = fs::canonicalize(self.object_path(oh)).ok()?;
         let root = target.parent()?.parent()?.parent()?.to_owned();
-        root.join("m").join(format!("{}.json", oh.digest.sharded_path())).exists().then_some(root)
+        root.join("m")
+            .join(format!("{}.json", oh.digest.sharded_path()))
+            .exists()
+            .then_some(root)
     }
 
     /// Create a glue stub for an object committed in `other` (D-10). Stubs are
@@ -723,17 +816,30 @@ impl Store {
                     }
                 }
             }
-            let len = (8..hex.len()).find(|&n| !others.iter().any(|o| o.starts_with(&hex[..n]))).unwrap_or(hex.len());
+            let len = (8..hex.len())
+                .find(|&n| !others.iter().any(|o| o.starts_with(&hex[..n])))
+                .unwrap_or(hex.len());
             let name = &hex[..len];
             let stage = self.stage()?;
             let tmp = stage.dir.join("failed");
             fs::create_dir(&tmp).pass()?;
             set_mode(&tmp, meta_dir_mode(&self.header))?;
-            write_file(&tmp.join(FAILED_IH), format!("{ih}\n").as_bytes(), self.header.read.file_mode())?;
+            write_file(
+                &tmp.join(FAILED_IH),
+                format!("{ih}\n").as_bytes(),
+                self.header.read.file_mode(),
+            )?;
             match fs::rename(&tmp, base.join(name)) {
                 Ok(()) => return Ok(name.to_owned()),
                 // Another process was first: look again.
-                Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    continue;
+                }
                 Err(e) => return Err(passed(e)),
             }
         }
@@ -742,11 +848,17 @@ impl Store {
     /// The directories in `failed/` and the IHs they hold (D-79); without an `ih` file, none.
     fn failed_dirs(&self) -> Result<Vec<(String, Id)>> {
         let mut out = Vec::new();
-        let Ok(dirs) = fs::read_dir(self.root.join("failed")) else { return Ok(out) };
+        let Ok(dirs) = fs::read_dir(self.root.join("failed")) else {
+            return Ok(out);
+        };
         for d in dirs {
             let d = d.pass()?;
-            let Ok(text) = fs::read_to_string(d.path().join(FAILED_IH)) else { continue };
-            let Ok(ih) = Id::parse_as(HashKind::Ih, text.trim()) else { continue };
+            let Ok(text) = fs::read_to_string(d.path().join(FAILED_IH)) else {
+                continue;
+            };
+            let Ok(ih) = Id::parse_as(HashKind::Ih, text.trim()) else {
+                continue;
+            };
             out.push((d.file_name().to_string_lossy().into_owned(), ih));
         }
         Ok(out)
@@ -754,14 +866,19 @@ impl Store {
 
     /// The IH of a directory in `failed/` (`<name>`, D-79).
     pub fn failed_ih(&self, name: &str) -> Result<Option<Id>> {
-        Ok(self.failed_dirs()?.into_iter().find(|(n, _)| n == name).map(|(_, ih)| ih))
+        Ok(self
+            .failed_dirs()?
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, ih)| ih))
     }
 
     /// Kept failures: (ih, attempt, store-relative path), oldest attempt first per ih.
     pub fn list_failed(&self) -> Result<Vec<(Id, String, String)>> {
         let mut out = Vec::new();
         for (name, ih) in self.failed_dirs()? {
-            let mut attempts: Vec<String> = fs::read_dir(self.root.join("failed").join(&name)).pass()?
+            let mut attempts: Vec<String> = fs::read_dir(self.root.join("failed").join(&name))
+                .pass()?
                 .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
                 .filter(|a| a != FAILED_IH)
                 .collect();
@@ -777,7 +894,8 @@ impl Store {
     /// Remove a directory of `failed/` (its store-relative path) once it holds no attempt.
     pub(crate) fn remove_failed_dir_if_empty(&self, rel: &Path) {
         let dir = self.root.join(rel);
-        let empty = fs::read_dir(&dir).is_ok_and(|mut it| it.all(|e| e.is_ok_and(|e| e.file_name() == FAILED_IH)));
+        let empty = fs::read_dir(&dir)
+            .is_ok_and(|mut it| it.all(|e| e.is_ok_and(|e| e.file_name() == FAILED_IH)));
         if empty {
             let _ = fs::remove_file(dir.join(FAILED_IH));
             let _ = fs::remove_dir(&dir);
@@ -807,7 +925,12 @@ impl Store {
     }
 
     /// Record "`ih` produced `outputs`" (§4.5, D-4). All outputs must be committed.
-    pub fn claim(&self, ih: &Id, outputs: &BTreeMap<String, Id>, exec: Option<&str>) -> Result<ClaimOutcome> {
+    pub fn claim(
+        &self,
+        ih: &Id,
+        outputs: &BTreeMap<String, Id>,
+        exec: Option<&str>,
+    ) -> Result<ClaimOutcome> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         for oh in outputs.values() {
             if oh.kind != HashKind::Oh || !self.has_object(oh) {
@@ -827,7 +950,8 @@ impl Store {
             first_seen: unix_now(),
             exec: exec.map(str::to_owned),
             sig: None,
-        }).pass()?
+        })
+        .pass()?
         .pretty();
 
         let tmp = lease.tmp_path("claim");
@@ -865,14 +989,25 @@ impl Store {
 
     /// `p/<sh>/<oh>/<name>`: "this object was produced by …" (D-37). Write-once.
     fn index_producer(&self, oh: &Id, name: &str, content: &[u8]) -> Result<()> {
-        let dst = self.root.join("p").join(oh.digest.sharded_path()).join(name);
+        let dst = self
+            .root
+            .join("p")
+            .join(oh.digest.sharded_path())
+            .join(name);
         self.put_immutable(&dst, content)
     }
 
     /// Record that `oh` was ingested from `src` (D-37).
     pub(crate) fn index_ingest(&self, oh: &Id, src: &Path) -> Result<()> {
-        let name = format!("ingest-{}.json", &Digest::of(src.as_os_str().as_bytes()).to_hex()[..32]);
-        let rec = IngestRec { v: 1, path: src.as_os_str().as_bytes().to_vec(), first_seen: unix_now() };
+        let name = format!(
+            "ingest-{}.json",
+            &Digest::of(src.as_os_str().as_bytes()).to_hex()[..32]
+        );
+        let rec = IngestRec {
+            v: 1,
+            path: src.as_os_str().as_bytes().to_vec(),
+            first_seen: unix_now(),
+        };
         self.index_producer(oh, &name, &to_value(&rec).pass()?.pretty())
     }
 
@@ -897,9 +1032,16 @@ impl Store {
                 let e = e.pass()?;
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with("ingest-") {
-                    let rec: IngestRec = from_slice(&fs::read(e.path()).pass()?)
-                        .map_err(|e2| StoreError::Corrupt { path: e.path(), why: e2.to_string() })?;
-                    out.push(Producer::Ingest { path: rec.path, first_seen: rec.first_seen });
+                    let rec: IngestRec = from_slice(&fs::read(e.path()).pass()?).map_err(|e2| {
+                        StoreError::Corrupt {
+                            path: e.path(),
+                            why: e2.to_string(),
+                        }
+                    })?;
+                    out.push(Producer::Ingest {
+                        path: rec.path,
+                        first_seen: rec.first_seen,
+                    });
                 } else if let Ok(d) = Digest::from_hex(&name) {
                     let p = Producer::Job(Id::new(HashKind::Ih, d));
                     if !out.contains(&p) {
@@ -916,12 +1058,20 @@ impl Store {
     pub fn exec_records(&self, ih: &Id) -> Result<Vec<(String, Value)>> {
         let rel_dir = format!("x/{}", ih.digest.sharded_path());
         let mut names: Vec<String> = match fs::read_dir(self.root.join(&rel_dir)) {
-            Ok(it) => it.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>().pass()?,
+            Ok(it) => it
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<io::Result<_>>()
+                .pass()?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(passed(e)),
         };
         // `<unix-ts>-<rand>.json`: numeric order of the timestamp is chronological.
-        names.sort_by_key(|n| (n.split('-').next().and_then(|t| t.parse::<u64>().ok()), n.clone()));
+        names.sort_by_key(|n| {
+            (
+                n.split('-').next().and_then(|t| t.parse::<u64>().ok()),
+                n.clone(),
+            )
+        });
         names
             .into_iter()
             .map(|n| {
@@ -934,7 +1084,9 @@ impl Store {
 
     /// Where a log (`log_…`) is stored.
     pub fn log_path(&self, log: &Id) -> PathBuf {
-        self.root.join("l").join(format!("{}.zst", log.digest.sharded_path()))
+        self.root
+            .join("l")
+            .join(format!("{}.zst", log.digest.sharded_path()))
     }
 
     fn record_conflict(&self, ih: &Id, tmp: &Path, outputs_v: &Value) -> Result<()> {
@@ -948,7 +1100,12 @@ impl Store {
             Err(e) => return Err(passed(e)),
         }
         let marker = base.with_extension("conflict");
-        match fs::OpenOptions::new().write(true).create_new(true).mode(self.header.read.file_mode()).open(&marker) {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(self.header.read.file_mode())
+            .open(&marker)
+        {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(passed(e)),
@@ -1039,8 +1196,12 @@ impl Store {
         for shard in shards {
             for e in fs::read_dir(shard.path()).pass()? {
                 let name = e.pass()?.file_name();
-                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-                let Ok(d) = Digest::from_hex(hex) else { continue };
+                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                    continue;
+                };
+                let Ok(d) = Digest::from_hex(hex) else {
+                    continue;
+                };
                 let other = Id::new(HashKind::Oh, d);
                 if !self.has_object(&other) {
                     continue;
@@ -1059,7 +1220,9 @@ impl Store {
         loop {
             let more: Vec<Id> = referrers
                 .iter()
-                .filter(|(oh, by)| !kept.contains(*oh) && by.iter().any(|o| !ohs.contains(o) || kept.contains(o)))
+                .filter(|(oh, by)| {
+                    !kept.contains(*oh) && by.iter().any(|o| !ohs.contains(o) || kept.contains(o))
+                })
                 .map(|(oh, _)| *oh)
                 .collect();
             if more.is_empty() {
@@ -1069,7 +1232,10 @@ impl Store {
         }
         let mut out = BTreeMap::new();
         for (oh, by) in referrers {
-            let keeping: Vec<Id> = by.into_iter().filter(|o| !ohs.contains(o) || kept.contains(o)).collect();
+            let keeping: Vec<Id> = by
+                .into_iter()
+                .filter(|o| !ohs.contains(o) || kept.contains(o))
+                .collect();
             if keeping.is_empty() && !dry_run {
                 self.trash(&oh)?;
             }
@@ -1097,11 +1263,16 @@ impl Store {
 
     /// `m/<sh>/<hex>.<ext>` of `oh`: here, or in the store a glue stub points into.
     fn meta_path(&self, oh: &Id, ext: &str) -> PathBuf {
-        let path = self.root.join("m").join(format!("{}.{ext}", oh.digest.sharded_path()));
+        let path = self
+            .root
+            .join("m")
+            .join(format!("{}.{ext}", oh.digest.sharded_path()));
         if !self.manifest_path(oh).exists()
             && let Some(other) = self.glue_store_root(oh)
         {
-            return other.join("m").join(format!("{}.{ext}", oh.digest.sharded_path()));
+            return other
+                .join("m")
+                .join(format!("{}.{ext}", oh.digest.sharded_path()));
         }
         path
     }
@@ -1116,8 +1287,13 @@ impl Store {
     /// from its own file (D-94). Also through a glue stub.
     pub fn tree_value(&self, oh: &Id) -> Result<Value> {
         let path = self.meta_path(oh, "tree");
-        let corrupt = |why: &str| StoreError::Corrupt { path: path.clone(), why: why.into() };
-        let Value::Object(mut m) = Value::decode_lenient(&fs::read(&path).pass()?).pass()? else { return Err(Report::new(corrupt("not an object"))) };
+        let corrupt = |why: &str| StoreError::Corrupt {
+            path: path.clone(),
+            why: why.into(),
+        };
+        let Value::Object(mut m) = Value::decode_lenient(&fs::read(&path).pass()?).pass()? else {
+            return Err(Report::new(corrupt("not an object")));
+        };
         if m.get("v") != Some(&Value::Int(1)) {
             return Err(Report::new(corrupt("unknown version")));
         }
@@ -1131,7 +1307,10 @@ impl Store {
     pub fn tree(&self, oh: &Id) -> Result<Node> {
         crate::archive::tree_from_value(&self.tree_value(oh)?).map_err(|e| {
             let why = e.to_string();
-            e.change_context(StoreError::Corrupt { path: self.meta_path(oh, "tree"), why })
+            e.change_context(StoreError::Corrupt {
+                path: self.meta_path(oh, "tree"),
+                why,
+            })
         })
     }
 
@@ -1151,8 +1330,15 @@ impl Store {
         let mpath = self.manifest_path(oh);
         let mdir = mpath.parent().expect("sharded path");
         self.ensure_dirs(mdir)?;
-        for (dst, bytes) in [(self.tree_path(oh), tree.encode()), (mpath.clone(), manifest.pretty())] {
-            let t = self.lease.as_ref().ok_or(StoreError::ReadOnly)?.tmp_path("manifest");
+        for (dst, bytes) in [
+            (self.tree_path(oh), tree.encode()),
+            (mpath.clone(), manifest.pretty()),
+        ] {
+            let t = self
+                .lease
+                .as_ref()
+                .ok_or(StoreError::ReadOnly)?
+                .tmp_path("manifest");
             write_file(&t, &bytes, self.header.read.file_mode())?;
             fs::rename(&t, &dst).pass()?;
             fsync_dir(mdir)?;
@@ -1163,7 +1349,12 @@ impl Store {
     /// A committed object's manifest, read as a `T` (the fields it needs).
     fn read_manifest_as<T: serde::de::DeserializeOwned>(&self, oh: &Id) -> Result<T> {
         let path = self.meta_path(oh, "json");
-        Ok(from_slice(&fs::read(&path).pass()?).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })?)
+        Ok(
+            from_slice(&fs::read(&path).pass()?).map_err(|e| StoreError::Corrupt {
+                path,
+                why: e.to_string(),
+            })?,
+        )
     }
 
     /// The direct xin references of a committed object (its manifest's `refs`).
@@ -1189,7 +1380,10 @@ impl Store {
     /// `n/<sh>/<basename>.json`, sharded by the first characters of the Nix hash.
     pub fn nix_record_path(&self, p: &NixPath) -> PathBuf {
         let b = p.basename();
-        self.root.join("n").join(&b[..SHARD_CHARS]).join(format!("{b}.json"))
+        self.root
+            .join("n")
+            .join(&b[..SHARD_CHARS])
+            .join(format!("{b}.json"))
     }
 
     /// Record an imported Nix path (D-14). Replaces an existing record, so a path can
@@ -1199,7 +1393,11 @@ impl Store {
         let dst = self.nix_record_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
         let tmp = lease.tmp_path("nix");
-        write_file(&tmp, &to_value(rec).pass()?.pretty(), self.header.read.file_mode())?;
+        write_file(
+            &tmp,
+            &to_value(rec).pass()?.pretty(),
+            self.header.read.file_mode(),
+        )?;
         fs::rename(&tmp, &dst).pass()?;
         Ok(())
     }
@@ -1211,7 +1409,10 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(passed(e)),
         };
-        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })?;
+        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt {
+            path,
+            why: e.to_string(),
+        })?;
         Ok(Some(rec))
     }
 
@@ -1220,7 +1421,10 @@ impl Store {
     /// imported already (a copied path's closure is copied with it, references first).
     /// Returns the object; a path that is already copied is left as it is.
     pub fn copy_nix_import(&self, rec: &NixImport) -> Result<Id> {
-        if let Some(NixImport { mode: ImportMode::Copied(oh), .. }) = self.nix_import(&rec.path)?
+        if let Some(NixImport {
+            mode: ImportMode::Copied(oh),
+            ..
+        }) = self.nix_import(&rec.path)?
             && self.available(&oh)
         {
             return Ok(oh);
@@ -1246,7 +1450,10 @@ impl Store {
     /// `n/<sh>/<basename>.archive.json`: how an archived Nix path was made (D-106).
     pub fn nix_archive_path(&self, p: &NixPath) -> PathBuf {
         let b = p.basename();
-        self.root.join("n").join(&b[..SHARD_CHARS]).join(format!("{b}.archive.json"))
+        self.root
+            .join("n")
+            .join(&b[..SHARD_CHARS])
+            .join(format!("{b}.archive.json"))
     }
 
     pub fn put_nix_archive(&self, rec: &NixArchive) -> Result<()> {
@@ -1254,7 +1461,11 @@ impl Store {
         let dst = self.nix_archive_path(&rec.path);
         self.ensure_dir(dst.parent().expect("sharded path"))?;
         let tmp = lease.tmp_path("nix");
-        write_file(&tmp, &to_value(rec).pass()?.pretty(), self.header.read.file_mode())?;
+        write_file(
+            &tmp,
+            &to_value(rec).pass()?.pretty(),
+            self.header.read.file_mode(),
+        )?;
         fs::rename(&tmp, &dst).pass()?;
         Ok(())
     }
@@ -1266,15 +1477,24 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(passed(e)),
         };
-        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt { path, why: e.to_string() })?;
+        let rec = from_slice(&data).map_err(|e| StoreError::Corrupt {
+            path,
+            why: e.to_string(),
+        })?;
         Ok(Some(rec))
     }
 
     /// Imported, and its content is where the import mode says.
     pub fn nix_available(&self, p: &NixPath) -> bool {
         match self.nix_import(p) {
-            Ok(Some(NixImport { mode: ImportMode::Rooted, .. })) => p.as_path().exists(),
-            Ok(Some(NixImport { mode: ImportMode::Copied(oh), .. })) => self.available(&oh),
+            Ok(Some(NixImport {
+                mode: ImportMode::Rooted,
+                ..
+            })) => p.as_path().exists(),
+            Ok(Some(NixImport {
+                mode: ImportMode::Copied(oh),
+                ..
+            })) => self.available(&oh),
             _ => false,
         }
     }
@@ -1282,15 +1502,26 @@ impl Store {
     /// The host directory to bind-mount at `p` in the sandbox.
     pub fn nix_mount_source(&self, p: &NixPath) -> Result<PathBuf> {
         match self.nix_import(p)? {
-            Some(NixImport { mode: ImportMode::Copied(oh), .. }) => self.mount_source(&oh),
+            Some(NixImport {
+                mode: ImportMode::Copied(oh),
+                ..
+            }) => self.mount_source(&oh),
             Some(_) => Ok(p.as_path().to_owned()),
             None => Err(Report::new(StoreError::NixNotImported(p.clone()))),
         }
     }
 
     /// The Nix closure of `roots`, from the import records.
-    pub fn nix_closure(&self, roots: impl IntoIterator<Item = NixPath>) -> Result<BTreeSet<NixPath>> {
-        crate::walk::reach(roots, |p| Ok(self.nix_import(p)?.ok_or_else(|| StoreError::NixNotImported(p.clone()))?.refs))
+    pub fn nix_closure(
+        &self,
+        roots: impl IntoIterator<Item = NixPath>,
+    ) -> Result<BTreeSet<NixPath>> {
+        crate::walk::reach(roots, |p| {
+            Ok(self
+                .nix_import(p)?
+                .ok_or_else(|| StoreError::NixNotImported(p.clone()))?
+                .refs)
+        })
     }
 
     /// Where the indirect Nix GC root for `p` lives: `roots/nix/<basename>` (D-14).
@@ -1309,25 +1540,34 @@ impl Store {
     /// Store a resolved recipe (hashed part) in `d/`; returns its IH (D-24).
     pub fn put_recipe(&self, recipe: &Value) -> Result<Id> {
         let (bytes, ih) = recipe.encode_with_id(HashKind::Ih);
-        let dst = self.root.join("d").join(format!("{}.json", ih.digest.sharded_path()));
+        let dst = self
+            .root
+            .join("d")
+            .join(format!("{}.json", ih.digest.sharded_path()));
         self.put_immutable(&dst, &bytes)?;
         Ok(ih)
     }
 
     /// Store an execution record (§4.6). Returns its path relative to the store root.
     pub fn put_exec_record(&self, ih: &Id, record: &Value) -> Result<String> {
-        let rel = format!("x/{}/{}-{}.json", ih.digest.sharded_path(), unix_now(), random_hex(8));
+        let rel = format!(
+            "x/{}/{}-{}.json",
+            ih.digest.sharded_path(),
+            unix_now(),
+            random_hex(8)
+        );
         self.put_immutable(&self.root.join(&rel), &record.pretty())?;
         Ok(rel)
     }
 
     ///read the log by it's l/ hash.
-    pub fn read_log(&self, id: &Id) -> Option<String>
-    {
+    pub fn read_log(&self, id: &Id) -> Option<String> {
         use std::fs::File;
-        let filename = self.root.join("l")
+        let filename = self
+            .root
+            .join("l")
             .join(format!("{}.zst", id.digest.sharded_path()));
-        let dec = &mut zstd::Decoder::new(File::open(filename).ok()?).ok()?; 
+        let dec = &mut zstd::Decoder::new(File::open(filename).ok()?).ok()?;
         let mut buf = Vec::new();
         dec.read_to_end(&mut buf).ok()?;
         Some(std::string::String::from_utf8_lossy(&buf).to_string())
@@ -1380,7 +1620,13 @@ impl Store {
             return Ok(());
         }
         let mut dir = PathBuf::new();
-        for c in dst.parent().expect("record path").strip_prefix(&self.root).expect("in store").components() {
+        for c in dst
+            .parent()
+            .expect("record path")
+            .strip_prefix(&self.root)
+            .expect("in store")
+            .components()
+        {
             dir.push(c);
             self.ensure_dir(&self.root.join(&dir))?;
         }
@@ -1425,7 +1671,11 @@ impl Store {
             let _ = fs::remove_file(&file);
             return Err(passed(e));
         }
-        Ok(Lease { file, tmp, next: 0.into() })
+        Ok(Lease {
+            file,
+            tmp,
+            next: 0.into(),
+        })
     }
 
     /// Replace a file below `cache/` (rebuildable data, never authoritative).
@@ -1433,7 +1683,13 @@ impl Store {
     pub fn write_cache_entry(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         let mut dir = PathBuf::new();
-        for c in path.parent().expect("cache path").strip_prefix(&self.root).expect("in store").components() {
+        for c in path
+            .parent()
+            .expect("cache path")
+            .strip_prefix(&self.root)
+            .expect("in store")
+            .components()
+        {
             dir.push(c);
             self.ensure_dir(&self.root.join(&dir))?;
         }
@@ -1445,11 +1701,17 @@ impl Store {
 
     /// Number of objects (including glue stubs) in `o/`.
     pub fn object_count(&self) -> usize {
-        let Ok(shards) = fs::read_dir(self.root.join("o")) else { return 0 };
+        let Ok(shards) = fs::read_dir(self.root.join("o")) else {
+            return 0;
+        };
         shards
             .flatten()
             .filter_map(|sh| fs::read_dir(sh.path()).ok())
-            .map(|it| it.flatten().filter(|e| !e.file_name().as_encoded_bytes().starts_with(b".")).count())
+            .map(|it| {
+                it.flatten()
+                    .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+                    .count()
+            })
             .sum()
     }
 
@@ -1482,8 +1744,12 @@ impl Store {
     fn recover(&self) {
         if let Ok(it) = fs::read_dir(self.root.join("roots/tmp")) {
             for e in it.flatten() {
-                let Ok(data) = fs::read(e.path()) else { continue };
-                let Ok(lease) = from_slice::<LeaseInfo>(&data) else { continue };
+                let Ok(data) = fs::read(e.path()) else {
+                    continue;
+                };
+                let Ok(lease) = from_slice::<LeaseInfo>(&data) else {
+                    continue;
+                };
                 if lease_is_dead(&lease) {
                     let _ = force_remove(&self.root.join("tmp").join(e.file_name()));
                     let _ = fs::remove_file(e.path());
@@ -1562,7 +1828,10 @@ struct IngestRec {
 }
 
 fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Id>> {
-    let c: ClaimOutputs = from_slice(data).map_err(|e| StoreError::Corrupt { path: path.to_owned(), why: e.to_string() })?;
+    let c: ClaimOutputs = from_slice(data).map_err(|e| StoreError::Corrupt {
+        path: path.to_owned(),
+        why: e.to_string(),
+    })?;
     Ok(c.outputs)
 }
 
@@ -1598,11 +1867,16 @@ pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<
 /// file, `{"v": 1, "oh", "tree"}`.
 pub fn split_manifest(full: &Value) -> Result<(Value, Value)> {
     let bad = |why: &str| StoreError::Invalid(format!("manifest: {why}"));
-    let Value::Object(m) = full else { return Err(Report::new(bad("not an object"))) };
+    let Value::Object(m) = full else {
+        return Err(Report::new(bad("not an object")));
+    };
     let mut m = m.clone();
     let tree = m.remove("tree").ok_or_else(|| bad("no tree"))?;
     let oh = m.get("oh").cloned().ok_or_else(|| bad("no oh"))?;
-    Ok((Value::Object(m), Value::object([("v", Value::Int(1)), ("oh", oh), ("tree", tree)])))
+    Ok((
+        Value::Object(m),
+        Value::object([("v", Value::Int(1)), ("oh", oh), ("tree", tree)]),
+    ))
 }
 
 /// What [`upgrade`] did.
@@ -1621,7 +1895,9 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
     let hpath = root.join(HEADER);
     let data = match fs::read(&hpath) {
         Ok(d) => d,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Report::new(StoreError::NotAStore(root.to_owned()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Report::new(StoreError::NotAStore(root.to_owned())));
+        }
         Err(e) => return Err(passed(e)),
     };
     let (from, header) = Header::from_bytes_any(&hpath, &data)?;
@@ -1649,13 +1925,19 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
             }
             let full = Value::decode_lenient(&fs::read(&path).pass()?).pass()?;
             let Value::Object(m) = &full else {
-                return Err(Report::new(StoreError::Corrupt { path, why: "not an object".into() }));
+                return Err(Report::new(StoreError::Corrupt {
+                    path,
+                    why: "not an object".into(),
+                }));
             };
             if !m.contains_key("tree") {
                 continue; // done before an interruption
             }
             let (manifest, tree) = split_manifest(&full)?;
-            for (dst, bytes) in [(path.with_extension("tree"), tree.encode()), (path.clone(), manifest.pretty())] {
+            for (dst, bytes) in [
+                (path.with_extension("tree"), tree.encode()),
+                (path.clone(), manifest.pretty()),
+            ] {
                 let t = tmp.join(format!(".upgrade-{}", tmp_count));
                 tmp_count += 1;
                 write_file(&t, &bytes, header.read.file_mode())?;
@@ -1678,11 +1960,16 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
 /// Leases in `root` other than `ours` that may still be alive: all of other hosts (we can't
 /// check them) and live ones of this host.
 fn live_leases(root: &Path, ours: Option<&Path>) -> usize {
-    let Ok(it) = fs::read_dir(root.join("roots/tmp")) else { return 0 };
+    let Ok(it) = fs::read_dir(root.join("roots/tmp")) else {
+        return 0;
+    };
     it.flatten()
         .filter(|e| Some(e.path().as_path()) != ours)
         .filter(|e| {
-            let Ok(lease) = fs::read(e.path()).map_err(drop).and_then(|d| from_slice::<LeaseInfo>(&d).map_err(drop)) else {
+            let Ok(lease) = fs::read(e.path())
+                .map_err(drop)
+                .and_then(|d| from_slice::<LeaseInfo>(&d).map_err(drop))
+            else {
                 return true;
             };
             !lease_is_dead(&lease)
@@ -1695,7 +1982,11 @@ fn meta_dir_mode(h: &Header) -> u32 {
         ReadPolicy::Group => 0o750,
         ReadPolicy::World => 0o755,
     };
-    if h.shared { base | 0o020 | 0o2000 } else { base }
+    if h.shared {
+        base | 0o020 | 0o2000
+    } else {
+        base
+    }
 }
 
 fn set_mode(p: &Path, mode: u32) -> Result<()> {
@@ -1725,7 +2016,10 @@ fn syncfs(path: &Path) -> Result<()> {
     // SAFETY: f is an open file descriptor.
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
         let e = io::Error::last_os_error();
-        return Err(passed(io::Error::new(e.kind(), format!("syncfs {}: {e}", path.display()))));
+        return Err(passed(io::Error::new(
+            e.kind(),
+            format!("syncfs {}: {e}", path.display()),
+        )));
     }
     Ok(())
 }
@@ -1766,7 +2060,9 @@ pub fn force_remove(path: &Path) -> io::Result<()> {
 }
 
 fn read_trimmed(path: &str) -> String {
-    fs::read_to_string(path).map(|s| s.trim().to_owned()).unwrap_or_default()
+    fs::read_to_string(path)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
 }
 
 pub(crate) fn hostname() -> String {
@@ -1781,7 +2077,9 @@ fn boot_id() -> String {
 /// can't be checked and never count as dead.
 pub(crate) fn lease_is_dead(l: &LeaseInfo) -> bool {
     let same_host = l.host.as_deref() == Some(hostname().as_str());
-    let alive = l.boot_id.as_deref() == Some(boot_id().as_str()) && l.pid.is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
+    let alive = l.boot_id.as_deref() == Some(boot_id().as_str())
+        && l.pid
+            .is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
     same_host && !alive
 }
 
@@ -1827,5 +2125,12 @@ fn new_uuid() -> String {
     b[6] = (b[6] & 0x0f) | 0x40; // version 4
     b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }

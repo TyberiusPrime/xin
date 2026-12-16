@@ -114,14 +114,19 @@ impl LockFile {
             path: path.to_owned(),
             why: why.to_owned(),
         };
-        let doc: LockDoc = from_slice(data).map_err(|source| LockError::Canon { path: path.to_owned(), source })?;
+        let doc: LockDoc = from_slice(data).map_err(|source| LockError::Canon {
+            path: path.to_owned(),
+            source,
+        })?;
         if doc.v != 1 {
             return Err(Report::new(corrupt("unsupported version")));
         }
         for e in doc.entries {
             let key = Self::key(&e.spec);
             if e.key != key {
-                return Err(Report::new(corrupt(&format!("key does not match the spec (expected {key})"))));
+                return Err(Report::new(corrupt(&format!(
+                    "key does not match the spec (expected {key})"
+                ))));
             }
             lock.entries.insert(
                 key,
@@ -174,7 +179,10 @@ impl LockFile {
         }
         if let Some(j) = used_by {
             e.used_by.insert(j.to_owned());
-            self.used.entry(j.to_owned()).or_default().insert(Self::key(spec));
+            self.used
+                .entry(j.to_owned())
+                .or_default()
+                .insert(Self::key(spec));
         }
     }
 
@@ -191,7 +199,11 @@ impl LockFile {
 
     /// A copy for a parallel task, to [`LockFile::merge`] back: it starts with nothing done.
     pub fn fork(&self) -> Self {
-        LockFile { touched: BTreeMap::new(), used: BTreeMap::new(), ..self.clone() }
+        LockFile {
+            touched: BTreeMap::new(),
+            used: BTreeMap::new(),
+            ..self.clone()
+        }
     }
 
     /// Remember what was done to `key`: pinning it anew outweighs using it, removing it
@@ -212,7 +224,11 @@ impl LockFile {
         for (job, keys) in other.used {
             self.used.entry(job).or_default().extend(keys);
         }
-        let LockFile { mut entries, touched, .. } = other;
+        let LockFile {
+            mut entries,
+            touched,
+            ..
+        } = other;
         for (k, t) in touched {
             let theirs = entries.remove(&k);
             if Self::apply(&mut self.entries, k, t, theirs) {
@@ -256,7 +272,12 @@ impl LockFile {
     }
 
     fn remove_where(&mut self, mut gone: impl FnMut(&Id, &LockEntry) -> bool) -> usize {
-        let keys: Vec<Id> = self.entries.iter().filter(|(k, e)| gone(k, e)).map(|(k, _)| *k).collect();
+        let keys: Vec<Id> = self
+            .entries
+            .iter()
+            .filter(|(k, e)| gone(k, e))
+            .map(|(k, _)| *k)
+            .collect();
         for k in &keys {
             self.entries.remove(k);
             self.touch(*k, Touch::Removed);
@@ -298,7 +319,9 @@ impl LockFile {
                 first_pinned: e.first_pinned,
             })
             .collect();
-        to_value(&LockDoc { v: 1, entries }).expect("lock file").pretty()
+        to_value(&LockDoc { v: 1, entries })
+            .expect("lock file")
+            .pretty()
     }
 
     /// Write what this process did over the file as it is now (D-108), atomically (temp file
@@ -310,8 +333,14 @@ impl LockFile {
         if fs::read(&self.path).is_ok_and(|now| now == text) {
             return Ok(());
         }
-        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let tmp = self.path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp = self
+            .path
+            .with_file_name(format!(".{name}.tmp-{}", std::process::id()));
         fs::write(&tmp, text).pass()?;
         fs::rename(&tmp, &self.path).pass()?;
         Ok(())
@@ -333,7 +362,11 @@ mod tests {
         l.save().unwrap();
         let text = fs::read(&path).unwrap();
         assert!(text.starts_with(b"{\n  \"entries\": [\n"), "pretty-printed");
-        assert_eq!(Value::decode_lenient(&text).unwrap().pretty(), text, "the one pretty form");
+        assert_eq!(
+            Value::decode_lenient(&text).unwrap().pretty(),
+            text,
+            "the one pretty form"
+        );
 
         let mut again = LockFile::load(&path).unwrap();
         assert_eq!(again.get(&spec("a")).unwrap().pin, Value::str("pin-a"));
@@ -344,7 +377,9 @@ mod tests {
         assert_eq!((e.first_pinned, e.used_by.len()), (t0, 2));
 
         // A tampered key is detected.
-        let bad = String::from_utf8(text).unwrap().replacen("lock_", "lock_0", 1);
+        let bad = String::from_utf8(text)
+            .unwrap()
+            .replacen("lock_", "lock_0", 1);
         fs::write(&path, bad).unwrap();
         assert!(LockFile::load(&path).is_err());
     }
@@ -371,7 +406,9 @@ mod tests {
 
     fn keys_on_disk(path: &Path) -> BTreeSet<String> {
         let l = LockFile::load(path).unwrap();
-        l.entries().map(|(_, e)| e.used_by.iter().cloned().collect::<Vec<_>>().join(",")).collect()
+        l.entries()
+            .map(|(_, e)| e.used_by.iter().cloned().collect::<Vec<_>>().join(","))
+            .collect()
     }
 
     /// D-108: a save changes only what this process pinned, re-used or removed; what
@@ -402,7 +439,10 @@ mod tests {
         watcher.pin(&nix("old"), Value::str("pin-old-2"), Some("old"));
         watcher.pin(&nix("new"), Value::str("pin-new"), Some("new"));
         watcher.save().unwrap();
-        assert_eq!(keys_on_disk(&path), ["ifd", "new", "old"].map(String::from).into());
+        assert_eq!(
+            keys_on_disk(&path),
+            ["ifd", "new", "old"].map(String::from).into()
+        );
         let l = LockFile::load(&path).unwrap();
         assert_eq!(l.get(&nix("old")).unwrap().pin, Value::str("pin-old-2"));
 
@@ -412,7 +452,10 @@ mod tests {
         watcher.save().unwrap();
         update.unpin_job("new");
         update.save().unwrap();
-        assert_eq!(keys_on_disk(&path), ["ifd", "later", "old"].map(String::from).into());
+        assert_eq!(
+            keys_on_disk(&path),
+            ["ifd", "later", "old"].map(String::from).into()
+        );
     }
 
     /// D-108: a task's copy of the lock, made before a pin was removed, doesn't bring it

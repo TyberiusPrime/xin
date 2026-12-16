@@ -19,17 +19,18 @@ use serde_with::serde_as;
 
 use fs_err as fs;
 
-use xin_store::{Pass, Passed, Report};
 use xin_store::{
-    CanonBytes, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage, Store, StoreError, Value, from_value, to_value,
+    CanonBytes, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage,
+    Store, StoreError, Value, from_value, to_value,
 };
+use xin_store::{Pass, Passed, Report};
 
 use crate::bwrap::{self, SandboxSpec};
-use crate::deadlock;
 use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usage};
-use crate::trace::{self, Seen, Tracer};
+use crate::deadlock;
 use crate::fork::{Fork, HostSpec};
 use crate::host::{self, Event, Host, Phase};
+use crate::trace::{self, Seen, Tracer};
 
 pub const PLATFORM: &str = "x86_64-linux";
 /// Where the machine-readable input description lives inside the sandbox.
@@ -103,7 +104,9 @@ impl<'de> Deserialize<'de> for Ref {
         if s.starts_with('/') {
             NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
         } else {
-            Id::parse_as(HashKind::Oh, &s).map(Ref::Object).map_err(D::Error::custom)
+            Id::parse_as(HashKind::Oh, &s)
+                .map(Ref::Object)
+                .map_err(D::Error::custom)
         }
     }
 }
@@ -131,7 +134,10 @@ impl Ref {
             Ref::Object(_) => "xin",
             Ref::Nix(_) => "nix",
         };
-        Described { kind, path: self.sandbox_path().into_vec() }
+        Described {
+            kind,
+            path: self.sandbox_path().into_vec(),
+        }
     }
 }
 
@@ -194,10 +200,15 @@ impl Input {
         };
         match self {
             Input::One(r) => (r.sandbox_path(), DescribedInput::One(r.describe())),
-            Input::List(v) => (join(&mut v.iter()), DescribedInput::List(v.iter().map(Ref::describe).collect())),
+            Input::List(v) => (
+                join(&mut v.iter()),
+                DescribedInput::List(v.iter().map(Ref::describe).collect()),
+            ),
             Input::Labelled(m) => (
                 join(&mut m.values()),
-                DescribedInput::Labelled(m.iter().map(|(k, v)| (k.clone(), v.describe())).collect()),
+                DescribedInput::Labelled(
+                    m.iter().map(|(k, v)| (k.clone(), v.describe())).collect(),
+                ),
             ),
         }
     }
@@ -296,7 +307,10 @@ impl BuildJob {
     }
 
     pub(crate) fn builder(&self) -> Builder {
-        Builder { argv: self.argv.clone(), env: self.env.clone() }
+        Builder {
+            argv: self.argv.clone(),
+            env: self.env.clone(),
+        }
     }
 
     /// Parse a stored recipe back (for `xin job enter`).
@@ -322,49 +336,72 @@ impl BuildJob {
     }
 
     fn validate(&self) -> Result<()> {
-        let name_ok = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        let label_ok = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        let name_ok =
+            |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let label_ok = |n: &str| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
         if self.outputs.is_empty() {
-            return Err(Report::new(ExecError::Invalid("a build job needs at least one output".into())));
+            return Err(Report::new(ExecError::Invalid(
+                "a build job needs at least one output".into(),
+            )));
         }
         for n in self.inputs.keys().chain(&self.outputs) {
             if !name_ok(n) {
-                return Err(Report::new(ExecError::Invalid(format!("invalid input/output name {n:?} ([A-Za-z0-9_]+)"))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "invalid input/output name {n:?} ([A-Za-z0-9_]+)"
+                ))));
             }
         }
         for input in self.inputs.values() {
             if let Input::Labelled(m) = input
                 && let Some(l) = m.keys().find(|l| !label_ok(l))
             {
-                return Err(Report::new(ExecError::Invalid(format!("invalid label {l:?} ([A-Za-z0-9._-]+)"))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "invalid label {l:?} ([A-Za-z0-9._-]+)"
+                ))));
             }
         }
         for (i, n) in self.path.iter().enumerate() {
             if !self.inputs.contains_key(n) {
-                return Err(Report::new(ExecError::Invalid(format!("path entry {n:?} is not an input"))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "path entry {n:?} is not an input"
+                ))));
             }
             if self.path[..i].contains(n) {
-                return Err(Report::new(ExecError::Invalid(format!("duplicate path entry {n:?}"))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "duplicate path entry {n:?}"
+                ))));
             }
         }
         let mut seen = BTreeSet::new();
         for n in &self.outputs {
             if !seen.insert(n) {
-                return Err(Report::new(ExecError::Invalid(format!("duplicate output {n:?}"))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "duplicate output {n:?}"
+                ))));
             }
         }
         if self.argv.is_empty() {
             return Err(Report::new(ExecError::Invalid("empty argv".into())));
         }
         if self.net && self.outputs != ["out"] {
-            return Err(Report::new(ExecError::Invalid("a netbuild has one output, `out`".into())));
+            return Err(Report::new(ExecError::Invalid(
+                "a netbuild has one output, `out`".into(),
+            )));
         }
         Ok(())
     }
 
     /// Everything the job depends on directly: inputs and base.
     fn all_refs(&self) -> Vec<Ref> {
-        self.inputs.values().flat_map(Input::refs).chain([self.base.clone()]).collect()
+        self.inputs
+            .values()
+            .flat_map(Input::refs)
+            .chain([self.base.clone()])
+            .collect()
     }
 }
 
@@ -424,7 +461,10 @@ pub enum Failure {
     /// A reference it read (D-62) changed while it ran: its result can't be trusted.
     InputChanged(String),
     /// A netbuild's output is not the expected one (D-83).
-    Mismatch { expected: Id, got: Id },
+    Mismatch {
+        expected: Id,
+        got: Id,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,7 +504,10 @@ struct Exit {
 
 impl From<ExitStatus> for Exit {
     fn from(s: ExitStatus) -> Self {
-        Exit { code: s.code(), signal: s.signal() }
+        Exit {
+            code: s.code(),
+            signal: s.signal(),
+        }
     }
 }
 
@@ -490,20 +533,28 @@ pub(crate) fn prepare(
     let refs = job.all_refs();
     // In a shared store, nothing we mount may be collected meanwhile (D-42). GC closes
     // temp roots over `refs` and Nix references, so the direct ones suffice.
-    store.protect(refs.iter().filter_map(|r| match r {
-        Ref::Object(oh) => Some(*oh),
-        Ref::Nix(_) => None,
-    })).pass()?;
-    store.protect_nix(refs.iter().filter_map(|r| match r {
-        Ref::Nix(p) => Some(p),
-        Ref::Object(_) => None,
-    })).pass()?;
+    store
+        .protect(refs.iter().filter_map(|r| match r {
+            Ref::Object(oh) => Some(*oh),
+            Ref::Nix(_) => None,
+        }))
+        .pass()?;
+    store
+        .protect_nix(refs.iter().filter_map(|r| match r {
+            Ref::Nix(p) => Some(p),
+            Ref::Object(_) => None,
+        }))
+        .pass()?;
     let mut objects = Vec::new();
     let mut nix_roots = Vec::new();
     for r in refs {
         match r {
             Ref::Object(oh) if store.available(&oh) => objects.push(oh),
-            Ref::Object(oh) => return Err(Report::new(ExecError::Invalid(format!("{oh} is not available in this store")))),
+            Ref::Object(oh) => {
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "{oh} is not available in this store"
+                ))));
+            }
             Ref::Nix(p) if store.nix_available(&p) => nix_roots.push(p),
             Ref::Nix(p) => {
                 return Err(Report::new(ExecError::Invalid(format!(
@@ -533,7 +584,9 @@ pub(crate) fn prepare(
             fs::write(etc.payload().join("resolv.conf"), r).pass()?;
         }
         if let Some(ca) = bwrap::host_ca_bundle() {
-            let at = etc.payload().join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
+            let at = etc
+                .payload()
+                .join(bwrap::CA_BUNDLE.trim_start_matches("/etc/"));
             fs::create_dir_all(at.parent().expect("a file in a directory")).pass()?;
             fs::copy(&ca, &at).pass()?;
             env.push(("SSL_CERT_FILE".into(), bwrap::CA_BUNDLE.into()));
@@ -560,11 +613,23 @@ pub(crate) fn prepare(
         }
         described.insert(name.clone(), json);
     }
-    fs::write(xin_etc.join("inputs.json"), to_value(&described).pass::<StoreError>().pass()?.pretty()).pass()?;
+    fs::write(
+        xin_etc.join("inputs.json"),
+        to_value(&described).pass::<StoreError>().pass()?.pretty(),
+    )
+    .pass()?;
     // A script runs from a file, so its length doesn't count against the command line (D-71).
-    let argv = if argv.len() == SCRIPT_PREFIX.len() + 1 && argv.iter().zip(SCRIPT_PREFIX).all(|(a, p)| a.as_bytes() == p) {
+    let argv = if argv.len() == SCRIPT_PREFIX.len() + 1
+        && argv
+            .iter()
+            .zip(SCRIPT_PREFIX)
+            .all(|(a, p)| a.as_bytes() == p)
+    {
         fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes()).pass()?;
-        let mut a: Vec<OsString> = SCRIPT_PREFIX[..4].iter().map(|p| OsString::from_vec(p.to_vec())).collect();
+        let mut a: Vec<OsString> = SCRIPT_PREFIX[..4]
+            .iter()
+            .map(|p| OsString::from_vec(p.to_vec()))
+            .collect();
         a.push(SCRIPT_FILE.into());
         a
     } else {
@@ -578,7 +643,12 @@ pub(crate) fn prepare(
     }
     if !limits.cpus.is_empty() {
         let n = limits.cpus.len().to_string();
-        for k in ["XIN_CORES", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"] {
+        for k in [
+            "XIN_CORES",
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+        ] {
             env.push((k.into(), n.clone().into()));
         }
     }
@@ -595,12 +665,19 @@ pub(crate) fn prepare(
         .iter()
         .map(|p| Ok((store.nix_mount_source(p).pass()?, p.as_str().to_owned())))
         .collect::<Result<_>>()?;
-    let mut path: Vec<String> =
-        job.path.iter().flat_map(|n| job.inputs[n].refs()).map(|r| r.bin_dir(nonce)).collect();
+    let mut path: Vec<String> = job
+        .path
+        .iter()
+        .flat_map(|n| job.inputs[n].refs())
+        .map(|r| r.bin_dir(nonce))
+        .collect();
     let (base, bin_sh) = match &job.base {
         Ref::Object(oh) => {
             path.push("/xin-base/bin".into());
-            (Some(store.mount_source(oh).pass()?), "/xin-base/bin/sh".to_owned())
+            (
+                Some(store.mount_source(oh).pass()?),
+                "/xin-base/bin/sh".to_owned(),
+            )
         }
         Ref::Nix(p) => {
             path.push(format!("{p}/bin"));
@@ -633,7 +710,12 @@ pub(crate) fn prepare(
 }
 
 /// Run one build job in the sandbox and commit its outputs to `store`.
-pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints) -> Result<Outcome> {
+pub fn run_build(
+    store: &Store,
+    sup: &Supervisor,
+    job: &BuildJob,
+    hints: &Hints,
+) -> Result<Outcome> {
     run_build_into(store, store, sup, job, hints)
 }
 
@@ -642,7 +724,13 @@ pub fn run_build(store: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints)
 /// them is a rename on its filesystem; what they reference is copied there first (D-10).
 /// The realisation is claimed in `target`, and `store` gets glue stubs for the outputs.
 /// The execution record, logs and a failed attempt stay in `store`.
-pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &BuildJob, hints: &Hints) -> Result<Outcome> {
+pub fn run_build_into(
+    store: &Store,
+    target: &Store,
+    sup: &Supervisor,
+    job: &BuildJob,
+    hints: &Hints,
+) -> Result<Outcome> {
     job.validate()?;
     let placed = target.header().store_id != store.header().store_id;
     // A netbuild's recipe hash is not its IH (D-83): that is known once the output is,
@@ -666,28 +754,45 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             match (why, &f.host) {
                 (Some(w), _) => Some((f, None, Some(w.to_owned()))),
                 (None, Some(h)) => Some((f, Some(h.clone()), None)),
-                (None, None) => Some((f, None, Some(f.cold.clone().unwrap_or_else(|| "no host".into())))),
+                (None, None) => Some((
+                    f,
+                    None,
+                    Some(f.cold.clone().unwrap_or_else(|| "no host".into())),
+                )),
             }
         }
         None => None,
     };
     let host = fork.as_ref().and_then(|(_, h, _)| h.clone());
-    let nonce = host.as_ref().map_or_else(|| random_hex(8), |h| h.nonce().to_owned());
+    let nonce = host
+        .as_ref()
+        .map_or_else(|| random_hex(8), |h| h.nonce().to_owned());
 
     let out_stages: Vec<(String, Stage)> = job
         .outputs
         .iter()
         .map(|n| Ok((n.clone(), dir_stage(target)?)))
         .collect::<Result<_>>()?;
-    let argv = job.argv.iter().map(|a| OsString::from_vec(a.clone())).collect();
-    let outputs = out_stages.iter().map(|(n, st)| (n.clone(), st.payload())).collect();
+    let argv = job
+        .argv
+        .iter()
+        .map(|a| OsString::from_vec(a.clone()))
+        .collect();
+    let outputs = out_stages
+        .iter()
+        .map(|(n, st)| (n.clone(), st.payload()))
+        .collect();
     let prep = prepare(store, job, &nonce, outputs, &hints.limits, argv, false)?;
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
     let cg = sup.job(&random_hex(8), &hints.limits).pass()?;
-    let open_log = |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p).pass()?.into_file()) };
-    let fork_outcome = fork.as_ref().map(|(_, _, why)| why.as_ref().map_or_else(|| "forked".to_owned(), |w| format!("cold: {w}")));
+    let open_log =
+        |p: &Path| -> Result<std::fs::File> { Ok(fs::File::create(p).pass()?.into_file()) };
+    let fork_outcome = fork.as_ref().map(|(_, _, why)| {
+        why.as_ref()
+            .map_or_else(|| "forked".to_owned(), |w| format!("cold: {w}"))
+    });
     let start_wall = Timestamp::now();
     let start = Instant::now();
     let mut ran = None;
@@ -699,7 +804,13 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
                 // and the job runs cold (D-82). If it deadlocks again, it is its own.
                 h.poison();
                 cg.kill_and_wait(Duration::from_secs(10)).pass()?;
-                return run_build_into(store, target, sup, job, &cold(hints, "it deadlocked in the fork host"));
+                return run_build_into(
+                    store,
+                    target,
+                    sup,
+                    job,
+                    &cold(hints, "it deadlocked in the fork host"),
+                );
             }
             Ok(r) => ran = Some(r),
             Err(why) => {
@@ -765,7 +876,11 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         for oh in prep.closure.iter().filter(|o| store.is_reference(o)) {
             if let Some(c) = store.reference_changed(oh).pass()? {
                 let at = c.path.display();
-                failure = Some(Failure::InputChanged(format!("{at} changed while the job ran: {}\n{}", c.describe(), c.details().join("\n"))));
+                failure = Some(Failure::InputChanged(format!(
+                    "{at} changed while the job ran: {}\n{}",
+                    c.describe(),
+                    c.details().join("\n")
+                )));
                 break;
             }
         }
@@ -780,17 +895,27 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
             Forbidden::new("store root", store.root().as_os_str().as_bytes().to_vec()),
         ];
         if placed {
-            forbidden.push(Forbidden::new("store root", target.root().as_os_str().as_bytes().to_vec()));
+            forbidden.push(Forbidden::new(
+                "store root",
+                target.root().as_os_str().as_bytes().to_vec(),
+            ));
         }
         forbidden.extend(hints.forbidden.iter().cloned());
         let scan = ScanSpec {
             candidates: prep.closure.iter().map(|oh| oh.digest).collect(),
-            nix: prep.nix_closure.iter().map(|p| (p.hash_part(), p.clone())).collect(),
+            nix: prep
+                .nix_closure
+                .iter()
+                .map(|p| (p.hash_part(), p.clone()))
+                .collect(),
             forbidden,
         };
         // The Nix paths the outputs may reference must be imported in the target.
         if placed && let Err(e) = import_nix_into(store, target, job, &prep.closure) {
-            failure = Some(Failure::Commit(format!("placing into store {}: {e}", target.root().display())));
+            failure = Some(Failure::Commit(format!(
+                "placing into store {}: {e}",
+                target.root().display()
+            )));
         }
         for (name, st) in out_stages.iter().filter(|_| failure.is_none()) {
             match target.commit_from(st, &scan, store) {
@@ -811,7 +936,9 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
     if job.net && failure.is_none() {
         let got = outputs["out"];
         match hints.expected {
-            Some(expected) if expected != got => failure = Some(Failure::Mismatch { expected, got }),
+            Some(expected) if expected != got => {
+                failure = Some(Failure::Mismatch { expected, got })
+            }
             _ => ih = netbuild_ih(&got),
         }
     }
@@ -867,18 +994,25 @@ pub fn run_build_into(store: &Store, target: &Store, sup: &Supervisor, job: &Bui
         None if placed => {
             target.put_recipe(&job.recipe()).pass()?;
             if job.net {
-                target.put_recipe(&netbuild_identity(&outputs["out"])).pass()?;
+                target
+                    .put_recipe(&netbuild_identity(&outputs["out"]))
+                    .pass()?;
             }
             let claim = target.claim(&ih, &outputs, None).pass()?;
             let outs: Vec<Id> = outputs.values().copied().collect();
             if !store.glue_closure(target, &outs).pass()? {
-                return Err(Report::new(ExecError::Invalid(format!("outputs placed into {} vanished", target.root().display()))));
+                return Err(Report::new(ExecError::Invalid(format!(
+                    "outputs placed into {} vanished",
+                    target.root().display()
+                ))));
             }
             Status::Built { outputs, claim }
         }
         None => {
             if job.net {
-                store.put_recipe(&netbuild_identity(&outputs["out"])).pass()?;
+                store
+                    .put_recipe(&netbuild_identity(&outputs["out"]))
+                    .pass()?;
             }
             let claim = store.claim(&ih, &outputs, Some(&record_path)).pass()?;
             Status::Built { outputs, claim }
@@ -911,7 +1045,13 @@ fn cold(hints: &Hints, why: &str) -> Hints {
 
 /// Run a job's sandbox (bwrap) and wait for it: until it exits, or is cancelled, runs out of
 /// walltime or deadlocks (then it is killed).
-fn run_cold(mut cmd: Command, tracer: &mut Option<Tracer>, cg: &JobCgroup, hints: &Hints, start: Instant) -> Result<(Exit, Option<Failure>)> {
+fn run_cold(
+    mut cmd: Command,
+    tracer: &mut Option<Tracer>,
+    cg: &JobCgroup,
+    hints: &Hints,
+    start: Instant,
+) -> Result<(Exit, Option<Failure>)> {
     let spawned = cmd.spawn();
     if let Some(t) = tracer {
         t.spawned();
@@ -924,21 +1064,35 @@ fn run_cold(mut cmd: Command, tracer: &mut Option<Tracer>, cg: &JobCgroup, hints
         }
         if let Some(stopped) = should_stop(hints, start, &mut watchdog, cg)? {
             cg.kill_and_wait(Duration::from_secs(10)).pass()?;
-            return Ok((child.wait().map_err(io_ctx("waiting for bwrap"))?.into(), Some(stopped)));
+            return Ok((
+                child.wait().map_err(io_ctx("waiting for bwrap"))?.into(),
+                Some(stopped),
+            ));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 /// Whether a running job must be stopped, and why.
-fn should_stop(hints: &Hints, start: Instant, watchdog: &mut deadlock::Watchdog, cg: &JobCgroup) -> Result<Option<Failure>> {
-    let cancelled = hints.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+fn should_stop(
+    hints: &Hints,
+    start: Instant,
+    watchdog: &mut deadlock::Watchdog,
+    cg: &JobCgroup,
+) -> Result<Option<Failure>> {
+    let cancelled = hints
+        .cancel
+        .as_ref()
+        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     Ok(if cancelled {
         Some(Failure::Cancelled)
     } else if hints.walltime.is_some_and(|w| start.elapsed() > w) {
         Some(Failure::Timeout)
     } else {
-        watchdog.poll(|| cg.procs()).pass()?.map(|s| Failure::Deadlock(s.describe()))
+        watchdog
+            .poll(|| cg.procs())
+            .pass()?
+            .map(|s| Failure::Deadlock(s.describe()))
     })
 }
 
@@ -961,7 +1115,13 @@ fn run_forked(
     }
     host::write_parts(&prep.spec.scratch, fork)?;
     let procs = cg.procs_fd().pass()?;
-    let (_, events) = match host.submit(&prep.spec, &host::body_words(fork), procs.as_fd(), cg.affinity(), [logs[0].as_fd(), logs[1].as_fd()])? {
+    let (_, events) = match host.submit(
+        &prep.spec,
+        &host::body_words(fork),
+        procs.as_fd(),
+        cg.affinity(),
+        [logs[0].as_fd(), logs[1].as_fd()],
+    )? {
         Ok(x) => x,
         Err(why) => return Ok(Err(why)),
     };
@@ -970,17 +1130,29 @@ fn run_forked(
     loop {
         match events.recv_timeout(Duration::from_millis(20)) {
             Ok(Event::Started) => {}
-            Ok(Event::Exit { code, signal }) => return Ok(Ok((Exit { code, signal }, stopped.map(|s| s.0)))),
-            Ok(Event::Failed(e)) => return Ok(Err(format!("setting it up in the fork host failed: {e}"))),
+            Ok(Event::Exit { code, signal }) => {
+                return Ok(Ok((Exit { code, signal }, stopped.map(|s| s.0))));
+            }
+            Ok(Event::Failed(e)) => {
+                return Ok(Err(format!("setting it up in the fork host failed: {e}")));
+            }
             Ok(Event::Gone(why)) => {
                 if let Some((f, _)) = stopped {
                     // Killed by us: what the host says no longer matters.
-                    return Ok(Ok((Exit { code: None, signal: Some(9) }, Some(f))));
+                    return Ok(Ok((
+                        Exit {
+                            code: None,
+                            signal: Some(9),
+                        },
+                        Some(f),
+                    )));
                 }
                 return Ok(Err(format!("the fork host went away ({why})")));
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Ok(Err("the fork host went away".into())),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Ok(Err("the fork host went away".into()));
+            }
         }
         match &stopped {
             None => {
@@ -991,7 +1163,13 @@ fn run_forked(
             }
             // The host reaps the child and says so; if it doesn't, the job ended anyway.
             Some((f, at)) if at.elapsed() > Duration::from_secs(10) => {
-                return Ok(Ok((Exit { code: None, signal: Some(9) }, Some(f.clone()))));
+                return Ok(Ok((
+                    Exit {
+                        code: None,
+                        signal: Some(9),
+                    },
+                    Some(f.clone()),
+                )));
             }
             Some(_) => {}
         }
@@ -1001,7 +1179,12 @@ fn run_forked(
 /// Import into `target` the Nix paths a placed job's outputs may reference: the job's own
 /// Nix inputs and the Nix references of its object closure (D-43). Rooted, like a
 /// resolve (D-14); paths already imported there are skipped.
-fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTreeSet<Id>) -> Result<(), Report<crate::NixError>> {
+fn import_nix_into(
+    store: &Store,
+    target: &Store,
+    job: &BuildJob,
+    closure: &BTreeSet<Id>,
+) -> Result<(), Report<crate::NixError>> {
     let mut paths: BTreeSet<NixPath> = job
         .all_refs()
         .into_iter()
@@ -1013,7 +1196,10 @@ fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTre
     for oh in closure {
         paths.extend(store.nix_refs(oh).pass()?);
     }
-    let missing: Vec<NixPath> = paths.into_iter().filter(|p| !target.nix_available(p)).collect();
+    let missing: Vec<NixPath> = paths
+        .into_iter()
+        .filter(|p| !target.nix_available(p))
+        .collect();
     if missing.is_empty() {
         return Ok(());
     }
@@ -1023,10 +1209,21 @@ fn import_nix_into(store: &Store, target: &Store, job: &BuildJob, closure: &BTre
 /// Re-create the sandbox of a failed attempt (`failed/<ih-prefix>/<attempt>`, D-79), with its
 /// outputs mounted **writable** from the kept failure, and run `argv` in it
 /// (default: an interactive shell). The job's own command is in `/etc/xin/rerun`.
-pub fn enter_failed(store: &Store, sup: &Supervisor, failed: &str, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
-    let bad = || ExecError::Invalid(format!("not a failed attempt: {failed:?} (expected failed/<ih-prefix>/<attempt>)"));
+pub fn enter_failed(
+    store: &Store,
+    sup: &Supervisor,
+    failed: &str,
+    argv: Option<Vec<OsString>>,
+) -> Result<ExitStatus> {
+    let bad = || {
+        ExecError::Invalid(format!(
+            "not a failed attempt: {failed:?} (expected failed/<ih-prefix>/<attempt>)"
+        ))
+    };
     let mut parts = failed.trim_end_matches('/').split('/');
-    let (Some("failed"), Some(name), Some(_attempt), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+    let (Some("failed"), Some(name), Some(_attempt), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return Err(Report::new(bad()));
     };
     let ih = store.failed_ih(name).pass()?.ok_or_else(bad)?;
@@ -1058,15 +1255,22 @@ pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
     if !is_identity {
         return BuildJob::from_recipe(&v);
     }
-    let recipe = store.exec_records(ih).pass()?.into_iter().rev().find_map(|(_, rec)| match rec {
-        Value::Object(m) => match m.get("recipe") {
-            Some(Value::Str(r)) => Id::parse_as(HashKind::Ih, r).ok(),
+    let recipe = store
+        .exec_records(ih)
+        .pass()?
+        .into_iter()
+        .rev()
+        .find_map(|(_, rec)| match rec {
+            Value::Object(m) => match m.get("recipe") {
+                Some(Value::Str(r)) => Id::parse_as(HashKind::Ih, r).ok(),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    });
+        });
     let Some(recipe) = recipe else {
-        return Err(Report::new(ExecError::Invalid(format!("{ih} is a netbuild that didn't run in this store: its recipe is not known here"))));
+        return Err(Report::new(ExecError::Invalid(format!(
+            "{ih} is a netbuild that didn't run in this store: its recipe is not known here"
+        ))));
     };
     BuildJob::from_recipe(&store.recipe(&recipe).pass()?.ok_or_else(missing)?)
 }
@@ -1074,7 +1278,13 @@ pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
 /// Re-create the sandbox of a built job, with **writable copies** of its outputs in a temporary
 /// directory (removed afterwards), and run `argv` in it (default: an interactive shell).
 /// Nothing done there changes the job's result.
-pub fn enter_built(store: &Store, sup: &Supervisor, ih: &Id, built: &BTreeMap<String, Id>, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
+pub fn enter_built(
+    store: &Store,
+    sup: &Supervisor,
+    ih: &Id,
+    built: &BTreeMap<String, Id>,
+    argv: Option<Vec<OsString>>,
+) -> Result<ExitStatus> {
     let job = stored_job(store, ih)?;
     let scratch = dir_stage(store)?;
     let mut outputs = Vec::new();
@@ -1093,7 +1303,14 @@ pub fn enter_built(store: &Store, sup: &Supervisor, ih: &Id, built: &BTreeMap<St
         );
     }
     // The stage (and the copies in it) is removed when it goes out of scope.
-    enter(store, sup, &job, outputs, &format!("copy {}", &ih.digest.to_hex()[..12]), argv)
+    enter(
+        store,
+        sup,
+        &job,
+        outputs,
+        &format!("copy {}", &ih.digest.to_hex()[..12]),
+        argv,
+    )
 }
 
 /// Copy a store object (read-only) to `to`, owner-writable.
@@ -1107,21 +1324,46 @@ fn copy_writable(from: &Path, to: &Path) -> Result<()> {
             let e = e.pass()?;
             copy_writable(&e.path(), &to.join(e.file_name()))?;
         }
-        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700)).pass()?;
+        fs::set_permissions(
+            to,
+            std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700),
+        )
+        .pass()?;
     } else {
         fs::copy(from, to).pass()?;
-        fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o600)).pass()?;
+        fs::set_permissions(
+            to,
+            std::fs::Permissions::from_mode(meta.permissions().mode() | 0o600),
+        )
+        .pass()?;
     }
     Ok(())
 }
 
 /// Run `argv` (default: an interactive shell) in a job's sandbox with these output directories.
-fn enter(store: &Store, sup: &Supervisor, job: &BuildJob, outputs: Vec<(String, PathBuf)>, label: &str, argv: Option<Vec<OsString>>) -> Result<ExitStatus> {
+fn enter(
+    store: &Store,
+    sup: &Supervisor,
+    job: &BuildJob,
+    outputs: Vec<(String, PathBuf)>,
+    label: &str,
+    argv: Option<Vec<OsString>>,
+) -> Result<ExitStatus> {
     let interactive = argv.is_none();
     let argv = argv.unwrap_or_else(|| vec!["/bin/sh".into(), "-i".into()]);
     let nonce = random_hex(8);
-    let mut prep = prepare(store, job, &nonce, outputs, &Limits::default(), argv, interactive)?;
-    prep.spec.env.push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
+    let mut prep = prepare(
+        store,
+        job,
+        &nonce,
+        outputs,
+        &Limits::default(),
+        argv,
+        interactive,
+    )?;
+    prep.spec
+        .env
+        .push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
     let cg = sup.job(&nonce, &Limits::default()).pass()?;
     let mut cmd = Command::new("bwrap");
     let args = bwrap::args(&prep.spec);
@@ -1242,7 +1484,9 @@ struct CaptureRecord<'a> {
 
 /// A count as a record's integer: within what a [`Value`] holds.
 fn int(x: u64) -> i64 {
-    i64::try_from(x).unwrap_or(i64::MAX).min(xin_store::canon::MAX_SAFE_INT)
+    i64::try_from(x)
+        .unwrap_or(i64::MAX)
+        .min(xin_store::canon::MAX_SAFE_INT)
 }
 
 fn exec_record(i: &ExecInfo) -> Value {
@@ -1256,7 +1500,13 @@ fn exec_record(i: &ExecInfo) -> Value {
         Some(Failure::Deadlock(d)) => ("deadlock", Some(Detail::Text(d))),
         Some(Failure::Commit(e)) => ("commit", Some(Detail::Text(e))),
         Some(Failure::InputChanged(e)) => ("input_changed", Some(Detail::Text(e))),
-        Some(Failure::Mismatch { expected, got }) => ("mismatch", Some(Detail::Mismatch { expected: *expected, got: *got })),
+        Some(Failure::Mismatch { expected, got }) => (
+            "mismatch",
+            Some(Detail::Mismatch {
+                expected: *expected,
+                got: *got,
+            }),
+        ),
     };
     let (l, u) = (&i.hints.limits, i.usage);
     let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
@@ -1294,7 +1544,10 @@ fn exec_record(i: &ExecInfo) -> Value {
                 oom_kills: int(u.oom_kills),
             },
         },
-        logs: Logs { stdout: i.stdout, stderr: i.stderr },
+        logs: Logs {
+            stdout: i.stdout,
+            stderr: i.stderr,
+        },
         outputs: i.failure.is_none().then_some(i.outputs),
         failed: i.failed,
         captures: i
@@ -1334,14 +1587,19 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
         if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
             // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
             let hex = rest.split(|&b| b == b'/').nth(1)?;
-            let oh = Id::new(HashKind::Oh, Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
+            let oh = Id::new(
+                HashKind::Oh,
+                Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?,
+            );
             prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
             below(rest).map(|_| base.to_string())
         } else if let Some(rest) = p.strip_prefix(b"/nix/store/") {
             let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
             let np = NixPath::new(std::str::from_utf8(&p[..11 + end]).ok()?).ok()?;
-            prep.nix_closure.contains(&np).then(|| np.as_str().to_owned())
+            prep.nix_closure
+                .contains(&np)
+                .then(|| np.as_str().to_owned())
         } else {
             None
         }
@@ -1355,7 +1613,9 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
         } else {
             key.len()
         };
-        below(&p[root_len.min(p.len())..]).unwrap_or_default().to_vec()
+        below(&p[root_len.min(p.len())..])
+            .unwrap_or_default()
+            .to_vec()
     };
     let mut by_ref: BTreeMap<String, Used> = BTreeMap::new();
     for p in &seen.opened {
@@ -1405,7 +1665,12 @@ fn accessed_record(calls: usize, by_ref: BTreeMap<String, Used>) -> Value {
             (k, use_)
         })
         .collect();
-    to_value(&Accessed { method: trace::METHOD, calls: int(calls as u64), objects }).expect("a record is plain data")
+    to_value(&Accessed {
+        method: trace::METHOD,
+        calls: int(calls as u64),
+        objects,
+    })
+    .expect("a record is plain data")
 }
 
 /// Single-quote each argument for /bin/sh.
@@ -1418,7 +1683,9 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
             continue;
         }
         let k = k.to_string_lossy();
-        let input = k.strip_prefix("in_").map(|i| i.strip_suffix("_labels").unwrap_or(i));
+        let input = k
+            .strip_prefix("in_")
+            .map(|i| i.strip_suffix("_labels").unwrap_or(i));
         return Err(Report::new(ExecError::Invalid(match input {
             Some(i) => format!(
                 "input {i}: ${k} is {} KiB, more than Linux allows for one environment variable ({} KiB); \
@@ -1426,10 +1693,18 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
                 kib(n),
                 kib(MAX_ARG_STRLEN)
             ),
-            None => format!("env {k} is {} KiB, more than Linux allows for one environment variable ({} KiB)", kib(n), kib(MAX_ARG_STRLEN)),
+            None => format!(
+                "env {k} is {} KiB, more than Linux allows for one environment variable ({} KiB)",
+                kib(n),
+                kib(MAX_ARG_STRLEN)
+            ),
         })));
     }
-    if let Some((i, a)) = argv.iter().enumerate().find(|(_, a)| a.len() + 1 > MAX_ARG_STRLEN) {
+    if let Some((i, a)) = argv
+        .iter()
+        .enumerate()
+        .find(|(_, a)| a.len() + 1 > MAX_ARG_STRLEN)
+    {
         return Err(Report::new(ExecError::Invalid(format!(
             "argument {i} of the command is {} KiB, more than Linux allows for one argument ({} KiB): pass it in a file",
             kib(a.len() + 1),
@@ -1443,8 +1718,11 @@ fn check_sizes(env: &[(OsString, OsString)], argv: &[OsString]) -> Result<()> {
 /// than Linux allows in all (`ARG_MAX`, less our own environment).
 fn check_total(args: &[OsString]) -> Result<()> {
     // SAFETY: sysconf has no preconditions.
-    let max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap_or(2 * 1024 * 1024);
-    let ours: usize = std::env::vars_os().map(|(k, v)| k.len() + v.len() + 2 + 8).sum();
+    let max =
+        usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap_or(2 * 1024 * 1024);
+    let ours: usize = std::env::vars_os()
+        .map(|(k, v)| k.len() + v.len() + 2 + 8)
+        .sum();
     // bwrap's own limit (MAX_ARGS in bubblewrap.c): each mounted object takes three.
     if args.len() > BWRAP_MAX_ARGS {
         let objects = args.iter().filter(|a| *a == "--ro-bind").count();
@@ -1531,7 +1809,14 @@ mod tests {
     fn too_many_mounts_is_explained() {
         let spec = |n: usize| bwrap::SandboxSpec {
             nonce: "abc".into(),
-            objects: (0..n).map(|i| (format!("/st/o/{:02x}/{i:064x}", i % 256).into(), format!("{:02x}/{i:064x}", i % 256))).collect(),
+            objects: (0..n)
+                .map(|i| {
+                    (
+                        format!("/st/o/{:02x}/{i:064x}", i % 256).into(),
+                        format!("{:02x}/{i:064x}", i % 256),
+                    )
+                })
+                .collect(),
             base: Some("/st/o/11/1100".into()),
             bin_sh: Some("/xin-base/bin/sh".into()),
             nix: vec![],
@@ -1547,13 +1832,22 @@ mod tests {
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;
         check_total(&bwrap::args(&spec(about))).unwrap();
-        let err = check_total(&bwrap::args(&spec(3_200))).unwrap_err().to_string();
-        assert!(err.contains("(3202 mounts: its inputs") && err.contains("more than bwrap allows"), "{err}");
+        let err = check_total(&bwrap::args(&spec(3_200)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("(3202 mounts: its inputs") && err.contains("more than bwrap allows"),
+            "{err}"
+        );
     }
 
     #[test]
     fn shell_quoting() {
-        let s = shell_script(&[b"/bin/sh".to_vec(), b"-c".to_vec(), b"echo 'hi' $x".to_vec()]);
+        let s = shell_script(&[
+            b"/bin/sh".to_vec(),
+            b"-c".to_vec(),
+            b"echo 'hi' $x".to_vec(),
+        ]);
         assert!(s.ends_with(b"'/bin/sh' '-c' 'echo '\\''hi'\\'' $x'\n"));
     }
 
@@ -1567,8 +1861,14 @@ mod tests {
             env: [("A".to_string(), b"1".to_vec())].into(),
             inputs: [
                 ("one".to_string(), Input::one(oh(b"1"))),
-                ("list".to_string(), Input::List(vec![oh(b"2").into(), tool.clone().into()])),
-                ("lab".to_string(), Input::labelled([("s1".to_string(), oh(b"3"))])),
+                (
+                    "list".to_string(),
+                    Input::List(vec![oh(b"2").into(), tool.clone().into()]),
+                ),
+                (
+                    "lab".to_string(),
+                    Input::labelled([("s1".to_string(), oh(b"3"))]),
+                ),
                 ("tool".to_string(), Input::one(tool)),
             ]
             .into(),
@@ -1580,7 +1880,11 @@ mod tests {
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);
-        let net = BuildJob { net: true, outputs: vec!["out".into()], ..job };
+        let net = BuildJob {
+            net: true,
+            outputs: vec!["out".into()],
+            ..job
+        };
         let v = Value::decode_canonical(&net.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), net);
     }

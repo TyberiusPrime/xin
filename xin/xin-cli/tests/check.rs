@@ -12,11 +12,19 @@ use fs_err as fs;
 const XIN: &str = env!("CARGO_BIN_EXE_xin");
 
 fn xin(dir: &Path, args: &[&str]) -> Output {
-    Command::new(XIN).args(args).current_dir(dir).output().unwrap()
+    Command::new(XIN)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
 }
 
 fn text(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 /// A build job: `(id, inputs, script, meta)`.
@@ -32,7 +40,11 @@ fn project_with(dir: &Path, jobs: &[Job], extra: &[String], top: &str) {
     let bin = dir.join("base/bin");
     if !bin.exists() {
         fs::create_dir_all(&bin).unwrap();
-        fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
+        fs::copy(
+            std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+            bin.join("busybox"),
+        )
+        .unwrap();
         for a in ["sh", "cat", "head", "od", "nproc", "sleep"] {
             fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
         }
@@ -40,15 +52,28 @@ fn project_with(dir: &Path, jobs: &[Job], extra: &[String], top: &str) {
     let mut nodes = vec![r#""base": {"kind": "ingest", "drv": {"path": "base"}}"#.to_owned()];
     for (n, t) in [("r1", "one"), ("r2", "two"), ("r3", "three")] {
         fs::write(dir.join(n), t).unwrap();
-        nodes.push(format!(r#""{n}": {{"kind": "ingest", "drv": {{"path": "{n}"}}}}"#));
+        nodes.push(format!(
+            r#""{n}": {{"kind": "ingest", "drv": {{"path": "{n}"}}}}"#
+        ));
     }
     for (id, inputs, script, meta) in jobs {
-        let inputs: Vec<String> = inputs.iter().map(|(k, v)| format!(r#""{k}": "{v}""#)).collect();
-        let meta = if meta.is_empty() { String::new() } else { format!(r#", "meta": {meta}"#) };
+        let inputs: Vec<String> = inputs
+            .iter()
+            .map(|(k, v)| format!(r#""{k}": "{v}""#))
+            .collect();
+        let meta = if meta.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "meta": {meta}"#)
+        };
         nodes.push(format!(r#""{id}": {{"kind": "build", "drv": {{"base": "base", "inputs": {{{}}}, "script": "{script}"}}{meta}}}"#, inputs.join(", ")));
     }
     nodes.extend(extra.iter().cloned());
-    fs::write(dir.join("xin.json"), format!("{{\"xin\": 1, {top}\"nodes\": {{{}}}}}", nodes.join(",\n"))).unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        format!("{{\"xin\": 1, {top}\"nodes\": {{{}}}}}", nodes.join(",\n")),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -65,7 +90,12 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
             ("det/s2", &[("r", "r2")], "cat $in_r $in_r > f", ""),
             ("det/s3", &[("r", "r3")], "cat $in_r $in_r > f", ""),
             // Slower than the `det` jobs, so the order below doesn't hang on a few ms.
-            ("rand", &[], "sleep 0.3; head -c 8 /dev/urandom | od -x > noise", ""),
+            (
+                "rand",
+                &[],
+                "sleep 0.3; head -c 8 /dev/urandom | od -x > noise",
+                "",
+            ),
             ("after", &[("x", "rand")], "cat $in_x/noise > f", ""),
             ("cores", &[], "nproc > n", r#"{"resources": {"cpus": 2}}"#),
         ],
@@ -86,55 +116,106 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
     let out = text(&o);
     assert!(!o.status.success(), "rand differs: {out}");
     assert!(out.contains("1 skipped by --skip"), "{out}");
-    let det: Vec<usize> = ["det/s1", "det/s2", "det/s3"].iter().map(|j| out.find(&format!("same      {j}")).expect(j)).collect();
+    let det: Vec<usize> = ["det/s1", "det/s2", "det/s3"]
+        .iter()
+        .map(|j| out.find(&format!("same      {j}")).expect(j))
+        .collect();
     let rand = out.find("DIFFERS   rand").expect("rand differs");
-    assert!(det.iter().filter(|&&d| d < rand).count() == 1, "one det job before rand, the rest after: {out}");
+    assert!(
+        det.iter().filter(|&&d| d < rand).count() == 1,
+        "one det job before rand, the rest after: {out}"
+    );
     assert!(out.contains("files: \"xin check diff 'rand'\""), "{out}");
     // What uses a job that differs isn't checked: fixing that changes its recipe.
-    assert!(out.contains("skipped   after: its input rand differs"), "{out}");
+    assert!(
+        out.contains("skipped   after: its input rand differs"),
+        "{out}"
+    );
     assert!(out.contains("3 same, 1 differ, 1 skipped"), "{out}");
 
     // The evidence stays: reproduced jobs aren't run again, a known difference is said at once.
     let o = xin(dir, &["check", "--skip", "cores"]);
     let out = text(&o);
-    assert!(out.contains("checking 0 jobs") && out.contains("3 jobs already reproduced, 1 job known to differ"), "{out}");
-    assert!(out.contains("DIFFERS   rand  known") && out.contains("unchecked after: its input rand differs"), "{out}");
+    assert!(
+        out.contains("checking 0 jobs")
+            && out.contains("3 jobs already reproduced, 1 job known to differ"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DIFFERS   rand  known")
+            && out.contains("unchecked after: its input rand differs"),
+        "{out}"
+    );
 
     // More runs on request; --per-group limits them.
     let o = xin(dir, &["check", "--times", "2", "--per-group", "1", "det/*"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("checking 1 job") && out.contains("2 left out by --per-group"), "{out}");
+    assert!(
+        out.contains("checking 1 job") && out.contains("2 left out by --per-group"),
+        "{out}"
+    );
 
     // A result that depends on the CPU count.
     let o = xin(dir, &["check", "--vary-cores", "cores"]);
     let out = text(&o);
-    assert!(!o.status.success() && out.contains("DIFFERS   cores") && out.contains("1 cpu (vs 2)"), "{out}");
+    assert!(
+        !o.status.success() && out.contains("DIFFERS   cores") && out.contains("1 cpu (vs 2)"),
+        "{out}"
+    );
 
     // The report, by group, and as JSON.
     let o = xin(dir, &["check", "report"]);
     let out = text(&o);
     assert!(!o.status.success(), "jobs differ: {out}");
-    assert!(out.contains("2 jobs differ:") && out.contains("rand  1 run gave its result, 1 other outputs"), "{out}");
+    assert!(
+        out.contains("2 jobs differ:")
+            && out.contains("rand  1 run gave its result, 1 other outputs"),
+        "{out}"
+    );
     assert!(out.contains("last check: "), "{out}");
     let o = xin(dir, &["check", "report", "--json", "det/*"]);
     let out = text(&o);
     assert_eq!(out.matches("\"state\": \"reproduced\"").count(), 3, "{out}");
-    assert_eq!(out.matches("\"runs\": 3").count(), 1, "the one --times 2 ran again: {out}");
+    assert_eq!(
+        out.matches("\"runs\": 3").count(),
+        1,
+        "the one --times 2 ran again: {out}"
+    );
 
     // Which files differ.
     let o = xin(dir, &["check", "diff", "rand"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("differs: noise") && out.contains("compare: "), "{out}");
+    assert!(
+        out.contains("differs: noise") && out.contains("compare: "),
+        "{out}"
+    );
     let o = xin(dir, &["check", "diff", "det/s1"]);
-    assert!(text(&o).contains("no run gave other outputs (") && text(&o).contains("; reproduced)"), "{}", text(&o));
+    assert!(
+        text(&o).contains("no run gave other outputs (") && text(&o).contains("; reproduced)"),
+        "{}",
+        text(&o)
+    );
 
     // Each check is recorded, and its runs name it.
-    let sessions: Vec<_> = fs::read_dir(dir.join(".xin/store/refs/checks")).unwrap().collect();
+    let sessions: Vec<_> = fs::read_dir(dir.join(".xin/store/refs/checks"))
+        .unwrap()
+        .collect();
     assert_eq!(sessions.len(), 3, "the checks that ran jobs");
-    assert!(!dir.join(".xin").read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".lock")), "no lock left");
-    Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
+    assert!(
+        !dir.join(".xin").read_dir().unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".lock")),
+        "no lock left"
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
 }
 
 #[test]
@@ -149,7 +230,12 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
         &[
             ("slow/s1", &[("r", "r1")], "sleep 2; cat $in_r > f", ""),
             ("slow/s2", &[("r", "r2")], "sleep 2; cat $in_r > f", ""),
-            ("sum", &[("a", "slow/s1"), ("b", "slow/s2")], "cat $in_a/f $in_b/f > f", ""),
+            (
+                "sum",
+                &[("a", "slow/s1"), ("b", "slow/s2")],
+                "cat $in_a/f $in_b/f > f",
+                "",
+            ),
         ],
     );
     let o = xin(dir, &["build"]);
@@ -159,11 +245,18 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
     let o = xin(dir, &["check", "-j", "1", "--budget", "1s", "slow/*"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("1 same, 0 differ, 1 unchecked") && out.contains("the time budget (--budget) was used up"), "{out}");
+    assert!(
+        out.contains("1 same, 0 differ, 1 unchecked")
+            && out.contains("the time budget (--budget) was used up"),
+        "{out}"
+    );
     // Next time it goes on where it stopped.
     let o = xin(dir, &["check", "slow/*"]);
     let out = text(&o);
-    assert!(out.contains("checking 1 job") && out.contains("1 job already reproduced"), "{out}");
+    assert!(
+        out.contains("checking 1 job") && out.contains("1 job already reproduced"),
+        "{out}"
+    );
 
     // A forgotten input is rebuilt (and compared) for the job that needs it.
     let o = xin(dir, &["store", "forget", "slow/s1"]);
@@ -176,9 +269,16 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
     fs::write(dir.join("r2"), "changed").unwrap();
     let o = xin(dir, &["check", "--times", "3", "slow/s2"]);
     let out = text(&o);
-    assert!(out.contains("skipped   slow/s2: not checked: its recipe isn't the one checked"), "{out}");
+    assert!(
+        out.contains("skipped   slow/s2: not checked: its recipe isn't the one checked"),
+        "{out}"
+    );
     assert!(!out.contains("built     slow/s2"), "{out}");
-    Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
 }
 
 #[test]
@@ -190,7 +290,10 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     let dir = &tmp.path().join("p");
     fs::create_dir(dir).unwrap();
     let lab = tmp.path().join("lab");
-    let o = xin(tmp.path(), &["store", "init", "--shared", lab.to_str().unwrap()]);
+    let o = xin(
+        tmp.path(),
+        &["store", "init", "--shared", lab.to_str().unwrap()],
+    );
     assert!(o.status.success(), "{}", text(&o));
     let served = tmp.path().join("served");
     fs::write(&served, "version 1").unwrap();
@@ -214,22 +317,54 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     // fetches and netbuilds.
     let o = xin(dir, &["check"]);
     let out = text(&o);
-    assert!(out.contains("1 fetch left out (--include fetches)") && out.contains("1 netbuild left out (--include netbuilds)"), "{out}");
-    assert!(out.contains("same      lab/det") && out.contains("DIFFERS   lab/rand") && out.contains("same      here"), "{out}");
+    assert!(
+        out.contains("1 fetch left out (--include fetches)")
+            && out.contains("1 netbuild left out (--include netbuilds)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("same      lab/det")
+            && out.contains("DIFFERS   lab/rand")
+            && out.contains("same      here"),
+        "{out}"
+    );
     let o = xin(dir, &["check", "diff", "lab/rand"]);
     assert!(text(&o).contains("differs: noise"), "{}", text(&o));
 
     // Asked for: the source served other content than the pin, the netbuild gave other
     // output. Neither is a conflict: the pins stay.
     fs::write(&served, "version 2").unwrap();
-    let o = xin(dir, &["check", "--include", "fetches,netbuilds", "--exclude", "builds"]);
+    let o = xin(
+        dir,
+        &[
+            "check",
+            "--include",
+            "fetches,netbuilds",
+            "--exclude",
+            "builds",
+        ],
+    );
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("build job left out (--include builds)") || out.contains("build jobs left out (--include builds)"), "{out}");
-    assert!(out.contains("DIFFERS   src  the network gave other content: pinned sha256"), "{out}");
-    assert!(out.contains("DIFFERS   net  the network gave other content: pinned out"), "{out}");
+    assert!(
+        out.contains("build job left out (--include builds)")
+            || out.contains("build jobs left out (--include builds)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DIFFERS   src  the network gave other content: pinned sha256"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DIFFERS   net  the network gave other content: pinned out"),
+        "{out}"
+    );
     let o = xin(dir, &["check", "diff", "src"]);
-    assert!(text(&o).contains("served content with hash"), "{}", text(&o));
+    assert!(
+        text(&o).contains("served content with hash"),
+        "{}",
+        text(&o)
+    );
     let o = xin(dir, &["check", "diff", "net"]);
     assert!(text(&o).contains("differs: noise"), "{}", text(&o));
     let o = xin(dir, &["check", "report", "--include", "fetches,netbuilds"]);
@@ -238,11 +373,21 @@ fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     // The pinned content is still what the project builds with (`lab/rand` is blocked).
     let o = xin(dir, &["build"]);
     let out = text(&o);
-    assert!(out.contains("fetched   src") && out.contains("(in store") && out.contains("cached    net"), "{out}");
+    assert!(
+        out.contains("fetched   src") && out.contains("(in store") && out.contains("cached    net"),
+        "{out}"
+    );
     let o = xin(dir, &["check", "--exclude", "placed"]);
     let out = text(&o);
-    assert!(out.contains("2 jobs in other stores left out (--include placed)"), "{out}");
-    Command::new("chmod").args(["-R", "u+w"]).arg(tmp.path()).status().unwrap();
+    assert!(
+        out.contains("2 jobs in other stores left out (--include placed)"),
+        "{out}"
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(tmp.path())
+        .status()
+        .unwrap();
 }
 
 /// The one way around a job that can't be made deterministic: keep one result, as data. Its
@@ -262,14 +407,23 @@ fn a_kept_result_ingested_replaces_a_nondeterministic_job() {
     // Keep one result: copy it out of the store.
     let o = xin(dir, &["snapshot", "link", "--jobs", "HEAD", "all-jobs"]);
     assert!(o.status.success(), "{}", text(&o));
-    let o = Command::new("cp").arg("-rL").arg(dir.join("all-jobs/rand/out")).arg(dir.join("kept-rand")).output().unwrap();
+    let o = Command::new("cp")
+        .arg("-rL")
+        .arg(dir.join("all-jobs/rand/out"))
+        .arg(dir.join("kept-rand"))
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", text(&o));
     let before = fs::read_to_string(dir.join("xin-results/after/f")).unwrap();
     let o = xin(dir, &["check"]);
     assert!(text(&o).contains("DIFFERS   rand"), "{}", text(&o));
     // The conflict blocks what uses it.
     let o = xin(dir, &["build"]);
-    assert!(!o.status.success() && text(&o).contains("BLOCKED   rand"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("BLOCKED   rand"),
+        "{}",
+        text(&o)
+    );
 
     // Make the kept result an ingest.
     let ingest = r#""rand": {"kind": "ingest", "drv": {"path": "kept-rand"}}"#;
@@ -278,11 +432,24 @@ fn a_kept_result_ingested_replaces_a_nondeterministic_job() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     // The same object as the kept result: `after`'s recipe is unchanged, so its result stays.
-    assert!(!out.contains("built     after"), "after is not run again: {out}");
-    assert_eq!(fs::read_to_string(dir.join("xin-results/after/f")).unwrap(), before);
+    assert!(
+        !out.contains("built     after"),
+        "after is not run again: {out}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/after/f")).unwrap(),
+        before
+    );
     // Nothing left that differs: the ingest isn't a job to check, `after` is reproducible.
     let o = xin(dir, &["check"]);
     let out = text(&o);
-    assert!(o.status.success() && out.contains("same      after"), "{out}");
-    Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
+    assert!(
+        o.status.success() && out.contains("same      after"),
+        "{out}"
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
 }

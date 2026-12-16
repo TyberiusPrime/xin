@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fs_err as fs;
+use xin_graph::eval::{Version, Watch, evaluate_versions};
 use xin_graph::results::{self, RESULTS_DIR};
 use xin_graph::snapshot;
-use xin_graph::eval::{Version, Watch, evaluate_versions};
 use xin_graph::{Budget, Context, Evaluation, Status, evaluate_with, parse};
 use xin_sandbox::{How, Supervisor};
 use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
@@ -24,7 +24,13 @@ fn scoped(name: &str) -> bool {
     let st = Command::new("systemd-run")
         .args(["--user", "--scope", "-p", "Delegate=yes", "-q"])
         .arg(std::env::current_exe().unwrap())
-        .args([name, "--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            name,
+            "--exact",
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("XIN_IN_SCOPE", "1")
         .status()
         .expect("systemd-run");
@@ -49,7 +55,9 @@ fn project() -> Project {
     fs::create_dir_all(&bin).unwrap();
     let bb = std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP");
     fs::copy(&bb, bin.join("busybox")).unwrap();
-    for a in ["sh", "echo", "cat", "wc", "ls", "tr", "sleep", "nproc", "wget"] {
+    for a in [
+        "sh", "echo", "cat", "wc", "ls", "tr", "sleep", "nproc", "wget",
+    ] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
     fs::create_dir_all(root.join("data")).unwrap();
@@ -72,7 +80,12 @@ impl Project {
 
     /// [`Project::eval`], assembling the target export's view as jobs settle (as the CLI does,
     /// D-60), then calling `watch` with the job's id and status.
-    fn eval_watching(&self, graph: &str, targets: &[&str], watch: &mut dyn FnMut(&str, &Status)) -> Evaluation {
+    fn eval_watching(
+        &self,
+        graph: &str,
+        targets: &[&str],
+        watch: &mut dyn FnMut(&str, &Status),
+    ) -> Evaluation {
         let g = parse(graph).unwrap();
         let cx = Context {
             store: &self.store,
@@ -138,17 +151,33 @@ impl Project {
 }
 
 fn status<'a>(e: &'a Evaluation, id: &str) -> &'a Status {
-    &e.nodes.iter().find(|(n, _)| n == id).unwrap_or_else(|| panic!("{id} not evaluated")).1
+    &e.nodes
+        .iter()
+        .find(|(n, _)| n == id)
+        .unwrap_or_else(|| panic!("{id} not evaluated"))
+        .1
 }
 
 fn kind(s: &Status) -> &'static str {
     match s {
-        Status::Ingested { how: Ingested::Copied, .. } => "ingested",
-        Status::Ingested { how: Ingested::Cached, .. } => "ingest-cached",
-        Status::Ingested { how: Ingested::Glued { .. }, .. } => "ingest-glued",
+        Status::Ingested {
+            how: Ingested::Copied,
+            ..
+        } => "ingested",
+        Status::Ingested {
+            how: Ingested::Cached,
+            ..
+        } => "ingest-cached",
+        Status::Ingested {
+            how: Ingested::Glued { .. },
+            ..
+        } => "ingest-glued",
         Status::Written { new: true, .. } => "written",
         Status::Written { .. } => "unchanged",
-        Status::Referenced { how: xin_store::Referenced::Pinned, .. } => "pinned",
+        Status::Referenced {
+            how: xin_store::Referenced::Pinned,
+            ..
+        } => "pinned",
         Status::Referenced { .. } => "referenced",
         Status::Resolved { .. } => "resolved",
         Status::Fetched { .. } => "fetched",
@@ -164,7 +193,10 @@ fn kind(s: &Status) -> &'static str {
 }
 
 fn kinds(e: &Evaluation) -> Vec<(String, &'static str)> {
-    e.nodes.iter().map(|(id, s)| (id.clone(), kind(s))).collect()
+    e.nodes
+        .iter()
+        .map(|(id, s)| (id.clone(), kind(s)))
+        .collect()
 }
 
 fn v(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
@@ -194,30 +226,59 @@ fn pipeline_caches_and_cuts_off_early() {
     assert!(e.ok());
     assert_eq!(
         kinds(&e),
-        v(&[("raw", "ingested"), ("tools/base", "ingested"), ("count", "built"), ("report", "built")])
+        v(&[
+            ("raw", "ingested"),
+            ("tools/base", "ingested"),
+            ("count", "built"),
+            ("report", "built")
+        ])
     );
     assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
     // Without a `default` export, the view holds what nothing uses (D-61), not the intermediates.
     assert!(!p.exists("xin-results/raw") && !p.exists("xin-results/count"));
     // Ingested data knows where it came from.
-    let Status::Ingested { oh, .. } = status(&e, "raw") else { panic!() };
-    assert_eq!(fs::read_to_string(p.store.object_path(oh)).unwrap(), "a\nb\nc\n");
-    assert!(matches!(&p.store.producers(oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes()));
+    let Status::Ingested { oh, .. } = status(&e, "raw") else {
+        panic!()
+    };
+    assert_eq!(
+        fs::read_to_string(p.store.object_path(oh)).unwrap(),
+        "a\nb\nc\n"
+    );
+    assert!(
+        matches!(&p.store.producers(oh).unwrap()[..], [xin_store::Producer::Ingest { path, .. }] if path.as_slice() == fs::canonicalize(&data).unwrap().as_os_str().as_encoded_bytes())
+    );
     // The result link is relative, into the project store.
     let link = fs::read_link(p.root.join(RESULTS_DIR).join("report")).unwrap();
-    assert!(link.is_relative() && link.starts_with("../.xin/store/o"), "{}", link.display());
+    assert!(
+        link.is_relative() && link.starts_with("../.xin/store/o"),
+        "{}",
+        link.display()
+    );
     // Runs are remembered per group (D-53), for estimates of its other members.
-    let Status::Built { ih, .. } = status(&e, "count") else { panic!() };
+    let Status::Built { ih, .. } = status(&e, "count") else {
+        panic!()
+    };
     let recs = p.store.exec_records(ih).unwrap();
-    let Value::Object(rec) = &recs.last().unwrap().1 else { panic!() };
-    let Some(Value::Str(group)) = rec.get("group") else { panic!("{rec:?}") };
+    let Value::Object(rec) = &recs.last().unwrap().1 else {
+        panic!()
+    };
+    let Some(Value::Str(group)) = rec.get("group") else {
+        panic!("{rec:?}")
+    };
     assert!(group.starts_with("*~"), "{group}");
-    let cached: Vec<_> = fs::read_dir(p.store.root().join("cache/estimates")).unwrap().collect();
+    let cached: Vec<_> = fs::read_dir(p.store.root().join("cache/estimates"))
+        .unwrap()
+        .collect();
     assert_eq!(cached.len(), 2, "count and report");
 
     // Nothing changed: everything is answered from the store.
     let e = p.eval(PIPELINE, &[]);
-    for (id, want) in [("raw", "ingest-cached"), ("tools/base", "ingest-cached"), ("count", "cached"), ("report", "cached")] {
+    for (id, want) in [
+        ("raw", "ingest-cached"),
+        ("tools/base", "ingest-cached"),
+        ("count", "cached"),
+        ("report", "cached"),
+    ] {
         assert_eq!(kind(status(&e, id)), want, "{id}");
     }
 
@@ -225,11 +286,21 @@ fn pipeline_caches_and_cuts_off_early() {
     // report is a cache hit (early cutoff).
     fs::write(&data, "x\ny\nz\n").unwrap();
     let e = p.eval(PIPELINE, &[]);
-    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count")), kind(status(&e, "report"))), ("ingested", "built", "cached"));
+    assert_eq!(
+        (
+            kind(status(&e, "raw")),
+            kind(status(&e, "count")),
+            kind(status(&e, "report"))
+        ),
+        ("ingested", "built", "cached")
+    );
 
     fs::write(&data, "1\n2\n3\n4\n").unwrap();
     let e = p.eval(PIPELINE, &[]);
-    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(
+        (kind(status(&e, "count")), kind(status(&e, "report"))),
+        ("built", "built")
+    );
     assert_eq!(p.result("report", "report.txt"), "lines: 4\n");
 }
 
@@ -254,22 +325,42 @@ fn references_are_pinned_and_checked() {
     fs::write(data.join("sleep"), "0").unwrap();
 
     let e = p.eval(REFERENCE, &[]);
-    assert_eq!(kinds(&e), v(&[("raw", "pinned"), ("tools/base", "ingested"), ("count", "built")]));
+    assert_eq!(
+        kinds(&e),
+        v(&[
+            ("raw", "pinned"),
+            ("tools/base", "ingested"),
+            ("count", "built")
+        ])
+    );
     assert_eq!(p.result("count", "n"), "1");
-    let Status::Referenced { oh, .. } = status(&e, "raw") else { panic!() };
+    let Status::Referenced { oh, .. } = status(&e, "raw") else {
+        panic!()
+    };
     let oh = *oh;
     assert!(p.store.is_reference(&oh), "not copied");
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
-    assert!(lock.contains("\"reference\"") && lock.contains(&oh.to_string()), "{lock}");
+    assert!(
+        lock.contains("\"reference\"") && lock.contains(&oh.to_string()),
+        "{lock}"
+    );
 
     let e = p.eval(REFERENCE, &[]);
-    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count"))), ("referenced", "cached"));
+    assert_eq!(
+        (kind(status(&e, "raw")), kind(status(&e, "count"))),
+        ("referenced", "cached")
+    );
 
     // Changed: the node fails, and says how to accept the change.
     fs::write(data.join("x"), "2").unwrap();
     let e = p.eval(REFERENCE, &[]);
-    let Status::Failed { why, .. } = status(&e, "raw") else { panic!("{:?}", status(&e, "raw")) };
-    assert!(why.contains("1 file (changed: x)") && why.contains("xin lock update 'raw'"), "{why}");
+    let Status::Failed { why, .. } = status(&e, "raw") else {
+        panic!("{:?}", status(&e, "raw"))
+    };
+    assert!(
+        why.contains("1 file (changed: x)") && why.contains("xin lock update 'raw'"),
+        "{why}"
+    );
     assert_eq!(kind(status(&e, "count")), "skipped");
 
     // Unpinned (`xin lock update raw`): the new content is pinned and used.
@@ -277,7 +368,10 @@ fn references_are_pinned_and_checked() {
     assert_eq!(l.unpin_job("raw"), 1);
     l.save().unwrap();
     let e = p.eval(REFERENCE, &[]);
-    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "count"))), ("pinned", "built"));
+    assert_eq!(
+        (kind(status(&e, "raw")), kind(status(&e, "count"))),
+        ("pinned", "built")
+    );
     assert_eq!(p.result("count", "n"), "2");
 
     // A change while a job reads it fails the job.
@@ -294,8 +388,13 @@ fn references_are_pinned_and_checked() {
     };
     let e = p.eval(REFERENCE, &[]);
     writer.join().unwrap();
-    let Status::Failed { why, .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
-    assert!(why.contains("changed while the job ran: 1 file (changed: x)"), "{why}");
+    let Status::Failed { why, .. } = status(&e, "count") else {
+        panic!("{:?}", status(&e, "count"))
+    };
+    assert!(
+        why.contains("changed while the job ran: 1 file (changed: x)"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -326,19 +425,31 @@ fn failures_stop_dependents_only() {
 
     let e = p.eval(&graph("echo partial > f; exit 3"), &[]);
     assert!(!e.ok());
-    let Status::Failed { why, kept, .. } = status(&e, "flaky") else { panic!() };
+    let Status::Failed { why, kept, .. } = status(&e, "flaky") else {
+        panic!()
+    };
     assert_eq!(why, "exit code 3");
     assert!(kept.as_deref().is_some_and(|k| k.starts_with("failed/")));
-    assert!(matches!(status(&e, "after"), Status::Skipped { because } if because == "its input flaky failed"));
+    assert!(
+        matches!(status(&e, "after"), Status::Skipped { because } if because == "its input flaky failed")
+    );
     // Every input that did not succeed is named, by what happened to it.
-    assert!(matches!(status(&e, "two"), Status::Skipped { because } if because == "its inputs flaky and flaky2 failed"), "{:?}", status(&e, "two"));
+    assert!(
+        matches!(status(&e, "two"), Status::Skipped { because } if because == "its inputs flaky and flaky2 failed"),
+        "{:?}",
+        status(&e, "two")
+    );
     assert!(
         matches!(status(&e, "mixed"), Status::Skipped { because } if because == "its inputs flaky and flaky2 failed, two was skipped"),
         "{:?}",
         status(&e, "mixed")
     );
     // Two names at most: the rest are counted.
-    assert!(matches!(status(&e, "many"), Status::Skipped { because } if because == "its inputs flaky, flaky2 and 2 more failed"), "{:?}", status(&e, "many"));
+    assert!(
+        matches!(status(&e, "many"), Status::Skipped { because } if because == "its inputs flaky, flaky2 and 2 more failed"),
+        "{:?}",
+        status(&e, "many")
+    );
     assert_eq!(kind(status(&e, "other")), "cached");
     // No stale results next to a failure: the view is partial (D-60), without them, and
     // `xin-results/` keeps the last complete one.
@@ -379,16 +490,25 @@ fn results_are_linked_as_jobs_settle() {
         // Every entry of a job settled so far is linked, before the graph is done.
         seen.push(id.to_owned());
         for s in seen.iter().filter(|s| *s != "base") {
-            assert!(live.join(s).join("f").exists(), "{s} not linked when {id} settled");
+            assert!(
+                live.join(s).join("f").exists(),
+                "{s} not linked when {id} settled"
+            );
         }
     });
-    assert_eq!(fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(), "one\n");
+    assert_eq!(
+        fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(),
+        "one\n"
+    );
     assert!(!live.exists(), "moved into place");
 
     // A live view starts empty: a failing rebuild never shows the earlier result, nor do
     // the jobs it skips. `xin-results/` keeps the last complete view meanwhile.
     p.eval_watching(&graph("exit 1"), &[], &mut |id, st| {
-        assert_eq!(fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(), "one\n");
+        assert_eq!(
+            fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(),
+            "one\n"
+        );
         match id {
             "second" | "third" => {
                 assert!(!st.ok());
@@ -433,10 +553,20 @@ fn exports_name_their_views() {
     assert!(!p.exists("xin-results/plot/out"));
     assert_eq!(read(&p, "xin-results/qc/a/report.txt"), "a\n");
     let link = fs::read_link(p.root.join("xin-results/qc/a")).unwrap();
-    assert!(link.is_relative() && link.starts_with("../../.xin/store/o"), "{}", link.display());
+    assert!(
+        link.is_relative() && link.starts_with("../../.xin/store/o"),
+        "{}",
+        link.display()
+    );
     // Results keep their outputs alive (GC roots).
-    let Status::Built { outputs, .. } = status(&e, "plot") else { panic!() };
-    assert!(results::linked_objects(&p.root).unwrap().contains(&outputs["pdf"]));
+    let Status::Built { outputs, .. } = status(&e, "plot") else {
+        panic!()
+    };
+    assert!(
+        results::linked_objects(&p.root)
+            .unwrap()
+            .contains(&outputs["pdf"])
+    );
 
     // Another export: its own view, named after it.
     p.eval(&graph(ok), &["qc/all"]);
@@ -455,7 +585,10 @@ fn exports_name_their_views() {
     // An export and a job id: their union, the job with all its outputs.
     p.eval(&graph(ok), &["qc/all", "plot"]);
     assert_eq!(read(&p, "xin-results-adhoc/qc/a/report.txt"), "a\n");
-    assert!(p.exists("xin-results-adhoc/plot/pdf/fig.pdf") && p.exists("xin-results-adhoc/plot/out/log"));
+    assert!(
+        p.exists("xin-results-adhoc/plot/pdf/fig.pdf")
+            && p.exists("xin-results-adhoc/plot/out/log")
+    );
 }
 
 #[test]
@@ -473,7 +606,9 @@ fn views_of_other_snapshots_are_gc_roots() {
         )
     };
     let outs = |e: &Evaluation| {
-        let Status::Built { outputs, .. } = status(e, "w") else { panic!() };
+        let Status::Built { outputs, .. } = status(e, "w") else {
+            panic!()
+        };
         outputs.clone()
     };
     let old = outs(&p.eval(&graph("old"), &[]));
@@ -482,11 +617,19 @@ fn views_of_other_snapshots_are_gc_roots() {
     assert!(!roots(&p).contains(&old["out"]));
 
     let dir = p.root.join(format!("{}old", results::VIEW_PREFIX));
-    let jobs = [("w".to_owned(), old.clone()), ("gone".to_owned(), new.clone())].into_iter().collect();
+    let jobs = [
+        ("w".to_owned(), old.clone()),
+        ("gone".to_owned(), new.clone()),
+    ]
+    .into_iter()
+    .collect();
     let upd = results::view(&dir, &p.store, &jobs).unwrap();
     assert_eq!((upd.linked, upd.removed), (2, 0));
     assert_eq!(fs::read_to_string(dir.join("w/out/f")).unwrap(), "old\n");
-    assert!(roots(&p).contains(&old["out"]), "a view in the project root keeps its outputs alive");
+    assert!(
+        roots(&p).contains(&old["out"]),
+        "a view in the project root keeps its outputs alive"
+    );
 
     // Updating drops links not in the view any more; the user's own files stay.
     fs::write(dir.join("w/notes.txt"), "mine").unwrap();
@@ -551,7 +694,10 @@ const TEST_FLAKE: &str = r#"{
 #[test]
 fn nix_node_with_a_project_local_flake() {
     let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
-    if !bb.starts_with("/nix/store/") || !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+    if !bb.starts_with("/nix/store/")
+        || !xin_sandbox::nix::available()
+        || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some()
+    {
         eprintln!("skipped: needs Nix");
         return;
     }
@@ -562,9 +708,18 @@ fn nix_node_with_a_project_local_flake() {
     let flake = p.root.join("tools/shout");
     fs::create_dir_all(&flake).unwrap();
     let bb_dir = Path::new(&bb).parent().unwrap().parent().unwrap();
-    fs::write(flake.join("flake.nix"), TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap())).unwrap();
+    fs::write(
+        flake.join("flake.nix"),
+        TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap()),
+    )
+    .unwrap();
     let st = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "lock",
+        ])
         .current_dir(&flake)
         .status()
         .unwrap();
@@ -575,17 +730,37 @@ fn nix_node_with_a_project_local_flake() {
       "loud": {"kind": "build", "drv": {"base": "base", "inputs": {"shout": "tools/shout"}, "path": ["shout"], "script": "echo hey | shout > f"}}
     }}"#;
     let e = p.eval(g, &[]);
-    assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "tools/shout"));
+    assert!(
+        matches!(
+            status(&e, "tools/shout"),
+            Status::Resolved {
+                how: How::Resolved,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "tools/shout")
+    );
     assert_eq!(p.result("loud", "f"), "hey!!\n");
 
     // Pinned in the project's lock file, keyed by the reference as written.
     let lock = LockFile::load(&p.root.join("xin.lock")).unwrap();
     let (_, entry) = lock.entries().next().unwrap();
     assert!(entry.used_by.contains("tools/shout"));
-    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains(r#""flake": "./tools/shout""#));
+    assert!(
+        fs::read_to_string(p.root.join("xin.lock"))
+            .unwrap()
+            .contains(r#""flake": "./tools/shout""#)
+    );
 
     let e = p.eval(g, &[]);
-    assert!(matches!(status(&e, "tools/shout"), Status::Resolved { how: How::Unchanged, .. }));
+    assert!(matches!(
+        status(&e, "tools/shout"),
+        Status::Resolved {
+            how: How::Unchanged,
+            ..
+        }
+    ));
     assert_eq!(kind(status(&e, "loud")), "cached");
 }
 
@@ -593,7 +768,10 @@ fn nix_node_with_a_project_local_flake() {
 fn flake_expressions_with_inputs() {
     // D-87: a flake node's expression gets store objects as `inputs`, next to the flake.
     let bb = std::env::var("XIN_BOOTSTRAP").unwrap_or_default();
-    if !bb.starts_with("/nix/store/") || !xin_sandbox::nix::available() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
+    if !bb.starts_with("/nix/store/")
+        || !xin_sandbox::nix::available()
+        || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some()
+    {
         eprintln!("skipped: needs Nix");
         return;
     }
@@ -604,9 +782,18 @@ fn flake_expressions_with_inputs() {
     let flake = p.root.join("tools/shout");
     fs::create_dir_all(&flake).unwrap();
     let bb_dir = Path::new(&bb).parent().unwrap().parent().unwrap();
-    fs::write(flake.join("flake.nix"), TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap())).unwrap();
+    fs::write(
+        flake.join("flake.nix"),
+        TEST_FLAKE.replace("@BB@", bb_dir.to_str().unwrap()),
+    )
+    .unwrap();
     let st = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "lock",
+        ])
         .current_dir(&flake)
         .status()
         .unwrap();
@@ -626,29 +813,72 @@ fn flake_expressions_with_inputs() {
     };
     let with = graph(r#""inputs": {"src": "src"},"#);
     let e = p.eval(&with, &[]);
-    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "t"));
+    assert!(
+        matches!(
+            status(&e, "t"),
+            Status::Resolved {
+                how: How::Resolved,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "t")
+    );
     assert_eq!(p.result("use", "f"), "hello and the flake");
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
-    assert!(lock.contains(r#""flake": "./tools/shout""#) && lock.contains(r#""inputs""#), "{lock}");
+    assert!(
+        lock.contains(r#""flake": "./tools/shout""#) && lock.contains(r#""inputs""#),
+        "{lock}"
+    );
 
     // Unchanged: from the lock. New content in an input: a new key, evaluated again.
     let e = p.eval(&with, &[]);
-    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Unchanged, .. }), "{:?}", status(&e, "t"));
+    assert!(
+        matches!(
+            status(&e, "t"),
+            Status::Resolved {
+                how: How::Unchanged,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "t")
+    );
     fs::write(p.root.join("data/src/value.txt"), "bye").unwrap();
     let e = p.eval(&with, &[]);
-    assert!(matches!(status(&e, "t"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "t"));
+    assert!(
+        matches!(
+            status(&e, "t"),
+            Status::Resolved {
+                how: How::Resolved,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "t")
+    );
     assert_eq!(p.result("use", "f"), "bye and the flake");
 
     // Without the input, the expression has no `inputs.src`.
     let e = p.eval(&graph(""), &[]);
-    let Status::Failed { why, .. } = status(&e, "t") else { panic!("{:?}", status(&e, "t")) };
+    let Status::Failed { why, .. } = status(&e, "t") else {
+        panic!("{:?}", status(&e, "t"))
+    };
     assert!(why.contains("src"), "{why}");
 }
 
 /// The job entry of `id` in snapshot `snap`.
-fn snap_job(p: &Project, snap: &xin_store::Id, id: &str) -> std::collections::BTreeMap<String, Value> {
-    let Value::Object(m) = p.store.snapshot(snap).unwrap() else { panic!() };
-    let Some(Value::Object(jobs)) = m.get("jobs") else { panic!() };
+fn snap_job(
+    p: &Project,
+    snap: &xin_store::Id,
+    id: &str,
+) -> std::collections::BTreeMap<String, Value> {
+    let Value::Object(m) = p.store.snapshot(snap).unwrap() else {
+        panic!()
+    };
+    let Some(Value::Object(jobs)) = m.get("jobs") else {
+        panic!()
+    };
     match jobs.get(id) {
         Some(Value::Object(j)) => j.clone(),
         other => panic!("{id}: {other:?}"),
@@ -682,7 +912,9 @@ fn every_build_is_a_snapshot() {
     assert_eq!(h.len(), 3);
     assert_eq!(p.store.head().unwrap(), Some(h[2].snap));
     let [s1, s2, s3] = [h[0].snap, h[1].snap, h[2].snap];
-    let Value::Object(m3) = p.store.snapshot(&s3).unwrap() else { panic!() };
+    let Value::Object(m3) = p.store.snapshot(&s3).unwrap() else {
+        panic!()
+    };
     assert_eq!(m3["parent"], Value::id(s2));
     assert_eq!(m3["targets"], Value::Array(vec![Value::str("count")]));
     assert_eq!(m3["finished"], Value::Bool(true));
@@ -704,13 +936,25 @@ fn every_build_is_a_snapshot() {
     )
     .unwrap();
     assert_eq!(p.store.head().unwrap(), Some(s4));
-    let Value::Object(m4) = p.store.snapshot(&s4).unwrap() else { panic!() };
-    assert_eq!((m4["finished"].clone(), m4["jobs"].clone()), (Value::Bool(false), Value::object::<&str>([])));
-    let Value::Object(src) = &m4["sources"] else { panic!("no sources: {m4:?}") };
+    let Value::Object(m4) = p.store.snapshot(&s4).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (m4["finished"].clone(), m4["jobs"].clone()),
+        (Value::Bool(false), Value::object::<&str>([]))
+    );
+    let Value::Object(src) = &m4["sources"] else {
+        panic!("no sources: {m4:?}")
+    };
     assert_eq!(src["gone.py"], Value::Null);
-    let Value::Str(oh) = &src["main.py"] else { panic!() };
+    let Value::Str(oh) = &src["main.py"] else {
+        panic!()
+    };
     let oh: xin_store::Id = oh.parse().unwrap();
-    assert_eq!(fs::read_to_string(p.store.object_path(&oh)).unwrap(), "print('hi')\n");
+    assert_eq!(
+        fs::read_to_string(p.store.object_path(&oh)).unwrap(),
+        "print('hi')\n"
+    );
     // GC keeps them, as it keeps the graph.
     p.store.gc(&Default::default()).unwrap();
     assert!(p.store.object_path(&oh).exists());
@@ -725,15 +969,25 @@ fn every_build_is_a_snapshot() {
     assert_eq!(snap_job(&p, &s2, "report")["state"], Value::str("skipped"));
     // Same recipe as the first run: a cache hit with the same outputs.
     assert_eq!(snap_job(&p, &s3, "count")["state"], Value::str("cached"));
-    assert_eq!(snap_job(&p, &s3, "count")["outputs"], snap_job(&p, &s1, "count")["outputs"]);
+    assert_eq!(
+        snap_job(&p, &s3, "count")["outputs"],
+        snap_job(&p, &s1, "count")["outputs"]
+    );
     // The fetch was pinned in the first run: the lock changed in s1, not after.
-    let Value::Object(m1) = p.store.snapshot(&s1).unwrap() else { panic!() };
+    let Value::Object(m1) = p.store.snapshot(&s1).unwrap() else {
+        panic!()
+    };
     assert_eq!(m1["config_before"], Value::Null);
     assert!(matches!(&m1["config_after"], Value::Str(s) if s.starts_with("oh_")));
-    let Value::Object(m2) = p.store.snapshot(&s2).unwrap() else { panic!() };
+    let Value::Object(m2) = p.store.snapshot(&s2).unwrap() else {
+        panic!()
+    };
     assert_eq!(m2["config_before"], m2["config_after"]);
     assert_eq!(snap_job(&p, &s1, "dl")["state"], Value::str("fetched"));
-    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(), "from upstream\n");
+    assert_eq!(
+        fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(),
+        "from upstream\n"
+    );
 }
 
 #[test]
@@ -743,7 +997,14 @@ fn nodes_fall_through_to_attached_stores() {
     }
     // The lab builds into a shared store, with a fetched file.
     let mut lab = project();
-    lab.store = Store::init(&lab.root.join("lab-store"), InitOptions { shared: true, ..Default::default() }).unwrap();
+    lab.store = Store::init(
+        &lab.root.join("lab-store"),
+        InitOptions {
+            shared: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     fs::write(lab.root.join("data/samples.txt"), "a\nb\n").unwrap();
     let upstream = lab.root.join("upstream.txt");
     fs::write(&upstream, "from upstream\n").unwrap();
@@ -756,7 +1017,10 @@ fn nodes_fall_through_to_attached_stores() {
         ),
     );
     let e = lab.eval(&graph, &[]);
-    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(
+        (kind(status(&e, "count")), kind(status(&e, "report"))),
+        ("built", "built")
+    );
 
     // A project with the same data and lock attaches the lab's store: nothing is built,
     // copied or downloaded.
@@ -766,22 +1030,40 @@ fn nodes_fall_through_to_attached_stores() {
     p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
     let e = p.eval(&graph, &[]);
     for id in ["count", "report"] {
-        assert!(matches!(status(&e, id), Status::Cached { from: Some(s), .. } if s == "lab"), "{id}: {:?}", status(&e, id));
+        assert!(
+            matches!(status(&e, id), Status::Cached { from: Some(s), .. } if s == "lab"),
+            "{id}: {:?}",
+            status(&e, id)
+        );
     }
-    assert!(matches!(status(&e, "raw"), Status::Ingested { how: Ingested::Glued { from }, .. } if from == "lab"));
+    assert!(
+        matches!(status(&e, "raw"), Status::Ingested { how: Ingested::Glued { from }, .. } if from == "lab")
+    );
     assert!(matches!(status(&e, "dl"), Status::Fetched { from: Some(s), .. } if s == "lab"));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
-    assert_eq!(fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(), "from upstream\n");
-    let Status::Cached { outputs, .. } = status(&e, "count") else { unreachable!() };
+    assert_eq!(
+        fs::read_to_string(p.root.join(RESULTS_DIR).join("dl")).unwrap(),
+        "from upstream\n"
+    );
+    let Status::Cached { outputs, .. } = status(&e, "count") else {
+        unreachable!()
+    };
     let count_out = outputs["out"];
     assert!(p.store.is_glue(&count_out));
     // Glued: count, report, the data, the fetched file and the base environment.
-    assert_eq!(p.store.refresh_root_in(&p.attached[0].1, &p.root, &Default::default()).unwrap(), 5);
+    assert_eq!(
+        p.store
+            .refresh_root_in(&p.attached[0].1, &p.root, &Default::default())
+            .unwrap(),
+        5
+    );
     // A second run asks the lab again (the claim lives there); the stubs are reused, and
     // the ingest's stat cache answers.
     let e = p.eval(&graph, &[]);
     assert_eq!(kind(status(&e, "raw")), "ingest-cached");
-    assert!(matches!(status(&e, "count"), Status::Cached { from: Some(_), outputs, .. } if outputs["out"] == count_out));
+    assert!(
+        matches!(status(&e, "count"), Status::Cached { from: Some(_), outputs, .. } if outputs["out"] == count_out)
+    );
 
     // The lab forgets its history; its GC keeps what the project uses.
     fs::remove_dir_all(lab.store.root().join("refs/history")).unwrap();
@@ -792,7 +1074,11 @@ fn nodes_fall_through_to_attached_stores() {
     // Without the project's root it is still in use: the project's process has it open
     // (temp roots). Once that process is gone, it is collected, and the project builds
     // it itself.
-    assert!(lab.store.remove_project_root(&p.store.header().store_id).unwrap());
+    assert!(
+        lab.store
+            .remove_project_root(&p.store.header().store_id)
+            .unwrap()
+    );
     let r = lab.store.gc(&xin_store::GcOptions::default()).unwrap();
     assert!(r.deleted.iter().all(|(o, _)| *o != count_out) && r.temp_roots >= 2);
     p.attached.clear();
@@ -800,10 +1086,19 @@ fn nodes_fall_through_to_attached_stores() {
     assert!(r.deleted.iter().any(|(o, _)| *o == count_out));
     p.attached = vec![("lab".into(), Store::open(lab.store.root(), None).unwrap())];
     let e = p.eval(&graph, &[]);
-    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(
+        (kind(status(&e, "count")), kind(status(&e, "report"))),
+        ("built", "built")
+    );
     // The lab's GC keeps its ingested data (D-41): the stub to it still works.
-    assert_eq!((kind(status(&e, "raw")), kind(status(&e, "dl"))), ("ingest-cached", "fetched"));
-    assert!(matches!(status(&e, "dl"), Status::Fetched { from: None, .. }));
+    assert_eq!(
+        (kind(status(&e, "raw")), kind(status(&e, "dl"))),
+        ("ingest-cached", "fetched")
+    );
+    assert!(matches!(
+        status(&e, "dl"),
+        Status::Fetched { from: None, .. }
+    ));
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
 }
 
@@ -815,7 +1110,14 @@ fn builds_are_placed_into_attached_stores() {
     let mut p = project();
     fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
     let lab_dir = p._tmp.path().join("lab-store");
-    Store::init(&lab_dir, InitOptions { shared: true, ..Default::default() }).unwrap();
+    Store::init(
+        &lab_dir,
+        InitOptions {
+            shared: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     // `count` goes to the lab; its output names its input (a reference), which is only
     // in the project store until then.
     let graph = PIPELINE
@@ -831,26 +1133,46 @@ fn builds_are_placed_into_attached_stores() {
 
     // A declared store that isn't open: the node fails.
     let e = p.eval(&graph, &[]);
-    assert!(matches!(status(&e, "count"), Status::Failed { why, .. } if why.contains("store lab")), "{:?}", status(&e, "count"));
+    assert!(
+        matches!(status(&e, "count"), Status::Failed { why, .. } if why.contains("store lab")),
+        "{:?}",
+        status(&e, "count")
+    );
 
     p.attached = vec![("lab".into(), Store::open(&lab_dir, None).unwrap())];
     let e = p.eval(&graph, &[]);
     assert!(e.ok(), "{:?}", e.nodes);
-    let Status::Built { ih, outputs, into, .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
+    let Status::Built {
+        ih, outputs, into, ..
+    } = status(&e, "count")
+    else {
+        panic!("{:?}", status(&e, "count"))
+    };
     assert_eq!(into.as_deref(), Some("lab"));
     let (ih, count_out) = (*ih, outputs["out"]);
     let lab = &p.attached[0].1;
     // In the lab: the object, what it references, the claim and the recipe.
     assert!(lab.has_object(&count_out));
-    let [data] = lab.refs(&count_out).unwrap()[..] else { panic!() };
+    let [data] = lab.refs(&count_out).unwrap()[..] else {
+        panic!()
+    };
     assert!(lab.has_object(&data));
     assert_eq!(lab.lookup(&ih).unwrap().unwrap().outputs, outputs.clone());
-    assert!(lab.root().join("d").join(format!("{}.json", ih.digest.sharded_path())).exists());
+    assert!(
+        lab.root()
+            .join("d")
+            .join(format!("{}.json", ih.digest.sharded_path()))
+            .exists()
+    );
     // In the project: stubs, the execution record and logs; no claim of its own.
     assert!(p.store.is_glue(&count_out) && p.store.available(&count_out));
     assert!(p.store.lookup(&ih).unwrap().is_none());
     assert_eq!(p.result("report", "report.txt"), "lines: 2\n");
-    assert_eq!(kind(status(&e, "report")), "built", "not placed: built into the project store");
+    assert_eq!(
+        kind(status(&e, "report")),
+        "built",
+        "not placed: built into the project store"
+    );
 
     // Next time it's found in the lab.
     let e = p.eval(&graph, &[]);
@@ -859,7 +1181,9 @@ fn builds_are_placed_into_attached_stores() {
     // A failed placed build is kept in the project store, for `xin job enter`.
     let failing = graph.replace("echo $in_data > data", "echo $in_data > data; exit 3");
     let e = p.eval(&failing, &[]);
-    let Status::Failed { kept: Some(k), .. } = status(&e, "count") else { panic!("{:?}", status(&e, "count")) };
+    let Status::Failed { kept: Some(k), .. } = status(&e, "count") else {
+        panic!("{:?}", status(&e, "count"))
+    };
     assert!(p.store.root().join(k).join("out/n").exists());
 }
 
@@ -872,8 +1196,21 @@ fn locations_are_verified_and_made_so() {
     let mut p = project();
     fs::write(p.root.join("data/samples.txt"), "a\nb\n").unwrap();
     let lab_dir = p._tmp.path().join("lab-store");
-    Store::init(&lab_dir, InitOptions { shared: true, ..Default::default() }).unwrap();
-    let with_lab = PIPELINE.replace(r#""xin": 1,"#, &format!(r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#, lab_dir.display()));
+    Store::init(
+        &lab_dir,
+        InitOptions {
+            shared: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let with_lab = PIPELINE.replace(
+        r#""xin": 1,"#,
+        &format!(
+            r#""xin": 1, "stores": [{{"name": "lab", "path": "{}"}}],"#,
+            lab_dir.display()
+        ),
+    );
     let count_in = |store: &str| {
         with_lab.replace(
             r#""count": {"kind": "build", "drv": {"base": "tools/base", "inputs": {"data": "raw"}, "script": "wc -l < $in_data > n"}},"#,
@@ -885,31 +1222,62 @@ fn locations_are_verified_and_made_so() {
     p.eval(&with_lab, &[]);
     let lab = || &p.attached[0].1;
     let where_ = |g: &xin_graph::Graph, job: &str| {
-        locations(&p.store, &p.attached, g).unwrap().into_iter().find(|l| l.job == job).unwrap()
+        locations(&p.store, &p.attached, g)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.job == job)
+            .unwrap()
     };
-    assert!(locations(&p.store, &p.attached, &g).unwrap().iter().all(|l| l.placed()), "built where wanted");
+    assert!(
+        locations(&p.store, &p.attached, &g)
+            .unwrap()
+            .iter()
+            .all(|l| l.placed()),
+        "built where wanted"
+    );
 
     // The graph now wants `count` in the lab: misplaced until made so.
     let g = parse(&count_in("lab")).unwrap();
     let l = where_(&g, "count");
     assert!(!l.placed());
-    assert_eq!((l.holders.clone(), l.claimed.clone()), (vec![None], vec![None]));
+    assert_eq!(
+        (l.holders.clone(), l.claimed.clone()),
+        (vec![None], vec![None])
+    );
     let out = l.outputs["out"];
 
     // Copy up: the lab holds and claims it, logged; the project keeps its copy (no --remove),
     // and its root in the lab keeps the lab's copy alive.
     let done = make_it_so(&p.store, &p.attached, &g, false).unwrap();
-    assert!(matches!(&done.placed[..], [(j, Status::Placed { from: None, into: Some(s), .. })] if j == "count" && s == "lab"));
+    assert!(
+        matches!(&done.placed[..], [(j, Status::Placed { from: None, into: Some(s), .. })] if j == "count" && s == "lab")
+    );
     let l = where_(&g, "count");
     assert!(l.placed() && lab().has_object(&out) && p.store.has_object(&out));
     assert_eq!(l.extra(), [&None]);
     assert!(wanted_in(&p.store, &g, "lab").unwrap().contains(&out));
-    let copies: Vec<_> = p.store.exec_records(&l.ih).unwrap().into_iter().filter(|(_, r)| matches!(r, Value::Object(m) if m.get("kind") == Some(&Value::str("copy")))).collect();
+    let copies: Vec<_> = p
+        .store
+        .exec_records(&l.ih)
+        .unwrap()
+        .into_iter()
+        .filter(
+            |(_, r)| matches!(r, Value::Object(m) if m.get("kind") == Some(&Value::str("copy"))),
+        )
+        .collect();
     assert_eq!(copies.len(), 1, "the copy is logged in the project store");
-    assert!(!lab().exec_records(&l.ih).unwrap().is_empty(), "and in the lab");
+    assert!(
+        !lab().exec_records(&l.ih).unwrap().is_empty(),
+        "and in the lab"
+    );
     // Recorded like a build: the CLI writes a snapshot of `done.placed` (state `placed`).
-    let Value::Object(entry) = snapshot::job_entry(&done.placed[0].1) else { panic!() };
-    assert_eq!((&entry["state"], &entry["store"]), (&Value::str("placed"), &Value::str("lab")));
+    let Value::Object(entry) = snapshot::job_entry(&done.placed[0].1) else {
+        panic!()
+    };
+    assert_eq!(
+        (&entry["state"], &entry["store"]),
+        (&Value::str("placed"), &Value::str("lab"))
+    );
 
     // --remove: nothing to copy, but the project's own copy becomes a stub.
     let done = make_it_so(&p.store, &p.attached, &g, true).unwrap();
@@ -926,9 +1294,13 @@ fn locations_are_verified_and_made_so() {
     let g = parse(&with_lab).unwrap();
     assert!(!where_(&g, "count").placed());
     let done = make_it_so(&p.store, &p.attached, &g, true).unwrap();
-    assert!(matches!(&done.placed[..], [(_, Status::Placed { from: Some(s), into: None, .. })] if s == "lab"));
+    assert!(
+        matches!(&done.placed[..], [(_, Status::Placed { from: Some(s), into: None, .. })] if s == "lab")
+    );
     assert!(p.store.has_object(&out) && !p.store.is_glue(&out));
-    let [(Some(name), Ok(r))] = &done.removed[..] else { panic!("{:?}", done.removed) };
+    let [(Some(name), Ok(r))] = &done.removed[..] else {
+        panic!("{:?}", done.removed)
+    };
     assert_eq!(name, "lab");
     assert_eq!(r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [out]);
     assert!(!lab().has_object(&out));
@@ -978,22 +1350,40 @@ fn independent_jobs_run_in_parallel() {
         };
         let t = std::time::Instant::now();
         let mut finished = vec![];
-        let e = evaluate_with(&cx, &g, &[], budget.clone(), &mut |id, _| finished.push(id.to_owned())).unwrap();
+        let e = evaluate_with(&cx, &g, &[], budget.clone(), &mut |id, _| {
+            finished.push(id.to_owned())
+        })
+        .unwrap();
         assert!(e.ok(), "{:?}", e.nodes);
         assert_eq!(finished.last().map(String::as_str), Some("join"));
-        assert_eq!(e.nodes.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["base", "s1", "s2", "s3", "join"], "in graph order");
+        assert_eq!(
+            e.nodes.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["base", "s1", "s2", "s3", "join"],
+            "in graph order"
+        );
         (t.elapsed(), e)
     };
     // One CPU each: the three overlap, on different CPUs.
     let (took, e) = run(&sleepers("1", "a"));
-    assert!(took < std::time::Duration::from_millis(2500), "took {took:?}");
+    assert!(
+        took < std::time::Duration::from_millis(2500),
+        "took {took:?}"
+    );
     let mut cpus = vec![];
     for j in ["s1", "s2", "s3"] {
-        let Status::Built { ih, .. } = status(&e, j) else { panic!() };
+        let Status::Built { ih, .. } = status(&e, j) else {
+            panic!()
+        };
         let recs = p.store.exec_records(ih).unwrap();
-        let Value::Object(r) = &recs[0].1 else { panic!() };
-        let Value::Object(res) = &r["resources"] else { panic!() };
-        let Value::Object(req) = &res["requested"] else { panic!() };
+        let Value::Object(r) = &recs[0].1 else {
+            panic!()
+        };
+        let Value::Object(res) = &r["resources"] else {
+            panic!()
+        };
+        let Value::Object(req) = &res["requested"] else {
+            panic!()
+        };
         cpus.push(req["cpus"].clone());
     }
     cpus.sort_by_key(|c| format!("{c:?}"));
@@ -1002,14 +1392,29 @@ fn independent_jobs_run_in_parallel() {
     // `exclusive`: one at a time, each seeing every CPU.
     let (took, e) = run(&sleepers("\"exclusive\"", "b"));
     assert!(took >= std::time::Duration::from_secs(3), "took {took:?}");
-    let Status::Built { outputs, .. } = status(&e, "join") else { panic!() };
+    let Status::Built { outputs, .. } = status(&e, "join") else {
+        panic!()
+    };
     let all = p.store.object_path(&outputs["out"]).join("all");
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
     let ok = parse(&sleepers("4", "c")).unwrap();
-    let cx = Context { store: &p.store, sup: &p.sup, root: &p.root, lock: &p.root.join("xin.lock"), attached: &p.attached, remotes: &[], hosts: None, check: None, load: None, interrupt: None };
+    let cx = Context {
+        store: &p.store,
+        sup: &p.sup,
+        root: &p.root,
+        lock: &p.root.join("xin.lock"),
+        attached: &p.attached,
+        remotes: &[],
+        hosts: None,
+        check: None,
+        load: None,
+        interrupt: None,
+    };
     let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut |_, _| {}).unwrap();
-    assert!(matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3")));
+    assert!(
+        matches!(status(&e, "s1"), Status::Failed { why, .. } if why.contains("requests 4 cpus, but only 3"))
+    );
     assert!(matches!(status(&e, "join"), Status::Skipped { .. }));
     assert!(matches!(status(&e, "base"), Status::Ingested { .. }));
 }
@@ -1027,7 +1432,15 @@ fn remote_hits_build_without_the_bytes() {
     assert!(a.eval(PIPELINE, &[]).ok());
     let key = SecretKey::generate("lab-1").unwrap();
     let public = key.public();
-    let server = Arc::new(Server::bind("127.0.0.1:0", Store::open(a.store.root(), None).unwrap(), key, 2).unwrap());
+    let server = Arc::new(
+        Server::bind(
+            "127.0.0.1:0",
+            Store::open(a.store.root(), None).unwrap(),
+            key,
+            2,
+        )
+        .unwrap(),
+    );
     let url = format!("http://{}", server.addr().unwrap());
     let running = std::thread::spawn({
         let s = server.clone();
@@ -1036,7 +1449,8 @@ fn remote_hits_build_without_the_bytes() {
     let marks = a.root.join("marks");
     let client = |p: &mut Project| {
         fs::write(p.root.join("data/samples.txt"), "a\nb\nc\n").unwrap();
-        let r = Remote::new("lab", &url, vec![public.clone()], &marks).with_lookup_timeout(std::time::Duration::from_secs(2));
+        let r = Remote::new("lab", &url, vec![public.clone()], &marks)
+            .with_lookup_timeout(std::time::Duration::from_secs(2));
         p.remotes.push(r);
     };
     let out = |e: &Evaluation, id: &str| match status(e, id) {
@@ -1051,7 +1465,11 @@ fn remote_hits_build_without_the_bytes() {
     let e = b.eval(PIPELINE, &[]);
     assert!(e.ok(), "{:?}", e.nodes);
     for id in ["count", "report"] {
-        assert!(matches!(status(&e, id), Status::Cached { from: Some(f), .. } if f == "lab"), "{id}: {:?}", status(&e, id));
+        assert!(
+            matches!(status(&e, id), Status::Cached { from: Some(f), .. } if f == "lab"),
+            "{id}: {:?}",
+            status(&e, id)
+        );
     }
     assert_eq!(b.result("report", "report.txt"), "lines: 3\n");
     assert!(!b.store.available(&out(&e, "count")), "not needed here");
@@ -1074,7 +1492,12 @@ fn remote_hits_build_without_the_bytes() {
     client(&mut c);
     let e = c.eval(PIPELINE, &["count"]);
     assert!(e.ok() && c.store.available(&out(&e, "count")));
-    assert_eq!(fs::read_to_string(c.root.join("xin-results-adhoc/count/n")).unwrap().trim(), "3");
+    assert_eq!(
+        fs::read_to_string(c.root.join("xin-results-adhoc/count/n"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
 
     // With the server gone, D builds everything itself, and says the remote was down.
     server.stop();
@@ -1083,10 +1506,17 @@ fn remote_hits_build_without_the_bytes() {
     client(&mut d);
     let e = d.eval(PIPELINE, &[]);
     assert!(e.ok(), "{:?}", e.nodes);
-    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "built"));
+    assert_eq!(
+        (kind(status(&e, "count")), kind(status(&e, "report"))),
+        ("built", "built")
+    );
     let m = &e.soft_misses["lab"];
     assert_eq!(m.jobs, ["count", "report"]);
-    assert!(m.why.contains("marked down"), "the second wave doesn't ask: {}", m.why);
+    assert!(
+        m.why.contains("marked down"),
+        "the second wave doesn't ask: {}",
+        m.why
+    );
 }
 
 /// Versions handed over by the test, as `xin watch` hands over the graph file's changes.
@@ -1098,7 +1528,8 @@ impl Watch for Feed {
         loop {
             match rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(v) => return Some(v),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.load(std::sync::atomic::Ordering::Relaxed) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if !stop.load(std::sync::atomic::Ordering::Relaxed) => {}
                 Err(_) => return None,
             }
         }
@@ -1106,9 +1537,7 @@ impl Watch for Feed {
 }
 
 fn watched(nodes: &str) -> String {
-    format!(
-        r#"{{"xin":1,"nodes":{{"base":{{"kind":"ingest","drv":{{"path":"base"}}}},{nodes}}}}}"#
-    )
+    format!(r#"{{"xin":1,"nodes":{{"base":{{"kind":"ingest","drv":{{"path":"base"}}}},{nodes}}}}}"#)
 }
 
 #[test]
@@ -1124,7 +1553,9 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
     let p = project();
     let keep = r#""keep":{"kind":"build","drv":{"base":"base","script":"sleep 2; echo k > k"}}"#;
     let slow = r#""slow":{"kind":"build","drv":{"base":"base","script":"sleep 60; echo s > s"}}"#;
-    let quick = |v: &str| format!(r#""quick":{{"kind":"build","drv":{{"base":"base","script":"echo {v} > q"}}}}"#);
+    let quick = |v: &str| {
+        format!(r#""quick":{{"kind":"build","drv":{{"base":"base","script":"echo {v} > q"}}}}"#)
+    };
     let after = r#""after":{"kind":"build","drv":{"base":"base","inputs":{"k":"keep"},"script":"cat $in_k/k > a"}}"#;
     let v1 = parse(&watched(&[keep, slow, &quick("1")].join(","))).unwrap();
     let v2 = parse(&watched(&[keep, &quick("2"), after].join(","))).unwrap();
@@ -1148,13 +1579,24 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
     std::thread::scope(|s| {
         let evaluator = s.spawn(|| {
             let mut v1 = Version::new(v1, None);
-            v1.snapshot = Some(xin_store::Id::new(xin_store::HashKind::Snap, xin_store::Digest::of(b"v1")));
+            v1.snapshot = Some(xin_store::Id::new(
+                xin_store::HashKind::Snap,
+                xin_store::Digest::of(b"v1"),
+            ));
             let ev = events.clone();
-            evaluate_versions(&cx, v1, budget.clone(), Some(&mut watch), &mut |id, _| ev.send(id.to_owned()).unwrap(), &mut |_, _| {}, &mut |v, e| {
-                done.push((v.snapshot, e));
-                events.send("#done".into()).unwrap();
-                Ok(())
-            })
+            evaluate_versions(
+                &cx,
+                v1,
+                budget.clone(),
+                Some(&mut watch),
+                &mut |id, _| ev.send(id.to_owned()).unwrap(),
+                &mut |_, _| {},
+                &mut |v, e| {
+                    done.push((v.snapshot, e));
+                    events.send("#done".into()).unwrap();
+                    Ok(())
+                },
+            )
             .unwrap();
         });
         // `quick` is done; `keep` and `slow` run.
@@ -1186,36 +1628,67 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
         drop(feed);
         evaluator.join().unwrap();
     });
-    assert!(t.elapsed() < std::time::Duration::from_secs(30), "slow was cancelled: {:?}", t.elapsed());
-    assert_eq!(done.len(), 4, "{:?}", done.iter().map(|(_, e)| &e.nodes).collect::<Vec<_>>());
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(30),
+        "slow was cancelled: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(
+        done.len(),
+        4,
+        "{:?}",
+        done.iter().map(|(_, e)| &e.nodes).collect::<Vec<_>>()
+    );
 
     // The first version: superseded, `slow` cancelled, `keep` handed over.
     let (snap, e1) = &done[0];
     assert!(e1.superseded && snap.is_some());
     assert_eq!(e1.cancelled, ["slow"]);
-    assert!(matches!(status(e1, "keep"), Status::Superseded { ih: Some(_) }));
+    assert!(matches!(
+        status(e1, "keep"),
+        Status::Superseded { ih: Some(_) }
+    ));
     assert_eq!(kind(status(e1, "quick")), "built");
     // `slow` was killed: its record says so, and names the snapshot it was started for.
-    let Status::Superseded { ih: Some(slow_ih) } = status(e1, "slow") else { panic!() };
+    let Status::Superseded { ih: Some(slow_ih) } = status(e1, "slow") else {
+        panic!()
+    };
     let recs = p.store.exec_records(slow_ih).unwrap();
-    let Value::Object(r) = &recs[0].1 else { panic!() };
-    assert_eq!((r["status"].clone(), r["snapshot"].clone()), (Value::str("cancelled"), Value::id(snap.unwrap())));
+    let Value::Object(r) = &recs[0].1 else {
+        panic!()
+    };
+    assert_eq!(
+        (r["status"].clone(), r["snapshot"].clone()),
+        (Value::str("cancelled"), Value::id(snap.unwrap()))
+    );
 
     // The second: `keep` finished into it (built once), the rest new or carried.
     let e2 = &done[1].1;
     assert!(!e2.superseded && e2.ok(), "{:?}", e2.nodes);
     assert_eq!(
         kinds(e2),
-        v(&[("base", "ingest-cached"), ("keep", "built"), ("after", "built"), ("quick", "built")])
+        v(&[
+            ("base", "ingest-cached"),
+            ("keep", "built"),
+            ("after", "built"),
+            ("quick", "built")
+        ])
     );
-    let Status::Built { ih, .. } = status(e2, "keep") else { panic!() };
+    let Status::Built { ih, .. } = status(e2, "keep") else {
+        panic!()
+    };
     assert_eq!(p.store.exec_records(ih).unwrap().len(), 1, "keep ran once");
 
     // The third, unchanged: everything carried over, nothing run.
     let e3 = &done[2].1;
     assert_eq!(
         kinds(e3),
-        v(&[("base", "ingest-cached"), ("keep", "cached"), ("after", "cached"), ("quick", "cached")])
+        v(&[
+            ("base", "ingest-cached"),
+            ("keep", "cached"),
+            ("after", "cached"),
+            ("quick", "cached")
+        ])
     );
     assert_eq!(kinds(e3), kinds(&done[3].1));
 }
@@ -1238,10 +1711,18 @@ fn trace_reruns_a_cached_job_once() {
     );
     assert_ne!(traced, PIPELINE);
     let e = p.eval(&traced, &[]);
-    assert_eq!((kind(status(&e, "count")), kind(status(&e, "report"))), ("built", "cached"));
-    let Status::Built { ih, .. } = status(&e, "count") else { panic!() };
+    assert_eq!(
+        (kind(status(&e, "count")), kind(status(&e, "report"))),
+        ("built", "cached")
+    );
+    let Status::Built { ih, .. } = status(&e, "count") else {
+        panic!()
+    };
     let recs = p.store.exec_records(ih).unwrap();
-    let accessed: Vec<bool> = recs.iter().map(|(_, r)| matches!(r, Value::Object(m) if matches!(m["accessed"], Value::Object(_)))).collect();
+    let accessed: Vec<bool> = recs
+        .iter()
+        .map(|(_, r)| matches!(r, Value::Object(m) if matches!(m["accessed"], Value::Object(_))))
+        .collect();
     assert_eq!(accessed.iter().filter(|a| **a).count(), 1, "{recs:?}");
 
     // Traced once is enough.
@@ -1260,7 +1741,11 @@ fn serve(body: std::sync::Arc<std::sync::Mutex<String>>) -> u16 {
             let mut buf = [0u8; 4096];
             let _ = c.read(&mut buf);
             let b = body.lock().unwrap().clone();
-            let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+            let _ = write!(
+                c,
+                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{b}",
+                b.len()
+            );
         }
     });
     port
@@ -1287,38 +1772,68 @@ fn netbuilds_are_pinned_by_their_output() {
     };
 
     let e = p.eval(&graph("", None), &[]);
-    assert_eq!(kinds(&e), v(&[("tools/base", "ingested"), ("resolve", "built"), ("use", "built")]));
+    assert_eq!(
+        kinds(&e),
+        v(&[
+            ("tools/base", "ingested"),
+            ("resolve", "built"),
+            ("use", "built")
+        ])
+    );
     assert_eq!(p.result("use", "used"), "v1");
-    let Status::Built { ih, outputs, .. } = status(&e, "resolve") else { panic!() };
+    let Status::Built { ih, outputs, .. } = status(&e, "resolve") else {
+        panic!()
+    };
     let oh = outputs["out"];
     assert_eq!(*ih, xin_sandbox::exec::netbuild_ih(&oh));
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
-    assert!(lock.contains("\"netbuild\"") && lock.contains(&oh.to_string()), "{lock}");
+    assert!(
+        lock.contains("\"netbuild\"") && lock.contains(&oh.to_string()),
+        "{lock}"
+    );
     // The recipe is still at hand, for `xin job enter`.
     assert!(xin_sandbox::stored_job(&p.store, ih).unwrap().net);
 
     // Pinned and present: not run again, whatever upstream says now.
     *upstream.lock().unwrap() = "v2".into();
     let e = p.eval(&graph("", None), &[]);
-    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("cached", "cached"));
+    assert_eq!(
+        (kind(status(&e, "resolve")), kind(status(&e, "use"))),
+        ("cached", "cached")
+    );
 
     // Another recipe is a new resolution; the same answer changes nothing downstream.
     *upstream.lock().unwrap() = "v1".into();
     let e = p.eval(&graph("# reworded", None), &[]);
-    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("built", "cached"));
+    assert_eq!(
+        (kind(status(&e, "resolve")), kind(status(&e, "use"))),
+        ("built", "cached")
+    );
 
     // Upstream changed under a pin whose result is gone: a mismatch, which names the way out.
     let other = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
-    fs::write(p.root.join("xin.lock"), lock.replace(&oh.to_string(), &other.to_string())).unwrap();
+    fs::write(
+        p.root.join("xin.lock"),
+        lock.replace(&oh.to_string(), &other.to_string()),
+    )
+    .unwrap();
     let e = p.eval(&graph("", None), &[]);
-    let Status::Failed { why, .. } = status(&e, "resolve") else { panic!("{:?}", status(&e, "resolve")) };
-    assert!(why.contains("not the expected one") && why.contains("xin lock update 'resolve'"), "{why}");
+    let Status::Failed { why, .. } = status(&e, "resolve") else {
+        panic!("{:?}", status(&e, "resolve"))
+    };
+    assert!(
+        why.contains("not the expected one") && why.contains("xin lock update 'resolve'"),
+        "{why}"
+    );
     assert_eq!(kind(status(&e, "use")), "skipped");
 
     // The output written into the graph: a cache hit for any recipe that names it.
     let e = p.eval(&graph("# third", Some(&oh.to_string())), &[]);
-    assert_eq!((kind(status(&e, "resolve")), kind(status(&e, "use"))), ("cached", "cached"));
+    assert_eq!(
+        (kind(status(&e, "resolve")), kind(status(&e, "use"))),
+        ("cached", "cached")
+    );
 }
 
 #[test]
@@ -1348,25 +1863,69 @@ fn nix_expressions_over_store_objects() {
     };
     let b = r#"{ a, ... }: builtins.toFile \"b\" (builtins.readFile a + \"!\")"#;
     let e = p.eval(&graph(b), &[]);
-    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "a"));
-    assert!(matches!(status(&e, "b"), Status::Resolved { how: How::Resolved, .. }), "{:?}", status(&e, "b"));
-    assert_eq!(p.result("use", "f"), format!("hello from {}!", xin_sandbox::exec::PLATFORM));
-    assert!(fs::read_to_string(p.root.join("xin.lock")).unwrap().contains("\"inputs\""));
+    assert!(
+        matches!(
+            status(&e, "a"),
+            Status::Resolved {
+                how: How::Resolved,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "a")
+    );
+    assert!(
+        matches!(
+            status(&e, "b"),
+            Status::Resolved {
+                how: How::Resolved,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&e, "b")
+    );
+    assert_eq!(
+        p.result("use", "f"),
+        format!("hello from {}!", xin_sandbox::exec::PLATFORM)
+    );
+    assert!(
+        fs::read_to_string(p.root.join("xin.lock"))
+            .unwrap()
+            .contains("\"inputs\"")
+    );
 
     // The same inputs: answered from the lock, without evaluating.
     let e = p.eval(&graph(b), &[]);
-    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Pinned, .. }));
+    assert!(matches!(
+        status(&e, "a"),
+        Status::Resolved {
+            how: How::Pinned,
+            ..
+        }
+    ));
     assert_eq!(kind(status(&e, "use")), "cached");
 
     // New data is a new object: a new key, evaluated again.
     fs::write(p.root.join("data/ws/value.txt"), "bye").unwrap();
     let e = p.eval(&graph(b), &[]);
-    assert!(matches!(status(&e, "a"), Status::Resolved { how: How::Resolved, .. }));
-    assert_eq!(p.result("use", "f"), format!("bye from {}!", xin_sandbox::exec::PLATFORM));
+    assert!(matches!(
+        status(&e, "a"),
+        Status::Resolved {
+            how: How::Resolved,
+            ..
+        }
+    ));
+    assert_eq!(
+        p.result("use", "f"),
+        format!("bye from {}!", xin_sandbox::exec::PLATFORM)
+    );
 
     // Pure: no search path.
     let e = p.eval(&graph(r#"{ a, ... }: import <nixpkgs> {}"#), &[]);
-    let Status::Failed { why, .. } = status(&e, "b") else { panic!("{:?}", status(&e, "b")) };
+    let Status::Failed { why, .. } = status(&e, "b") else {
+        panic!("{:?}", status(&e, "b"))
+    };
     assert!(why.contains("pure evaluation mode"), "{why}");
     assert_eq!(kind(status(&e, "use")), "skipped");
 }
@@ -1390,14 +1949,23 @@ fn literals_are_files_from_the_graph() {
         )
     };
     let e = p.eval(&graph("[project]\\n"), &[]);
-    assert_eq!(kinds(&e), v(&[("base", "ingested"), ("spec", "written"), ("use", "built")]));
+    assert_eq!(
+        kinds(&e),
+        v(&[("base", "ingested"), ("spec", "written"), ("use", "built")])
+    );
     assert_eq!(p.result("use", "f"), "[project]\nran\n");
 
     let e = p.eval(&graph("[project]\\n"), &[]);
-    assert_eq!((kind(status(&e, "spec")), kind(status(&e, "use"))), ("unchanged", "cached"));
+    assert_eq!(
+        (kind(status(&e, "spec")), kind(status(&e, "use"))),
+        ("unchanged", "cached")
+    );
 
     let e = p.eval(&graph("[tool]\\n"), &[]);
-    assert_eq!((kind(status(&e, "spec")), kind(status(&e, "use"))), ("written", "built"));
+    assert_eq!(
+        (kind(status(&e, "spec")), kind(status(&e, "use"))),
+        ("written", "built")
+    );
     assert_eq!(p.result("use", "f"), "[tool]\nran\n");
 }
 
@@ -1406,9 +1974,12 @@ fn literals_are_files_from_the_graph() {
 /// host is recorded under its identity when the evaluation ends.
 #[test]
 fn jobs_with_a_prelude_share_a_host() {
-    use xin_sandbox::fork::{Fork, HostSpec, Part};
     use xin_graph::hosts::{HostEvent, HostWhat};
-    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else {
+    use xin_sandbox::fork::{Fork, HostSpec, Part};
+    let Some(python) = std::env::var("PYO3_PYTHON")
+        .ok()
+        .filter(|p| p.starts_with("/nix/store/"))
+    else {
         eprintln!("skipped: needs PYO3_PYTHON in /nix/store");
         return;
     };
@@ -1420,9 +1991,15 @@ fn jobs_with_a_prelude_share_a_host() {
         return;
     }
     let p = project();
-    let py = xin_store::NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
+    let py =
+        xin_store::NixPath::new(&python.split('/').take(4).collect::<Vec<_>>().join("/")).unwrap();
     xin_sandbox::nix::import_rooted(&p.store, std::slice::from_ref(&py)).unwrap();
-    for (name, text) in [("index", "IDX"), ("r1", "one"), ("r2", "two"), ("r3", "three")] {
+    for (name, text) in [
+        ("index", "IDX"),
+        ("r1", "one"),
+        ("r2", "two"),
+        ("r3", "three"),
+    ] {
         fs::create_dir_all(p.root.join("data").join(name)).unwrap();
         fs::write(p.root.join("data").join(name).join("d"), text).unwrap();
     }
@@ -1445,7 +2022,8 @@ fn jobs_with_a_prelude_share_a_host() {
         });
         for (i, b) in bodies.iter().enumerate() {
             let n = i + 1;
-            nodes[format!("r{n}")] = serde_json::json!({"kind": "ingest", "drv": {"path": format!("data/r{n}")}});
+            nodes[format!("r{n}")] =
+                serde_json::json!({"kind": "ingest", "drv": {"path": format!("data/r{n}")}});
             nodes[format!("job{n}")] = serde_json::json!({
                 "kind": "build",
                 "drv": {"base": "base", "script": fork(b).script(true),
@@ -1470,20 +2048,39 @@ fn jobs_with_a_prelude_share_a_host() {
         load: None,
         interrupt: None,
     };
-    let budget = Budget { cpus: vec![0, 1], memory_bytes: 8 << 30 };
+    let budget = Budget {
+        cpus: vec![0, 1],
+        memory_bytes: 8 << 30,
+    };
     // Statuses of the last evaluation, by id.
     let last = std::cell::RefCell::new(Evaluation::default());
-    let status_of = |id: &str| last.borrow().nodes.iter().find(|(n, _)| n == id).unwrap().1.clone();
+    let status_of = |id: &str| {
+        last.borrow()
+            .nodes
+            .iter()
+            .find(|(n, _)| n == id)
+            .unwrap()
+            .1
+            .clone()
+    };
     let out = |id: &str| -> String {
-        let Status::Built { outputs, .. } = status_of(id) else { panic!("{:?}", status_of(id)) };
+        let Status::Built { outputs, .. } = status_of(id) else {
+            panic!("{:?}", status_of(id))
+        };
         fs::read_to_string(p.store.object_path(&outputs["out"]).join("f")).unwrap()
     };
     let fork_of = |id: &str| -> String {
-        let Status::Built { ih, .. } = status_of(id) else { panic!("{:?}", status_of(id)) };
+        let Status::Built { ih, .. } = status_of(id) else {
+            panic!("{:?}", status_of(id))
+        };
         let (_, rec) = p.store.exec_records(&ih).unwrap().pop().unwrap();
         let Value::Object(m) = rec else { panic!() };
-        let Some(Value::Object(f)) = m.get("fork") else { panic!("{m:?}") };
-        let Some(Value::Str(o)) = f.get("outcome") else { panic!() };
+        let Some(Value::Object(f)) = m.get("fork") else {
+            panic!("{m:?}")
+        };
+        let Some(Value::Str(o)) = f.get("outcome") else {
+            panic!()
+        };
         o.clone()
     };
 
@@ -1495,36 +2092,74 @@ fn jobs_with_a_prelude_share_a_host() {
         assert_eq!(fork_of(&format!("job{n}")), "forked");
     }
     let ev = events.lock().unwrap().clone();
-    assert!(matches!(ev.as_slice(), [HostEvent { id, cpus: 1, what: HostWhat::Started(_) }] if id == "py/pre"), "{ev:?}");
+    assert!(
+        matches!(ev.as_slice(), [HostEvent { id, cpus: 1, what: HostWhat::Started(_) }] if id == "py/pre"),
+        "{ev:?}"
+    );
     // The prelude ran once, in the host: its output is in the host's log, not the jobs'.
-    let xin_graph::Node::Build(b) = &g.nodes["job1"] else { panic!() };
-    let job = xin_sandbox::stored_job(&p.store, &match status_of("job1") {
-        Status::Built { ih, .. } => ih,
-        _ => panic!(),
-    })
+    let xin_graph::Node::Build(b) = &g.nodes["job1"] else {
+        panic!()
+    };
+    let job = xin_sandbox::stored_job(
+        &p.store,
+        &match status_of("job1") {
+            Status::Built { ih, .. } => ih,
+            _ => panic!(),
+        },
+    )
     .unwrap();
     let ih = HostSpec::of(&job, b.fork.as_ref().unwrap(), 1).identity();
     let recs = p.store.exec_records(&ih).unwrap();
-    let [(_, Value::Object(h))] = recs.as_slice() else { panic!("{recs:?}") };
+    let [(_, Value::Object(h))] = recs.as_slice() else {
+        panic!("{recs:?}")
+    };
     assert_eq!(h.get("status"), Some(&Value::str("ok")));
     assert_eq!(h.get("forked"), Some(&Value::Int(3)));
     let log = |rec: &std::collections::BTreeMap<String, Value>| {
-        let Some(Value::Object(l)) = rec.get("logs") else { panic!() };
-        let Some(Value::Str(id)) = l.get("stderr") else { panic!() };
-        let id = xin_store::Id::new(xin_store::HashKind::Log, 
-            xin_store::Digest::from_hex(id.trim_prefix("log_")).unwrap());
+        let Some(Value::Object(l)) = rec.get("logs") else {
+            panic!()
+        };
+        let Some(Value::Str(id)) = l.get("stderr") else {
+            panic!()
+        };
+        let id = xin_store::Id::new(
+            xin_store::HashKind::Log,
+            xin_store::Digest::from_hex(id.trim_prefix("log_")).unwrap(),
+        );
         p.store.read_log(&id).unwrap()
     };
     assert_eq!(log(h), "prelude ran\n");
-    let (_, Value::Object(j)) = p.store.exec_records(&job.recipe().encode_with_id(xin_store::HashKind::Ih).1).unwrap().pop().unwrap() else { panic!() };
-    assert_eq!(log(&j), "", "a forked job's log doesn't have the prelude's output");
+    let (_, Value::Object(j)) = p
+        .store
+        .exec_records(&job.recipe().encode_with_id(xin_store::HashKind::Ih).1)
+        .unwrap()
+        .pop()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        log(&j),
+        "",
+        "a forked job's log doesn't have the prelude's output"
+    );
 
     // One changed job, built alone (a target): the last of its host to run, so cold.
     let other = "import sys\nopen('f', 'w').write(INDEX + '/' + open(sys.argv[1] + '/d').read())\n";
     events.lock().unwrap().clear();
-    *last.borrow_mut() = evaluate_with(&cx, &graph([body, other, body]), &["job2".into()], budget, &mut |_, _| {}).unwrap();
+    *last.borrow_mut() = evaluate_with(
+        &cx,
+        &graph([body, other, body]),
+        &["job2".into()],
+        budget,
+        &mut |_, _| {},
+    )
+    .unwrap();
     assert_eq!(out("job2"), "IDX/two");
-    assert_eq!(fork_of("job2"), "cold: it was the last job of its host to run");
+    assert_eq!(
+        fork_of("job2"),
+        "cold: it was the last job of its host to run"
+    );
     assert!(events.lock().unwrap().is_empty());
 }
 
@@ -1559,12 +2194,23 @@ fn an_interrupt_cancels_what_runs_and_reports_the_version() {
     std::thread::scope(|s| {
         let evaluator = s.spawn(|| {
             let mut v = Version::new(g, None);
-            v.snapshot = Some(xin_store::Id::new(xin_store::HashKind::Snap, xin_store::Digest::of(b"v")));
+            v.snapshot = Some(xin_store::Id::new(
+                xin_store::HashKind::Snap,
+                xin_store::Digest::of(b"v"),
+            ));
             // Watching: without the interrupt, it would wait for versions for ever.
-            evaluate_versions(&cx, v, Budget::detect(), Some(&mut watch), &mut |id, _| events.send(id.to_owned()).unwrap(), &mut |_, _| {}, &mut |_, e| {
-                done.push(e);
-                Ok(())
-            })
+            evaluate_versions(
+                &cx,
+                v,
+                Budget::detect(),
+                Some(&mut watch),
+                &mut |id, _| events.send(id.to_owned()).unwrap(),
+                &mut |_, _| {},
+                &mut |_, e| {
+                    done.push(e);
+                    Ok(())
+                },
+            )
             .unwrap();
         });
         while seen.recv().unwrap() != "quick" {}
@@ -1572,8 +2218,14 @@ fn an_interrupt_cancels_what_runs_and_reports_the_version() {
         interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
         evaluator.join().unwrap();
     });
-    assert!(t.elapsed() < std::time::Duration::from_secs(30), "slow was cancelled: {:?}", t.elapsed());
-    let [e] = &done[..] else { panic!("one evaluation: {}", done.len()) };
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(30),
+        "slow was cancelled: {:?}",
+        t.elapsed()
+    );
+    let [e] = &done[..] else {
+        panic!("one evaluation: {}", done.len())
+    };
     assert!(e.interrupted && !e.superseded);
     assert_eq!(e.cancelled, ["slow"]);
     assert_eq!(kind(status(e, "quick")), "built");

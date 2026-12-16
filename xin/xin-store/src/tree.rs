@@ -201,8 +201,8 @@ pub fn hash_path(path: &Path) -> Result<Node, Report<TreeError>> {
 mod tests {
     use super::*;
     use crate::report::AsContext;
-    use std::fs::Permissions;
     use fs_err::os::unix::fs::symlink;
+    use std::fs::Permissions;
 
     /// The node hashes recomputed by hand from the spec, independently of `Node`.
     #[test]
@@ -338,6 +338,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("s");
         let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert!(matches!(hash_path(&sock).as_context(), Err(TreeError::Unsupported(_))));
+        assert!(matches!(
+            hash_path(&sock).as_context(),
+            Err(TreeError::Unsupported(_))
+        ));
     }
 }

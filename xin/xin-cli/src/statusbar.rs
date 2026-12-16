@@ -90,8 +90,16 @@ impl Status {
     pub fn settled(&self, id: &str, s: &xin_graph::Status) {
         use xin_graph::Status as S;
         let why = match s {
-            S::Failed { why, .. } => why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("failed").to_owned(),
-            S::Blocked { .. } => "conflicting realisations (builds of the same inputs gave different outputs)".to_owned(),
+            S::Failed { why, .. } => why
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("failed")
+                .to_owned(),
+            S::Blocked { .. } => {
+                "conflicting realisations (builds of the same inputs gave different outputs)"
+                    .to_owned()
+            }
             S::Differs { .. } => "the network gave other content than its pin".to_owned(),
             S::Skipped { .. } => {
                 self.update(|st| st.skipped += 1);
@@ -113,12 +121,22 @@ impl Status {
                 n => format!(" ({n} skipped: an input went wrong)"),
             };
             if st.failed.is_empty() {
-                return vec![format!("--- {} nothing failed in this version so far{skipped}", crate::watch::now())];
+                return vec![format!(
+                    "--- {} nothing failed in this version so far{skipped}",
+                    crate::watch::now()
+                )];
             }
-            let mut out = vec![format!("--- {} failed: {} job(s){skipped}", crate::watch::now(), st.failed.len())];
+            let mut out = vec![format!(
+                "--- {} failed: {} job(s){skipped}",
+                crate::watch::now(),
+                st.failed.len()
+            )];
             for (id, why) in &st.failed {
                 out.push(format!("    {id}: {why}"));
-                out.push(format!("        logs: \"xin job log {}\"", xin_graph::shell_word(id)));
+                out.push(format!(
+                    "        logs: \"xin job log {}\"",
+                    xin_graph::shell_word(id)
+                ));
             }
             out
         })
@@ -147,13 +165,29 @@ impl Status {
     /// then each running job with how long it has run, longest first.
     pub fn running_report(&self) -> Vec<String> {
         self.read(|st| {
-            let phase = st.phase.as_ref().map(|p| format!(" ({p})")).unwrap_or_default();
+            let phase = st
+                .phase
+                .as_ref()
+                .map(|p| format!(" ({p})"))
+                .unwrap_or_default();
             let Some(l) = st.load.as_ref() else {
-                return vec![format!("--- {} nothing is running yet{phase}", crate::watch::now())];
+                return vec![format!(
+                    "--- {} nothing is running yet{phase}",
+                    crate::watch::now()
+                )];
             };
             if !busy(l) {
-                let then = if st.watching { "; watching for changes" } else { "" };
-                return vec![format!("--- {} nothing is running: {}/{} done{then}{phase}", crate::watch::now(), l.done, l.total)];
+                let then = if st.watching {
+                    "; watching for changes"
+                } else {
+                    ""
+                };
+                return vec![format!(
+                    "--- {} nothing is running: {}/{} done{then}{phase}",
+                    crate::watch::now(),
+                    l.done,
+                    l.total
+                )];
             }
             let mut also = vec![format!("{}/{} done", l.done, l.total)];
             for (n, what) in [
@@ -167,10 +201,22 @@ impl Status {
                     also.push(format!("{n} {what}"));
                 }
             }
-            let mut out = vec![format!("--- {} running: {} job(s) ({}){phase}", crate::watch::now(), l.running, also.join(", "))];
-            out.extend(l.jobs.iter().map(|(id, since)| format!("    {:>7}  {id}", clock(since.elapsed()))));
+            let mut out = vec![format!(
+                "--- {} running: {} job(s) ({}){phase}",
+                crate::watch::now(),
+                l.running,
+                also.join(", ")
+            )];
+            out.extend(
+                l.jobs
+                    .iter()
+                    .map(|(id, since)| format!("    {:>7}  {id}", clock(since.elapsed()))),
+            );
             if l.stopping > 0 {
-                out.push(format!("    and {} cancelled job(s) of an earlier version, stopping", l.stopping));
+                out.push(format!(
+                    "    and {} cancelled job(s) of an earlier version, stopping",
+                    l.stopping
+                ));
             }
             out
         })
@@ -182,7 +228,14 @@ impl Status {
             let mut out: Vec<(String, Option<&'static str>)> = Vec::new();
             let running = st.load.as_ref().is_some_and(busy);
             let active = running || st.phase.is_some();
-            out.push((if active { SPINNER[spin % SPINNER.len()].to_string() } else { "·".to_owned() }, Some(style::CYAN)));
+            out.push((
+                if active {
+                    SPINNER[spin % SPINNER.len()].to_string()
+                } else {
+                    "·".to_owned()
+                },
+                Some(style::CYAN),
+            ));
             if let Some(p) = &st.phase {
                 out.push((format!(" {p}"), Some(style::BOLD)));
             }
@@ -201,20 +254,29 @@ impl Status {
                             counts.push(format!("{n} {what}"));
                         }
                     }
-                    let elapsed = st.since.map(|s| format!("  {}", clock(s.elapsed()))).unwrap_or_default();
+                    let elapsed = st
+                        .since
+                        .map(|s| format!("  {}", clock(s.elapsed())))
+                        .unwrap_or_default();
                     out.push((format!(" {}{elapsed}", counts.join(" · ")), None));
                     if l.failed > 0 {
                         out.push((format!(" · {} failed", l.failed), Some(style::RED)));
                     }
                 }
                 Some(l) => {
-                    let failed = if l.failed > 0 { format!(", {} failed", l.failed) } else { String::new() };
+                    let failed = if l.failed > 0 {
+                        format!(", {} failed", l.failed)
+                    } else {
+                        String::new()
+                    };
                     out.push((format!(" done: {} node(s){failed}", l.total), None));
                     if st.watching && st.phase.is_none() {
                         out.push((" · watching for changes".to_owned(), Some(style::DIM)));
                     }
                 }
-                None if st.phase.is_none() && st.watching => out.push((" watching for changes".to_owned(), Some(style::DIM))),
+                None if st.phase.is_none() && st.watching => {
+                    out.push((" watching for changes".to_owned(), Some(style::DIM)))
+                }
                 None => {}
             }
             if let Some(b) = &st.broken {
@@ -236,7 +298,11 @@ fn busy(l: &Load) -> bool {
 /// `m:ss`, or `h:mm:ss`.
 fn clock(d: Duration) -> String {
     let s = d.as_secs();
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// The status line on the terminal, while it lives. Dropping it removes the line.
@@ -249,8 +315,14 @@ pub struct Bar {
 impl Bar {
     /// Draw `status` on the bottom row, if stdout is a terminal (not `dumb`) and `enabled`.
     /// `scope`: the cgroup whose CPU and memory are shown; `cpus`: the CPUs builds may use.
-    pub fn start(status: &Status, enabled: bool, scope: Option<PathBuf>, cpus: usize) -> Option<Bar> {
-        let tty = std::io::stdout().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb");
+    pub fn start(
+        status: &Status,
+        enabled: bool,
+        scope: Option<PathBuf>,
+        cpus: usize,
+    ) -> Option<Bar> {
+        let tty =
+            std::io::stdout().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb");
         if !enabled || !tty {
             return None;
         }
@@ -262,7 +334,11 @@ impl Bar {
                 .spawn(move || draw_loop(&status, &stop, scope, cpus))
                 .ok()?
         };
-        Some(Bar { stop, status: status.clone(), thread: Some(thread) })
+        Some(Bar {
+            stop,
+            status: status.clone(),
+            thread: Some(thread),
+        })
     }
 }
 
@@ -291,7 +367,10 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         };
         // CPU over the last interval, memory now.
         let mut usage = None;
-        if let Some((usec, mem)) = scope.as_deref().and_then(xin_sandbox::cgroup::cpu_and_memory) {
+        if let Some((usec, mem)) = scope
+            .as_deref()
+            .and_then(xin_sandbox::cgroup::cpu_and_memory)
+        {
             let now = Instant::now();
             if let Some((u0, t0)) = cpu_before {
                 let wall = now.duration_since(t0).as_micros() as f64;
@@ -302,10 +381,15 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
             } else {
                 cpu_before = Some((usec, now));
             }
-            let cpu = cpu_rate.map(|r| format!("cpu {r:.1}/{cpus} · ")).unwrap_or_default();
+            let cpu = cpu_rate
+                .map(|r| format!("cpu {r:.1}/{cpus} · "))
+                .unwrap_or_default();
             usage = Some(format!("{cpu}mem {}", crate::human(mem)));
         }
-        let text = fit(&status.parts(spin, usage.as_deref()), usize::from(cols).saturating_sub(1));
+        let text = fit(
+            &status.parts(spin, usage.as_deref()),
+            usize::from(cols).saturating_sub(1),
+        );
         {
             let mut o = out.lock();
             if rows_set != Some(rows) {
@@ -322,7 +406,13 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         let active = st.phase.is_some() || st.load.as_ref().is_some_and(busy);
         let wait = if active { BUSY } else { IDLE };
         let changes = st.changes;
-        let st = if changes == seen { cv.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner()).0 } else { st };
+        let st = if changes == seen {
+            cv.wait_timeout(st, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+        } else {
+            st
+        };
         seen = st.changes;
         drop(st);
         if active {
@@ -371,7 +461,13 @@ static ON_SCREEN: AtomicBool = AtomicBool::new(false);
 pub fn release_terminal() {
     if ON_SCREEN.swap(false, Ordering::SeqCst) {
         // SAFETY: write(2) is async-signal-safe; the bytes are static.
-        unsafe { libc::write(libc::STDOUT_FILENO, style::BAR_RELEASE.as_ptr().cast(), style::BAR_RELEASE.len()) };
+        unsafe {
+            libc::write(
+                libc::STDOUT_FILENO,
+                style::BAR_RELEASE.as_ptr().cast(),
+                style::BAR_RELEASE.len(),
+            )
+        };
     }
 }
 
@@ -391,33 +487,97 @@ mod tests {
         assert_eq!(line(&s, None), "⠋ running xinfile.py");
         s.phase(None);
         let now = Instant::now();
-        let jobs = vec![("a/slow".to_owned(), now - Duration::from_secs(62)), ("b".to_owned(), now)];
-        let l = Load { total: 10, done: 3, failed: 1, running: 2, queued: 1, deciding: 0, downloading: 0, stopping: 1, jobs };
+        let jobs = vec![
+            ("a/slow".to_owned(), now - Duration::from_secs(62)),
+            ("b".to_owned(), now),
+        ];
+        let l = Load {
+            total: 10,
+            done: 3,
+            failed: 1,
+            running: 2,
+            queued: 1,
+            deciding: 0,
+            downloading: 0,
+            stopping: 1,
+            jobs,
+        };
         s.load(&l);
         let report = s.running_report();
         assert!(report[0].ends_with(" running: 2 job(s) (3/10 done, 1 waiting for CPUs/memory, 4 waiting for inputs, 1 failed)"), "{report:?}");
-        assert_eq!(report[1..], ["       1:02  a/slow", "       0:00  b", "    and 1 cancelled job(s) of an earlier version, stopping"]);
+        assert_eq!(
+            report[1..],
+            [
+                "       1:02  a/slow",
+                "       0:00  b",
+                "    and 1 cancelled job(s) of an earlier version, stopping"
+            ]
+        );
         assert!(s.busy());
-        assert_eq!(line(&s, Some("cpu 1.5/8 · mem 1.0G")), "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · mem 1.0G");
-        s.load(&Load { done: 10, running: 0, queued: 0, stopping: 0, jobs: vec![], ..l });
+        assert_eq!(
+            line(&s, Some("cpu 1.5/8 · mem 1.0G")),
+            "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · mem 1.0G"
+        );
+        s.load(&Load {
+            done: 10,
+            running: 0,
+            queued: 0,
+            stopping: 0,
+            jobs: vec![],
+            ..l
+        });
         assert!(!s.busy());
-        assert!(s.running_report()[0].ends_with(" nothing is running: 10/10 done; watching for changes"));
+        assert!(
+            s.running_report()[0]
+                .ends_with(" nothing is running: 10/10 done; watching for changes")
+        );
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
-        s.settled("a b", &xin_graph::Status::Failed { why: "\n  exit code 1\nmore".into(), ih: None, record: None, kept: None });
-        s.settled("c", &xin_graph::Status::Skipped { because: "a b failed".into() });
+        s.settled(
+            "a b",
+            &xin_graph::Status::Failed {
+                why: "\n  exit code 1\nmore".into(),
+                ih: None,
+                record: None,
+                kept: None,
+            },
+        );
+        s.settled(
+            "c",
+            &xin_graph::Status::Skipped {
+                because: "a b failed".into(),
+            },
+        );
         let r = s.failed_report();
-        assert!(r[0].ends_with(" failed: 1 job(s) (1 skipped: an input went wrong)"), "{r:?}");
-        assert_eq!(r[1..], ["    a b: exit code 1", "        logs: \"xin job log 'a b'\""]);
+        assert!(
+            r[0].ends_with(" failed: 1 job(s) (1 skipped: an input went wrong)"),
+            "{r:?}"
+        );
+        assert_eq!(
+            r[1..],
+            [
+                "    a b: exit code 1",
+                "        logs: \"xin job log 'a b'\""
+            ]
+        );
         s.version_started();
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
-        assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes");
+        assert_eq!(
+            line(&s, None),
+            "· done: 10 node(s), 1 failed · watching for changes"
+        );
         s.broken(Some("xinfile.py failed".into()));
-        assert_eq!(line(&s, None), "· done: 10 node(s), 1 failed · watching for changes · xinfile.py failed");
+        assert_eq!(
+            line(&s, None),
+            "· done: 10 node(s), 1 failed · watching for changes · xinfile.py failed"
+        );
     }
 
     #[test]
     fn cut_to_width() {
-        let parts = vec![("⠋ abc".to_owned(), None), ("defgh".to_owned(), Some(style::DIM))];
+        let parts = vec![
+            ("⠋ abc".to_owned(), None),
+            ("defgh".to_owned(), Some(style::DIM)),
+        ];
         assert_eq!(fit(&parts, 7), "⠋ abcde");
         assert_eq!(fit(&parts, 100), "⠋ abcdefgh");
         assert_eq!(clock(Duration::from_secs(75)), "1:15");

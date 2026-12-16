@@ -13,28 +13,52 @@ use crate::{Res, human, project_of};
 
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
 /// build builds) needs in snapshot `given` (default: the latest build).
-pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[String], given: Option<&Id>, ingest_references: bool) -> Res<()> {
+pub fn pruned_clone(
+    store: &Store,
+    store_path: &Path,
+    dest: &Path,
+    targets: &[String],
+    given: Option<&Id>,
+    ingest_references: bool,
+) -> Res<()> {
     let snap = match given {
         Some(s) => *s,
-        None => store.history().pass()?.last().map(|e| e.snap).context("no build yet: nothing to clone")?,
+        None => store
+            .history()
+            .pass()?
+            .last()
+            .map(|e| e.snap)
+            .context("no build yet: nothing to clone")?,
     };
     let (m, _) = jobs(store, &snap)?;
     let graph = match m.get("graph") {
         Some(Value::Str(g)) => {
-            let text = fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g).pass()?)).pass()?;
-            xin_graph::parse(&text).wrap(|e| format!("snapshot {}: its graph doesn't parse any more: {e}", snap8(&snap)))?
+            let text =
+                fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g).pass()?))
+                    .pass()?;
+            xin_graph::parse(&text).wrap(|e| {
+                format!(
+                    "snapshot {}: its graph doesn't parse any more: {e}",
+                    snap8(&snap)
+                )
+            })?
         }
         _ => return Err(err!("snapshot {} has no graph", snap8(&snap))),
     };
     let target = graph.target(targets).pass()?;
-    let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs)).pass()?.into_iter().collect();
+    let needed: BTreeSet<String> = xin_graph::format::topo_order(&graph, Some(&target.jobs))
+        .pass()?
+        .into_iter()
+        .collect();
     // Results placed in the project's other stores (D-43) are copied from there.
     let attached = match project_of(store_path) {
         Some(root) if !graph.stores.is_empty() => graph.open_stores(&root, store).pass()?,
         _ => vec![],
     };
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
-    let p = store.pruned_clone(dest, &snap, targets, &needed, &others, ingest_references).pass()?;
+    let p = store
+        .pruned_clone(dest, &snap, targets, &needed, &others, ingest_references)
+        .pass()?;
     if p.nix_roots > 0 {
         // D-106: those paths stay in this host's Nix store only.
         eprintln!(
@@ -44,10 +68,17 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         );
         let to = Store::open(dest, None).pass()?;
         if let Err(e) = xin_sandbox::nix::reregister_roots(&to) {
-            eprintln!("xin: {}: couldn't register its Nix GC roots ({e}); `xin store attach` there does it", dest.display());
+            eprintln!(
+                "xin: {}: couldn't register its Nix GC roots ({e}); `xin store attach` there does it",
+                dest.display()
+            );
         }
     }
-    let what = if targets.is_empty() { "a plain build".to_owned() } else { targets.join(" ") };
+    let what = if targets.is_empty() {
+        "a plain build".to_owned()
+    } else {
+        targets.join(" ")
+    };
     println!(
         "{}: snapshot {} (cut from {}), {} of {} job(s), what {what} needs",
         dest.display(),
@@ -61,7 +92,11 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
         p.objects,
         human(p.bytes),
         p.nix,
-        if p.nix_copied > 0 { format!(" ({} copied)", p.nix_copied) } else { String::new() },
+        if p.nix_copied > 0 {
+            format!(" ({} copied)", p.nix_copied)
+        } else {
+            String::new()
+        },
         p.exec_records
     );
     if p.pins_before > 0 {
@@ -69,17 +104,27 @@ pub fn pruned_clone(store: &Store, store_path: &Path, dest: &Path, targets: &[St
             "  {} of {} lock pin(s){}",
             p.pins,
             p.pins_before,
-            if p.pins_by_name { ": by the jobs named in them (the build doesn't say which it used)" } else { ", the ones these jobs used" }
+            if p.pins_by_name {
+                ": by the jobs named in them (the build doesn't say which it used)"
+            } else {
+                ", the ones these jobs used"
+            }
         );
     }
     if !p.references.is_empty() {
-        println!("  {} reference(s): their data is not in the store, but where it was:", p.references.len());
+        println!(
+            "  {} reference(s): their data is not in the store, but where it was:",
+            p.references.len()
+        );
         for r in &p.references {
             println!("    {}", r.display());
         }
     }
     if !p.ingested.is_empty() {
-        println!("  {} reference(s) ingested: their data is in the store now", p.ingested.len());
+        println!(
+            "  {} reference(s) ingested: their data is in the store now",
+            p.ingested.len()
+        );
     }
     Ok(())
 }

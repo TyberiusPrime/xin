@@ -34,8 +34,15 @@ pub struct Stuck {
 
 impl Stuck {
     pub fn describe(&self) -> String {
-        let who = if self.threads == 1 { "its thread waits".to_owned() } else { format!("all {} threads wait", self.threads) };
-        format!("{} (pid {}): {who} on a lock nothing can release", self.comm, self.pid)
+        let who = if self.threads == 1 {
+            "its thread waits".to_owned()
+        } else {
+            format!("all {} threads wait", self.threads)
+        };
+        format!(
+            "{} (pid {}): {who} on a lock nothing can release",
+            self.comm, self.pid
+        )
     }
 }
 
@@ -46,19 +53,27 @@ pub fn stuck_syscall(line: &str) -> bool {
     let Some(Ok(nr)) = it.next().map(str::parse::<i64>) else {
         return false;
     };
-    let args: Vec<u64> = it.take(6).filter_map(|a| u64::from_str_radix(a.strip_prefix("0x")?, 16).ok()).collect();
+    let args: Vec<u64> = it
+        .take(6)
+        .filter_map(|a| u64::from_str_radix(a.strip_prefix("0x")?, 16).ok())
+        .collect();
     if nr != libc::SYS_futex || args.len() != 6 {
         return false;
     }
     let (op, timeout) = (args[1], args[3]);
-    op & FUTEX_PRIVATE_FLAG != 0 && WAITS.contains(&(op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME))) && timeout == 0
+    op & FUTEX_PRIVATE_FLAG != 0
+        && WAITS.contains(&(op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME)))
+        && timeout == 0
 }
 
 /// A non-zero pending-signal mask in a `status` file: a signal could wake the process.
 fn signal_pending(status: &str) -> bool {
     status
         .lines()
-        .filter_map(|l| l.strip_prefix("SigPnd:").or_else(|| l.strip_prefix("ShdPnd:")))
+        .filter_map(|l| {
+            l.strip_prefix("SigPnd:")
+                .or_else(|| l.strip_prefix("ShdPnd:"))
+        })
         .any(|m| !u64::from_str_radix(m.trim(), 16).is_ok_and(|m| m == 0))
 }
 
@@ -79,7 +94,9 @@ pub fn probe(pid: i32) -> Option<Stuck> {
     let mut threads = 0;
     for t in fs::read_dir(format!("/proc/{pid}/task")).ok()? {
         let t = t.ok()?.path();
-        if !stuck_syscall(&fs::read_to_string(t.join("syscall")).ok()?) || signal_pending(&fs::read_to_string(t.join("status")).ok()?) {
+        if !stuck_syscall(&fs::read_to_string(t.join("syscall")).ok()?)
+            || signal_pending(&fs::read_to_string(t.join("status")).ok()?)
+        {
             return None;
         }
         threads += 1;
@@ -93,7 +110,12 @@ pub fn probe(pid: i32) -> Option<Stuck> {
     if threads == 0 || signal_pending(&status) {
         return None;
     }
-    let field = |k: &str| status.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
+    let field = |k: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(k))
+            .map(str::trim)
+    };
     Some(Stuck {
         pid: field("NSpid:")?.split_whitespace().last()?.parse().ok()?,
         comm: field("Name:")?.to_owned(),
@@ -124,7 +146,10 @@ impl Watchdog {
     }
 
     /// Call often; it looks at the processes `pids` lists at most once per scan interval.
-    pub fn poll<E>(&mut self, pids: impl FnOnce() -> Result<Vec<i32>, E>) -> Result<Option<Stuck>, E> {
+    pub fn poll<E>(
+        &mut self,
+        pids: impl FnOnce() -> Result<Vec<i32>, E>,
+    ) -> Result<Option<Stuck>, E> {
         let now = Instant::now();
         if now < self.next {
             return Ok(None);
@@ -134,7 +159,9 @@ impl Watchdog {
         let mut found = None;
         for pid in pids()? {
             let Some(stuck) = probe(pid) else { continue };
-            let Some((key, cpu)) = stat(pid) else { continue };
+            let Some((key, cpu)) = stat(pid) else {
+                continue;
+            };
             let start = match self.since.get(&key) {
                 Some(&(t, c)) if c == cpu => t,
                 _ => now,
@@ -156,20 +183,36 @@ mod tests {
     #[test]
     fn syscall_lines() {
         // FUTEX_WAIT_BITSET | PRIVATE, no timeout (std::sync::Mutex, glibc's mutex).
-        assert!(stuck_syscall("202 0x7ffd5d1c 0x89 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"));
+        assert!(stuck_syscall(
+            "202 0x7ffd5d1c 0x89 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"
+        ));
         // FUTEX_WAIT | PRIVATE, no timeout.
-        assert!(stuck_syscall("202 0x7ffd5d1c 0x80 0x2 0x0 0x0 0x0 0x7ffd 0x7f"));
+        assert!(stuck_syscall(
+            "202 0x7ffd5d1c 0x80 0x2 0x0 0x0 0x0 0x7ffd 0x7f"
+        ));
         // FUTEX_WAIT_BITSET | PRIVATE | CLOCK_REALTIME, no timeout.
-        assert!(stuck_syscall("202 0x7ffd5d1c 0x189 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"));
+        assert!(stuck_syscall(
+            "202 0x7ffd5d1c 0x189 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"
+        ));
         // With a timeout.
-        assert!(!stuck_syscall("202 0x7ffd5d1c 0x89 0x2 0x7ffd5d00 0x0 0xffffffff 0x7ffd 0x7f"));
+        assert!(!stuck_syscall(
+            "202 0x7ffd5d1c 0x89 0x2 0x7ffd5d00 0x0 0xffffffff 0x7ffd 0x7f"
+        ));
         // Shared: another process could wake it (pthread_join waits like this).
-        assert!(!stuck_syscall("202 0x7ffd5d1c 0x9 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"));
+        assert!(!stuck_syscall(
+            "202 0x7ffd5d1c 0x9 0x2 0x0 0x0 0xffffffff 0x7ffd 0x7f"
+        ));
         // FUTEX_WAKE is not a wait.
-        assert!(!stuck_syscall("202 0x7ffd5d1c 0x81 0x1 0x0 0x0 0x0 0x7ffd 0x7f"));
+        assert!(!stuck_syscall(
+            "202 0x7ffd5d1c 0x81 0x1 0x0 0x0 0x0 0x7ffd 0x7f"
+        ));
         // nanosleep, wait4, running, blocked outside a syscall, garbage.
-        assert!(!stuck_syscall("35 0x7fff0f995b58 0x7fff0f995b58 0x0 0x0 0x0 0x0 0x7fff 0x4e"));
-        assert!(!stuck_syscall("61 0xffffffffffffffff 0x7ffdf005c5c4 0x0 0x0 0x0 0x0 0x7ffd 0x7f"));
+        assert!(!stuck_syscall(
+            "35 0x7fff0f995b58 0x7fff0f995b58 0x0 0x0 0x0 0x0 0x7fff 0x4e"
+        ));
+        assert!(!stuck_syscall(
+            "61 0xffffffffffffffff 0x7ffdf005c5c4 0x0 0x0 0x0 0x0 0x7ffd 0x7f"
+        ));
         assert!(!stuck_syscall("running"));
         assert!(!stuck_syscall("-1 0x7ffd 0x7f"));
         assert!(!stuck_syscall("202 0x1 0x89"));
@@ -177,8 +220,12 @@ mod tests {
 
     #[test]
     fn pending_signals() {
-        assert!(!signal_pending("Name:\tx\nSigQ:\t0/1\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"));
-        assert!(signal_pending("SigPnd:\t0000000000000000\nShdPnd:\t0000000000004000\n"));
+        assert!(!signal_pending(
+            "Name:\tx\nSigQ:\t0/1\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
+        ));
+        assert!(signal_pending(
+            "SigPnd:\t0000000000000000\nShdPnd:\t0000000000004000\n"
+        ));
     }
 
     /// Fork a child that runs `f` and never returns.
@@ -236,10 +283,16 @@ mod tests {
 
         let mut w = Watchdog::new(Duration::from_millis(300));
         let found = loop {
-            if let Some(s) = w.poll(|| Ok::<_, ()>(vec![sleeping, timed, stuck])).unwrap() {
+            if let Some(s) = w
+                .poll(|| Ok::<_, ()>(vec![sleeping, timed, stuck]))
+                .unwrap()
+            {
                 break s;
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "the watchdog reports it");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the watchdog reports it"
+            );
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(found.pid, i64::from(stuck));
@@ -255,8 +308,14 @@ mod tests {
             comm: "python3".into(),
             threads: 1,
         };
-        assert_eq!(s.describe(), "python3 (pid 7): its thread waits on a lock nothing can release");
+        assert_eq!(
+            s.describe(),
+            "python3 (pid 7): its thread waits on a lock nothing can release"
+        );
         let s = Stuck { threads: 4, ..s };
-        assert_eq!(s.describe(), "python3 (pid 7): all 4 threads wait on a lock nothing can release");
+        assert_eq!(
+            s.describe(),
+            "python3 (pid 7): all 4 threads wait on a lock nothing can release"
+        );
     }
 }

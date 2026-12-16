@@ -11,7 +11,9 @@ use std::process::{Command, Stdio};
 
 use fs_err as fs;
 
-use xin_store::{ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Report, Store, StoreError, Value, passed};
+use xin_store::{
+    ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Report, Store, StoreError, Value, passed,
+};
 
 use crate::eval::{Evaluation, Status};
 use crate::format::Leaf;
@@ -47,7 +49,10 @@ fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, Report<StoreEr
 }
 
 /// A graph arrived: write its snapshot and advance HEAD. Returns the snapshot id and history entry.
-pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry), Report<StoreError>> {
+pub fn begin(
+    store: &Store,
+    input: &SnapshotInput,
+) -> Result<(Id, HistoryEntry), Report<StoreError>> {
     let mut fields = vec![
         ("v", Value::Int(2)),
         ("parent", store.head()?.map_or(Value::Null, Value::id)),
@@ -55,18 +60,29 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
         ("project_vcs", vcs(input.root)),
         ("graph", Value::id(store.put_bytes_object(input.graph)?)),
         ("config_before", bytes_object(store, input.lock_before)?),
-        ("targets", Value::Array(input.targets.iter().map(Value::str).collect())),
+        (
+            "targets",
+            Value::Array(input.targets.iter().map(Value::str).collect()),
+        ),
     ];
     if let Some(leaves) = input.leaves {
         let mut by_job: BTreeMap<&str, std::collections::BTreeSet<&str>> = BTreeMap::new();
         for l in leaves {
             by_job.entry(&l.job).or_default().insert(&l.output);
         }
-        let v = by_job.into_iter().map(|(j, o)| (j.to_owned(), Value::Array(o.into_iter().map(Value::str).collect())));
+        let v = by_job.into_iter().map(|(j, o)| {
+            (
+                j.to_owned(),
+                Value::Array(o.into_iter().map(Value::str).collect()),
+            )
+        });
         fields.push(("target_outputs", Value::object(v)));
     }
     if !input.ephemeral.is_empty() {
-        fields.push(("ephemeral", Value::Array(input.ephemeral.iter().map(Value::str).collect())));
+        fields.push((
+            "ephemeral",
+            Value::Array(input.ephemeral.iter().map(Value::str).collect()),
+        ));
     }
     if !input.sources.is_empty() {
         fields.push(("sources", sources(store, input)?));
@@ -78,24 +94,40 @@ pub fn begin(store: &Store, input: &SnapshotInput) -> Result<(Id, HistoryEntry),
 }
 
 /// The version of `snap` is done (or superseded): record what happened to its jobs.
-pub fn finish(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(), Report<StoreError>> {
+pub fn finish(
+    store: &Store,
+    snap: &Id,
+    lock_after: Option<&[u8]>,
+    eval: &Evaluation,
+) -> Result<(), Report<StoreError>> {
     finish_with_view(store, snap, lock_after, eval, None)
 }
 
 /// [`finish`], also recording the result view (D-60): where it went and what it left out.
-pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eval: &Evaluation, view: Option<&ViewOutcome>) -> Result<(), Report<StoreError>> {
+pub fn finish_with_view(
+    store: &Store,
+    snap: &Id,
+    lock_after: Option<&[u8]>,
+    eval: &Evaluation,
+    view: Option<&ViewOutcome>,
+) -> Result<(), Report<StoreError>> {
     let jobs: BTreeMap<String, Value> = eval
         .nodes
         .iter()
         .map(|(id, st)| {
             let mut e = job_entry(st);
             // Not done when the build was interrupted (Ctrl-C): not superseded by a version.
-            if let (Value::Object(m), true, Status::Superseded { .. }) = (&mut e, eval.interrupted, st) {
+            if let (Value::Object(m), true, Status::Superseded { .. }) =
+                (&mut e, eval.interrupted, st)
+            {
                 m.insert("state".into(), Value::str("interrupted"));
             }
             // The lock entries it used (D-100).
             if let (Value::Object(m), Some(keys)) = (&mut e, eval.lock_used.get(id)) {
-                m.insert("lock".into(), Value::Array(keys.iter().map(|k| Value::id(*k)).collect()));
+                m.insert(
+                    "lock".into(),
+                    Value::Array(keys.iter().map(|k| Value::id(*k)).collect()),
+                );
             }
             (id.clone(), e)
         })
@@ -109,15 +141,33 @@ pub fn finish_with_view(store: &Store, snap: &Id, lock_after: Option<&[u8]>, eva
         ("jobs", Value::object(jobs)),
     ];
     if let Some(v) = view {
-        let dir = v.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let missing = v.missing.iter().map(|(at, why)| (at.clone(), Value::str(why)));
-        result.push(("view", Value::object([("dir", Value::str(dir)), ("linked", Value::Int(v.linked as i64)), ("missing", Value::object(missing))])));
+        let dir = v
+            .dir
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let missing = v
+            .missing
+            .iter()
+            .map(|(at, why)| (at.clone(), Value::str(why)));
+        result.push((
+            "view",
+            Value::object([
+                ("dir", Value::str(dir)),
+                ("linked", Value::Int(v.linked as i64)),
+                ("missing", Value::object(missing)),
+            ]),
+        ));
     }
     store.put_snapshot_result(snap, &Value::object(result))
 }
 
 /// [`begin`] and [`finish`] at once, for what is recorded after the fact (moves, D-45).
-pub fn record(store: &Store, input: &SnapshotInput, lock_after: Option<&[u8]>, eval: &Evaluation) -> Result<(Id, HistoryEntry), Report<StoreError>> {
+pub fn record(
+    store: &Store,
+    input: &SnapshotInput,
+    lock_after: Option<&[u8]>,
+    eval: &Evaluation,
+) -> Result<(Id, HistoryEntry), Report<StoreError>> {
     let (id, entry) = begin(store, input)?;
     finish(store, &id, lock_after, eval)?;
     Ok((id, entry))
@@ -157,18 +207,37 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
         }
-        Status::Built { ih, outputs: o, claim, wall, .. } => {
+        Status::Built {
+            ih,
+            outputs: o,
+            claim,
+            wall,
+            ..
+        } => {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
             m.push(("wall_ms", Value::Int(wall.as_millis() as i64)));
-            m.push(("conflict", Value::Bool(matches!(claim, ClaimOutcome::Conflict { .. }))));
+            m.push((
+                "conflict",
+                Value::Bool(matches!(claim, ClaimOutcome::Conflict { .. })),
+            ));
         }
-        Status::Placed { ih, outputs: o, from, .. } => {
+        Status::Placed {
+            ih,
+            outputs: o,
+            from,
+            ..
+        } => {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
             m.push(("from", opt_str(from)));
         }
-        Status::Failed { why, ih, record, kept } => {
+        Status::Failed {
+            why,
+            ih,
+            record,
+            kept,
+        } => {
             m.push(("ih", ih.map_or(Value::Null, Value::id)));
             m.push(("why", Value::str(why)));
             m.push(("record", opt_str(record)));
@@ -223,27 +292,59 @@ fn jj(root: &Path) -> Option<Value> {
             .stderr(Stdio::null())
             .output()
             .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
-    let at = jj(&["log", "-r", "@", "--no-graph", "-T", r#"change_id ++ " " ++ commit_id"#])?;
+    let at = jj(&[
+        "log",
+        "-r",
+        "@",
+        "--no-graph",
+        "-T",
+        r#"change_id ++ " " ++ commit_id"#,
+    ])?;
     let (change, commit) = at.split_once(' ')?;
-    let op = jj(&["--ignore-working-copy", "op", "log", "-n", "1", "--no-graph", "-T", "id"])?;
+    let op = jj(&[
+        "--ignore-working-copy",
+        "op",
+        "log",
+        "-n",
+        "1",
+        "--no-graph",
+        "-T",
+        "id",
+    ])?;
     Some(Value::object([(
         "jj",
-        Value::object([("change", Value::str(change)), ("commit", Value::str(commit)), ("op", Value::str(op))]),
+        Value::object([
+            ("change", Value::str(change)),
+            ("commit", Value::str(commit)),
+            ("op", Value::str(op)),
+        ]),
     )]))
 }
 
 /// The project's git state, if it is a git work tree.
 fn git(root: &Path) -> Value {
     let git = |args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
     match git(&["rev-parse", "HEAD"]) {
         Some(commit) => Value::object([
             ("git", Value::str(commit)),
-            ("dirty", Value::Bool(git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty()))),
+            (
+                "dirty",
+                Value::Bool(git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty())),
+            ),
         ]),
         None => Value::Null,
     }

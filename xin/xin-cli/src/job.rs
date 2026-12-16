@@ -27,14 +27,21 @@ fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
     match snap {
         Some(snap) => match jobs(store, snap)?.1.remove(job) {
             Some(j) => Ok((*snap, j)),
-            None => Err(err!("{job} is not a job of snapshot {} (see `xin job history {}`)", snap8(snap), xin_graph::shell_word(job))),
+            None => Err(err!(
+                "{job} is not a job of snapshot {} (see `xin job history {}`)",
+                snap8(snap),
+                xin_graph::shell_word(job)
+            )),
         },
-        None => latest_job(store, job)?.ok_or_else(|| err!("{job}: not a job of any snapshot in the history (built yet?)")),
+        None => latest_job(store, job)?
+            .ok_or_else(|| err!("{job}: not a job of any snapshot in the history (built yet?)")),
     }
 }
 
 fn outputs(j: &Entry) -> BTreeMap<String, Id> {
-    let Some(Value::Object(o)) = j.get("outputs") else { return BTreeMap::new() };
+    let Some(Value::Object(o)) = j.get("outputs") else {
+        return BTreeMap::new();
+    };
     o.iter()
         .filter_map(|(k, v)| match v {
             Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
@@ -48,7 +55,13 @@ fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<Id, String>> {
     let mut out = BTreeMap::new();
     for (id, j) in jobs(store, snap)?.1 {
         for (o, oh) in outputs(&j) {
-            out.entry(oh).or_insert_with(|| if o == "out" { id.clone() } else { format!("{id}:{o}") });
+            out.entry(oh).or_insert_with(|| {
+                if o == "out" {
+                    id.clone()
+                } else {
+                    format!("{id}:{o}")
+                }
+            });
         }
     }
     Ok(out)
@@ -68,7 +81,10 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
         }
     })?;
     if store.recipe(&ih).pass()?.is_none() {
-        return Err(err!("{job}: its recipe ih_{} is not in this store", &ih.digest.to_hex()[..12]));
+        return Err(err!(
+            "{job}: its recipe ih_{} is not in this store",
+            &ih.digest.to_hex()[..12]
+        ));
     }
     Ok((ih, xin_sandbox::stored_job(store, &ih).pass()?))
 }
@@ -80,7 +96,10 @@ pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
     let p = store.root().join(rel);
     let cwd = std::env::current_dir().unwrap_or_default();
     let abs = if p.is_absolute() { p } else { cwd.join(p) };
-    let shown = abs.strip_prefix(&cwd).map(std::path::Path::to_path_buf).unwrap_or_else(|_| abs.clone());
+    let shown = abs
+        .strip_prefix(&cwd)
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|_| abs.clone());
     // A link to it, on a terminal (D-81).
     crate::style::file_link(&abs, &format!("{}/", shown.display()))
 }
@@ -88,7 +107,8 @@ pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
 /// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one.
 fn script_of(argv: &[Vec<u8>]) -> Option<String> {
     let prefix = xin_graph::format::SCRIPT_PREFIX;
-    (argv.len() == prefix.len() + 1 && argv.iter().zip(prefix).all(|(a, p)| a == p)).then(|| String::from_utf8_lossy(&argv[prefix.len()]).into_owned())
+    (argv.len() == prefix.len() + 1 && argv.iter().zip(prefix).all(|(a, p)| a == p))
+        .then(|| String::from_utf8_lossy(&argv[prefix.len()]).into_owned())
 }
 
 /// `xin job show <job>`: what the job is (its recipe, with inputs named by job) and what
@@ -104,7 +124,15 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     let (ih, recipe) = the_recipe(store, &j, job)?;
     let command = match script_of(&recipe.argv) {
         Some(script) => script,
-        None => recipe.argv.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ") + "\n",
+        None => {
+            recipe
+                .argv
+                .iter()
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+                + "\n"
+        }
     };
     if script_only {
         print!("{command}");
@@ -112,18 +140,33 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     }
     let what = producers(store, &snap)?;
     let name = |r: &Ref| match r {
-        Ref::Object(oh) => format!("{}  {}", what.get(oh).map_or("(an object)", String::as_str), short(oh)),
+        Ref::Object(oh) => format!(
+            "{}  {}",
+            what.get(oh).map_or("(an object)", String::as_str),
+            short(oh)
+        ),
         Ref::Nix(p) => p.as_str().to_owned(),
     };
     let state = s(&j, "state");
     let why = s(&j, "why").lines().next().unwrap_or("");
     println!("job      {job}");
-    println!("state    {state}{}  (snapshot {})", if why.is_empty() { String::new() } else { format!(": {why}") }, snap8(&snap));
+    println!(
+        "state    {state}{}  (snapshot {})",
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        },
+        snap8(&snap)
+    );
     println!("ih       {}", short(&ih));
     let outs = outputs(&j);
     for (i, o) in recipe.outputs.iter().enumerate() {
         let oh = outs.get(o).map_or("-".to_owned(), short);
-        println!("{}{o}  {oh}", if i == 0 { "outputs  " } else { "         " });
+        println!(
+            "{}{o}  {oh}",
+            if i == 0 { "outputs  " } else { "         " }
+        );
     }
     if !s(&j, "store").is_empty() {
         println!("store    {}", s(&j, "store"));
@@ -134,7 +177,11 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     }
     let mut first = true;
     for (n, input) in &recipe.inputs {
-        let head = if std::mem::take(&mut first) { "inputs   " } else { "         " };
+        let head = if std::mem::take(&mut first) {
+            "inputs   "
+        } else {
+            "         "
+        };
         match input {
             Input::One(r) => println!("{head}{n}  {}", name(r)),
             Input::List(rs) => {
@@ -159,7 +206,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
     }
     // The latest run.
     let mut runs: Vec<Entry> = store
-        .exec_records(&ih).pass()?
+        .exec_records(&ih)
+        .pass()?
         .into_iter()
         .filter_map(|(_, r)| match r {
             Value::Object(m) => Some(m),
@@ -192,20 +240,31 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
             println!("used     {u}");
         }
     } else {
-        println!("ran      never here (its result came from elsewhere: a cache hit from another store or a remote)");
+        println!(
+            "ran      never here (its result came from elsewhere: a cache hit from another store or a remote)"
+        );
     }
     // D-79: what the failed run left.
     let kept = s(&j, "kept");
     if !kept.is_empty() {
         let q = xin_graph::shell_word(job);
         match store.root().join(kept).exists() {
-            true => println!("failed   {}  (its outputs; `xin job enter {q}` opens a shell there)", kept_dir(store, kept)),
+            true => println!(
+                "failed   {}  (its outputs; `xin job enter {q}` opens a shell there)",
+                kept_dir(store, kept)
+            ),
             false => println!("failed   {kept}: deleted (`xin failed gc`)"),
         }
     }
     match script_of(&recipe.argv) {
-        Some(_) => println!("script   (/bin/sh -e -o pipefail; `xin job show {} --script` prints only this)", xin_graph::shell_word(job)),
-        None => println!("command  (`xin job show {} --script` prints only this)", xin_graph::shell_word(job)),
+        Some(_) => println!(
+            "script   (/bin/sh -e -o pipefail; `xin job show {} --script` prints only this)",
+            xin_graph::shell_word(job)
+        ),
+        None => println!(
+            "command  (`xin job show {} --script` prints only this)",
+            xin_graph::shell_word(job)
+        ),
     }
     for line in command.lines() {
         println!("  {line}");
@@ -218,7 +277,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
 fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<()> {
     let q = xin_graph::shell_word(host);
     if !script_only {
-        println!("host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)");
+        println!(
+            "host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)"
+        );
     }
     if ids.is_empty() {
         println!("ran      never: its jobs ran cold (or not here)");
@@ -227,7 +288,12 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
     for ih in ids {
         let recipe = match store.recipe(ih).pass()? {
             Some(Value::Object(m)) => m,
-            _ => return Err(err!("{host}: its record ih_{} is not in this store", &ih.digest.to_hex()[..12])),
+            _ => {
+                return Err(err!(
+                    "{host}: its record ih_{} is not in this store",
+                    &ih.digest.to_hex()[..12]
+                ));
+            }
         };
         let script = match recipe.get("builder") {
             Some(Value::Object(b)) => match b.get("argv") {
@@ -249,7 +315,8 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
         };
         println!("identity {}  ({cpus} cpu(s))", short(ih));
         let runs: Vec<Entry> = store
-            .exec_records(ih).pass()?
+            .exec_records(ih)
+            .pass()?
             .into_iter()
             .filter_map(|(_, r)| match r {
                 Value::Object(m) => Some(m),
@@ -262,7 +329,9 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
                     Some(Value::Int(i)) => Some(*i),
                     _ => None,
                 };
-                let ready = int("ready_ms").map_or("its prelude didn't finish".to_owned(), |ms| format!("prelude {:.1}s", ms as f64 / 1000.0));
+                let ready = int("ready_ms").map_or("its prelude didn't finish".to_owned(), |ms| {
+                    format!("prelude {:.1}s", ms as f64 / 1000.0)
+                });
                 let detail = match r.get("detail") {
                     Some(Value::Str(d)) => format!(": {d}"),
                     _ => String::new(),
@@ -290,7 +359,12 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
 /// attempt, outputs writable. A built one: writable copies of its outputs, removed on exit.
 /// Also takes a kept attempt: the path a build prints, what `xin failed list` prints
 /// (`failed/<ih-prefix>/<attempt>`, D-79), or an ih prefix.
-pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Option<&Id>) -> Res<ExitCode> {
+pub fn enter(
+    store: &Store,
+    sup: &xin_sandbox::Supervisor,
+    what: &str,
+    snap: Option<&Id>,
+) -> Res<ExitCode> {
     let found = match snap {
         Some(_) => Some(entry(store, what, snap)?),
         None => latest_job(store, what)?,
@@ -301,7 +375,10 @@ pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Opt
             let outs = outputs(&j);
             if s(&j, "state") == "failed" || outs.is_empty() {
                 let attempt = crate::resolve_attempt(store, &ih.digest.to_hex()).map_err(|_| {
-                    err!("{what}: {} without outputs and without a kept attempt: nothing to enter", s(&j, "state"))
+                    err!(
+                        "{what}: {} without outputs and without a kept attempt: nothing to enter",
+                        s(&j, "state")
+                    )
                 })?;
                 xin_sandbox::enter_failed(store, sup, &attempt, None).pass()?
             } else {
@@ -309,9 +386,12 @@ pub fn enter(store: &Store, sup: &xin_sandbox::Supervisor, what: &str, snap: Opt
             }
         }
         None => {
-            let attempt = crate::resolve_attempt(store, what).wrap(|e| format!("{what}: not a job of any snapshot, and {e}"))?;
+            let attempt = crate::resolve_attempt(store, what)
+                .wrap(|e| format!("{what}: not a job of any snapshot, and {e}"))?;
             xin_sandbox::enter_failed(store, sup, &attempt, None).pass()?
         }
     };
-    Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+    Ok(ExitCode::from(
+        status.code().unwrap_or(1).clamp(0, 255) as u8
+    ))
 }

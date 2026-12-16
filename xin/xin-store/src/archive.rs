@@ -20,8 +20,8 @@ use serde_with::serde_as;
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_value, to_value};
 use crate::hash::{Blob, Digest, HashKind, Id};
-use crate::tree::Node;
 use crate::report::{Pass, Passed, Report};
+use crate::tree::Node;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
@@ -42,13 +42,17 @@ fn bad(why: impl Into<String>) -> ArchiveError {
 /// The tree a manifest describes (the inverse of `manifest_value`), from a whole manifest as
 /// remotes send it. Its OH is computed, not read: compare it with the one you asked for.
 pub fn tree_from_manifest(m: &Value) -> Result<Node> {
-    let Value::Object(m) = m else { return Err(Report::new(bad("expected an object"))) };
+    let Value::Object(m) = m else {
+        return Err(Report::new(bad("expected an object")));
+    };
     tree_from_value(m.get("tree").ok_or_else(|| bad("no tree"))?)
 }
 
 /// The tree a manifest's `tree` describes (`Store::tree_value`). Its OH is computed.
 pub fn tree_from_value(v: &Value) -> Result<Node> {
-    from_value::<TreeRec>(v).map_err(|e| bad(e.to_string()))?.into_node()
+    from_value::<TreeRec>(v)
+        .map_err(|e| bad(e.to_string()))?
+        .into_node()
 }
 
 /// A tree node as a manifest writes it (`t` is `f`, `l` or `d`); a [`Layout`] is the same
@@ -81,18 +85,36 @@ pub(crate) enum TreeRec {
 impl TreeRec {
     pub(crate) fn of_node(n: &Node) -> TreeRec {
         match n {
-            Node::File { exec, size, blob, .. } => TreeRec::File { x: *exec, size: *size, h: Some(Id::new(HashKind::Blob, *blob)) },
+            Node::File {
+                exec, size, blob, ..
+            } => TreeRec::File {
+                x: *exec,
+                size: *size,
+                h: Some(Id::new(HashKind::Blob, *blob)),
+            },
             Node::Symlink { target, .. } => TreeRec::Symlink { to: target.clone() },
-            Node::Dir { entries, .. } => TreeRec::Dir { e: entries.iter().map(|(n, c)| (n.clone(), TreeRec::of_node(c))).collect() },
+            Node::Dir { entries, .. } => TreeRec::Dir {
+                e: entries
+                    .iter()
+                    .map(|(n, c)| (n.clone(), TreeRec::of_node(c)))
+                    .collect(),
+            },
         }
     }
 
     fn into_node(self) -> Result<Node> {
         match self {
-            TreeRec::File { x, size, h } => Ok(Node::file_from_parts(x, size, h.ok_or_else(|| bad("file without h"))?.digest)),
+            TreeRec::File { x, size, h } => Ok(Node::file_from_parts(
+                x,
+                size,
+                h.ok_or_else(|| bad("file without h"))?.digest,
+            )),
             TreeRec::Symlink { to } => Ok(Node::symlink(&to)),
             TreeRec::Dir { e } => {
-                let entries = e.into_iter().map(|(n, c)| Ok((n, c.into_node()?))).collect::<Result<Vec<_>>>()?;
+                let entries = e
+                    .into_iter()
+                    .map(|(n, c)| Ok((n, c.into_node()?)))
+                    .collect::<Result<Vec<_>>>()?;
                 Ok(Node::dir(entries).map_err(|e| bad(e.to_string()))?)
             }
         }
@@ -100,9 +122,18 @@ impl TreeRec {
 
     fn of_layout(l: &Layout) -> TreeRec {
         match l {
-            Layout::File { exec, size } => TreeRec::File { x: *exec, size: *size, h: None },
+            Layout::File { exec, size } => TreeRec::File {
+                x: *exec,
+                size: *size,
+                h: None,
+            },
             Layout::Symlink { target } => TreeRec::Symlink { to: target.clone() },
-            Layout::Dir(entries) => TreeRec::Dir { e: entries.iter().map(|(n, c)| (n.clone(), TreeRec::of_layout(c))).collect() },
+            Layout::Dir(entries) => TreeRec::Dir {
+                e: entries
+                    .iter()
+                    .map(|(n, c)| (n.clone(), TreeRec::of_layout(c)))
+                    .collect(),
+            },
         }
     }
 
@@ -166,7 +197,10 @@ impl Layout {
             }
             Ok(Layout::Dir(entries))
         } else {
-            Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a file, symlink or directory", path.display())))
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: not a file, symlink or directory", path.display()),
+            ))
         }
     }
 
@@ -176,7 +210,9 @@ impl Layout {
     }
 
     pub fn from_value(v: &Value) -> Result<Layout> {
-        from_value::<TreeRec>(v).map_err(|e| bad(format!("layout: {e}")))?.into_layout()
+        from_value::<TreeRec>(v)
+            .map_err(|e| bad(format!("layout: {e}")))?
+            .into_layout()
     }
 
     /// The files in stream order.
@@ -209,10 +245,14 @@ impl Layout {
     fn skeleton(&self, p: &Path) -> io::Result<()> {
         match self {
             Layout::File { .. } => Ok(()),
-            Layout::Symlink { target } => fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p),
+            Layout::Symlink { target } => {
+                fs_err::os::unix::fs::symlink(OsStr::from_bytes(target), p)
+            }
             Layout::Dir(entries) => {
                 fs::create_dir(p)?;
-                entries.iter().try_for_each(|(n, c)| c.skeleton(&p.join(OsStr::from_bytes(n))))
+                entries
+                    .iter()
+                    .try_for_each(|(n, c)| c.skeleton(&p.join(OsStr::from_bytes(n))))
             }
         }
     }
@@ -221,14 +261,20 @@ impl Layout {
 /// `root/rel`; `root` itself for the empty `rel` of a single-file object (a join would
 /// add a trailing slash).
 fn under(root: &Path, rel: &Path) -> PathBuf {
-    if rel.as_os_str().is_empty() { root.to_owned() } else { root.join(rel) }
+    if rel.as_os_str().is_empty() {
+        root.to_owned()
+    } else {
+        root.join(rel)
+    }
 }
 
 /// The files of `node` in stream order.
 pub fn stream_files(node: &Node) -> Vec<StreamFile> {
     fn walk(n: &Node, rel: &Path, out: &mut Vec<StreamFile>) {
         match n {
-            Node::File { exec, size, blob, .. } => out.push(StreamFile {
+            Node::File {
+                exec, size, blob, ..
+            } => out.push(StreamFile {
                 rel: rel.to_owned(),
                 size: *size,
                 blob: Some(*blob),
@@ -288,7 +334,9 @@ impl ContentReader {
 impl Read for ContentReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            let Some(f) = self.files.get(self.at) else { return Ok(0) };
+            let Some(f) = self.files.get(self.at) else {
+                return Ok(0);
+            };
             if self.open.is_none() {
                 if self.skip >= f.size {
                     self.skip -= f.size;
@@ -311,7 +359,10 @@ impl Read for ContentReader {
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    format!("{}: shorter than its manifest says", under(&self.root, &f.rel).display()),
+                    format!(
+                        "{}: shorter than its manifest says",
+                        under(&self.root, &f.rel).display()
+                    ),
                 ));
             }
             *left -= n as u64;
@@ -332,7 +383,9 @@ fn skeleton(n: &Node, p: &Path, existing: bool) -> io::Result<()> {
         r => r?,
     }
     if let Node::Dir { entries, .. } = n {
-        entries.iter().try_for_each(|(name, c)| skeleton(c, &p.join(OsStr::from_bytes(name)), existing))?;
+        entries
+            .iter()
+            .try_for_each(|(name, c)| skeleton(c, &p.join(OsStr::from_bytes(name)), existing))?;
     }
     Ok(())
 }
@@ -397,7 +450,9 @@ impl Unpacker {
         while u.at < u.files.len() {
             let f = &u.files[u.at];
             let path = under(dest, &f.rel);
-            let Ok(mut file) = fs::File::open(&path) else { break };
+            let Ok(mut file) = fs::File::open(&path) else {
+                break;
+            };
             let len = file.metadata().pass()?.len();
             if len > f.size {
                 break;
@@ -413,10 +468,16 @@ impl Unpacker {
                 u.offset += len;
                 break;
             }
-            if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
+            if f.blob
+                .is_some_and(|b| b != Digest(*hasher.finalize().as_bytes()))
+            {
                 break;
             }
-            fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 })).pass()?;
+            fs::set_permissions(
+                &path,
+                Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }),
+            )
+            .pass()?;
             u.offset += len;
             u.at += 1;
         }
@@ -452,13 +513,19 @@ impl Unpacker {
         drop(file);
         let f = &self.files[self.at];
         let path = under(&self.dest, &f.rel);
-        if f.blob.is_some_and(|b| b != Digest(*hasher.finalize().as_bytes())) {
+        if f.blob
+            .is_some_and(|b| b != Digest(*hasher.finalize().as_bytes()))
+        {
             return Err(Report::new(ArchiveError::Mismatch {
                 path: f.rel.display().to_string(),
                 why: "hash".into(),
             }));
         }
-        fs::set_permissions(&path, Permissions::from_mode(if f.exec { 0o755 } else { 0o644 })).pass()?;
+        fs::set_permissions(
+            &path,
+            Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }),
+        )
+        .pass()?;
         self.at += 1;
         Ok(())
     }
@@ -518,11 +585,15 @@ mod tests {
         let dest = tmp.path().join("copy");
         let mut u = Unpacker::new(&dest, &back).unwrap();
         let mut first = vec![0u8; 50_003];
-        ContentReader::new(&src, &node, 0).read_exact(&mut first).unwrap();
+        ContentReader::new(&src, &node, 0)
+            .read_exact(&mut first)
+            .unwrap();
         u.write(&first).unwrap();
         assert_eq!(u.offset(), 50_003);
         let mut rest = Vec::new();
-        ContentReader::new(&src, &node, u.offset()).read_to_end(&mut rest).unwrap();
+        ContentReader::new(&src, &node, u.offset())
+            .read_to_end(&mut rest)
+            .unwrap();
         u.write(&rest).unwrap();
         assert!(u.done());
         assert_eq!(crate::tree::hash_path(&dest).unwrap().oh(), node.oh());
@@ -537,7 +608,9 @@ mod tests {
         let mut u = Unpacker::resume(&dest, &back).unwrap();
         assert_eq!(u.offset(), 50_003);
         let mut rest = Vec::new();
-        ContentReader::new(&src, &node, u.offset()).read_to_end(&mut rest).unwrap();
+        ContentReader::new(&src, &node, u.offset())
+            .read_to_end(&mut rest)
+            .unwrap();
         u.write(&rest).unwrap();
         assert!(u.done());
         assert_eq!(crate::tree::hash_path(&dest).unwrap().oh(), node.oh());
@@ -546,11 +619,18 @@ mod tests {
         fs::write(dest.join("a"), "fir5t").unwrap();
         let u = Unpacker::resume(&dest, &back).unwrap();
         assert_eq!(u.offset(), 0);
-        assert_eq!(Unpacker::resume(&tmp.path().join("nothing"), &back).unwrap().offset(), 0);
+        assert_eq!(
+            Unpacker::resume(&tmp.path().join("nothing"), &back)
+                .unwrap()
+                .offset(),
+            0
+        );
 
         // A corrupted byte fails at its file.
         let mut all = Vec::new();
-        ContentReader::new(&src, &node, 0).read_to_end(&mut all).unwrap();
+        ContentReader::new(&src, &node, 0)
+            .read_to_end(&mut all)
+            .unwrap();
         all[10] ^= 1;
         let mut u = Unpacker::new(&tmp.path().join("bad"), &back).unwrap();
         let e = u.write(&all).unwrap_err().to_string();
@@ -564,6 +644,9 @@ mod tests {
         let mut s = Vec::new();
         ContentReader::new(&one, &n, 0).read_to_end(&mut s).unwrap();
         u.write(&s).unwrap();
-        assert_eq!(fs::read_to_string(tmp.path().join("one-copy")).unwrap(), "solo");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("one-copy")).unwrap(),
+            "solo"
+        );
     }
 }

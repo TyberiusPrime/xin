@@ -102,7 +102,11 @@ impl Hosts {
         plan: Plan,
         events: &mut dyn FnMut(HostEvent),
     ) -> ForkHint {
-        let cold = |why: String| ForkHint { fork: c.fork.clone(), host: None, cold: Some(why) };
+        let cold = |why: String| ForkHint {
+            fork: c.fork.clone(),
+            host: None,
+            cold: Some(why),
+        };
         if let Some(why) = self.refused.get(&ih) {
             return cold(why.clone());
         }
@@ -119,15 +123,35 @@ impl Hosts {
                 Ok(None) => {}
                 Err(e) => return cold(format!("reading its earlier hosts: {e}")),
             }
-            let limits = Limits { cpus: cpus.to_vec(), memory_bytes: plan.memory_bytes, pids: None };
+            let limits = Limits {
+                cpus: cpus.to_vec(),
+                memory_bytes: plan.memory_bytes,
+                pids: None,
+            };
             match Host::start(store, sup, HostSpec::of(c.job, c.fork, c.cpus), &limits) {
                 Ok(h) => {
                     let hold = admission.hold();
-                    self.by.insert(ih, Entry { host: Arc::new(h), running: 0, idle_since: Instant::now(), hold, reported: false });
+                    self.by.insert(
+                        ih,
+                        Entry {
+                            host: Arc::new(h),
+                            running: 0,
+                            idle_since: Instant::now(),
+                            hold,
+                            reported: false,
+                        },
+                    );
                 }
                 Err(e) => {
                     let why = format!("its host didn't start: {e}");
-                    events(HostEvent { id: c.fork.host.clone(), cpus: c.cpus, what: HostWhat::Unusable { why: why.clone(), stderr: String::new() } });
+                    events(HostEvent {
+                        id: c.fork.host.clone(),
+                        cpus: c.cpus,
+                        what: HostWhat::Unusable {
+                            why: why.clone(),
+                            stderr: String::new(),
+                        },
+                    });
                     self.refused.insert(ih, why.clone());
                     return cold(why);
                 }
@@ -136,7 +160,11 @@ impl Hosts {
         let e = self.by.get_mut(&ih).expect("just started");
         e.running += 1;
         self.tasks.insert(task, ih);
-        ForkHint { fork: c.fork.clone(), host: Some(e.host.clone()), cold: None }
+        ForkHint {
+            fork: c.fork.clone(),
+            host: Some(e.host.clone()),
+            cold: None,
+        }
     }
 
     /// Task `task` is done.
@@ -174,7 +202,11 @@ impl Hosts {
                     if !e.reported {
                         e.reported = true;
                         let after = e.host.ready_after().unwrap_or_default();
-                        events(HostEvent { id: id.clone(), cpus, what: HostWhat::Started(after) });
+                        events(HostEvent {
+                            id: id.clone(),
+                            cpus,
+                            what: HostWhat::Started(after),
+                        });
                     }
                     if e.running == 0 && e.idle_since.elapsed() > IDLE && !needed(ih, &id) {
                         stop.push(*ih);
@@ -183,9 +215,18 @@ impl Hosts {
                 Phase::Unsafe(_) | Phase::Gone(_) => {
                     if !e.reported {
                         e.reported = true;
-                        events(HostEvent { id, cpus, what: HostWhat::Unusable { why: phase.to_string(), stderr: tail(&e.host.stderr()) } });
+                        events(HostEvent {
+                            id,
+                            cpus,
+                            what: HostWhat::Unusable {
+                                why: phase.to_string(),
+                                stderr: tail(&e.host.stderr()),
+                            },
+                        });
                     }
-                    self.refused.entry(*ih).or_insert_with(|| format!("its host: {phase}"));
+                    self.refused
+                        .entry(*ih)
+                        .or_insert_with(|| format!("its host: {phase}"));
                     if e.running == 0 {
                         stop.push(*ih);
                     }
@@ -200,8 +241,18 @@ impl Hosts {
 
     /// Stop idle hosts no queued job needs (`wanted`: the identities of the queue): their
     /// memory is needed. Whether any was stopped.
-    pub fn free(&mut self, store: &Store, admission: &mut Admission, wanted: &[Id]) -> Result<bool, Report<StoreError>> {
-        let idle: Vec<Id> = self.by.iter().filter(|(ih, e)| e.running == 0 && !wanted.contains(ih)).map(|(ih, _)| *ih).collect();
+    pub fn free(
+        &mut self,
+        store: &Store,
+        admission: &mut Admission,
+        wanted: &[Id],
+    ) -> Result<bool, Report<StoreError>> {
+        let idle: Vec<Id> = self
+            .by
+            .iter()
+            .filter(|(ih, e)| e.running == 0 && !wanted.contains(ih))
+            .map(|(ih, _)| *ih)
+            .collect();
         for ih in &idle {
             self.stop(store, admission, ih)?;
         }
@@ -209,7 +260,11 @@ impl Hosts {
     }
 
     /// Stop every host (the evaluation is done).
-    pub fn stop_all(&mut self, store: &Store, admission: &mut Admission) -> Result<(), Report<StoreError>> {
+    pub fn stop_all(
+        &mut self,
+        store: &Store,
+        admission: &mut Admission,
+    ) -> Result<(), Report<StoreError>> {
         let all: Vec<Id> = self.by.keys().copied().collect();
         let mut first = Ok(());
         for ih in all {
@@ -220,8 +275,15 @@ impl Hosts {
         first
     }
 
-    fn stop(&mut self, store: &Store, admission: &mut Admission, ih: &Id) -> Result<(), Report<StoreError>> {
-        let Some(e) = self.by.remove(ih) else { return Ok(()) };
+    fn stop(
+        &mut self,
+        store: &Store,
+        admission: &mut Admission,
+        ih: &Id,
+    ) -> Result<(), Report<StoreError>> {
+        let Some(e) = self.by.remove(ih) else {
+            return Ok(());
+        };
         admission.release(e.hold);
         match e.host.stop(store) {
             Ok(_) => Ok(()),

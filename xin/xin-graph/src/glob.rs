@@ -17,7 +17,9 @@ impl Glob {
     pub fn new(pattern: &str) -> Result<Glob, String> {
         let segs: Vec<String> = pattern.split('/').map(str::to_owned).collect();
         if segs.iter().any(|s| s.contains("**") && s != "**") {
-            return Err(format!("{pattern:?}: `**` only as a whole segment (`qc/**`, `**/report`, `a/**/b`)"));
+            return Err(format!(
+                "{pattern:?}: `**` only as a whole segment (`qc/**`, `**/report`, `a/**/b`)"
+            ));
         }
         Ok(Glob { segs })
     }
@@ -38,7 +40,9 @@ fn segs_match(pat: &[String], parts: &[&str]) -> bool {
     match pat.split_first() {
         None => parts.is_empty(),
         Some((p, rest)) if p == "**" => (0..=parts.len()).any(|k| segs_match(rest, &parts[k..])),
-        Some((p, rest)) => parts.split_first().is_some_and(|(s, more)| seg_match(p.as_bytes(), s.as_bytes()) && segs_match(rest, more)),
+        Some((p, rest)) => parts.split_first().is_some_and(|(s, more)| {
+            seg_match(p.as_bytes(), s.as_bytes()) && segs_match(rest, more)
+        }),
     }
 }
 

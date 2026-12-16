@@ -23,7 +23,8 @@ fn flaky_proxy(to: std::net::SocketAddr, cut_after: usize) -> std::net::SocketAd
         for c in l.incoming() {
             let Ok(client) = c else { break };
             let upstream = TcpStream::connect(to).unwrap();
-            let (mut c_read, mut u_write) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+            let (mut c_read, mut u_write) =
+                (client.try_clone().unwrap(), upstream.try_clone().unwrap());
             std::thread::spawn(move || {
                 let _ = std::io::copy(&mut c_read, &mut u_write);
             });
@@ -69,7 +70,8 @@ fn dying_proxy(to: std::net::SocketAddr, die_after: usize) -> std::net::SocketAd
                 continue;
             }
             let mut upstream = TcpStream::connect(to).unwrap();
-            let (mut c_read, mut u_write) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+            let (mut c_read, mut u_write) =
+                (client.try_clone().unwrap(), upstream.try_clone().unwrap());
             std::thread::spawn(move || {
                 let _ = std::io::copy(&mut c_read, &mut u_write);
             });
@@ -116,7 +118,15 @@ fn a_new_process_resumes_a_broken_download() {
     fs::write(dir.join("first"), "1").unwrap();
     fs::write(dir.join("sub/big"), noise(2_000_000)).unwrap();
     let (a, _) = served.ingest_from(&dir, &[]).unwrap();
-    let server = Arc::new(Server::bind("127.0.0.1:0", served, SecretKey::generate("lab-1").unwrap(), 4).unwrap());
+    let server = Arc::new(
+        Server::bind(
+            "127.0.0.1:0",
+            served,
+            SecretKey::generate("lab-1").unwrap(),
+            4,
+        )
+        .unwrap(),
+    );
     let direct = server.addr().unwrap();
     std::thread::spawn({
         let s = server.clone();
@@ -126,8 +136,16 @@ fn a_new_process_resumes_a_broken_download() {
     let local = Store::init(&tmp.path().join("local"), InitOptions::default()).unwrap();
 
     // The server goes away after about a megabyte: the download fails, what came stays.
-    let dying = Remote::new("lab", &format!("http://{}", dying_proxy(direct, 1_000_000)), vec![], &marks);
-    assert!(matches!(dying.fetch_closure(&local, [a]).as_context(), Err(FetchError::Remote { .. })));
+    let dying = Remote::new(
+        "lab",
+        &format!("http://{}", dying_proxy(direct, 1_000_000)),
+        vec![],
+        &marks,
+    );
+    assert!(matches!(
+        dying.fetch_closure(&local, [a]).as_context(),
+        Err(FetchError::Remote { .. })
+    ));
     assert!(!local.has_object(&a));
     let partial = local.root().join("cache/partial").join(a.digest.to_hex());
     let kept = fs::metadata(partial.join("sub/big")).unwrap().len();
@@ -137,9 +155,18 @@ fn a_new_process_resumes_a_broken_download() {
     let remote = Remote::new("lab", &format!("http://{direct}"), vec![], &marks);
     let got = remote.fetch_closure(&local, [a]).unwrap();
     assert_eq!((got.objects, got.resumed), (1, 1), "{got:?}");
-    assert!(got.received < 2_000_001 - kept + 50_000, "only the rest came: {got:?}");
+    assert!(
+        got.received < 2_000_001 - kept + 50_000,
+        "only the rest came: {got:?}"
+    );
     assert!(local.has_object(&a));
-    assert!(!partial.exists() && !local.root().join(format!("cache/partial/{}.lock", a.digest.to_hex())).exists());
+    assert!(
+        !partial.exists()
+            && !local
+                .root()
+                .join(format!("cache/partial/{}.lock", a.digest.to_hex()))
+                .exists()
+    );
 
     // Leftovers nobody works on go with `xin store gc`.
     let p = local.partial(&a).unwrap();
@@ -160,7 +187,11 @@ fn objects_download_with_their_references_and_resume() {
     // Incompressible, so that the stream is still cut after 1 MB with zstd.
     fs::write(a_dir.join("sub/big"), noise(3_000_000)).unwrap();
     // And a file zstd shrinks a lot.
-    fs::write(a_dir.join("text"), "chr1\t1000\t2000\tgene\n".repeat(50_000)).unwrap();
+    fs::write(
+        a_dir.join("text"),
+        "chr1\t1000\t2000\tgene\n".repeat(50_000),
+    )
+    .unwrap();
     fs::write(a_dir.join("small"), "s").unwrap();
     let (a, _) = served.ingest_from(&a_dir, &[]).unwrap();
     let st = served.stage().unwrap();
@@ -192,7 +223,12 @@ fn objects_download_with_their_references_and_resume() {
     assert!(got.received < 3_300_000, "{got:?}");
     assert!(local.has_object(&a) && local.has_object(&b));
     assert_eq!(local.refs(&b).unwrap(), [a]);
-    assert_eq!(fs::read(local.object_path(&a).join("sub/big")).unwrap().len(), 3_000_000);
+    assert_eq!(
+        fs::read(local.object_path(&a).join("sub/big"))
+            .unwrap()
+            .len(),
+        3_000_000
+    );
     assert!(!remote.mark_path().exists());
     // Again: nothing to do.
     assert_eq!(remote.fetch_closure(&local, [b]).unwrap().objects, 0);
@@ -200,10 +236,18 @@ fn objects_download_with_their_references_and_resume() {
     // A server whose object was corrupted on disk: caught at the file.
     let direct_remote = Remote::new("lab", &format!("http://{direct}"), vec![], &marks);
     // Objects are read-only (D-26): make the file writable to damage it.
-    let rel = local.object_path(&a).strip_prefix(local.root()).unwrap().to_owned();
+    let rel = local
+        .object_path(&a)
+        .strip_prefix(local.root())
+        .unwrap()
+        .to_owned();
     let big = tmp.path().join("served").join(rel).join("sub/big");
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(big.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        big.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     fs::set_permissions(&big, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut data = fs::read(&big).unwrap();
     data[2_000_000] ^= 1;
@@ -216,6 +260,9 @@ fn objects_download_with_their_references_and_resume() {
 
     // Unknown objects: the server says 404, which marks it down like any failure.
     let missing = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"x"));
-    assert!(matches!(direct_remote.fetch_closure(&other, [missing]).as_context(), Err(FetchError::Remote { .. })));
+    assert!(matches!(
+        direct_remote.fetch_closure(&other, [missing]).as_context(),
+        Err(FetchError::Remote { .. })
+    ));
     server.stop();
 }

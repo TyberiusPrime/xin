@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value as TomlValue};
-use xin_store::{Pass, passed};
 use xin_store::Value;
+use xin_store::{Pass, passed};
 
 use crate::{Host, IFD_GRAPH, Level, PyError, Result, field, get, str_field};
 
@@ -37,7 +37,9 @@ pub struct Entry {
 
 /// The editors of the child's `done` message.
 pub fn declared(done: &Value) -> Result<Vec<Editor>> {
-    let Some(Value::Array(es)) = get(done, "editors") else { return Ok(Vec::new()) };
+    let Some(Value::Array(es)) = get(done, "editors") else {
+        return Ok(Vec::new());
+    };
     es.iter()
         .map(|e| {
             Ok(Editor {
@@ -66,8 +68,16 @@ pub fn update(root: &Path, graph: &Value, editors: &[Editor], host: &mut dyn Hos
     }
     let mut g = graph.clone();
     if let Value::Object(o) = &mut g {
-        let entries = export.iter().map(|(j, outs)| (*j, Value::Array(outs.iter().map(|o| Value::str(*o)).collect())));
-        o.insert("exports".into(), Value::object([(EDITOR_EXPORT, Value::object(entries))]));
+        let entries = export.iter().map(|(j, outs)| {
+            (
+                *j,
+                Value::Array(outs.iter().map(|o| Value::str(*o)).collect()),
+            )
+        });
+        o.insert(
+            "exports".into(),
+            Value::object([(EDITOR_EXPORT, Value::object(entries))]),
+        );
     }
     let file = root.join(IFD_GRAPH);
     fs::write(&file, g.pretty()).pass()?;
@@ -86,7 +96,13 @@ pub fn update(root: &Path, graph: &Value, editors: &[Editor], host: &mut dyn Hos
         match entry(root, e, &link) {
             Ok(x) => entries.push(x),
             Err(why) => {
-                host.message(Level::Warning, &format!("editor for {}/: {why}: pyproject.toml is left as it was", e.root));
+                host.message(
+                    Level::Warning,
+                    &format!(
+                        "editor for {}/: {why}: pyproject.toml is left as it was",
+                        e.root
+                    ),
+                );
                 return Ok(());
             }
         }
@@ -105,7 +121,10 @@ fn with_libraries(entries: Vec<Entry>) -> Vec<Entry> {
     let mut out = entries.clone();
     for e in entries {
         if !out.iter().any(|x| x.root == e.extra_path) {
-            out.push(Entry { root: e.extra_path.clone(), ..e });
+            out.push(Entry {
+                root: e.extra_path.clone(),
+                ..e
+            });
         }
     }
     out
@@ -119,14 +138,22 @@ fn is_library(root: &str) -> bool {
 
 /// The execution environment for `e`, whose output the view links at `link`.
 fn entry(root: &Path, e: &Editor, link: &Path) -> Result<Entry, String> {
-    let what = if e.output == "out" { e.job.clone() } else { format!("{}:{}", e.job, e.output) };
+    let what = if e.output == "out" {
+        e.job.clone()
+    } else {
+        format!("{}:{}", e.job, e.output)
+    };
     let (path, real) = located(root, link).map_err(|err| format!("can't find {what}: {err}"))?;
     let (sub, version) = site_packages(&real).map_err(|err| format!("{what}: {err}"))?;
     let extra_path = match sub {
         Some(s) => format!("{path}/{s}"),
         None => path,
     };
-    Ok(Entry { root: e.root.clone(), extra_path, python_version: version })
+    Ok(Entry {
+        root: e.root.clone(),
+        extra_path,
+        python_version: version,
+    })
 }
 
 /// The output's own path as `pyproject.toml` gets it (D-102), and where it really is: a Nix
@@ -141,7 +168,10 @@ fn located(root: &Path, link: &Path) -> io::Result<(String, PathBuf)> {
     if let Ok(rel) = real.strip_prefix(root) {
         return Ok((rel.to_string_lossy().into_owned(), real));
     }
-    let parts: Vec<String> = real.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> = real
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
     if let [.., o, sh, hex] = parts.as_slice()
         && o == "o"
         && hex.starts_with(sh.as_str())
@@ -163,9 +193,18 @@ fn site_packages(dir: &Path) -> Result<(Option<String>, Option<String>), String>
     }
     let mut found = Vec::new();
     for e in fs::read_dir(&lib).map_err(|e| e.to_string())? {
-        let name = e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
-        let Some(version) = name.strip_prefix("python") else { continue };
-        let numeric = version.split('.').count() == 2 && version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let name = e
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(version) = name.strip_prefix("python") else {
+            continue;
+        };
+        let numeric = version.split('.').count() == 2
+            && version
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         if numeric && lib.join(&name).join("site-packages").is_dir() {
             found.push((format!("lib/{name}/site-packages"), version.to_owned()));
         }
@@ -176,7 +215,10 @@ fn site_packages(dir: &Path) -> Result<(Option<String>, Option<String>), String>
         [(sub, v)] => Ok((Some(sub.clone()), Some(v.clone()))),
         more => Err(format!(
             "it has more than one site-packages ({}): which one is meant?",
-            more.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join(", ")
+            more.iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -190,19 +232,27 @@ fn apply(root: &Path, managed: &[String], entries: &[Entry], host: &mut dyn Host
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(passed(e)),
     };
-    let (new, before) = pyproject(&old, managed, entries).map_err(|why| PyError::Toml { path: path.clone(), why })?;
+    let (new, before) = pyproject(&old, managed, entries).map_err(|why| PyError::Toml {
+        path: path.clone(),
+        why,
+    })?;
     if new == old {
         return Ok(());
     }
     fs::write(&path, &new).pass()?;
     for e in entries.iter().filter(|e| !is_library(&e.root)) {
         if before.get(&e.root) != Some(e) {
-            host.note(&format!("pyproject.toml: editors see {} in {}/", e.extra_path, e.root));
+            host.note(&format!(
+                "pyproject.toml: editors see {} in {}/",
+                e.extra_path, e.root
+            ));
         }
     }
     for r in managed.iter().filter(|r| !is_library(r)) {
         if !entries.iter().any(|e| &e.root == r) {
-            host.note(&format!("pyproject.toml: {r}/ no longer has an environment of its own"));
+            host.note(&format!(
+                "pyproject.toml: {r}/ no longer has an environment of its own"
+            ));
         }
     }
     Ok(())
@@ -211,13 +261,31 @@ fn apply(root: &Path, managed: &[String], entries: &[Entry], host: &mut dyn Host
 /// `pyproject.toml` (`old`) with the editors' execution environments, and the entries the
 /// replaced ones were. Ours come first, deeper roots before their parents: pyright takes the
 /// first entry whose root holds the file.
-pub fn pyproject(old: &str, managed: &[String], entries: &[Entry]) -> Result<(String, BTreeMap<String, Entry>), String> {
-    let mut doc: DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let ours: BTreeSet<&str> = managed.iter().map(String::as_str).chain(entries.iter().map(|e| e.root.as_str())).collect();
+pub fn pyproject(
+    old: &str,
+    managed: &[String],
+    entries: &[Entry],
+) -> Result<(String, BTreeMap<String, Entry>), String> {
+    let mut doc: DocumentMut = old
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let ours: BTreeSet<&str> = managed
+        .iter()
+        .map(String::as_str)
+        .chain(entries.iter().map(|e| e.root.as_str()))
+        .collect();
     let mut sorted: Vec<&Entry> = entries.iter().collect();
-    sorted.sort_by(|a, b| depth(&b.root).cmp(&depth(&a.root)).then(a.root.cmp(&b.root)));
+    sorted.sort_by(|a, b| {
+        depth(&b.root)
+            .cmp(&depth(&a.root))
+            .then(a.root.cmp(&b.root))
+    });
     let mut before = BTreeMap::new();
-    let has = doc.get("tool").and_then(|t| t.get("pyright")).and_then(|p| p.get("executionEnvironments")).is_some();
+    let has = doc
+        .get("tool")
+        .and_then(|t| t.get("pyright"))
+        .and_then(|p| p.get("executionEnvironments"))
+        .is_some();
     if !has && entries.is_empty() {
         return Ok((doc.to_string(), before));
     }
@@ -236,7 +304,14 @@ pub fn pyproject(old: &str, managed: &[String], entries: &[Entry]) -> Result<(St
             for t in aot.iter() {
                 match root_of(t.get("root").and_then(Item::as_str)) {
                     Some(r) if ours.contains(r.as_str()) => {
-                        before.insert(r.clone(), read_entry(r, t.get("extraPaths").and_then(Item::as_array), t.get("pythonVersion").and_then(Item::as_str)));
+                        before.insert(
+                            r.clone(),
+                            read_entry(
+                                r,
+                                t.get("extraPaths").and_then(Item::as_array),
+                                t.get("pythonVersion").and_then(Item::as_str),
+                            ),
+                        );
                     }
                     _ => kept.push(t.clone()),
                 }
@@ -261,7 +336,14 @@ pub fn pyproject(old: &str, managed: &[String], entries: &[Entry]) -> Result<(St
                 match root_of(t.and_then(|t| t.get("root")).and_then(TomlValue::as_str)) {
                     Some(r) if ours.contains(r.as_str()) => {
                         let t = t.expect("has a root");
-                        before.insert(r.clone(), read_entry(r, t.get("extraPaths").and_then(TomlValue::as_array), t.get("pythonVersion").and_then(TomlValue::as_str)));
+                        before.insert(
+                            r.clone(),
+                            read_entry(
+                                r,
+                                t.get("extraPaths").and_then(TomlValue::as_array),
+                                t.get("pythonVersion").and_then(TomlValue::as_str),
+                            ),
+                        );
                     }
                     _ => kept.push(v.clone()),
                 }
@@ -291,19 +373,27 @@ fn pyright_table(doc: &mut DocumentMut) -> Result<&mut Table, String> {
         t.set_implicit(true);
         doc.insert("tool", Item::Table(t));
     }
-    let tool = doc.get_mut("tool").and_then(Item::as_table_mut).ok_or("tool is not a table")?;
+    let tool = doc
+        .get_mut("tool")
+        .and_then(Item::as_table_mut)
+        .ok_or("tool is not a table")?;
     if tool.get("pyright").is_none() {
         let mut t = Table::new();
         t.set_implicit(true);
         tool.insert("pyright", Item::Table(t));
     }
-    tool.get_mut("pyright").and_then(Item::as_table_mut).ok_or_else(|| "tool.pyright is not a table".into())
+    tool.get_mut("pyright")
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| "tool.pyright is not a table".into())
 }
 
 /// A root as written (`scripts/`, `./scripts`) as `xin.editor` normalizes it.
 fn root_of(r: Option<&str>) -> Option<String> {
     let r = r?;
-    let parts: Vec<&str> = r.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = r
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     Some(parts.join("/"))
 }
 
@@ -312,8 +402,16 @@ fn depth(root: &str) -> usize {
 }
 
 fn read_entry(root: String, extra: Option<&Array>, version: Option<&str>) -> Entry {
-    let extra_path = extra.and_then(|a| a.iter().next()).and_then(TomlValue::as_str).unwrap_or("").to_owned();
-    Entry { root, extra_path, python_version: version.map(str::to_owned) }
+    let extra_path = extra
+        .and_then(|a| a.iter().next())
+        .and_then(TomlValue::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Entry {
+        root,
+        extra_path,
+        python_version: version.map(str::to_owned),
+    }
 }
 
 fn table(e: &Entry) -> Table {
@@ -336,7 +434,16 @@ fn read_managed(root: &Path) -> Result<Vec<String>> {
     };
     let v = Value::decode_lenient(&text).pass()?;
     match field(&v, "python")? {
-        Value::Array(a) => Ok(a.iter().filter_map(|x| if let Value::Str(s) = x { Some(s.clone()) } else { None }).collect()),
+        Value::Array(a) => Ok(a
+            .iter()
+            .filter_map(|x| {
+                if let Value::Str(s) = x {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()),
         _ => Ok(Vec::new()),
     }
 }
@@ -352,7 +459,10 @@ fn write_managed(root: &Path, roots: &[String]) -> Result<()> {
         return Ok(());
     }
     crate::ignore_xin_dir(root).pass()?;
-    let v = Value::object([("python", Value::Array(roots.iter().map(Value::str).collect()))]);
+    let v = Value::object([(
+        "python",
+        Value::Array(roots.iter().map(Value::str).collect()),
+    )]);
     fs::write(&p, v.pretty()).pass()?;
     Ok(())
 }
@@ -374,13 +484,24 @@ mod tests {
     use super::*;
 
     fn e(root: &str, path: &str, v: Option<&str>) -> Entry {
-        Entry { root: root.into(), extra_path: path.into(), python_version: v.map(Into::into) }
+        Entry {
+            root: root.into(),
+            extra_path: path.into(),
+            python_version: v.map(Into::into),
+        }
     }
 
     #[test]
     fn writes_entries_deepest_first_and_keeps_the_users() {
         let old = "[tool.pyright]\nextraPaths = [\".xin/py\"]\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n";
-        let entries = [e("scripts", "/nix/store/x-env/lib/python3.12/site-packages", Some("3.12")), e("scripts/old", "lib", None)];
+        let entries = [
+            e(
+                "scripts",
+                "/nix/store/x-env/lib/python3.12/site-packages",
+                Some("3.12"),
+            ),
+            e("scripts/old", "lib", None),
+        ];
         let (text, before) = pyproject(old, &[], &entries).unwrap();
         assert!(before.is_empty());
         assert_eq!(
@@ -402,12 +523,16 @@ root = "mine"
 "#
         );
         // Again: the same text, and what was there.
-        let (again, before) = pyproject(&text, &["scripts".into(), "scripts/old".into()], &entries).unwrap();
+        let (again, before) =
+            pyproject(&text, &["scripts".into(), "scripts/old".into()], &entries).unwrap();
         assert_eq!(again, text);
         assert_eq!(before["scripts"], entries[0]);
         // No editors any more: ours go, the user's stays.
         let (gone, _) = pyproject(&text, &["scripts".into(), "scripts/old".into()], &[]).unwrap();
-        assert_eq!(gone, "[tool.pyright]\nextraPaths = [\".xin/py\"]\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n");
+        assert_eq!(
+            gone,
+            "[tool.pyright]\nextraPaths = [\".xin/py\"]\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n"
+        );
         // And without the user's, the key goes too.
         let (empty, _) = pyproject("[tool.pyright]\npythonVersion = \"3.14\"\n", &[], &[]).unwrap();
         assert_eq!(empty, "[tool.pyright]\npythonVersion = \"3.14\"\n");
@@ -427,7 +552,11 @@ root = "mine"
     #[test]
     fn environments_get_an_entry_of_their_own() {
         let p = "/nix/store/x-env/lib/python3.12/site-packages";
-        let out = with_libraries(vec![e("a", p, Some("3.12")), e("b", p, Some("3.12")), e("c", "m", None)]);
+        let out = with_libraries(vec![
+            e("a", p, Some("3.12")),
+            e("b", p, Some("3.12")),
+            e("c", "m", None),
+        ]);
         assert_eq!(out[3..], [e(p, p, Some("3.12")), e("m", "m", None)]);
         assert!(is_library(p) && is_library(".xin/store/o/ab/abcd") && !is_library("scripts"));
     }
@@ -435,7 +564,10 @@ root = "mine"
     #[test]
     fn a_new_pyproject() {
         let (text, _) = pyproject("", &[], &[e("a", "p", None)]).unwrap();
-        assert_eq!(text, "[[tool.pyright.executionEnvironments]]\nroot = \"a\"\nextraPaths = [\"p\"]\n");
+        assert_eq!(
+            text,
+            "[[tool.pyright.executionEnvironments]]\nroot = \"a\"\nextraPaths = [\"p\"]\n"
+        );
     }
 
     #[test]
@@ -444,7 +576,13 @@ root = "mine"
         assert_eq!(site_packages(d.path()).unwrap(), (None, None));
         fs::create_dir_all(d.path().join("lib/python3.12/site-packages")).unwrap();
         fs::create_dir_all(d.path().join("lib/pkgconfig")).unwrap();
-        assert_eq!(site_packages(d.path()).unwrap(), (Some("lib/python3.12/site-packages".into()), Some("3.12".into())));
+        assert_eq!(
+            site_packages(d.path()).unwrap(),
+            (
+                Some("lib/python3.12/site-packages".into()),
+                Some("3.12".into())
+            )
+        );
         fs::create_dir_all(d.path().join("lib/python3.13/site-packages")).unwrap();
         insta::assert_snapshot!(site_packages(d.path()).unwrap_err().replace(&d.path().display().to_string(), "[dir]"), @"it has more than one site-packages (lib/python3.12/site-packages, lib/python3.13/site-packages): which one is meant?");
     }
@@ -457,7 +595,10 @@ root = "mine"
         fs::create_dir_all(&obj).unwrap();
         fs::create_dir_all(root.join("v")).unwrap();
         fs_err::os::unix::fs::symlink("../.xin/store/o/ab/abcd", root.join("v/env")).unwrap();
-        assert_eq!(located(&root, &root.join("v/env")).unwrap().0, ".xin/store/o/ab/abcd");
+        assert_eq!(
+            located(&root, &root.join("v/env")).unwrap().0,
+            ".xin/store/o/ab/abcd"
+        );
         // In another store, with a glue stub in the project's.
         let other = tempfile::tempdir().unwrap();
         let elsewhere = fs::canonicalize(other.path()).unwrap().join("o/cd/cdef");
@@ -465,9 +606,15 @@ root = "mine"
         fs::create_dir_all(root.join(".xin/store/o/cd")).unwrap();
         fs_err::os::unix::fs::symlink(&elsewhere, root.join(".xin/store/o/cd/cdef")).unwrap();
         fs_err::os::unix::fs::symlink(&elsewhere, root.join("v/shared")).unwrap();
-        assert_eq!(located(&root, &root.join("v/shared")).unwrap().0, ".xin/store/o/cd/cdef");
+        assert_eq!(
+            located(&root, &root.join("v/shared")).unwrap().0,
+            ".xin/store/o/cd/cdef"
+        );
         // A Nix path, as it is.
         fs_err::os::unix::fs::symlink("/nix/store/aaaa-env", root.join("v/nix")).unwrap();
-        assert_eq!(located(&root, &root.join("v/nix")).unwrap().0, "/nix/store/aaaa-env");
+        assert_eq!(
+            located(&root, &root.join("v/nix")).unwrap().0,
+            "/nix/store/aaaa-env"
+        );
     }
 }

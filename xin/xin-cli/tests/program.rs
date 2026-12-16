@@ -33,36 +33,107 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn xin(dir: &Path, args: &[&str]) -> Output {
-    Command::new(XIN).args(args).current_dir(dir).output().unwrap()
+    Command::new(XIN)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
 }
 
 fn text(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 /// Each case: the program's directory under `tests/programs/`, and what its output must
 /// contain (`ok`: it succeeds).
 const CASES: &[(&str, Option<&[&str]>)] = &[
-    ("args-without-script", Some(&["args= needs script=", "xinfile.py:4"])),
-    ("bad-label", Some(&[r#"label "bad/label": use [A-Za-z0-9._-]"#, "xinfile.py:4"])),
-    ("builder-language", Some(&["which language is 'run'? pass lang="])),
-    ("caller-without-base", Some(&["qc/count: no base: it takes the caller's"])),
-    ("changed-after-read", Some(&["raw/samples can't be changed: the program read it before", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
-    ("conflict", Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"])),
-    ("dangling", Some(&["report: refers to 'align/s1', which is never declared"])),
-    ("export-collision", Some(&["'align/s1' lies inside 'align'"])),
-    ("export-without-out", Some(&["plot has no output 'out' (it has: pdf, png)"])),
+    (
+        "args-without-script",
+        Some(&["args= needs script=", "xinfile.py:4"]),
+    ),
+    (
+        "bad-label",
+        Some(&[r#"label "bad/label": use [A-Za-z0-9._-]"#, "xinfile.py:4"]),
+    ),
+    (
+        "builder-language",
+        Some(&["which language is 'run'? pass lang="]),
+    ),
+    (
+        "caller-without-base",
+        Some(&["qc/count: no base: it takes the caller's"]),
+    ),
+    (
+        "changed-after-read",
+        Some(&[
+            "raw/samples can't be changed: the program read it before",
+            "read:\n    xinfile.py:6",
+            "changed:\n    xinfile.py:7",
+        ]),
+    ),
+    (
+        "conflict",
+        Some(&["a/one: cpus is set twice", "xinfile.py:3", "xinfile.py:4"]),
+    ),
+    (
+        "dangling",
+        Some(&["report: refers to 'align/s1', which is never declared"]),
+    ),
+    (
+        "export-collision",
+        Some(&["'align/s1' lies inside 'align'"]),
+    ),
+    (
+        "export-without-out",
+        Some(&["plot has no output 'out' (it has: pdf, png)"]),
+    ),
     ("flake-pins", None),
-    ("follow-conflict", Some(&["xin.follow('nixpkgs'): two urls"])),
-    ("follow-nothing", Some(&["xin.follow('nixpgks'): no flake has this name (declared: nixpkgs)"])),
-    ("f-string", Some(&["can't be formatted: an f-string? Use a t-string"])),
-    ("follow-after-read", Some(&["xin.follow('nixpkgs') would change tools/base, which the program read before", "read:\n    xinfile.py:9", "followed:\n    xinfile.py:11"])),
-    ("glob-after-read", Some(&["raw/samples was changed after the program read it", "read:\n    xinfile.py:6", "changed:\n    xinfile.py:7"])),
+    (
+        "follow-conflict",
+        Some(&["xin.follow('nixpkgs'): two urls"]),
+    ),
+    (
+        "follow-nothing",
+        Some(&["xin.follow('nixpgks'): no flake has this name (declared: nixpkgs)"]),
+    ),
+    (
+        "f-string",
+        Some(&["can't be formatted: an f-string? Use a t-string"]),
+    ),
+    (
+        "follow-after-read",
+        Some(&[
+            "xin.follow('nixpkgs') would change tools/base, which the program read before",
+            "read:\n    xinfile.py:9",
+            "followed:\n    xinfile.py:11",
+        ]),
+    ),
+    (
+        "glob-after-read",
+        Some(&[
+            "raw/samples was changed after the program read it",
+            "read:\n    xinfile.py:6",
+            "changed:\n    xinfile.py:7",
+        ]),
+    ),
     ("glob-double-star", Some(&["`**` only as a whole segment"])),
     ("glob-matches-nothing", Some(&["'algin/*' matches no node"])),
-    ("implicit-concat", Some(&["xinfile.py:3: two string literals next to each other"])),
-    ("import-time", Some(&["'time' isn't available in the generator: no clock"])),
-    ("import-without-use", Some(&["'helpers' is a project file but wasn't loaded with xin.use"])),
+    (
+        "implicit-concat",
+        Some(&["xinfile.py:3: two string literals next to each other"]),
+    ),
+    (
+        "import-time",
+        Some(&["'time' isn't available in the generator: no clock"]),
+    ),
+    (
+        "import-without-use",
+        Some(&["'helpers' is a project file but wasn't loaded with xin.use"]),
+    ),
     ("ingest-without-id", Some(&["can't be its own job id"])),
     (
         "input-none",
@@ -72,32 +143,85 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
             "    > 15  )\n",
         ]),
     ),
-    ("list-directory", Some(&["the program can't list data: a directory comes in as a node"])),
+    (
+        "list-directory",
+        Some(&["the program can't list data: a directory comes in as a node"]),
+    ),
     ("listing", None),
-    ("list-too-big", Some(&["more than Linux allows for one environment variable", "list_env=False"])),
-    ("loop-closure", Some(&["xinfile.py:5: the function uses the loop variable 'name'"])),
-    ("nix-expr-node", Some(&["{data}: a node can't go into a Nix expression", "xinfile.py:4"])),
+    (
+        "list-too-big",
+        Some(&[
+            "more than Linux allows for one environment variable",
+            "list_env=False",
+        ]),
+    ),
+    (
+        "loop-closure",
+        Some(&["xinfile.py:5: the function uses the loop variable 'name'"]),
+    ),
+    (
+        "nix-expr-node",
+        Some(&[
+            "{data}: a node can't go into a Nix expression",
+            "xinfile.py:4",
+        ]),
+    ),
     ("no-base", Some(&["count: no base: give base="])),
-    ("open-data", Some(&["the program can't read samples.tsv: data comes in as a node"])),
+    (
+        "open-data",
+        Some(&["the program can't read samples.tsv: data comes in as a node"]),
+    ),
     (
         "package-absolute-import",
-        Some(&["helpers/__init__.py:1", "ImportError: no top-level module 'nixr', but package 'helpers' has one: inside helpers, import it relatively (`from .nixr import …`)"]),
+        Some(&[
+            "helpers/__init__.py:1",
+            "ImportError: no top-level module 'nixr', but package 'helpers' has one: inside helpers, import it relatively (`from .nixr import …`)",
+        ]),
     ),
-    ("path-as-input", Some(&["is only usable in a script; as an input, pass Node('tools/perl')"])),
-    ("path-escapes", Some(&["want a relative path without '.', '..' or '//'"])),
+    (
+        "path-as-input",
+        Some(&["is only usable in a script; as an input, pass Node('tools/perl')"]),
+    ),
+    (
+        "path-escapes",
+        Some(&["want a relative path without '.', '..' or '//'"]),
+    ),
     ("read-path", Some(&["'samples.tsv': reads take a node"])),
-    ("redeclared-differently", Some(&["tools/samtools is declared twice, differently:", "vs 'samtools_0_1_19'"])),
-    ("script-mixed-list", Some(&["holds nodes or paths mixed with other values"])),
-    ("set-args-without-script", Some(&["x: args= can only be set together with script="])),
+    (
+        "redeclared-differently",
+        Some(&[
+            "tools/samtools is declared twice, differently:",
+            "vs 'samtools_0_1_19'",
+        ]),
+    ),
+    (
+        "script-mixed-list",
+        Some(&["holds nodes or paths mixed with other values"]),
+    ),
+    (
+        "set-args-without-script",
+        Some(&["x: args= can only be set together with script="]),
+    ),
     ("store-is-remote", Some(&["store='cache' is a remote"])),
-    ("store-twice", Some(&["'lab' is declared twice, differently"])),
-    ("store-two-defaults", Some(&["two default stores, 'lab' and 'scratch'"])),
+    (
+        "store-twice",
+        Some(&["'lab' is declared twice, differently"]),
+    ),
+    (
+        "store-two-defaults",
+        Some(&["two default stores, 'lab' and 'scratch'"]),
+    ),
     ("store-undeclared", Some(&["store='labb' is not declared"])),
-    ("system", Some(&["os.system isn't allowed in the generator", "xinfile.py:5"])),
+    (
+        "system",
+        Some(&["os.system isn't allowed in the generator", "xinfile.py:5"]),
+    ),
     ("tool-under-prefix", None),
     (
         "traceback-hide",
-        Some(&["error: Traceback (most recent call last):\n  xinfile.py:4\n      2  xin.use(\"lib.py\")\n      3  import lib\n    > 4  lib.check(-1)\nValueError: n must be positive\n"]),
+        Some(&[
+            "error: Traceback (most recent call last):\n  xinfile.py:4\n      2  xin.use(\"lib.py\")\n      3  import lib\n    > 4  lib.check(-1)\nValueError: n must be positive\n",
+        ]),
     ),
     (
         "traceback",
@@ -110,15 +234,37 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         ]),
     ),
     // Code from a node (`xin.use(<node>)`) is the user's: its frames are shown, by job id.
-    ("traceback-used-node", Some(&["  kit/__init__.py:2  in f()\n", "    > 2      return undefined_name", "NameError: name 'undefined_name' is not defined"])),
-    ("typo-in-build", Some(&["unexpected keyword argument 'scirpt'. Did you mean 'script'?", "xinfile.py:3"])),
-    ("typo-in-set", Some(&["a: unknown field 'scirpt' for a node of kind build", "xinfile.py:4"])),
+    (
+        "traceback-used-node",
+        Some(&[
+            "  kit/__init__.py:2  in f()\n",
+            "    > 2      return undefined_name",
+            "NameError: name 'undefined_name' is not defined",
+        ]),
+    ),
+    (
+        "typo-in-build",
+        Some(&[
+            "unexpected keyword argument 'scirpt'. Did you mean 'script'?",
+            "xinfile.py:3",
+        ]),
+    ),
+    (
+        "typo-in-set",
+        Some(&[
+            "a: unknown field 'scirpt' for a node of kind build",
+            "xinfile.py:4",
+        ]),
+    ),
 ];
 
 #[test]
 fn every_program_case_is_listed() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
-    let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     let mut listed: Vec<String> = CASES.iter().map(|c| c.0.to_owned()).collect();
     listed.sort();
@@ -134,14 +280,22 @@ fn programs_and_their_messages() {
     let mut failures = Vec::new();
     for (case, expected) in CASES {
         let dir = tmp.path().join(case);
-        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs").join(case), &dir);
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/programs")
+                .join(case),
+            &dir,
+        );
         let o = xin(&dir, &["eval"]);
         let out = text(&o);
         match expected {
             None if !o.status.success() => failures.push(format!("{case}: failed:\n{out}")),
             None => {
                 let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-                assert!(graph.contains("\"sources\": [\n    \"xinfile.py\""), "{case}: {graph}");
+                assert!(
+                    graph.contains("\"sources\": [\n    \"xinfile.py\""),
+                    "{case}: {graph}"
+                );
             }
             Some(_) if o.status.success() => failures.push(format!("{case}: succeeded:\n{out}")),
             Some(want) => {
@@ -185,7 +339,10 @@ xin.nix("tools/c", flake=F, expr=t"_: f.g {{ src = {t"builtins.fetchurl {{ url =
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     let want = r#"_: f.R { date = "2025-11-06"; pkgs = [ "dplyr" "say \"hi\" \${x}" ]; o = { "n" = (-3); "x" = 1.0e+20; "on" = true; "none" = null; "deep" = { "l" = [ 1.5 ]; }; }; }"#;
     let json_escaped = want.replace('\\', "\\\\").replace('"', "\\\"");
-    assert!(graph.contains(&format!("\"expr\": \"{json_escaped}\"")), "{graph}");
+    assert!(
+        graph.contains(&format!("\"expr\": \"{json_escaped}\"")),
+        "{graph}"
+    );
     assert!(graph.contains(r#""expr": "pkgs: pkgs.hello""#), "{graph}");
     // A t-string among the values is Nix code, in parentheses.
     assert!(graph.contains(r#""expr": "_: f.g { src = (builtins.fetchurl { url = \"https://example.org/a.tgz\"; }); o = [ (old: old) ]; }""#), "{graph}");
@@ -224,7 +381,11 @@ sh.build("use", script=t"cat {{lock}}/uv.lock > out.txt", export=True)
     // `outputs` is not one of its fields.
     fs::write(dir.join("xinfile.py"), "import xin\nxin.netbuild(\"x\", base=xin.ingest(\"base\"), script=t\"true\", outputs=[\"a\"])\n").unwrap();
     let o = xin(dir, &["eval"]);
-    assert!(!o.status.success() && text(&o).contains("unexpected keyword argument 'outputs'"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("unexpected keyword argument 'outputs'"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// `xin.nix` without a flake (D-84): `expr` over `inputs`, references in the graph.
@@ -248,18 +409,34 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains(r#""inputs": {"#) && graph.contains(r#""ws": "ws""#), "{graph}");
+    assert!(
+        graph.contains(r#""inputs": {"#) && graph.contains(r#""ws": "ws""#),
+        "{graph}"
+    );
     assert!(!graph.contains(r#""flake""#), "{graph}");
 
     for (bad, want) in [
-        (r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#, "no input can be named `system`"),
-        (r#"xin.nix("t", expr="{ a-b }: 1", inputs={"a-b": xin.ingest("ws")})"#, "letters, digits and _ only (e.g. \"a_b\")"),
-        (r#"xin.nix("t", flake="github:a/b", attr="x", inputs={"ws": xin.ingest("ws")})"#, "`inputs` go with an `expr`"),
+        (
+            r#"xin.nix("t", expr="{ system }: 1", inputs={"system": xin.ingest("ws")})"#,
+            "no input can be named `system`",
+        ),
+        (
+            r#"xin.nix("t", expr="{ a-b }: 1", inputs={"a-b": xin.ingest("ws")})"#,
+            "letters, digits and _ only (e.g. \"a_b\")",
+        ),
+        (
+            r#"xin.nix("t", flake="github:a/b", attr="x", inputs={"ws": xin.ingest("ws")})"#,
+            "`inputs` go with an `expr`",
+        ),
         (r#"xin.nix("t")"#, "give flake="),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{bad}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -301,18 +478,44 @@ b.export({"one": True})
         r#""figures": {"two": ["two"]}"#,
         r#""tools": {"tools/e": ["out"], "u/jq": ["out"], "x/hi": ["out"]}"#,
     ] {
-        assert!(exports.replace('\n', "").split_whitespace().collect::<String>().contains(&want.split_whitespace().collect::<String>()), "{want}: {exports}");
+        assert!(
+            exports
+                .replace('\n', "")
+                .split_whitespace()
+                .collect::<String>()
+                .contains(&want.split_whitespace().collect::<String>()),
+            "{want}: {exports}"
+        );
     }
     for (bad, want) in [
-        (r#"xin.ingest("a.txt", export=1)"#, "a.txt: export is True, False, an export's name, or a dict of outputs, not 1"),
-        (r#"xin.build("b", base=xin.ingest("a.txt"), script="true", export=None)"#, "or a dict of outputs, not None"),
-        (r#"xin.ingest("a.txt").export(3)"#, "a.txt: export is True, False, an export's name, or a dict of outputs, not 3"),
-        (r#"xin.ingest("a.txt").export({"out": "yes"})"#, "export= as a dict maps output names to True or False"),
-        (r#"xin.ingest("a.txt").out("out").export({"out": True})"#, "a.txt^out: export is True, False or an export's name"),
+        (
+            r#"xin.ingest("a.txt", export=1)"#,
+            "a.txt: export is True, False, an export's name, or a dict of outputs, not 1",
+        ),
+        (
+            r#"xin.build("b", base=xin.ingest("a.txt"), script="true", export=None)"#,
+            "or a dict of outputs, not None",
+        ),
+        (
+            r#"xin.ingest("a.txt").export(3)"#,
+            "a.txt: export is True, False, an export's name, or a dict of outputs, not 3",
+        ),
+        (
+            r#"xin.ingest("a.txt").export({"out": "yes"})"#,
+            "export= as a dict maps output names to True or False",
+        ),
+        (
+            r#"xin.ingest("a.txt").out("out").export({"out": True})"#,
+            "a.txt^out: export is True, False or an export's name",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{bad}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{bad}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -348,7 +551,10 @@ xin.unexport("qc", "one/b")
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    let exports: String = graph[graph.find(r#""exports""#).unwrap()..graph.find(r#""locations""#).unwrap()].split_whitespace().collect();
+    let exports: String = graph
+        [graph.find(r#""exports""#).unwrap()..graph.find(r#""locations""#).unwrap()]
+        .split_whitespace()
+        .collect();
     for want in [
         r#""default":{"one/a":["out"],"top":["out"]}"#,
         r#""extra":{"two/c":["out"]}"#,
@@ -357,22 +563,53 @@ xin.unexport("qc", "one/b")
     ] {
         assert!(exports.contains(want), "{want}: {exports}");
     }
-    assert!(!exports.contains(r#""plots""#) && !exports.contains("three/"), "{exports}");
+    assert!(
+        !exports.contains(r#""plots""#) && !exports.contains("three/"),
+        "{exports}"
+    );
 
     let lib = "def lib():\n    xin.literal(\"a\", \"a\\n\", export=True)\n    xin.literal(\"b\", \"b\\n\", export=\"plots\")\n";
     for (bad, want) in [
-        (r#"with xin.under("q", export={"default": "qc"}): lib()"#, "export 'plots' is made inside `under(export=…)`, which doesn't say where it goes"),
-        (r#"with xin.under("q", export={"default": "qc", "plots": False, "figs": "f"}): lib()"#, "maps 'figs', but nothing inside exported to it"),
-        (r#"with xin.under("q", export=True): lib()"#, "xin.under(export=…): False (no exports)"),
-        ("lib()\nxin.unexport(\"default\", \"b\")", "xin.unexport('default'): b isn't in the export"),
-        ("lib()\nxin.unexport(\"default\", xin.node(\"a\").out(\"dev\"))", "a:dev isn't in the export"),
-        ("lib()\nxin.unexport(\"figures\", \"a\")", "xin.unexport('figures'): there is no such export (exports: default, plots)"),
-        ("lib()\nxin.export(\"default\", xin.exports[\"qc\"])", "xin.exports['qc']: there is no such export"),
-        ("lib()\nxin.export(\"x\", xin.exports[\"y\"])\nxin.export(\"y\", xin.exports[\"x\"])", "exports take each other in: x → y → x"),
+        (
+            r#"with xin.under("q", export={"default": "qc"}): lib()"#,
+            "export 'plots' is made inside `under(export=…)`, which doesn't say where it goes",
+        ),
+        (
+            r#"with xin.under("q", export={"default": "qc", "plots": False, "figs": "f"}): lib()"#,
+            "maps 'figs', but nothing inside exported to it",
+        ),
+        (
+            r#"with xin.under("q", export=True): lib()"#,
+            "xin.under(export=…): False (no exports)",
+        ),
+        (
+            "lib()\nxin.unexport(\"default\", \"b\")",
+            "xin.unexport('default'): b isn't in the export",
+        ),
+        (
+            "lib()\nxin.unexport(\"default\", xin.node(\"a\").out(\"dev\"))",
+            "a:dev isn't in the export",
+        ),
+        (
+            "lib()\nxin.unexport(\"figures\", \"a\")",
+            "xin.unexport('figures'): there is no such export (exports: default, plots)",
+        ),
+        (
+            "lib()\nxin.export(\"default\", xin.exports[\"qc\"])",
+            "xin.exports['qc']: there is no such export",
+        ),
+        (
+            "lib()\nxin.export(\"x\", xin.exports[\"y\"])\nxin.export(\"y\", xin.exports[\"x\"])",
+            "exports take each other in: x → y → x",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{lib}{bad}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{bad}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{bad}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -398,24 +635,65 @@ fn package_sets() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     for bad in [
-        ("p = xin.flake('ext', 'github:a/b')\np.with_()", "give under=, config=, allow_unfree=, overlays= or inputs="),
-        ("p = xin.flake('ext', 'github:a/b')\np.with_(under='a//b')", "with_(under='a//b'): a job id prefix"),
-        ("p = xin.flake('ext', 'github:a/b')\np.with_(overlays=[1])", "with_(overlays=…)[0]: Nix code"),
-        ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True, config={'allowUnfree': False})", "disagree"),
-        ("p = xin.flake('ext', 'github:a/b')\np.with_(config={'x': xin.ingest('f')})", "a node can't go into a Nix expression"),
-        ("p = xin.flake('ext', 'github:a/b')\nq = p.with_(inputs={'s': xin.ingest('f')})\nq.expr('t', 'p: 1', inputs={'s': xin.ingest('g')})", "'s' is already an input"),
-        ("p = xin.flake('ext', 'github:a/b')\nxin.nix('t', flake=p.with_(allow_unfree=True), attr='x')", "that's a package set; use its own .pkg"),
-        ("p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')", "pkg('a..b'): an attribute (path)"),
-        ("p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True).pkg()", "the flake's default package doesn't come from the package set"),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_()",
+            "give under=, config=, allow_unfree=, overlays= or inputs=",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_(under='a//b')",
+            "with_(under='a//b'): a job id prefix",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_(overlays=[1])",
+            "with_(overlays=…)[0]: Nix code",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True, config={'allowUnfree': False})",
+            "disagree",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_(config={'x': xin.ingest('f')})",
+            "a node can't go into a Nix expression",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\nq = p.with_(inputs={'s': xin.ingest('f')})\nq.expr('t', 'p: 1', inputs={'s': xin.ingest('g')})",
+            "'s' is already an input",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\nxin.nix('t', flake=p.with_(allow_unfree=True), attr='x')",
+            "that's a package set; use its own .pkg",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.pkg('a..b')",
+            "pkg('a..b'): an attribute (path)",
+        ),
+        (
+            "p = xin.flake('ext', 'github:a/b')\np.with_(allow_unfree=True).pkg()",
+            "the flake's default package doesn't come from the package set",
+        ),
         // A flake's name is the key `follow` matches, not a job id; a flake isn't a job.
-        ("xin.flake('flakes/caveman', 'github:a/b')", "It isn't a job id: it is the key `xin.follow` matches"),
-        ("xin.flake('flakes/caveman', 'github:a/b')", "caveman.source_node() (at /flakes/caveman)"),
+        (
+            "xin.flake('flakes/caveman', 'github:a/b')",
+            "It isn't a job id: it is the key `xin.follow` matches",
+        ),
+        (
+            "xin.flake('flakes/caveman', 'github:a/b')",
+            "caveman.source_node() (at /flakes/caveman)",
+        ),
         ("xin.flake('ext', '')", "the second argument is a flake url"),
-        ("xin.flake('ext', 'github:a/b').export()", "a flake isn't a job, it is a pin its jobs come from. Export one of them: its source with ext.source_node(export=True)"),
+        (
+            "xin.flake('ext', 'github:a/b').export()",
+            "a flake isn't a job, it is a pin its jobs come from. Export one of them: its source with ext.source_node(export=True)",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{}\n", bad.0)).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(bad.1), "{}: {}", bad.0, text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(bad.1),
+            "{}: {}",
+            bad.0,
+            text(&o)
+        );
     }
 
     // Ids: `/<flake name>/<attr>`, `under=` absolute or relative to `xin.under`; the default
@@ -437,12 +715,25 @@ with xin.under("lib"):
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    for id in [r#""ext": {"#, r#""flakes/ext": {"#, r#""src": {"#, r#""ext/tool": {"#, r#""mine/a.b": {"#, r#""lib/rel/tool": {"#] {
+    for id in [
+        r#""ext": {"#,
+        r#""flakes/ext": {"#,
+        r#""src": {"#,
+        r#""ext/tool": {"#,
+        r#""mine/a.b": {"#,
+        r#""lib/rel/tool": {"#,
+    ] {
         assert!(graph.contains(id), "{id}: {graph}");
     }
-    assert!(graph.contains(r#""attr": "a.b""#), "an unconfigured set is `attr`, as xin.nix's: {graph}");
+    assert!(
+        graph.contains(r#""attr": "a.b""#),
+        "an unconfigured set is `attr`, as xin.nix's: {graph}"
+    );
 
-    let nix = Command::new("nix").arg("--version").output().is_ok_and(|o| o.status.success());
+    let nix = Command::new("nix")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
     if !nix || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() {
         eprintln!("skipped the builds: needs Nix");
         return;
@@ -452,7 +743,12 @@ with xin.under("lib"):
         fs::create_dir_all(&flake).unwrap();
         fs::write(flake.join("flake.nix"), text).unwrap();
         let st = Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command flakes", "flake", "lock"])
+            .args([
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "flake",
+                "lock",
+            ])
             .current_dir(&flake)
             .status()
             .unwrap();
@@ -480,23 +776,42 @@ plain.source_node(export="source")
     assert!(o.status.success(), "{}", text(&o));
     let read = |p: &str| fs::read_to_string(dir.join("xin-results").join(p)).unwrap();
     assert_eq!(read("ext/tool"), "base");
-    assert_eq!(read("patched/tool"), "patched, from xin", "an overlay, with an input");
+    assert_eq!(
+        read("patched/tool"),
+        "patched, from xin",
+        "an overlay, with an input"
+    );
     let o = xin(dir, &["build", "plain-tool"]);
     assert!(o.status.success(), "a plain set's packages: {}", text(&o));
     // The default package, linked at the flake's name: no `packages.<system>.default` folder.
     let o = xin(dir, &["build", "plain-default"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(dir.join("xin-results-plain-default/plain")).unwrap(), "the default");
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results-plain-default/plain")).unwrap(),
+        "the default"
+    );
     // The flake's source, as a job.
     let o = xin(dir, &["build", "source"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(dir.join("xin-results-source/flakes/plain/flake.nix")).unwrap(), PLAIN_FLAKE);
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results-source/flakes/plain/flake.nix")).unwrap(),
+        PLAIN_FLAKE
+    );
 
     // Config needs a nixpkgs package set; overlays an extensible one (the default is `packages`).
     let o = xin(dir, &["build", "config"]);
-    assert!(!o.status.success() && text(&o).contains("flake 'ext': its package set isn't nixpkgs'"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("flake 'ext': its package set isn't nixpkgs'"),
+        "{}",
+        text(&o)
+    );
     let o = xin(dir, &["build", "plain-ov"]);
-    assert!(!o.status.success() && text(&o).contains("flake 'plain': its package set takes no overlays"), "{}", text(&o));
+    assert!(
+        !o.status.success()
+            && text(&o).contains("flake 'plain': its package set takes no overlays"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// `xin.literal` (D-85): a str as written, a t-string rendered and de-indented; no nodes.
@@ -531,24 +846,52 @@ sh.build("explicit", script=t"ls $in_p", inputs={"p": pyproject})
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains(r#""pyproject.toml": "[project]\ndependencies = ['pandas', 'numpy']\n""#), "{graph}");
-    assert!(graph.contains(r#""raw.txt": "  kept {as} is\n""#), "{graph}");
-    assert!(graph.contains(r#""executable": ["#) && graph.contains(r#""kind": "literal""#), "{graph}");
+    assert!(
+        graph.contains(r#""pyproject.toml": "[project]\ndependencies = ['pandas', 'numpy']\n""#),
+        "{graph}"
+    );
+    assert!(
+        graph.contains(r#""raw.txt": "  kept {as} is\n""#),
+        "{graph}"
+    );
+    assert!(
+        graph.contains(r#""executable": ["#) && graph.contains(r#""kind": "literal""#),
+        "{graph}"
+    );
 
     // A one-file literal is its file in a script; several files, or inputs=, the directory.
-    assert!(graph.contains(r#""script": "cp $in_pyproject/pyproject.toml .\n""#), "{graph}");
-    assert!(graph.contains(r#""script": "ls $in_xin_node_spec\n""#), "{graph}");
+    assert!(
+        graph.contains(r#""script": "cp $in_pyproject/pyproject.toml .\n""#),
+        "{graph}"
+    );
+    assert!(
+        graph.contains(r#""script": "ls $in_xin_node_spec\n""#),
+        "{graph}"
+    );
     assert!(graph.contains(r#""script": "ls $in_p\n""#), "{graph}");
     assert!(graph.contains(r##""run.sh": "#!/bin/sh\n""##), "{graph}");
 
     for (program, want) in [
-        ("d = xin.literal(\"d\", \"x\")\nxin.literal(\"e\", t\"{d}\")", "e: e: {d} is a node: a literal is plain text"),
-        ("xin.literal(\"my file.txt\", \"x\")", "name the file separately: xin.literal(\"spec\", text, filename='my file.txt')"),
-        ("xin.literal(\"d\", {\"a\": \"x\"}, filename=\"b\")", "filename= is for one file"),
+        (
+            "d = xin.literal(\"d\", \"x\")\nxin.literal(\"e\", t\"{d}\")",
+            "e: e: {d} is a node: a literal is plain text",
+        ),
+        (
+            "xin.literal(\"my file.txt\", \"x\")",
+            "name the file separately: xin.literal(\"spec\", text, filename='my file.txt')",
+        ),
+        (
+            "xin.literal(\"d\", {\"a\": \"x\"}, filename=\"b\")",
+            "filename= is for one file",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{program}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{program}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -579,13 +922,24 @@ xin.tree["later"].set(script="echo set", override=True)
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains(r#""script": "  awk '{ print $1 }' $in_d > out.txt""#), "{graph}");
+    assert!(
+        graph.contains(r#""script": "  awk '{ print $1 }' $in_d > out.txt""#),
+        "{graph}"
+    );
     assert!(graph.contains(r"print({1: 2})\nXIN_"), "{graph}");
     assert!(graph.contains(r#""script": "echo set""#), "{graph}");
 
-    fs::write(dir.join("xinfile.py"), "import xin\nd = xin.ingest(\"base\")\nxin.build(\"x\", base=d, script=f\"cat {d}\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nd = xin.ingest(\"base\")\nxin.build(\"x\", base=d, script=f\"cat {d}\")\n",
+    )
+    .unwrap();
     let o = xin(dir, &["eval"]);
-    assert!(!o.status.success() && text(&o).contains("can't be formatted: an f-string? Use a t-string"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("can't be formatted: an f-string? Use a t-string"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// A builder with a prelude (D-91): the job's script runs the runner with the prelude and the
@@ -637,10 +991,19 @@ fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=t"{reads
     }
 
     for (program, want) in [
-        ("sh.prelude('h', t'x = 1')", "only a Python builder has a prelude"),
+        (
+            "sh.prelude('h', t'x = 1')",
+            "only a Python builder has a prelude",
+        ),
         ("py.prelude('a/../b', t'x = 1')", "the id is a job id"),
-        ("py.prelude('index', t'x = 1').build('j', script=t'print(x)')", "\"index\" is a job: a fork host's id can't be one"),
-        ("py.prelude('h', t'x = 1').netbuild('j', script=t'print(x)')", "a netbuild has no prelude"),
+        (
+            "py.prelude('index', t'x = 1').build('j', script=t'print(x)')",
+            "\"index\" is a job: a fork host's id can't be one",
+        ),
+        (
+            "py.prelude('h', t'x = 1').netbuild('j', script=t'print(x)')",
+            "a netbuild has no prelude",
+        ),
     ] {
         fs::write(
             dir.join("xinfile.py"),
@@ -648,14 +1011,21 @@ fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=t"{reads
         )
         .unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{program}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{program}: {}",
+            text(&o)
+        );
     }
 }
 
 /// `node.version` of a nix node: its store path's name, split as Nix's parseDrvName does.
 #[test]
 fn nix_node_versions() {
-    if !sandbox_tests() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !xin_sandbox::nix::available() {
+    if !sandbox_tests()
+        || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some()
+        || !xin_sandbox::nix::available()
+    {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -677,7 +1047,10 @@ async def main() -> None:
     let o = xin(dir, &["eval"]);
     let out = text(&o);
     assert!(out.contains("version: 1.2.3-rc1"), "{out}");
-    assert!(!o.status.success() && out.contains("has no version in its name ('plain-tool')"), "{out}");
+    assert!(
+        !o.status.success() && out.contains("has no version in its name ('plain-tool')"),
+        "{out}"
+    );
 }
 
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
@@ -713,25 +1086,59 @@ async def main() -> None:
     let o = xin(dir, &["eval"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"), "{out}");
+    assert!(
+        out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"),
+        "{out}"
+    );
     assert!(out.contains("got A B"), "{out}"); // a one-file literal is its file, for reads too
     // D-112: the round's view is xin's own, not in the project root.
-    assert!(dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir.join("xin-results-xin-ifd").exists());
-    assert!(out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited") && out.contains("xinfile.py:12"), "{out}");
-    assert!(out.contains("coroutine 'helper' was never awaited") && out.contains("xinfile.py:13"), "{out}");
+    assert!(
+        dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir.join("xin-results-xin-ifd").exists()
+    );
+    assert!(
+        out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited")
+            && out.contains("xinfile.py:12"),
+        "{out}"
+    );
+    assert!(
+        out.contains("coroutine 'helper' was never awaited") && out.contains("xinfile.py:13"),
+        "{out}"
+    );
 
     let head = "import xin\na = xin.literal(\"a.txt\", \"A\")\nsh = xin.with_base(a)\nasync def h():\n    pass\nasync def main():\n";
     for (body, want) in [
-        ("    sh.build(\"x\", script=t\"cat {xin.read_text(a)}\")", "x: script {xin.read_text(a)} is xin.read_text(Node('a.txt')), a read that wasn't awaited"),
-        ("    sh.build(\"x\", script=t\"cat\", env={\"V\": xin.read_text(a)})", "x: env is xin.read_text(Node('a.txt')), a read"),
-        ("    xin.literal(\"t\", t\"{xin.read_text(a)}\")", "t: t: {xin.read_text(a)} is xin.read_text"),
-        ("    sh.build(\"x\", script=t\"echo {h()}\")", "x: script {h()} is h(…), which wasn't awaited"),
-        ("    sh.build(\"x\", script=f\"cat {xin.read_text(a)}\")", "a read that wasn't awaited: write `await xin.read_text(Node('a.txt'))`"),
-        ("    pass\nxin.read_text(a)", "reads are awaited, in `async def main()`"),
+        (
+            "    sh.build(\"x\", script=t\"cat {xin.read_text(a)}\")",
+            "x: script {xin.read_text(a)} is xin.read_text(Node('a.txt')), a read that wasn't awaited",
+        ),
+        (
+            "    sh.build(\"x\", script=t\"cat\", env={\"V\": xin.read_text(a)})",
+            "x: env is xin.read_text(Node('a.txt')), a read",
+        ),
+        (
+            "    xin.literal(\"t\", t\"{xin.read_text(a)}\")",
+            "t: t: {xin.read_text(a)} is xin.read_text",
+        ),
+        (
+            "    sh.build(\"x\", script=t\"echo {h()}\")",
+            "x: script {h()} is h(…), which wasn't awaited",
+        ),
+        (
+            "    sh.build(\"x\", script=f\"cat {xin.read_text(a)}\")",
+            "a read that wasn't awaited: write `await xin.read_text(Node('a.txt'))`",
+        ),
+        (
+            "    pass\nxin.read_text(a)",
+            "reads are awaited, in `async def main()`",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("{head}{body}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{body}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{body}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -758,16 +1165,31 @@ fn use_and_py_tree() {
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    assert!(graph.contains("\"sources\": [\n    \"lib/tools.py\",\n    \"xinfile.py\"\n  ]"), "{graph}");
-    assert_eq!(fs::read_link(dir.join(".xin/py/tools.py")).unwrap(), dir.join("lib/tools.py"));
+    assert!(
+        graph.contains("\"sources\": [\n    \"lib/tools.py\",\n    \"xinfile.py\"\n  ]"),
+        "{graph}"
+    );
+    assert_eq!(
+        fs::read_link(dir.join(".xin/py/tools.py")).unwrap(),
+        dir.join("lib/tools.py")
+    );
     let stubs = fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap();
     assert!(stubs.starts_with("# xin library "), "{stubs}");
     assert!(stubs.contains("def build("), "{stubs}");
     // Unchanged: not rewritten (`xin watch` would wake itself up).
-    let before = fs::metadata(dir.join("xin.json")).unwrap().modified().unwrap();
+    let before = fs::metadata(dir.join("xin.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::metadata(dir.join("xin.json")).unwrap().modified().unwrap(), before);
+    assert_eq!(
+        fs::metadata(dir.join("xin.json"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        before
+    );
 }
 
 /// The program's sandbox holds the interpreter and nothing else (D-75): no project files (its
@@ -821,19 +1243,33 @@ except PermissionError as e:
     let o = xin(dir, &["eval"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("refused: xin: the program can't read xinfile.py: data comes in as a node"), "{out}");
+    assert!(
+        out.contains("refused: xin: the program can't read xinfile.py: data comes in as a node"),
+        "{out}"
+    );
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     assert!(
         graph.contains("\"sources\": [\n    \"lib/pkg/__init__.py\",\n    \"lib/pkg/sub.py\",\n    \"xinfile.py\"\n  ]"),
         "{graph}"
     );
-    assert!(out.contains("refused: xin: os.urandom isn't available in the generator"), "{out}");
+    assert!(
+        out.contains("refused: xin: os.urandom isn't available in the generator"),
+        "{out}"
+    );
 
     // Code outside the project is refused, with the reason.
-    fs::write(dir.join("xinfile.py"), "import xin\n\nxin.use(\"../elsewhere.py\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\n\nxin.use(\"../elsewhere.py\")\n",
+    )
+    .unwrap();
     let o = xin(dir, &["eval"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("is outside the project: code comes from the project or from nodes"), "{}", text(&o));
+    assert!(
+        text(&o).contains("is outside the project: code comes from the project or from nodes"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// What the program prints is marked (`│ `), xin's messages are not, and they come in the
@@ -860,7 +1296,10 @@ fn program_output_is_marked() {
     let o = xin(dir, &["--color", "always", "eval"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("\x1b[2m│ \x1b[0mhello\n"), "{err:?}");
-    assert!(err.contains("\x1b[1;31merror:\x1b[0m 'nothing/*' matches no node"), "{err:?}");
+    assert!(
+        err.contains("\x1b[1;31merror:\x1b[0m 'nothing/*' matches no node"),
+        "{err:?}"
+    );
     assert!(err.contains("\x1b[36mxinfile.py:8\x1b[0m"), "{err:?}");
 }
 
@@ -880,14 +1319,33 @@ fn init_is_idempotent() {
     next: cd project && xin build
     ");
     let pyproject = fs::read_to_string(dir.join("pyproject.toml")).unwrap();
-    assert!(pyproject.contains("extra-paths = [\".xin/py\"]"), "{pyproject}");
-    assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains("xin.json\n"));
-    assert!(fs::read_to_string(dir.join(".xin/.gitignore")).unwrap().contains('*'));
-    assert!(fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi")).unwrap().contains("def read("));
+    assert!(
+        pyproject.contains("extra-paths = [\".xin/py\"]"),
+        "{pyproject}"
+    );
+    assert!(
+        fs::read_to_string(dir.join(".gitignore"))
+            .unwrap()
+            .contains("xin.json\n")
+    );
+    assert!(
+        fs::read_to_string(dir.join(".xin/.gitignore"))
+            .unwrap()
+            .contains('*')
+    );
+    assert!(
+        fs::read_to_string(dir.join(".xin/py/xin/__init__.pyi"))
+            .unwrap()
+            .contains("def read(")
+    );
 
     // Edited program, pyproject from another project: kept and merged.
     fs::write(dir.join("xinfile.py"), "import xin\n").unwrap();
-    fs::write(dir.join("pyproject.toml"), "[project]\nname = \"x\"\nrequires-python = \">=3.10,<3.13\"\n").unwrap();
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"x\"\nrequires-python = \">=3.10,<3.13\"\n",
+    )
+    .unwrap();
     let o = xin(&dir, &["init"]);
     assert!(o.status.success(), "{}", text(&o));
     let out = text(&o);
@@ -897,7 +1355,10 @@ fn init_is_idempotent() {
     next: xin build
     xin: warning: pyproject.toml: requires-python = ">=3.10,<3.13" excludes Python 3.14, which the graph program (xinfile.py) is checked with: the type checkers' settings below apply to the whole project
     "#);
-    assert_eq!(fs::read_to_string(dir.join("xinfile.py")).unwrap(), "import xin\n");
+    assert_eq!(
+        fs::read_to_string(dir.join("xinfile.py")).unwrap(),
+        "import xin\n"
+    );
     let o = xin(&dir, &["init"]);
     snap!(text(&o), @r#"
     xinfile.py: kept
@@ -922,8 +1383,15 @@ fn example_builds() {
     assert!(report.contains("| Gentoo | 119 |"), "{report}");
     let o = xin(dir, &["build", "species"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(dir.join("xin-results-species/species/Adelie/stats/mass.tsv").exists());
-    Command::new("chmod").args(["-R", "u+w"]).arg(dir).status().unwrap();
+    assert!(
+        dir.join("xin-results-species/species/Adelie/stats/mass.tsv")
+            .exists()
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
 }
 
 /// Jobs with a shared prelude build in a fork host (D-91): the build output has a line for
@@ -931,16 +1399,28 @@ fn example_builds() {
 #[test]
 fn fork_host_lines_and_logs() {
     use xin_store::Value;
-    if !sandbox_tests() || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some() || !xin_sandbox::nix::available() {
+    if !sandbox_tests()
+        || std::env::var_os("XIN_SKIP_NIX_TESTS").is_some()
+        || !xin_sandbox::nix::available()
+    {
         return;
     }
-    let Some(python) = std::env::var("PYO3_PYTHON").ok().filter(|p| p.starts_with("/nix/store/")) else { return };
+    let Some(python) = std::env::var("PYO3_PYTHON")
+        .ok()
+        .filter(|p| p.starts_with("/nix/store/"))
+    else {
+        return;
+    };
     let python = python.split('/').take(4).collect::<Vec<_>>().join("/");
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let bin = dir.join("base/bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"), bin.join("busybox")).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
     for a in ["sh", "cat"] {
         fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
     }
@@ -948,7 +1428,8 @@ fn fork_host_lines_and_logs() {
         fs::write(dir.join(n), t).unwrap();
     }
     // The interpreter comes from Nix: imported into the project store first.
-    let store = xin_store::Store::init(&dir.join(".xin/store"), xin_store::InitOptions::default()).unwrap();
+    let store =
+        xin_store::Store::init(&dir.join(".xin/store"), xin_store::InitOptions::default()).unwrap();
     xin_sandbox::nix::import_rooted(&store, &[xin_store::NixPath::new(&python).unwrap()]).unwrap();
     drop(store);
     // The graph as a program writes it (`py.prelude(…)`), with a Nix path as the interpreter:
@@ -965,8 +1446,15 @@ fn fork_host_lines_and_logs() {
             inputs: vec!["py".into()],
             env: vec![],
         };
-        let obj = |pairs: Vec<(&str, Value)>| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        let ingest = |p: &str| obj(vec![("kind", Value::str("ingest")), ("drv", obj(vec![("path", Value::str(p))]))]);
+        let obj = |pairs: Vec<(&str, Value)>| {
+            Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let ingest = |p: &str| {
+            obj(vec![
+                ("kind", Value::str("ingest")),
+                ("drv", obj(vec![("path", Value::str(p))])),
+            ])
+        };
         let mut nodes = vec![("base".to_owned(), ingest("base"))];
         for n in ["r1", "r2", "r3"] {
             nodes.push((n.to_owned(), ingest(n)));
@@ -974,7 +1462,10 @@ fn fork_host_lines_and_logs() {
                 ("host", Value::str("align/prelude")),
                 ("lang", Value::str("python")),
                 ("interpreter", Value::str("$in_py/bin/python3")),
-                ("prelude", Value::Array(vec![obj(vec![("text", Value::str(prelude))])])),
+                (
+                    "prelude",
+                    Value::Array(vec![obj(vec![("text", Value::str(prelude))])]),
+                ),
                 ("body", obj(vec![("text", Value::str(body))])),
                 ("args", Value::str("$in_reads")),
                 ("inputs", Value::Array(vec![Value::str("py")])),
@@ -982,11 +1473,24 @@ fn fork_host_lines_and_logs() {
             let drv = obj(vec![
                 ("base", Value::str("base")),
                 ("script", Value::str(fork.script(true))),
-                ("inputs", obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))])),
+                (
+                    "inputs",
+                    obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))]),
+                ),
             ]);
-            nodes.push((format!("align/{n}"), obj(vec![("kind", Value::str("build")), ("drv", drv), ("meta", obj(vec![("fork", meta_fork)]))])));
+            nodes.push((
+                format!("align/{n}"),
+                obj(vec![
+                    ("kind", Value::str("build")),
+                    ("drv", drv),
+                    ("meta", obj(vec![("fork", meta_fork)])),
+                ]),
+            ));
         }
-        let graph = obj(vec![("xin", Value::Int(1)), ("nodes", Value::Object(nodes.into_iter().collect()))]);
+        let graph = obj(vec![
+            ("xin", Value::Int(1)),
+            ("nodes", Value::Object(nodes.into_iter().collect())),
+        ]);
         fs::write(dir.join("xin.json"), graph.pretty()).unwrap();
     };
     write_graph("import sys\nprint('prelude ran', file=sys.stderr)\nN = 42\n");
@@ -994,44 +1498,94 @@ fn fork_host_lines_and_logs() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("host      align/prelude  started in "), "{out}");
-    assert_eq!(fs::read_to_string(dir.join("xin-results/align/r2/f")).unwrap(), "42two");
+    assert!(
+        out.contains("host      align/prelude  started in "),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/align/r2/f")).unwrap(),
+        "42two"
+    );
 
     let o = xin(dir, &["job", "log", "align/prelude", "--stdout"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "", "the prelude printed to stderr");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "",
+        "the prelude printed to stderr"
+    );
     let o = xin(dir, &["job", "log", "align/prelude", "--stderr"]);
     assert!(text(&o).contains("prelude ran"), "{}", text(&o));
-    assert!(text(&o).contains("host, 1 cpu(s), prelude "), "{}", text(&o));
+    assert!(
+        text(&o).contains("host, 1 cpu(s), prelude "),
+        "{}",
+        text(&o)
+    );
     let o = xin(dir, &["job", "show", "align/prelude"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("host     align/prelude") && out.contains("ok; prelude ") && out.contains("3 job(s) forked"), "{out}");
-    assert!(out.contains("/tmp/xin-run.py /tmp/xin-prelude-1.py --"), "{out}");
+    assert!(
+        out.contains("host     align/prelude")
+            && out.contains("ok; prelude ")
+            && out.contains("3 job(s) forked"),
+        "{out}"
+    );
+    assert!(
+        out.contains("/tmp/xin-run.py /tmp/xin-prelude-1.py --"),
+        "{out}"
+    );
 
     // Rebuilt cold: the same.
     let o = xin(dir, &["check", "--cold", "align/r2"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("same      align/r2") && out.contains("its result's run: forked"), "{out}");
+    assert!(
+        out.contains("same      align/r2") && out.contains("its result's run: forked"),
+        "{out}"
+    );
 
     // A forgotten output: the job runs again.
     let o = xin(dir, &["store", "forget", "align/r3"]);
-    assert!(o.status.success() && text(&o).contains("forgot    align/r3"), "{}", text(&o));
+    assert!(
+        o.status.success() && text(&o).contains("forgot    align/r3"),
+        "{}",
+        text(&o)
+    );
     let o = xin(dir, &["build"]);
-    assert!(text(&o).contains("built     align/r3") && !text(&o).contains("built     align/r1"), "{}", text(&o));
+    assert!(
+        text(&o).contains("built     align/r3") && !text(&o).contains("built     align/r1"),
+        "{}",
+        text(&o)
+    );
 
     // A glob: build jobs only (not the ingested `r1` … `r3`); a dry run first.
     let o = xin(dir, &["store", "forget", "-n", "align/*"]);
     let out = text(&o);
-    assert!(o.status.success() && out.matches("would go").count() == 3 && out.contains("dry run"), "{out}");
+    assert!(
+        o.status.success() && out.matches("would go").count() == 3 && out.contains("dry run"),
+        "{out}"
+    );
     let o = xin(dir, &["store", "forget", "**"]);
     let out = text(&o);
-    assert!(o.status.success() && out.matches("forgot    align/").count() == 3 && !out.contains("forgot    r1"), "{out}");
+    assert!(
+        o.status.success()
+            && out.matches("forgot    align/").count() == 3
+            && !out.contains("forgot    r1"),
+        "{out}"
+    );
     let o = xin(dir, &["build"]);
-    assert_eq!(text(&o).matches("built     align/").count(), 3, "{}", text(&o));
+    assert_eq!(
+        text(&o).matches("built     align/").count(),
+        3,
+        "{}",
+        text(&o)
+    );
     let o = xin(dir, &["store", "forget", "nope/*"]);
-    assert!(!o.status.success() && text(&o).contains("matches no build job"), "{}", text(&o));
+    assert!(
+        !o.status.success() && text(&o).contains("matches no build job"),
+        "{}",
+        text(&o)
+    );
 
     // A prelude that reads the body's inputs: in the host, they aren't there.
     write_graph("import json\nN = len(json.load(open('/etc/xin/inputs.json')))\n");
@@ -1039,10 +1593,16 @@ fn fork_host_lines_and_logs() {
     assert!(o.status.success(), "{}", text(&o));
     let o = xin(dir, &["check", "--cold", "align/r1"]);
     let out = text(&o);
-    assert!(!o.status.success() && out.contains("DIFFERS   align/r1"), "{out}");
+    assert!(
+        !o.status.success() && out.contains("DIFFERS   align/r1"),
+        "{out}"
+    );
     let o = xin(dir, &["check", "--cold", "r1"]);
-    assert!(!o.status.success() && text(&o).contains("r1: no job to check"), "{}", text(&o));
-
+    assert!(
+        !o.status.success() && text(&o).contains("r1: no job to check"),
+        "{}",
+        text(&o)
+    );
 }
 
 /// `xin.editor` (D-102): after the program, the nodes are built into their own view and
@@ -1069,29 +1629,59 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("for editors: building env, mods"), "{out}");
-    assert!(out.contains("pyproject.toml: editors see .xin/store/o/") && out.contains(" in scripts/\n"), "{out}");
+    assert!(
+        out.contains("pyproject.toml: editors see .xin/store/o/") && out.contains(" in scripts/\n"),
+        "{out}"
+    );
     let py = fs::read_to_string(dir.join("pyproject.toml")).unwrap();
     // Deeper roots first, then the user's.
-    let (old, scripts, mine) = (py.find("root = \"scripts/old\"").unwrap(), py.find("root = \"scripts\"\n").unwrap(), py.find("root = \"mine\"").unwrap());
+    let (old, scripts, mine) = (
+        py.find("root = \"scripts/old\"").unwrap(),
+        py.find("root = \"scripts\"\n").unwrap(),
+        py.find("root = \"mine\"").unwrap(),
+    );
     assert!(old < scripts && scripts < mine, "{py}");
-    assert!(py.contains("pythonVersion = \"3.12\"\nextraPaths = [\".xin/store/o/"), "{py}");
+    assert!(
+        py.contains("pythonVersion = \"3.12\"\nextraPaths = [\".xin/store/o/"),
+        "{py}"
+    );
     let site = py.lines().find(|l| l.contains("site-packages")).unwrap();
     let site = site.split('"').nth(1).unwrap();
     assert!(dir.join(site).join("foo.py").is_file(), "{site}");
     // The environment's own files see it too: an entry rooted at it.
-    assert!(py.contains(&format!("root = \"{site}\"\npythonVersion = \"3.12\"\nextraPaths = [\"{site}\"]")), "{py}");
+    assert!(
+        py.contains(&format!(
+            "root = \"{site}\"\npythonVersion = \"3.12\"\nextraPaths = [\"{site}\"]"
+        )),
+        "{py}"
+    );
     assert!(!out.contains(&format!("in {site}/")), "{out}");
-    assert!(dir.join(".xin/views/xin-editor/env").exists() && !dir.join("xin-results-xin-editor").exists());
+    assert!(
+        dir.join(".xin/views/xin-editor/env").exists()
+            && !dir.join("xin-results-xin-editor").exists()
+    );
 
     // Again: nothing changes, nothing said.
     let o = xin(dir, &["eval"]);
-    assert!(o.status.success() && !text(&o).contains("pyproject.toml:"), "{}", text(&o));
+    assert!(
+        o.status.success() && !text(&o).contains("pyproject.toml:"),
+        "{}",
+        text(&o)
+    );
     assert_eq!(fs::read_to_string(dir.join("pyproject.toml")).unwrap(), py);
 
     // Not declared any more: xin's entries and the view go, the user's stays.
-    fs::write(dir.join("xinfile.py"), "import xin\n\nxin.literal(\"env\", \"x\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\n\nxin.literal(\"env\", \"x\")\n",
+    )
+    .unwrap();
     let o = xin(dir, &["eval"]);
-    assert!(o.status.success() && text(&o).contains("scripts/ no longer has an environment of its own"), "{}", text(&o));
+    assert!(
+        o.status.success() && text(&o).contains("scripts/ no longer has an environment of its own"),
+        "{}",
+        text(&o)
+    );
     assert_eq!(
         fs::read_to_string(dir.join("pyproject.toml")).unwrap(),
         "[tool.pyright]\npythonVersion = \"3.14\"\n\n[[tool.pyright.executionEnvironments]]\nroot = \"mine\"\n"
@@ -1100,16 +1690,38 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
 
     let head = "import xin\na = xin.literal(\"a\", \"A\")\nb = xin.literal(\"b\", \"B\")\n";
     for (body, want) in [
-        ("xin.editor(a, root=\"r\", language=\"r\")", "language 'r' isn't supported yet, only \"python\""),
-        ("xin.editor(a, root=\"../x\")", "root '../x' is not a directory below the project"),
-        ("xin.editor(a, root=\".\")", "root '.' is not a directory below the project"),
-        ("xin.editor(xin.with_base(a), root=\"s\")", "this builder runs the base's /bin/sh, not an interpreter from a node"),
-        ("xin.editor(a, root=\"s\")\nxin.editor(b, root=\"s/\")", "xin.editor: 's' already sees a"),
-        ("xin.editor(xin.node(\"nope\"), root=\"s\")", "xin.editor: nope (for 's') is not a node of the graph"),
+        (
+            "xin.editor(a, root=\"r\", language=\"r\")",
+            "language 'r' isn't supported yet, only \"python\"",
+        ),
+        (
+            "xin.editor(a, root=\"../x\")",
+            "root '../x' is not a directory below the project",
+        ),
+        (
+            "xin.editor(a, root=\".\")",
+            "root '.' is not a directory below the project",
+        ),
+        (
+            "xin.editor(xin.with_base(a), root=\"s\")",
+            "this builder runs the base's /bin/sh, not an interpreter from a node",
+        ),
+        (
+            "xin.editor(a, root=\"s\")\nxin.editor(b, root=\"s/\")",
+            "xin.editor: 's' already sees a",
+        ),
+        (
+            "xin.editor(xin.node(\"nope\"), root=\"s\")",
+            "xin.editor: nope (for 's') is not a node of the graph",
+        ),
     ] {
         fs::write(dir.join("xinfile.py"), format!("{head}{body}\n")).unwrap();
         let o = xin(dir, &["eval"]);
-        assert!(!o.status.success() && text(&o).contains(want), "{body}: {}", text(&o));
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{body}: {}",
+            text(&o)
+        );
     }
 }
 
@@ -1122,22 +1734,42 @@ fn old_views_of_xins_own_exports_go() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    for d in ["xin-results-xin-ifd/x", "xin-results-xin-ifd-partial", "xin-results-xin-editor"] {
+    for d in [
+        "xin-results-xin-ifd/x",
+        "xin-results-xin-ifd-partial",
+        "xin-results-xin-editor",
+    ] {
         fs::create_dir_all(dir.join(d)).unwrap();
         fs_err::os::unix::fs::symlink("/nowhere", dir.join(d).join("link")).unwrap();
     }
     fs::write(dir.join("xin-results-xin-editor/mine.txt"), "kept").unwrap();
-    fs::write(dir.join("xinfile.py"), "import xin\nxin.literal(\"a\", \"A\")\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.literal(\"a\", \"A\")\n",
+    )
+    .unwrap();
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(!dir.join("xin-results-xin-ifd").exists() && !dir.join("xin-results-xin-ifd-partial").exists());
+    assert!(
+        !dir.join("xin-results-xin-ifd").exists()
+            && !dir.join("xin-results-xin-ifd-partial").exists()
+    );
     assert!(!dir.join("xin-results-xin-editor/link").exists());
-    assert_eq!(fs::read_to_string(dir.join("xin-results-xin-editor/mine.txt")).unwrap(), "kept");
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results-xin-editor/mine.txt")).unwrap(),
+        "kept"
+    );
 }
 
 /// D-112: xin-py's view paths are the views `xin build` makes for those exports.
 #[test]
 fn own_views_agree() {
-    assert_eq!(xin_py::IFD_VIEW, xin_graph::format::view_name(xin_py::IFD_EXPORT));
-    assert_eq!(xin_py::editor::EDITOR_VIEW, xin_graph::format::view_name(xin_py::editor::EDITOR_EXPORT));
+    assert_eq!(
+        xin_py::IFD_VIEW,
+        xin_graph::format::view_name(xin_py::IFD_EXPORT)
+    );
+    assert_eq!(
+        xin_py::editor::EDITOR_VIEW,
+        xin_graph::format::view_name(xin_py::editor::EDITOR_EXPORT)
+    );
 }

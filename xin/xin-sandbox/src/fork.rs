@@ -71,7 +71,8 @@ impl Conn {
     pub fn send(&mut self, msg: &Value, fds: &[BorrowedFd]) -> io::Result<()> {
         let body = msg.encode();
         let head = (body.len() as u64).to_le_bytes();
-        let space = unsafe { libc::CMSG_SPACE((fds.len() * std::mem::size_of::<RawFd>()) as u32) } as usize;
+        let space =
+            unsafe { libc::CMSG_SPACE((fds.len() * std::mem::size_of::<RawFd>()) as u32) } as usize;
         let mut control = vec![0u8; space.max(1)];
         let mut iov = libc::iovec {
             iov_base: head.as_ptr() as *mut _,
@@ -88,7 +89,8 @@ impl Conn {
                 let c = libc::CMSG_FIRSTHDR(&hdr);
                 (*c).cmsg_level = libc::SOL_SOCKET;
                 (*c).cmsg_type = libc::SCM_RIGHTS;
-                (*c).cmsg_len = libc::CMSG_LEN((fds.len() * std::mem::size_of::<RawFd>()) as u32) as _;
+                (*c).cmsg_len =
+                    libc::CMSG_LEN((fds.len() * std::mem::size_of::<RawFd>()) as u32) as _;
                 let data = libc::CMSG_DATA(c).cast::<RawFd>();
                 for (i, fd) in fds.iter().enumerate() {
                     data.add(i).write_unaligned(fd.as_raw_fd());
@@ -115,7 +117,9 @@ impl Conn {
         }
         let mut body = vec![0u8; u64::from_le_bytes(head) as usize];
         self.sock.read_exact(&mut body)?;
-        Value::decode_lenient(&body).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("fork host: {e}")))
+        Value::decode_lenient(&body)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("fork host: {e}")))
     }
 
     /// Close both directions: the host sees xin is gone, a reader sees the end.
@@ -125,7 +129,9 @@ impl Conn {
 
     /// Another handle on the same connection (a reader thread and a writer).
     pub fn try_clone(&self) -> io::Result<Conn> {
-        Ok(Conn { sock: self.sock.try_clone()? })
+        Ok(Conn {
+            sock: self.sock.try_clone()?,
+        })
     }
 }
 
@@ -261,8 +267,18 @@ impl HostSpec {
     /// The host of `job`, which `fork` describes, run with `cpus` CPUs.
     pub fn of(job: &BuildJob, fork: &Fork, cpus: usize) -> HostSpec {
         let mine = |n: &String| fork.inputs.contains(n) || job.path.contains(n);
-        let inputs = job.inputs.iter().filter(|(n, _)| mine(n)).map(|(n, i)| (n.clone(), i.clone())).collect();
-        let env: BTreeMap<_, _> = job.env.iter().filter(|(k, _)| fork.env.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let inputs = job
+            .inputs
+            .iter()
+            .filter(|(n, _)| mine(n))
+            .map(|(n, i)| (n.clone(), i.clone()))
+            .collect();
+        let env: BTreeMap<_, _> = job
+            .env
+            .iter()
+            .filter(|(k, _)| fork.env.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut argv = job.argv.clone();
         if let Some(script) = argv.last_mut() {
             *script = fork.script(false).into_bytes();
@@ -319,7 +335,10 @@ mod tests {
             host: "align/prelude".into(),
             lang: "python".into(),
             interpreter: "$in_python/bin/python3".into(),
-            prelude: vec![Part::Text("import json\n".into()), Part::File("$in_lib".into())],
+            prelude: vec![
+                Part::Text("import json\n".into()),
+                Part::File("$in_lib".into()),
+            ],
             body: Part::Text("print(json.dumps(1))".into()),
             args: " $in_reads out.txt".into(),
             inputs: vec!["lib".into(), "python".into()],
@@ -339,7 +358,12 @@ mod tests {
         );
         let h = fork().script(false);
         assert!(!h.contains("xin-script.py"), "{h}");
-        assert!(h.ends_with("exec $in_python/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_lib --\n"), "{h}");
+        assert!(
+            h.ends_with(
+                "exec $in_python/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_lib --\n"
+            ),
+            "{h}"
+        );
         // The host's script is the job's, without the body.
         let body_at = s.find("cat > /tmp/xin-script.py").unwrap();
         assert!(h.starts_with(&s[..body_at]));
@@ -354,9 +378,20 @@ mod tests {
         let oh = |b: u8| Ref::Object(Id::new(HashKind::Oh, Digest([b; 32])));
         BuildJob {
             base: oh(1),
-            argv: vec![b"/bin/sh".to_vec(), b"-c".to_vec(), f.script(true).into_bytes()],
-            env: BTreeMap::from([("p_x".to_owned(), x.as_bytes().to_vec()), ("p_n".to_owned(), b"4".to_vec())]),
-            inputs: BTreeMap::from([("python".to_owned(), Input::One(oh(2))), ("lib".to_owned(), Input::One(oh(3))), ("reads".to_owned(), Input::One(oh(reads)))]),
+            argv: vec![
+                b"/bin/sh".to_vec(),
+                b"-c".to_vec(),
+                f.script(true).into_bytes(),
+            ],
+            env: BTreeMap::from([
+                ("p_x".to_owned(), x.as_bytes().to_vec()),
+                ("p_n".to_owned(), b"4".to_vec()),
+            ]),
+            inputs: BTreeMap::from([
+                ("python".to_owned(), Input::One(oh(2))),
+                ("lib".to_owned(), Input::One(oh(3))),
+                ("reads".to_owned(), Input::One(oh(reads))),
+            ]),
             path: vec!["python".into()],
             outputs: vec!["out".into()],
             salt: String::new(),
@@ -380,13 +415,28 @@ mod tests {
         assert_eq!(a.job.inputs.keys().collect::<Vec<_>>(), ["lib", "python"]);
         assert_eq!(a.job.env.keys().collect::<Vec<_>>(), ["p_n"]);
         assert!(!String::from_utf8_lossy(a.job.argv.last().unwrap()).contains("xin-script.py"));
-        assert_ne!(a.identity(), HostSpec::of(&job(&f, 4, "a"), &f, 4).identity(), "CPU count");
+        assert_ne!(
+            a.identity(),
+            HostSpec::of(&job(&f, 4, "a"), &f, 4).identity(),
+            "CPU count"
+        );
         let mut j = job(&f, 4, "a");
         j.env.insert("p_n".into(), b"5".to_vec());
-        assert_ne!(a.identity(), HostSpec::of(&j, &f, 2).identity(), "a prelude variable");
+        assert_ne!(
+            a.identity(),
+            HostSpec::of(&j, &f, 2).identity(),
+            "a prelude variable"
+        );
         let mut j = job(&f, 4, "a");
-        j.inputs.insert("lib".into(), Input::One(Ref::Object(Id::new(HashKind::Oh, Digest([9; 32])))));
-        assert_ne!(a.identity(), HostSpec::of(&j, &f, 2).identity(), "a prelude input");
+        j.inputs.insert(
+            "lib".into(),
+            Input::One(Ref::Object(Id::new(HashKind::Oh, Digest([9; 32])))),
+        );
+        assert_ne!(
+            a.identity(),
+            HostSpec::of(&j, &f, 2).identity(),
+            "a prelude input"
+        );
         assert!(matches!(a.recipe(), Value::Object(m) if m["kind"] == Value::str("fork-host")));
     }
 
@@ -412,11 +462,20 @@ mod tests {
             let prelude = file("prelude.py", prelude);
             let (conn, theirs) = Conn::pair().unwrap();
             let mut cmd = std::process::Command::new(&python);
-            cmd.arg(&runner).arg(&prelude).arg("--").env(HOST_VAR, &server);
+            cmd.arg(&runner)
+                .arg(&prelude)
+                .arg("--")
+                .env(HOST_VAR, &server);
             let fd = theirs.as_raw_fd();
             // SAFETY: dup2(2) only.
             unsafe {
-                cmd.pre_exec(move || if libc::dup2(fd, HOST_FD) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+                cmd.pre_exec(move || {
+                    if libc::dup2(fd, HOST_FD) < 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
             }
             let child = cmd.spawn().unwrap();
             drop(theirs);

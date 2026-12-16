@@ -42,8 +42,15 @@ pub enum JobValue {
 /// A successful status's value (`None`: it didn't succeed).
 pub fn job_value(status: &Status) -> Option<JobValue> {
     match status {
-        Status::Built { outputs, .. } | Status::Cached { outputs, .. } | Status::Placed { outputs, .. } => Some(JobValue::Outputs(outputs.clone())),
-        Status::Ingested { oh, .. } | Status::Written { oh, .. } | Status::Referenced { oh, .. } | Status::Fetched { oh, .. } => Some(JobValue::Outputs([("out".to_owned(), *oh)].into_iter().collect())),
+        Status::Built { outputs, .. }
+        | Status::Cached { outputs, .. }
+        | Status::Placed { outputs, .. } => Some(JobValue::Outputs(outputs.clone())),
+        Status::Ingested { oh, .. }
+        | Status::Written { oh, .. }
+        | Status::Referenced { oh, .. }
+        | Status::Fetched { oh, .. } => Some(JobValue::Outputs(
+            [("out".to_owned(), *oh)].into_iter().collect(),
+        )),
         Status::Resolved { path, .. } => Some(JobValue::Nix(path.clone())),
         _ => None,
     }
@@ -51,7 +58,11 @@ pub fn job_value(status: &Status) -> Option<JobValue> {
 
 /// Where a leaf's link points: an absolute path (in the store, canonical, or in `/nix/store`),
 /// or why it can't be linked.
-fn resolve(store: &Store, leaf: &Leaf, value: impl Fn(&str) -> Result<JobValue, String>) -> Result<(PathBuf, bool), String> {
+fn resolve(
+    store: &Store,
+    leaf: &Leaf,
+    value: impl Fn(&str) -> Result<JobValue, String>,
+) -> Result<(PathBuf, bool), String> {
     let object = |oh: &Id, what: &str| -> Result<(PathBuf, bool), String> {
         if !store.available(oh) {
             return Err(format!("{what} is not in the store (only on a remote?)"));
@@ -74,7 +85,11 @@ fn link_leaf(dir: &Path, leaf: &Leaf, to: &Path, in_store: bool) -> io::Result<(
     let link = dir.join(&leaf.at);
     let parent = link.parent().expect("below dir");
     fs::create_dir_all(parent)?;
-    let target = if in_store { relative_to(to, &fs::canonicalize(parent)?) } else { to.to_owned() };
+    let target = if in_store {
+        relative_to(to, &fs::canonicalize(parent)?)
+    } else {
+        to.to_owned()
+    };
     if fs::read_link(&link).ok().as_deref() != Some(&target) {
         remove_link(&link)?;
         fs_err::os::unix::fs::symlink(&target, &link)?;
@@ -101,12 +116,25 @@ impl ViewOutcome {
 /// Make `dir` hold exactly these leaves (those that can be linked), with the jobs' values
 /// from `values`; remove every other link below it. Only symlinks and empty directories are
 /// touched. `dir` itself stays, also when empty.
-pub fn assemble(dir: &Path, store: &Store, leaves: &[Leaf], values: &BTreeMap<String, Result<JobValue, String>>) -> io::Result<ViewOutcome> {
+pub fn assemble(
+    dir: &Path,
+    store: &Store,
+    leaves: &[Leaf],
+    values: &BTreeMap<String, Result<JobValue, String>>,
+) -> io::Result<ViewOutcome> {
     fs::create_dir_all(dir)?;
-    let mut out = ViewOutcome { dir: dir.to_owned(), ..Default::default() };
+    let mut out = ViewOutcome {
+        dir: dir.to_owned(),
+        ..Default::default()
+    };
     let mut keep = BTreeSet::new();
     for leaf in leaves {
-        let value = |id: &str| values.get(id).cloned().unwrap_or_else(|| Err("not evaluated".into()));
+        let value = |id: &str| {
+            values
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| Err("not evaluated".into()))
+        };
         match resolve(store, leaf, value) {
             Ok((to, in_store)) => {
                 link_leaf(dir, leaf, &to, in_store)?;
@@ -139,7 +167,12 @@ pub struct Live {
 impl Live {
     /// Start `<view>-live/` empty, and link the jobs in `carried` (statuses a new version took
     /// over, D-53).
-    pub fn start(root: &Path, store: &Store, target: &Target, carried: &[(String, Status)]) -> io::Result<Live> {
+    pub fn start(
+        root: &Path,
+        store: &Store,
+        target: &Target,
+        carried: &[(String, Status)],
+    ) -> io::Result<Live> {
         let view = root.join(&target.view);
         let dir = root.join(format!("{}-live", target.view));
         remove_view(&dir)?;
@@ -148,7 +181,12 @@ impl Live {
         for (i, l) in target.leaves.iter().enumerate() {
             by_job.entry(l.job.clone()).or_default().push(i);
         }
-        let live = Live { dir, view, leaves: target.leaves.clone(), by_job };
+        let live = Live {
+            dir,
+            view,
+            leaves: target.leaves.clone(),
+            by_job,
+        };
         for (id, st) in carried {
             live.settled(store, id, st)?;
         }
@@ -162,7 +200,9 @@ impl Live {
 
     /// A job settled: link its entries if it succeeded, else remove them.
     pub fn settled(&self, store: &Store, id: &str, status: &Status) -> io::Result<()> {
-        let Some(ix) = self.by_job.get(id) else { return Ok(()) };
+        let Some(ix) = self.by_job.get(id) else {
+            return Ok(());
+        };
         let value = job_value(status);
         for &i in ix {
             let leaf = &self.leaves[i];
@@ -181,7 +221,12 @@ impl Live {
         let values: BTreeMap<String, Result<JobValue, String>> = eval
             .nodes
             .iter()
-            .map(|(id, st)| (id.clone(), job_value(st).ok_or_else(|| st.state().to_owned())))
+            .map(|(id, st)| {
+                (
+                    id.clone(),
+                    job_value(st).ok_or_else(|| st.state().to_owned()),
+                )
+            })
             .collect();
         let mut out = assemble(&self.dir, store, &self.leaves, &values)?;
         let partial = PathBuf::from(format!("{}-partial", self.view.display()));
@@ -212,19 +257,40 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e));
+    let c = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+    };
     let (ca, cb) = (c(a)?, c(b)?);
     // SAFETY: both are valid NUL-terminated paths; AT_FDCWD resolves them like rename(2).
-    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            ca.as_ptr(),
+            libc::AT_FDCWD,
+            cb.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
     if r != 0 {
         let e = io::Error::last_os_error();
-        return Err(io::Error::new(e.kind(), format!("exchanging {} and {}: {e}", a.display(), b.display())));
+        return Err(io::Error::new(
+            e.kind(),
+            format!("exchanging {} and {}: {e}", a.display(), b.display()),
+        ));
     }
     Ok(())
 }
 
 /// Link `outputs` of job `id` (those in the store), adding the links to `keep`.
-fn link_outputs(dir: &Path, store: &Store, id: &str, outputs: &BTreeMap<String, Id>, upd: &mut ResultsUpdate, keep: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+fn link_outputs(
+    dir: &Path,
+    store: &Store,
+    id: &str,
+    outputs: &BTreeMap<String, Id>,
+    upd: &mut ResultsUpdate,
+    keep: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
     for (name, oh) in outputs {
         if !store.available(oh) {
             upd.absent += 1;
@@ -233,7 +299,10 @@ fn link_outputs(dir: &Path, store: &Store, id: &str, outputs: &BTreeMap<String, 
         }
         let link = dir.join(id).join(name);
         fs::create_dir_all(link.parent().expect("has parent"))?;
-        let target = relative_to(&fs::canonicalize(store.object_path(oh))?, &fs::canonicalize(link.parent().expect("parent"))?);
+        let target = relative_to(
+            &fs::canonicalize(store.object_path(oh))?,
+            &fs::canonicalize(link.parent().expect("parent"))?,
+        );
         if fs::read_link(&link).ok().as_deref() != Some(&target) {
             remove_link(&link)?;
             fs_err::os::unix::fs::symlink(&target, &link)?;
@@ -258,7 +327,11 @@ fn remove_link(link: &Path) -> io::Result<()> {
 
 /// Make `dir` a view of these jobs' outputs (D-55): link what is in the store, remove every
 /// other link below `dir`. Only symlinks and empty directories are touched.
-pub fn view(dir: &Path, store: &Store, jobs: &BTreeMap<String, BTreeMap<String, Id>>) -> io::Result<ResultsUpdate> {
+pub fn view(
+    dir: &Path,
+    store: &Store,
+    jobs: &BTreeMap<String, BTreeMap<String, Id>>,
+) -> io::Result<ResultsUpdate> {
     let mut upd = ResultsUpdate::default();
     let mut keep = BTreeSet::new();
     fs::create_dir_all(dir)?;
@@ -292,7 +365,10 @@ pub fn remove_view(dir: &Path) -> io::Result<usize> {
 /// and every directory in `.xin/views/` (xin's own, D-112).
 pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![];
-    for (dir, wanted) in [(root.to_owned(), true), (root.join(crate::format::OWN_VIEWS), false)] {
+    for (dir, wanted) in [
+        (root.to_owned(), true),
+        (root.join(crate::format::OWN_VIEWS), false),
+    ] {
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -300,7 +376,10 @@ pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
         };
         for e in it {
             let e = e?;
-            let named = !wanted || e.file_name().to_str().is_some_and(|n| n.starts_with(RESULTS_DIR));
+            let named = !wanted
+                || e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(RESULTS_DIR));
             if named && e.file_type()?.is_dir() {
                 dirs.push(e.path());
             }
@@ -318,8 +397,15 @@ pub fn project_root(store: &Path) -> Option<PathBuf> {
     if store.file_name()? != "store" || xin.file_name().is_some_and(|n| n != ".xin") {
         return None;
     }
-    let xin = fs::canonicalize(if xin.as_os_str().is_empty() { Path::new(".") } else { xin }).ok()?;
-    (xin.file_name()? == ".xin").then(|| xin.parent().map(PathBuf::from)).flatten()
+    let xin = fs::canonicalize(if xin.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        xin
+    })
+    .ok()?;
+    (xin.file_name()? == ".xin")
+        .then(|| xin.parent().map(PathBuf::from))
+        .flatten()
 }
 
 /// The objects the project's views link to (GC roots, D-41, D-55).
@@ -342,10 +428,17 @@ pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
 /// The object a path into a store points into: `…/o/<sh>/<hex>[/…]`, the last `o` followed
 /// by a shard and a hash.
 pub fn object_of(path: &Path) -> Option<Id> {
-    let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
     (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
         (parts[i] == "o" && parts[i + 2].starts_with(&parts[i + 1]))
-            .then(|| Digest::from_hex(&parts[i + 2]).ok().map(|d| Id::new(HashKind::Oh, d)))
+            .then(|| {
+                Digest::from_hex(&parts[i + 2])
+                    .ok()
+                    .map(|d| Id::new(HashKind::Oh, d))
+            })
             .flatten()
     })
 }
@@ -444,21 +537,49 @@ mod tests {
     fn views_are_the_users_and_xins_own() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        for d in ["xin-results", "xin-results-qc", ".xin/views/xin-ifd", ".xin/views/xin-editor-partial", ".xin/store", "data"] {
+        for d in [
+            "xin-results",
+            "xin-results-qc",
+            ".xin/views/xin-ifd",
+            ".xin/views/xin-editor-partial",
+            ".xin/store",
+            "data",
+        ] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
-        let got: Vec<String> = view_dirs(root).unwrap().iter().map(|d| d.strip_prefix(root).unwrap().display().to_string()).collect();
-        assert_eq!(got, [".xin/views/xin-editor-partial", ".xin/views/xin-ifd", "xin-results", "xin-results-qc"]);
+        let got: Vec<String> = view_dirs(root)
+            .unwrap()
+            .iter()
+            .map(|d| d.strip_prefix(root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ".xin/views/xin-editor-partial",
+                ".xin/views/xin-ifd",
+                "xin-results",
+                "xin-results-qc"
+            ]
+        );
         assert_eq!(crate::format::view_name("xin-ifd"), ".xin/views/xin-ifd");
-        assert_eq!(crate::format::view_name("xin-editor"), ".xin/views/xin-editor");
+        assert_eq!(
+            crate::format::view_name("xin-editor"),
+            ".xin/views/xin-editor"
+        );
         assert_eq!(crate::format::view_name("qc"), "xin-results-qc");
         assert_eq!(crate::format::view_name("default"), "xin-results");
     }
 
     #[test]
     fn relative_paths() {
-        let r = relative_to(Path::new("/p/.xin/store/o/ab/abcd"), Path::new("/p/xin-results/align/s1"));
+        let r = relative_to(
+            Path::new("/p/.xin/store/o/ab/abcd"),
+            Path::new("/p/xin-results/align/s1"),
+        );
         assert_eq!(r, Path::new("../../../.xin/store/o/ab/abcd"));
-        assert_eq!(relative_to(Path::new("/a/b"), Path::new("/a")), Path::new("b"));
+        assert_eq!(
+            relative_to(Path::new("/a/b"), Path::new("/a")),
+            Path::new("b")
+        );
     }
 }

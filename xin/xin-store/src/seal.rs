@@ -130,14 +130,23 @@ pub struct ScanResult {
 /// mode and mtime, **except the root directory, which stays owner-writable**:
 /// moving a directory to a different parent needs write permission on the directory
 /// itself. The caller finishes it with [`finish_root`] after placing it.
-pub fn seal(root: &Path, policy: ReadPolicy, spec: &ScanSpec) -> Result<(Node, ScanResult), Report<SealError>> {
+pub fn seal(
+    root: &Path,
+    policy: ReadPolicy,
+    spec: &ScanSpec,
+) -> Result<(Node, ScanResult), Report<SealError>> {
     seal_reusing(root, policy, spec, &HashMap::new())
 }
 
 /// [`seal`], but the files in `known` (path relative to the root → `blob_` hash) are not
 /// read: they are hard links of files of committed objects (D-62), whose content is known
 /// and can't have changed. Only for objects that are not scanned (an empty `spec`).
-pub fn seal_reusing(root: &Path, policy: ReadPolicy, spec: &ScanSpec, known: &HashMap<PathBuf, Digest>) -> Result<(Node, ScanResult), Report<SealError>> {
+pub fn seal_reusing(
+    root: &Path,
+    policy: ReadPolicy,
+    spec: &ScanSpec,
+    known: &HashMap<PathBuf, Digest>,
+) -> Result<(Node, ScanResult), Report<SealError>> {
     let mut res = ScanResult::default();
     let node = walk(root, Path::new(""), true, policy, spec, known, &mut res)?;
     Ok((node, res))
@@ -147,8 +156,7 @@ pub fn seal_reusing(root: &Path, policy: ReadPolicy, spec: &ScanSpec, known: &Ha
 pub fn finish_root(root: &Path, policy: ReadPolicy) -> Result<(), Report<SealError>> {
     let meta = fs::symlink_metadata(root).pass()?;
     if meta.is_dir() {
-        fs::set_permissions(root, Permissions::from_mode(policy.exec_mode()))
-            .pass()?;
+        fs::set_permissions(root, Permissions::from_mode(policy.exec_mode())).pass()?;
         set_mtime(root)?;
     }
     Ok(())
@@ -193,10 +201,18 @@ fn walk(
             size += n as u64;
         }
         drop(f);
-        let mode = if exec { policy.exec_mode() } else { policy.file_mode() };
+        let mode = if exec {
+            policy.exec_mode()
+        } else {
+            policy.file_mode()
+        };
         fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
         set_mtime(path)?;
-        Ok(Node::file_from_parts(exec, size, Digest(*h.finalize().as_bytes())))
+        Ok(Node::file_from_parts(
+            exec,
+            size,
+            Digest(*h.finalize().as_bytes()),
+        ))
     } else if ft.is_dir() {
         let mut entries = BTreeMap::new();
         for e in fs::read_dir(path).pass()? {
@@ -206,7 +222,11 @@ fn walk(
             let child = walk(&e.path(), &rel.join(&name), false, policy, spec, known, res)?;
             entries.insert(name.as_bytes().to_vec(), child);
         }
-        let mode = if is_root { policy.exec_mode() | 0o200 } else { policy.exec_mode() };
+        let mode = if is_root {
+            policy.exec_mode() | 0o200
+        } else {
+            policy.exec_mode()
+        };
         fs::set_permissions(path, Permissions::from_mode(mode)).pass()?;
         set_mtime(path)?;
         Ok(Node::dir(entries).pass()?)
@@ -224,10 +244,20 @@ pub fn set_mtime(path: &Path) -> Result<(), Report<SealError>> {
     };
     let times = [t, t];
     // SAFETY: valid NUL-terminated path and a two-element timespec array.
-    let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    let r = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
     if r != 0 {
         let e = io::Error::last_os_error();
-        return Err(passed(io::Error::new(e.kind(), format!("setting mtime of {}: {e}", path.display()))));
+        return Err(passed(io::Error::new(
+            e.kind(),
+            format!("setting mtime of {}: {e}", path.display()),
+        )));
     }
     Ok(())
 }
@@ -244,17 +274,27 @@ struct Scanner<'a> {
 
 impl<'a> Scanner<'a> {
     fn new(spec: &'a ScanSpec) -> Self {
-        let longest = spec.forbidden.iter().map(|f| f.bytes.len()).max().unwrap_or(0);
+        let longest = spec
+            .forbidden
+            .iter()
+            .map(|f| f.bytes.len())
+            .max()
+            .unwrap_or(0);
         Scanner {
             spec,
             carry: Vec::new(),
-            keep: (HASH_HEX_LEN - 1).max(longest.saturating_sub(1)).max(EXCERPT_CONTEXT),
+            keep: (HASH_HEX_LEN - 1)
+                .max(longest.saturating_sub(1))
+                .max(EXCERPT_CONTEXT),
             carry_offset: 0,
         }
     }
 
     fn feed(&mut self, chunk: &[u8], rel: &Path, res: &mut ScanResult) {
-        if self.spec.candidates.is_empty() && self.spec.nix.is_empty() && self.spec.forbidden.is_empty() {
+        if self.spec.candidates.is_empty()
+            && self.spec.nix.is_empty()
+            && self.spec.forbidden.is_empty()
+        {
             return;
         }
         let mut window = std::mem::take(&mut self.carry);
@@ -323,7 +363,11 @@ fn scan_hex(buf: &[u8], candidates: &HashSet<Digest>, refs: &mut BTreeSet<Digest
 }
 
 /// Every 32-character window of Nix base32 is checked against the candidates' hash parts.
-fn scan_nix(buf: &[u8], candidates: &HashMap<[u8; NIX_HASH_LEN], NixPath>, refs: &mut BTreeSet<NixPath>) {
+fn scan_nix(
+    buf: &[u8],
+    candidates: &HashMap<[u8; NIX_HASH_LEN], NixPath>,
+    refs: &mut BTreeSet<NixPath>,
+) {
     let mut i = 0;
     while i < buf.len() {
         if !is_nix_base32(buf[i]) {
@@ -336,7 +380,8 @@ fn scan_nix(buf: &[u8], candidates: &HashMap<[u8; NIX_HASH_LEN], NixPath>, refs:
         }
         if i - start >= NIX_HASH_LEN {
             for w in start..=(i - NIX_HASH_LEN) {
-                let part: &[u8; NIX_HASH_LEN] = buf[w..w + NIX_HASH_LEN].try_into().expect("window");
+                let part: &[u8; NIX_HASH_LEN] =
+                    buf[w..w + NIX_HASH_LEN].try_into().expect("window");
                 if let Some(p) = candidates.get(part) {
                     refs.insert(p.clone());
                 }
@@ -354,7 +399,13 @@ mod tests {
         let d = Digest::of(b"x");
         let other = Digest::of(b"y");
         let cands: HashSet<_> = [d].into();
-        let text = format!("../../{}/{}/f and {} and 0{}", &d.to_hex()[..2], d.to_hex(), other.to_hex(), d.to_hex());
+        let text = format!(
+            "../../{}/{}/f and {} and 0{}",
+            &d.to_hex()[..2],
+            d.to_hex(),
+            other.to_hex(),
+            d.to_hex()
+        );
         let mut refs = BTreeSet::new();
         scan_hex(text.as_bytes(), &cands, &mut refs);
         assert_eq!(refs, [d].into());
@@ -371,13 +422,24 @@ mod tests {
         let hex = d.to_hex();
         let mut res = ScanResult::default();
         let mut sc = Scanner::new(&spec);
-        sc.feed(format!("zz{}", &hex[..10]).as_bytes(), Path::new("f"), &mut res);
-        sc.feed(format!("{}zz/xin-NO", &hex[10..]).as_bytes(), Path::new("f"), &mut res);
+        sc.feed(
+            format!("zz{}", &hex[..10]).as_bytes(),
+            Path::new("f"),
+            &mut res,
+        );
+        sc.feed(
+            format!("{}zz/xin-NO", &hex[10..]).as_bytes(),
+            Path::new("f"),
+            &mut res,
+        );
         sc.feed(b"NCE/o", Path::new("f"), &mut res);
         assert_eq!(res.refs, [d].into());
         assert_eq!(res.captures_total, 1);
         let c = &res.captures[0];
-        assert_eq!((c.path.as_path(), c.pattern.as_str()), (Path::new("f"), "sandbox root"));
+        assert_eq!(
+            (c.path.as_path(), c.pattern.as_str()),
+            (Path::new("f"), "sandbox root")
+        );
         assert_eq!(c.offset, 2 + 64 + 2);
         assert!(c.excerpt.contains("/xin-NONCE/o"), "{}", c.excerpt);
     }
@@ -391,7 +453,11 @@ mod tests {
         let mut res = ScanResult::default();
         let mut sc = Scanner::new(&spec);
         for _ in 0..30 {
-            sc.feed("x /home/u/a ".repeat(10).as_bytes(), Path::new("f"), &mut res);
+            sc.feed(
+                "x /home/u/a ".repeat(10).as_bytes(),
+                Path::new("f"),
+                &mut res,
+            );
         }
         assert_eq!(res.captures_total, 300);
         assert_eq!(res.captures.len(), MAX_CAPTURES);
@@ -409,8 +475,16 @@ mod tests {
         let mut res = ScanResult::default();
         let mut sc = Scanner::new(&spec);
         // Split across chunks; a bare hash part (no /nix/store prefix) counts too, as in Nix.
-        sc.feed(b"#!/bin/sh\nexec /nix/store/rcykw2a14017ig", Path::new("f"), &mut res);
-        sc.feed(b"sv3jnkvd66dyb8krn6-greet/bin/greet; zz", Path::new("f"), &mut res);
+        sc.feed(
+            b"#!/bin/sh\nexec /nix/store/rcykw2a14017ig",
+            Path::new("f"),
+            &mut res,
+        );
+        sc.feed(
+            b"sv3jnkvd66dyb8krn6-greet/bin/greet; zz",
+            Path::new("f"),
+            &mut res,
+        );
         assert_eq!(res.nix_refs, [p].into());
     }
 }

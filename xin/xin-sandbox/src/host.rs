@@ -64,7 +64,10 @@ pub enum Event {
     Started,
     /// The child's setup failed: nothing of the job ran.
     Failed(String),
-    Exit { code: Option<i32>, signal: Option<i32> },
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
     /// The host is gone (or may no longer fork): whatever the child did is unknown.
     Gone(String),
 }
@@ -147,19 +150,32 @@ impl Host {
             (store.root().join("o"), false),
             (store.root().join("tmp"), true),
         ];
-        let argv = spec.job.argv.iter().map(|a| OsString::from_vec(a.clone())).collect();
+        let argv = spec
+            .job
+            .argv
+            .iter()
+            .map(|a| OsString::from_vec(a.clone()))
+            .collect();
         let mut prep = prepare(store, &spec.job, &nonce, vec![], limits, argv, false)?;
         prep.spec.fork_host = Some(exposed.clone());
         prep.spec.env.push((HOST_VAR.into(), SERVER_PATH.into()));
         fs::write(prep.spec.etc.join("xin/fork-host.py"), SERVER).pass()?;
 
         let logs = dir_stage(store)?;
-        let open_log = |name: &str| -> Result<std::fs::File> { Ok(fs::File::create(logs.payload().join(name)).pass()?.into_file()) };
+        let open_log = |name: &str| -> Result<std::fs::File> {
+            Ok(fs::File::create(logs.payload().join(name))
+                .pass()?
+                .into_file())
+        };
         let cg = sup.job(&format!("host-{nonce}"), limits).pass()?;
         let (conn, theirs) = Conn::pair().pass()?;
         let mut cmd = Command::new("bwrap");
         // Its own process group, as a cold job's: the terminal's Ctrl-C is for xin.
-        cmd.args(bwrap::args(&prep.spec)).stdin(Stdio::null()).stdout(open_log("stdout")?).stderr(open_log("stderr")?).process_group(0);
+        cmd.args(bwrap::args(&prep.spec))
+            .stdin(Stdio::null())
+            .stdout(open_log("stdout")?)
+            .stderr(open_log("stderr")?)
+            .process_group(0);
         let mut hook = cg.pre_exec_hook().pass()?;
         let fd = theirs.as_raw_fd();
         // SAFETY: write(2), sched_setaffinity(2) and dup2(2).
@@ -174,7 +190,9 @@ impl Host {
         };
         let start_wall = Timestamp::now();
         let start = Instant::now();
-        let child = cmd.spawn().map_err(io_ctx("spawning bwrap for a fork host"))?;
+        let child = cmd
+            .spawn()
+            .map_err(io_ctx("spawning bwrap for a fork host"))?;
         drop(theirs);
 
         let shared = Arc::new(Shared {
@@ -222,7 +240,12 @@ impl Host {
 
     pub fn phase(&self) -> Phase {
         self.check_alive();
-        self.shared.state.lock().expect("not poisoned").phase.clone()
+        self.shared
+            .state
+            .lock()
+            .expect("not poisoned")
+            .phase
+            .clone()
     }
 
     /// Wait until the prelude has run (or failed), at most `timeout`.
@@ -238,7 +261,12 @@ impl Host {
             if left.is_zero() {
                 return Phase::Starting;
             }
-            drop(self.shared.changed.wait_timeout(st, left.min(Duration::from_millis(50))).expect("not poisoned"));
+            drop(
+                self.shared
+                    .changed
+                    .wait_timeout(st, left.min(Duration::from_millis(50)))
+                    .expect("not poisoned"),
+            );
         }
     }
 
@@ -273,7 +301,8 @@ impl Host {
 
     /// Its stderr so far: where a failed prelude says why.
     pub fn stderr(&self) -> String {
-        String::from_utf8_lossy(&fs::read(self.logs.payload().join("stderr")).unwrap_or_default()).into_owned()
+        String::from_utf8_lossy(&fs::read(self.logs.payload().join("stderr")).unwrap_or_default())
+            .into_owned()
     }
 
     /// `path` as the host sees it, if it binds it.
@@ -282,7 +311,11 @@ impl Host {
             let rest = path.strip_prefix(dir).ok()?;
             let rest = rest.to_str()?;
             let root = format!("/xin-{}/.host/{i}", self.nonce);
-            Some(if rest.is_empty() { root } else { format!("{root}/{rest}") })
+            Some(if rest.is_empty() {
+                root
+            } else {
+                format!("{root}/{rest}")
+            })
         })
     }
 
@@ -298,8 +331,16 @@ impl Host {
         logs: [BorrowedFd; 2],
     ) -> Result<std::result::Result<(u64, Receiver<Event>), String>> {
         let mut mounts = vec![
-            Value::object([("kind", Value::str("rw")), ("from", Value::str("/proc")), ("at", Value::str("/proc"))]),
-            Value::object([("kind", Value::str("rw")), ("from", Value::str("/dev")), ("at", Value::str("/dev"))]),
+            Value::object([
+                ("kind", Value::str("rw")),
+                ("from", Value::str("/proc")),
+                ("at", Value::str("/proc")),
+            ]),
+            Value::object([
+                ("kind", Value::str("rw")),
+                ("from", Value::str("/dev")),
+                ("at", Value::str("/dev")),
+            ]),
             Value::object([("kind", Value::str("dir")), ("at", Value::str("/homeless"))]),
         ];
         for m in spec.mounts() {
@@ -307,19 +348,33 @@ impl Host {
                 Mount::Ro(p, at) => ("ro", p, at),
                 Mount::Rw(p, at) => ("rw", p, at),
                 Mount::Symlink(to, at) => {
-                    mounts.push(Value::object([("kind", Value::str("symlink")), ("to", Value::str(to)), ("at", Value::str(at))]));
+                    mounts.push(Value::object([
+                        ("kind", Value::str("symlink")),
+                        ("to", Value::str(to)),
+                        ("at", Value::str(at)),
+                    ]));
                     continue;
                 }
             };
             let Some(from) = self.host_path(&from) else {
-                return Ok(Err(format!("{} is outside what the host binds", from.display())));
+                return Ok(Err(format!(
+                    "{} is outside what the host binds",
+                    from.display()
+                )));
             };
-            mounts.push(Value::object([("kind", Value::str(kind)), ("from", Value::str(from)), ("at", Value::str(at))]));
+            mounts.push(Value::object([
+                ("kind", Value::str(kind)),
+                ("from", Value::str(from)),
+                ("at", Value::str(at)),
+            ]));
         }
         let mut env = Vec::new();
         for (k, v) in spec.environment() {
             let (Some(k), Some(v)) = (k.to_str(), v.to_str()) else {
-                return Ok(Err(format!("the variable {} isn't text", k.to_string_lossy())));
+                return Ok(Err(format!(
+                    "the variable {} isn't text",
+                    k.to_string_lossy()
+                )));
             };
             env.push(Value::Array(vec![Value::str(k), Value::str(v)]));
         }
@@ -332,7 +387,12 @@ impl Host {
             ("cwd", Value::str(spec.cwd())),
             ("env", Value::Array(env)),
             ("argv", Value::str(argv)),
-            ("cpus", cpus.map_or(Value::Null, |c| Value::Array(c.iter().map(|&c| Value::Int(c as i64)).collect()))),
+            (
+                "cpus",
+                cpus.map_or(Value::Null, |c| {
+                    Value::Array(c.iter().map(|&c| Value::Int(c as i64)).collect())
+                }),
+            ),
         ]);
         let (tx, rx) = channel();
         {
@@ -343,9 +403,14 @@ impl Host {
             st.jobs.insert(id, tx);
             st.forked += 1;
         }
-        let sent = self.conn.lock().expect("not poisoned").send(&msg, &[cgroup, logs[0], logs[1]]);
+        let sent = self
+            .conn
+            .lock()
+            .expect("not poisoned")
+            .send(&msg, &[cgroup, logs[0], logs[1]]);
         if let Err(e) = sent {
-            self.shared.set(Phase::Gone(format!("sending it a job: {e}")));
+            self.shared
+                .set(Phase::Gone(format!("sending it a job: {e}")));
             return Ok(Err(format!("the host is gone: {e}")));
         }
         Ok(Ok((id, rx)))
@@ -370,9 +435,25 @@ impl Host {
         self.cg.kill_and_wait(Duration::from_secs(10)).pass()?;
         let _ = self.child.lock().expect("not poisoned").wait();
         let usage = self.cg.usage().pass()?;
-        let stdout = store.put_log_file(&self.logs.payload().join("stdout")).pass()?;
-        let stderr = store.put_log_file(&self.logs.payload().join("stderr")).pass()?;
-        let record = host_record(&self.identity, &self.spec.id, self.start_wall, wall, ready_after, &phase, self.spec.cpus, forked, &usage, stdout, stderr);
+        let stdout = store
+            .put_log_file(&self.logs.payload().join("stdout"))
+            .pass()?;
+        let stderr = store
+            .put_log_file(&self.logs.payload().join("stderr"))
+            .pass()?;
+        let record = host_record(
+            &self.identity,
+            &self.spec.id,
+            self.start_wall,
+            wall,
+            ready_after,
+            &phase,
+            self.spec.cpus,
+            forked,
+            &usage,
+            stdout,
+            stderr,
+        );
         let record = store.put_exec_record(&self.identity, &record).pass()?;
         let r = HostRecord {
             record,
@@ -410,7 +491,16 @@ fn read_events(conn: &mut Conn, shared: &Shared, start: Instant) {
             }
             "unsafe" => {
                 let names: Vec<String> = match msg.get("threads") {
-                    Some(Value::Array(a)) => a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect(),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| {
+                            if let Value::Str(s) = v {
+                                Some(s.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
                     _ => vec![],
                 };
                 let hung = matches!(msg.get("hung"), Some(Value::Bool(true)));
@@ -436,7 +526,11 @@ fn read_events(conn: &mut Conn, shared: &Shared, start: Instant) {
                 };
                 let mut st = shared.state.lock().expect("not poisoned");
                 let done = !matches!(event, Event::Started);
-                let tx = if done { st.jobs.remove(&(id as u64)) } else { st.jobs.get(&(id as u64)).cloned() };
+                let tx = if done {
+                    st.jobs.remove(&(id as u64))
+                } else {
+                    st.jobs.get(&(id as u64)).cloned()
+                };
                 if let Some(tx) = tx {
                     let _ = tx.send(event);
                 }
@@ -453,12 +547,22 @@ pub(crate) fn body_words(fork: &crate::fork::Fork) -> String {
         crate::fork::Part::Text(_) => "/tmp/xin-script.py".to_owned(),
         crate::fork::Part::File(f) => f.clone(),
     };
-    if fork.args.trim().is_empty() { body } else { format!("{body} {}", fork.args.trim()) }
+    if fork.args.trim().is_empty() {
+        body
+    } else {
+        format!("{body} {}", fork.args.trim())
+    }
 }
 
 /// Write what the cold script's here-documents would write into the job's `/tmp`.
 pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()> {
-    let text = |t: &str| if t.ends_with('\n') { t.to_owned() } else { format!("{t}\n") };
+    let text = |t: &str| {
+        if t.ends_with('\n') {
+            t.to_owned()
+        } else {
+            format!("{t}\n")
+        }
+    };
     fs::write(scratch.join("xin-run.py"), crate::fork::RUNNER).pass()?;
     for (i, p) in fork.prelude.iter().enumerate() {
         if let crate::fork::Part::Text(t) = p {
@@ -474,13 +578,20 @@ pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()
 /// Whether a host of `identity` was found unsafe before (D-82): its prelude left threads
 /// running at the fork. Then no host of it is started again (the verdict is the prelude's).
 pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
-    Ok(store.exec_records(identity).pass()?.into_iter().rev().find_map(|(_, r)| match r {
-        Value::Object(m) if m.get("status") == Some(&Value::str("unsafe")) => match m.get("detail") {
-            Some(Value::Str(d)) => Some(d.clone()),
-            _ => Some("its prelude left threads running".into()),
-        },
-        _ => None,
-    }))
+    Ok(store
+        .exec_records(identity)
+        .pass()?
+        .into_iter()
+        .rev()
+        .find_map(|(_, r)| match r {
+            Value::Object(m) if m.get("status") == Some(&Value::str("unsafe")) => {
+                match m.get("detail") {
+                    Some(Value::Str(d)) => Some(d.clone()),
+                    _ => Some("its prelude left threads running".into()),
+                }
+            }
+            _ => None,
+        }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -551,4 +662,3 @@ fn host_record(
     })
     .expect("a record is plain data")
 }
-

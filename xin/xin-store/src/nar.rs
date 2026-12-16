@@ -49,7 +49,10 @@ fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
         while left > 0 {
             let n = f.read(&mut buf[..usize::try_from(left.min(1 << 20)).expect("fits")])?;
             if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{}: changed while hashing", p.display())));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{}: changed while hashing", p.display()),
+                ));
             }
             h.update(&buf[..n]);
             left -= n as u64;
@@ -58,7 +61,9 @@ fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
         h.update(&[0u8; 8][..pad]);
     } else if ft.is_dir() {
         put(h, b"directory");
-        let mut names: Vec<_> = fs::read_dir(p)?.map(|e| e.map(|e| e.file_name())).collect::<io::Result<_>>()?;
+        let mut names: Vec<_> = fs::read_dir(p)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<io::Result<_>>()?;
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         for name in names {
             put(h, b"entry");
@@ -70,7 +75,10 @@ fn node(h: &mut Sha256, p: &Path) -> io::Result<()> {
             put(h, b")");
         }
     } else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a file, symlink or directory", p.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: not a file, symlink or directory", p.display()),
+        ));
     }
     put(h, b")");
     Ok(())
@@ -82,7 +90,10 @@ pub fn nar_hash(path: &Path) -> io::Result<String> {
     put(&mut h, b"nix-archive-1");
     node(&mut h, path)?;
     let digest: [u8; 32] = h.finalize().into();
-    Ok(format!("sha256-{}", base64::engine::general_purpose::STANDARD.encode(digest)))
+    Ok(format!(
+        "sha256-{}",
+        base64::engine::general_purpose::STANDARD.encode(digest)
+    ))
 }
 
 #[cfg(test)]
@@ -102,16 +113,31 @@ mod tests {
         fs::set_permissions(root.join("run"), std::fs::Permissions::from_mode(0o755)).unwrap();
         fs_err::os::unix::fs::symlink("../a", root.join("sub/link")).unwrap();
         let ours = nar_hash(&root).unwrap();
-        assert!(ours.starts_with("sha256-") && ours.len() == 7 + 44, "{ours}");
+        assert!(
+            ours.starts_with("sha256-") && ours.len() == 7 + 44,
+            "{ours}"
+        );
         let Ok(out) = std::process::Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command", "hash", "path", "--type", "sha256", "--sri"])
+            .args([
+                "--extra-experimental-features",
+                "nix-command",
+                "hash",
+                "path",
+                "--type",
+                "sha256",
+                "--sri",
+            ])
             .arg(&root)
             .output()
         else {
             eprintln!("nix not installed: only the shape is checked");
             return;
         };
-        assert!(out.status.success(), "nix hash path: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "nix hash path: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(ours, String::from_utf8(out.stdout).unwrap().trim());
     }
 }

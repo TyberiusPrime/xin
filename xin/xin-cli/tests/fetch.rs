@@ -34,8 +34,13 @@ fn a_git_fetch_without_a_commit_says_what_it_pinned() {
     fs::write(repo.join("a.txt"), "A").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "one"]);
-    for (rev, what) in [("", "the default branch's head now"), (r#", "rev": "main""#, "what main names now")] {
-        let dir = tmp.path().join(if rev.is_empty() { "none" } else { "main" });
+    for (rev, what) in [
+        ("", "the default branch's head now"),
+        (r#", "rev": "main""#, "what main names now"),
+    ] {
+        let dir = tmp
+            .path()
+            .join(if rev.is_empty() { "none" } else { "main" });
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("xin.json"),
@@ -48,7 +53,12 @@ fn a_git_fetch_without_a_commit_says_what_it_pinned() {
         let want = "\n          git without a commit: pinned to ";
         let at = out.find(want).unwrap_or_else(|| panic!("{out}"));
         let line = out[at + 1..].lines().next().unwrap();
-        assert!(line.contains(&format!(", {what}; \"xin lock update 'src/lib'\" takes the newest")), "{line}");
+        assert!(
+            line.contains(&format!(
+                ", {what}; \"xin lock update 'src/lib'\" takes the newest"
+            )),
+            "{line}"
+        );
         let again = text(&xin(&dir, &["build"]));
         assert!(!again.contains("git without a commit"), "{again}");
     }

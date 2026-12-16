@@ -33,8 +33,8 @@ use std::sync::Mutex;
 
 use fs_err as fs;
 use pyo3::prelude::*;
-use xin_store::{Pass, Passed, Report, passed};
 use xin_store::Value;
+use xin_store::{Pass, Passed, Report, passed};
 
 include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
 
@@ -160,7 +160,14 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let _pipe = NoSigpipe::new();
     let mut to = ch.stdin.take().expect("piped");
     let mut from = ch.stdout.take().expect("piped");
-    let mut parent = Parent { root: &root, host, rounds: 0, served: MadeFrom::new(), read: MadeFrom::new(), reported: false };
+    let mut parent = Parent {
+        root: &root,
+        host,
+        rounds: 0,
+        served: MadeFrom::new(),
+        read: MadeFrom::new(),
+        reported: false,
+    };
     let served = parent.serve(&mut to, &mut from);
     drop(to);
     parent.host.child(ch.id(), false);
@@ -175,10 +182,16 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let done = served?;
     if !status.success() {
         let program = program.display().to_string();
-        return Err(if parent.reported { Report::new(PyError::Reported(program)) } else { Report::new(PyError::Failed(program)) });
+        return Err(if parent.reported {
+            Report::new(PyError::Reported(program))
+        } else {
+            Report::new(PyError::Failed(program))
+        });
     }
     let Some(done) = done else {
-        return Err(Report::new(PyError::Protocol("ended without a graph".into())));
+        return Err(Report::new(PyError::Protocol(
+            "ended without a graph".into(),
+        )));
     };
     let editors = editor::declared(&done)?;
     let mut ev = finish(&root, &program, program_fp, parent.served, done)?;
@@ -215,7 +228,10 @@ impl Drop for NoSigpipe {
             let mut pipe: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut pipe);
             libc::sigaddset(&mut pipe, libc::SIGPIPE);
-            let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            let zero = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
             while libc::sigtimedwait(&pipe, std::ptr::null_mut(), &zero) == libc::SIGPIPE {}
             libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
         }
@@ -224,7 +240,13 @@ impl Drop for NoSigpipe {
 
 /// Write the graph, the `.xin/py/` tree and the stubs from the child's `done` message.
 /// `served`: the project files the program was given (D-75), what the graph was made from.
-fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, served: MadeFrom, done: Value) -> Result<Evaluation> {
+fn finish(
+    root: &Path,
+    program: &Path,
+    program_fp: Option<xin_store::Digest>,
+    served: MadeFrom,
+    done: Value,
+) -> Result<Evaluation> {
     let mut sources: Vec<Value> = served
         .keys()
         .map(|p| Value::str(p.strip_prefix(root).unwrap_or(p).to_string_lossy()))
@@ -233,7 +255,9 @@ fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, se
     // What the graph was made from: `xin build` keeps these files in the snapshot (D-66).
     let mut graph = field(&done, "graph")?.clone();
     let Value::Object(g) = &mut graph else {
-        return Err(Report::new(PyError::Protocol("the graph is not an object".into())));
+        return Err(Report::new(PyError::Protocol(
+            "the graph is not an object".into(),
+        )));
     };
     g.insert("sources".into(), Value::Array(sources));
     let text = String::from_utf8(graph.pretty()).expect("pretty JSON is UTF-8");
@@ -247,7 +271,10 @@ fn finish(root: &Path, program: &Path, program_fp: Option<xin_store::Digest>, se
     let mut modules = BTreeMap::new();
     if let Some(Value::Array(ms)) = obj(&done)?.get("modules") {
         for m in ms {
-            modules.insert(str_field(m, "name")?.to_owned(), PathBuf::from(str_field(m, "path")?));
+            modules.insert(
+                str_field(m, "name")?.to_owned(),
+                PathBuf::from(str_field(m, "path")?),
+            );
         }
     }
     let stubs = match obj(&done)?.get("stubs") {
@@ -278,7 +305,9 @@ impl Parent<'_> {
     /// Answer requests until the child is done (its `done` message) or gone (`None`).
     fn serve(&mut self, to: &mut impl Write, from: &mut impl Read) -> Result<Option<Value>> {
         loop {
-            let Some(msg) = recv(from)? else { return Ok(None) };
+            let Some(msg) = recv(from)? else {
+                return Ok(None);
+            };
             match str_field(&msg, "t")? {
                 "read" => {
                     let reply = self.read(&msg)?;
@@ -289,7 +318,8 @@ impl Parent<'_> {
                     send(to, &reply).pass()?;
                 }
                 "print" => {
-                    let stderr = matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
+                    let stderr =
+                        matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
                     self.host.output(str_field(&msg, "text")?, stderr);
                 }
                 "message" => {
@@ -312,7 +342,11 @@ impl Parent<'_> {
                     send(to, &Value::object([("exists", Value::Array(exists))])).pass()?;
                 }
                 "done" => return Ok(Some(msg)),
-                other => return Err(Report::new(PyError::Protocol(format!("unknown message {other:?}")))),
+                other => {
+                    return Err(Report::new(PyError::Protocol(format!(
+                        "unknown message {other:?}"
+                    ))));
+                }
             }
         }
     }
@@ -323,10 +357,12 @@ impl Parent<'_> {
     fn leaf(&self, graph: &Value, job: &str) -> Option<PathBuf> {
         let node = get(get(graph, "nodes")?, job)?;
         match get(node, "kind") {
-            Some(Value::Str(k)) if k == "ingest" || k == "reference" => match get(get(node, "drv")?, "path") {
-                Some(Value::Str(p)) => Some(self.root.join(p)),
-                _ => None,
-            },
+            Some(Value::Str(k)) if k == "ingest" || k == "reference" => {
+                match get(get(node, "drv")?, "path") {
+                    Some(Value::Str(p)) => Some(self.root.join(p)),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -335,10 +371,14 @@ impl Parent<'_> {
     /// is made from from now on (D-117): fingerprinted the first time, before anything reads
     /// them, here or in an IFD round.
     fn sources(&mut self, graph: &Value) {
-        let Some(Value::Object(nodes)) = get(graph, "nodes") else { return };
+        let Some(Value::Object(nodes)) = get(graph, "nodes") else {
+            return;
+        };
         for node in nodes.values() {
             let leaf = matches!(get(node, "kind"), Some(Value::Str(k)) if k == "ingest" || k == "reference");
-            if let (true, Some(Value::Str(p))) = (leaf, get(node, "drv").and_then(|d| get(d, "path"))) {
+            if let (true, Some(Value::Str(p))) =
+                (leaf, get(node, "drv").and_then(|d| get(d, "path")))
+            {
                 let p = self.root.join(p);
                 let p = fs::canonicalize(&p).unwrap_or(p);
                 if let std::collections::btree_map::Entry::Vacant(e) = self.read.entry(p) {
@@ -353,7 +393,9 @@ impl Parent<'_> {
         let graph = field(msg, "graph")?;
         self.sources(graph);
         let Value::Array(reqs) = field(msg, "reqs")? else {
-            return Err(Report::new(PyError::Protocol("reqs: expected an array".into())));
+            return Err(Report::new(PyError::Protocol(
+                "reqs: expected an array".into(),
+            )));
         };
         let mut wanted = Vec::new();
         for r in reqs {
@@ -362,10 +404,18 @@ impl Parent<'_> {
                 wanted.push((job.to_owned(), out.to_owned()));
             }
         }
-        let built = if wanted.is_empty() { Ok(()) } else { self.build(graph, &wanted) };
+        let built = if wanted.is_empty() {
+            Ok(())
+        } else {
+            self.build(graph, &wanted)
+        };
         let mut answers = Vec::new();
         for r in reqs {
-            let (job, out, path) = (str_field(r, "job")?, str_field(r, "output")?, str_field(r, "path")?);
+            let (job, out, path) = (
+                str_field(r, "job")?,
+                str_field(r, "output")?,
+                str_field(r, "path")?,
+            );
             let listing = matches!(get(r, "ls"), Some(Value::Bool(true)));
             let base = match (self.leaf(graph, job), &built) {
                 (Some(src), _) => src,
@@ -375,7 +425,11 @@ impl Parent<'_> {
                 }
                 (None, Ok(())) => ifd_path(self.root, &wanted, job, out),
             };
-            let p = if path.is_empty() { base } else { base.join(path) };
+            let p = if path.is_empty() {
+                base
+            } else {
+                base.join(path)
+            };
             let real = matches!(get(r, "real"), Some(Value::Bool(true)));
             answers.push(if real {
                 // Where it really is (`node.version`): a Nix node's link resolves into /nix/store.
@@ -387,7 +441,10 @@ impl Parent<'_> {
                 // A listing (D-67): the names, sorted.
                 match fs::read_dir(&p) {
                     Ok(it) => {
-                        let mut names: Vec<String> = it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                        let mut names: Vec<String> = it
+                            .flatten()
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect();
                         names.sort();
                         ok(Value::Array(names.into_iter().map(Value::Str).collect()))
                     }
@@ -408,14 +465,21 @@ impl Parent<'_> {
         let p = Path::new(p);
         let inside = p.is_absolute()
             && p.starts_with(self.root)
-            && p.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
+            && p.components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::RootDir | std::path::Component::Normal(_)
+                )
+            });
         inside.then(|| p.to_owned())
     }
 
     /// The program's code at `path`, a file or package directory of the project (D-75).
     fn code(&mut self, path: &str) -> Value {
         let Some(p) = self.in_project(path) else {
-            return err(format!("{path} is outside the project: code comes from the project or from nodes"));
+            return err(format!(
+                "{path} is outside the project: code comes from the project or from nodes"
+            ));
         };
         match code_at(&p) {
             Ok((reply, files)) => {
@@ -458,10 +522,16 @@ impl Parent<'_> {
         let jobs: Vec<&str> = export.keys().copied().collect();
         let mut graph = graph.clone();
         if let Value::Object(g) = &mut graph {
-            let entries = export
-                .iter()
-                .map(|(j, outs)| (*j, Value::Array(outs.iter().map(|o| Value::str(*o)).collect())));
-            g.insert("exports".into(), Value::object([(IFD_EXPORT, Value::object(entries))]));
+            let entries = export.iter().map(|(j, outs)| {
+                (
+                    *j,
+                    Value::Array(outs.iter().map(|o| Value::str(*o)).collect()),
+                )
+            });
+            g.insert(
+                "exports".into(),
+                Value::object([(IFD_EXPORT, Value::object(entries))]),
+            );
         }
         let file = self.root.join(IFD_GRAPH);
         fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
@@ -473,8 +543,16 @@ impl Parent<'_> {
 /// without hidden ones and `__pycache__`), or `{"missing": true}`; and the files it holds,
 /// each fingerprinted before it was read (D-109).
 fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
-    fn walk(dir: &Path, rel: &Path, out: &mut BTreeMap<String, Value>, files: &mut MadeFrom) -> Result<(), String> {
-        let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    fn walk(
+        dir: &Path,
+        rel: &Path,
+        out: &mut BTreeMap<String, Value>,
+        files: &mut MadeFrom,
+    ) -> Result<(), String> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -488,14 +566,20 @@ fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
             } else if name.ends_with(".py") {
                 let fp = fingerprint(&path);
                 let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                out.insert(rel.join(&name).to_string_lossy().into_owned(), Value::Str(text));
+                out.insert(
+                    rel.join(&name).to_string_lossy().into_owned(),
+                    Value::Str(text),
+                );
                 files.insert(path, fp);
             }
         }
         Ok(())
     }
     match fs::metadata(p) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Value::object([("missing", Value::Bool(true))]), MadeFrom::new())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((
+            Value::object([("missing", Value::Bool(true))]),
+            MadeFrom::new(),
+        )),
         Err(e) => Err(e.to_string()),
         Ok(m) if m.is_dir() => {
             let (mut out, mut files) = (BTreeMap::new(), MadeFrom::new());
@@ -505,7 +589,10 @@ fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
         Ok(_) => {
             let fp = fingerprint(p);
             let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
-            Ok((Value::object([("file", Value::Str(text))]), MadeFrom::from([(p.to_owned(), fp)])))
+            Ok((
+                Value::object([("file", Value::Str(text))]),
+                MadeFrom::from([(p.to_owned(), fp)]),
+            ))
         }
     }
 }
@@ -513,13 +600,31 @@ fn code_at(p: &Path) -> Result<(Value, MadeFrom), String> {
 /// The extension modules the program may load (D-76); the rest of `lib-dynload` is missing.
 const EXTENSIONS: &[&str] = &[
     // asyncio doesn't import without these
-    "_asyncio", "_socket", "select", "_posixsubprocess",
+    "_asyncio",
+    "_socket",
+    "select",
+    "_posixsubprocess",
     // the xin library, its readers, struct, base64
-    "_json", "_csv", "_struct", "binascii", "_heapq", "math",
+    "_json",
+    "_csv",
+    "_struct",
+    "binascii",
+    "_heapq",
+    "math",
     // hashlib without openssl
-    "_sha2", "_blake2", "_md5", "_sha1", "_sha3", "_hmac",
+    "_sha2",
+    "_blake2",
+    "_md5",
+    "_sha1",
+    "_sha3",
+    "_hmac",
     // harmless and plausible in a program; random is seeded
-    "_bisect", "unicodedata", "array", "cmath", "_statistics", "_random",
+    "_bisect",
+    "unicodedata",
+    "array",
+    "cmath",
+    "_statistics",
+    "_random",
 ];
 
 /// The program's sandbox, besides the `xin` binary (D-75, D-76): bwrap arguments that bind
@@ -535,7 +640,10 @@ fn sandbox_binds(exe: &Path) -> Vec<OsString> {
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     EXTENSIONS.contains(&name.split('.').next().unwrap_or(""))
                 })
                 .collect();
@@ -559,11 +667,19 @@ fn sandbox_binds(exe: &Path) -> Vec<OsString> {
     }
     let mut args: Vec<OsString> = Vec::new();
     for b in &binds {
-        args.extend([OsString::from("--ro-bind"), b.as_os_str().to_owned(), b.as_os_str().to_owned()]);
+        args.extend([
+            OsString::from("--ro-bind"),
+            b.as_os_str().to_owned(),
+            b.as_os_str().to_owned(),
+        ]);
     }
     args.extend([OsString::from("--tmpfs"), dynload.as_os_str().to_owned()]);
     for m in &allowed {
-        args.extend([OsString::from("--ro-bind"), m.as_os_str().to_owned(), m.as_os_str().to_owned()]);
+        args.extend([
+            OsString::from("--ro-bind"),
+            m.as_os_str().to_owned(),
+            m.as_os_str().to_owned(),
+        ]);
     }
     args
 }
@@ -597,7 +713,11 @@ fn ifd_export(wanted: &[(String, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
 /// Where `job:out` is in the IFD view: at the job id if the job exports only `out` (D-61).
 fn ifd_path(root: &Path, wanted: &[(String, String)], job: &str, out: &str) -> PathBuf {
     let base = root.join(IFD_VIEW).join(job);
-    if ifd_export(wanted)[job].iter().eq(["out"].iter()) { base } else { base.join(out) }
+    if ifd_export(wanted)[job].iter().eq(["out"].iter()) {
+        base
+    } else {
+        base.join(out)
+    }
 }
 
 // ---------------------------------------------------------------- messages
@@ -643,7 +763,9 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
 fn str_field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     match field(v, key)? {
         Value::Str(s) => Ok(s),
-        _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected a string")))),
+        _ => Err(Report::new(PyError::Protocol(format!(
+            "{key:?}: expected a string"
+        )))),
     }
 }
 
@@ -653,10 +775,14 @@ fn strings(v: &Value, key: &str) -> Result<Vec<String>> {
             .iter()
             .map(|x| match x {
                 Value::Str(s) => Ok(s.clone()),
-                _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected strings")))),
+                _ => Err(Report::new(PyError::Protocol(format!(
+                    "{key:?}: expected strings"
+                )))),
             })
             .collect(),
-        _ => Err(Report::new(PyError::Protocol(format!("{key:?}: expected an array")))),
+        _ => Err(Report::new(PyError::Protocol(format!(
+            "{key:?}: expected an array"
+        )))),
     }
 }
 
@@ -709,7 +835,11 @@ fn write_stubs(root: &Path, stubs: &str) -> io::Result<()> {
 /// `.xin/py/`: what language servers need to resolve `import` after `xin.use` (D-59): stubs
 /// of the `xin` package (its public API, not its source) and every module the evaluation used,
 /// as symlinks.
-fn py_tree(root: &Path, modules: &BTreeMap<String, PathBuf>, stubs: Option<&str>) -> io::Result<()> {
+fn py_tree(
+    root: &Path,
+    modules: &BTreeMap<String, PathBuf>,
+    stubs: Option<&str>,
+) -> io::Result<()> {
     ignore_xin_dir(root)?;
     let tree = root.join(".xin/py");
     fs::create_dir_all(&tree)?;
@@ -728,7 +858,11 @@ fn py_tree(root: &Path, modules: &BTreeMap<String, PathBuf>, stubs: Option<&str>
         write_stubs(root, stubs)?;
     }
     for (name, path) in modules {
-        let link = if path.is_dir() { tree.join(name) } else { tree.join(format!("{name}.py")) };
+        let link = if path.is_dir() {
+            tree.join(name)
+        } else {
+            tree.join(format!("{name}.py"))
+        };
         fs_err::os::unix::fs::symlink(path, link)?;
     }
     Ok(())
@@ -753,7 +887,10 @@ pub fn ensure_stubs(root: &Path) -> Result<bool> {
 }
 
 fn format_err(py: Python<'_>, e: &PyErr) -> String {
-    let tb = e.traceback(py).and_then(|t| t.format().ok()).unwrap_or_default();
+    let tb = e
+        .traceback(py)
+        .and_then(|t| t.format().ok())
+        .unwrap_or_default();
     format!("{tb}{e}")
 }
 
@@ -772,7 +909,8 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         libc::dup2(2, 1);
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
         libc::dup2(null, 0);
-        *PROTO.lock().expect("not poisoned") = Some((File::from_raw_fd(pin), File::from_raw_fd(pout)));
+        *PROTO.lock().expect("not poisoned") =
+            Some((File::from_raw_fd(pin), File::from_raw_fd(pout)));
     }
     pyo3::append_to_inittab!(_xin);
     init_python();
@@ -780,7 +918,8 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         install_library(py)?;
         let run = py.import("xin._run")?;
         let (project, program) = (project.to_string_lossy(), program.to_string_lossy());
-        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs))?.extract()
+        run.call_method1("main", (project.as_ref(), program.as_ref(), stubs))?
+            .extract()
     });
     let code = code.unwrap_or_else(|e| {
         // A bug of xin's, not the program's output (D-77): to the real stderr.
@@ -795,7 +934,13 @@ pub fn child(project: &Path, program: &Path, stubs: bool) -> ! {
         1
     });
     // What the program printed: the process exits without finalizing Python.
-    let _ = Python::attach(|py| py.run(c"import sys; sys.stdout.flush(); sys.stderr.flush()", None, None));
+    let _ = Python::attach(|py| {
+        py.run(
+            c"import sys; sys.stdout.flush(); sys.stderr.flush()",
+            None,
+            None,
+        )
+    });
     std::process::exit(code);
 }
 
@@ -818,7 +963,11 @@ fn init_python() {
         cfg.write_bytecode = 0;
         cfg.install_signal_handlers = 1;
         let home = std::ffi::CString::new(env!("XIN_PY_HOME")).expect("no NUL");
-        check(ffi::PyConfig_SetBytesString(&mut cfg, &mut cfg.home, home.as_ptr()));
+        check(ffi::PyConfig_SetBytesString(
+            &mut cfg,
+            &mut cfg.home,
+            home.as_ptr(),
+        ));
         check(ffi::Py_InitializeFromConfig(&cfg));
         ffi::PyConfig_Clear(&mut cfg);
     }
@@ -831,9 +980,14 @@ unsafe fn check(st: pyo3::ffi::PyStatus) {
             "?".into()
         } else {
             // SAFETY: CPython's error message, a static C string.
-            unsafe { std::ffi::CStr::from_ptr(st.err_msg) }.to_string_lossy().into_owned()
+            unsafe { std::ffi::CStr::from_ptr(st.err_msg) }
+                .to_string_lossy()
+                .into_owned()
         };
-        eprintln!("xin: can't initialise Python ({}): {msg}", env!("XIN_PY_HOME"));
+        eprintln!(
+            "xin: can't initialise Python ({}): {msg}",
+            env!("XIN_PY_HOME")
+        );
         std::process::exit(1);
     }
 }
@@ -874,7 +1028,15 @@ fn install_library(py: Python<'_>) -> PyResult<()> {
     py.run(LIBRARY_FINDER, None, None)
 }
 
-fn module(name: &str) -> Option<&'static (&'static str, bool, &'static str, &'static str, &'static [u8])> {
+fn module(
+    name: &str,
+) -> Option<&'static (
+    &'static str,
+    bool,
+    &'static str,
+    &'static str,
+    &'static [u8],
+)> {
     MODULES.iter().find(|m| m.0 == name)
 }
 
@@ -896,7 +1058,9 @@ mod _xin {
         let v = parse(msg)?;
         py.detach(|| {
             let mut g = PROTO.lock().expect("not poisoned");
-            let (r, w) = g.as_mut().ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
+            let (r, w) = g
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
             super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))?;
             match recv(r) {
                 Ok(Some(a)) => Ok(String::from_utf8(a.encode()).expect("JSON is UTF-8")),
@@ -911,7 +1075,9 @@ mod _xin {
     fn send(msg: &str) -> PyResult<()> {
         let v = parse(msg)?;
         let mut g = PROTO.lock().expect("not poisoned");
-        let (_, w) = g.as_mut().ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
+        let (_, w) = g
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("no parent"))?;
         super::send(w, &v).map_err(|e| PyRuntimeError::new_err(format!("parent: {e}")))
     }
 
@@ -938,7 +1104,12 @@ mod _xin {
     /// `text` (code) or `file` (a shell expression for its path). Rendered by the executor's
     /// code, so that it can check what `meta.fork` says.
     #[pyfunction]
-    fn fork_script(interpreter: String, prelude: Vec<(String, String)>, body: (String, String), args: String) -> PyResult<String> {
+    fn fork_script(
+        interpreter: String,
+        prelude: Vec<(String, String)>,
+        body: (String, String),
+        args: String,
+    ) -> PyResult<String> {
         use xin_sandbox::fork::{Fork, Part};
         let part = |(k, v): (String, String)| match k.as_str() {
             "text" => Ok(Part::Text(v)),

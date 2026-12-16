@@ -4,8 +4,8 @@
 
 use std::fmt;
 
-use xin_store::{Passed, Report};
 use xin_store::report::IntoReport;
+use xin_store::{Passed, Report};
 
 /// What went wrong, in words for the user.
 #[derive(Debug)]
@@ -82,7 +82,10 @@ impl<T> Context<T> for Option<T> {
 /// After an error's message: its trace, if asked for (see [`show_trace`]).
 pub(crate) fn print_trace<C: ?Sized>(report: &Report<C>) {
     if show_trace() {
-        eprintln!("\nerror trace (outermost first):\n{}", xin_store::report::trace(report));
+        eprintln!(
+            "\nerror trace (outermost first):\n{}",
+            xin_store::report::trace(report)
+        );
     }
 }
 

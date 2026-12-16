@@ -10,7 +10,10 @@ use std::collections::BTreeSet;
 /// Everything reachable from `roots` (roots included), following `next`. Fails with the
 /// first error `next` returns. To skip nodes, filter them out of what `next` yields (or
 /// return an empty list for them).
-pub fn reach<N, E, I>(roots: impl IntoIterator<Item = N>, mut next: impl FnMut(&N) -> Result<I, E>) -> Result<BTreeSet<N>, E>
+pub fn reach<N, E, I>(
+    roots: impl IntoIterator<Item = N>,
+    mut next: impl FnMut(&N) -> Result<I, E>,
+) -> Result<BTreeSet<N>, E>
 where
     N: Ord + Clone,
     I: IntoIterator<Item = N>,
@@ -31,7 +34,10 @@ where
 /// depth-first post-order): roots in the order given, each node's successors in the order
 /// `next` yields them, each node once. On a cycle, the node that closes it is not
 /// followed again, so it may come before a node it reaches.
-pub fn post_order<N, E, I>(roots: impl IntoIterator<Item = N>, mut next: impl FnMut(&N) -> Result<I, E>) -> Result<Vec<N>, E>
+pub fn post_order<N, E, I>(
+    roots: impl IntoIterator<Item = N>,
+    mut next: impl FnMut(&N) -> Result<I, E>,
+) -> Result<Vec<N>, E>
 where
     N: Ord + Clone,
     I: IntoIterator<Item = N>,
@@ -105,7 +111,13 @@ mod tests {
     #[test]
     fn error_from_next() {
         let g = graph(&[(1, &[2]), (2, &[3]), (3, &[])]);
-        let next = |n: &u32| if *n == 3 { Err(format!("no {n}")) } else { Ok(g[n].clone()) };
+        let next = |n: &u32| {
+            if *n == 3 {
+                Err(format!("no {n}"))
+            } else {
+                Ok(g[n].clone())
+            }
+        };
         assert_eq!(reach([1], next).unwrap_err(), "no 3");
         assert_eq!(post_order([1], next).unwrap_err(), "no 3");
     }
