@@ -113,6 +113,10 @@ The output is a directory holding the file, named after the URL (or `filename=`)
 what `xin.fetch` takes for a URL: mirrors as a list, `unpack="tar"` and `strip=1`,
 `user_agent=` (default wget's own) and `headers=`, and also `wget_args=` (`["--timeout=600"]`).
 
+It takes turns at its server with the fetches there: one download at a time, unless
+`xin.configure_fetch` allows more. A server that turns away one request right after another
+wants a pause: `xin.configure_fetch("example.org", delay="2s")`.
+
 The first download is pinned in `xin.lock`, and later builds use the pin. Unlike a fetch, it
 is identified by its recipe until then: another URL or another nixpkgs downloads again (the
 same bytes keep the pin, and nothing downstream rebuilds). Use `xin.fetch` where it works.
