@@ -140,7 +140,24 @@ def unawaited(v: object, at: str) -> None:
             unawaited(x, at)
 
 
+_IS_USER: dict[str, bool] = {}
+"""`is_user` by filename: asked for every frame of every declaration. Valid while `USED_NODES`
+has as many entries (it only grows) and the project is the same: `_IS_USER_FOR`."""
+_IS_USER_FOR: tuple[int, str] = (0, "")
+
+
 def is_user(filename: str) -> bool:
+    global _IS_USER_FOR
+    if (len(USED_NODES), PROJECT) != _IS_USER_FOR:
+        _IS_USER.clear()
+        _IS_USER_FOR = (len(USED_NODES), PROJECT)
+    hit = _IS_USER.get(filename)
+    if hit is None:
+        hit = _IS_USER[filename] = _is_user(filename)
+    return hit
+
+
+def _is_user(filename: str) -> bool:
     if _used_node(filename) is not None:
         return True
     if not PROJECT or not filename.startswith(PROJECT + "/"):
