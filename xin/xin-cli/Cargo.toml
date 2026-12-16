@@ -8,21 +8,21 @@ autobins = false
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
-fs-err = "3.3.2"
-jiff = "1.1.1"
-libc = "0.2.191"
+libc.workspace = true
+fs-err.workspace = true
+jiff.workspace = true
 petgraph = { version = "0.8", default-features = false, features = ["graphmap", "std"] }
 xin-graph = { version = "0.1.0", path = "../xin-graph" }
 xin-py = { version = "0.1.0", path = "../xin-py" }
 xin-remote = { version = "0.1.0", path = "../xin-remote" }
 xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
-zstd = "0.14.5"
+zstd.workspace = true
 
 [[bin]]
 name = "xin"
 path = "src/main.rs"
 
 [dev-dependencies]
-insta = { version = "1", features = ["filters"] }
-tempfile = "3.27.0"
+insta.workspace = true
+tempfile.workspace = true

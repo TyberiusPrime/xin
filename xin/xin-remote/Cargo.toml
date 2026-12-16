@@ -1,25 +1,25 @@
 [package]
-name = "xin-remote"
-description = "xin's remote stores: the xin server and its client (D-47, D-48)"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
+  name = "xin-remote"
+  version.workspace = true
+  edition.workspace = true
+  description = "xin's remote stores: the xin server and its client (D-47, D-48)"
+  license.workspace = true
 
 [dependencies]
-xin-store = { version = "0.1.0", path = "../xin-store" }
-base64 = "0.23.1"
-serde = { version = "1", features = ["derive"] }
-serde_with = "3"
-blake3 = "1.8.9"
-ed25519-dalek = "3.0.0"
-fs-err = "3.3.2"
-thiserror = "2.0.21"
-tiny_http = "0.12.0"
-ureq = "3.6.0"
-zstd = "0.14.5"
-jiff = "1.1.1"
+  base64.workspace = true
+  blake3.workspace = true
+  ed25519-dalek = "3.0.0"
+  fs-err.workspace = true
+  jiff.workspace = true
+  serde.workspace = true
+  serde_with.workspace = true
+  thiserror.workspace = true
+  tiny_http = "0.12.0"
+  ureq = "3.6.0"
+  xin-store = { path = "../xin-store", version = "0.1.0" }
+  zstd.workspace = true
 
 [dev-dependencies]
-insta = { version = "1", features = ["filters"] }
-tempfile = "3.27.0"
-ureq = "3.6.0"
+  insta.workspace = true
+  tempfile.workspace = true
+  ureq = "3.6.0"

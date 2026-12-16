@@ -1,26 +1,25 @@
 [package]
-name = "xin-store"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
+  name = "xin-store"
+  version.workspace = true
+  edition.workspace = true
+  license.workspace = true
 
 [dependencies]
-base64 = "0.23.1"
-blake3 = "1.8.9"
-error-stack = "0.8.0"
-fs-err = "3.3.2"
-jiff = "1.1.1"
-libc = "0.2.191"
-memchr = "2.8.3"
-serde_json = "1.0.154"
-serde_path_to_error = "0.1"
-serde = { version = "1", features = ["derive"] }
-serde_with = "3"
-sha2 = "0.11.3"
-thiserror = "2.0.21"
-zstd = "0.14.5"
+  base64.workspace = true
+  blake3.workspace = true
+  error-stack.workspace = true
+  fs-err.workspace = true
+  jiff.workspace = true
+  libc.workspace = true
+  memchr = "2.8.3"
+  serde.workspace = true
+  serde_json.workspace = true
+  serde_path_to_error = "0.1"
+  serde_with.workspace = true
+  sha2.workspace = true
+  thiserror.workspace = true
+  zstd.workspace = true
 
 [dev-dependencies]
-fs-err = "3.3.2"
-insta = { version = "1", features = ["filters"] }
-tempfile = "3.27.0"
+  insta = { version = "1", features = ["filters"] }
+  tempfile.workspace = true
