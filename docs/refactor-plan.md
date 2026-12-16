@@ -112,6 +112,16 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 - One model: compute the roots to keep, sweep the rest. gc, `store prune`, `forget` and
   pruned clones (D-100) become different root sets (and actions) over the same traversal
   helpers from Phase 1c. Every existing command and flag stays.
+- **Status (done):** `xin-store/src/keep.rs` is the model: which snapshots stay (`window` with a
+  `Policy`: the retention rules, prune's `--before` and views), what a snapshot roots (`Roots`,
+  `snapshot_objects`), one closure over objects, Nix paths and copied imports (`Sources::close`:
+  lenient over one store for gc, strict over several for a pruned clone), the pins jobs used
+  (`PinsUsed`, D-100 and D-113: pruned clones and `pins_to_prune` share it), and the listing of
+  sharded directories. gc, `store prune`, `forget` and pruned clones keep their own actions
+  (delete objects, sweep history and pins, trash, copy) over those. `forget`'s fixed point is
+  `walk::reach`. Checked against the old code: with both in one binary, every gc, history prune,
+  pruned-clone plan and forget of the test suite (27, 11, 7, 7) gave the same report. Lines:
+  about the same (+130 with the new tests); the duplicated rules are gone.
 
 ## Phase 1f: CLI structure
 

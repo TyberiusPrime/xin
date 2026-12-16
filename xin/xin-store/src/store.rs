@@ -1185,51 +1185,43 @@ impl Store {
     /// Returned: for each of `ohs`, what keeps it (empty: removed, or with `dry_run` it would
     /// be). Claims that name them stay: a job whose output is gone runs again.
     pub fn forget(&self, ohs: &BTreeSet<Id>, dry_run: bool) -> Result<BTreeMap<Id, Vec<Id>>> {
-        // Who refers to each of them: one pass over the manifests.
+        // Who refers to each of them, and what each of them refers to among them: one pass
+        // over the manifests.
         let mut referrers: BTreeMap<Id, Vec<Id>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
-        let m = self.root.join("m");
-        let shards = match fs::read_dir(&m) {
-            Ok(it) => it.collect::<io::Result<Vec<_>>>().pass()?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(passed(e)),
-        };
-        for shard in shards {
-            for e in fs::read_dir(shard.path()).pass()? {
-                let name = e.pass()?.file_name();
-                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
-                    continue;
-                };
-                let Ok(d) = Digest::from_hex(hex) else {
-                    continue;
-                };
-                let other = Id::new(HashKind::Oh, d);
-                if !self.has_object(&other) {
-                    continue;
-                }
-                for r in self.refs(&other)? {
-                    if r != other
-                        && let Some(v) = referrers.get_mut(&r)
-                    {
-                        v.push(other);
+        let mut within: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        for e in crate::keep::sharded_entries(self, "m")? {
+            let name = e.file_name();
+            let Some(d) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".json"))
+                .and_then(|hex| Digest::from_hex(hex).ok())
+            else {
+                continue;
+            };
+            let other = Id::new(HashKind::Oh, d);
+            if !self.has_object(&other) {
+                continue;
+            }
+            for r in self.refs(&other)? {
+                if r != other
+                    && let Some(v) = referrers.get_mut(&r)
+                {
+                    v.push(other);
+                    if ohs.contains(&other) {
+                        within.entry(other).or_default().push(r);
                     }
                 }
             }
         }
-        // Kept: referred to by an object that stays (outside the set, or kept); to a fixed point.
-        let mut kept: BTreeSet<Id> = BTreeSet::new();
-        loop {
-            let more: Vec<Id> = referrers
-                .iter()
-                .filter(|(oh, by)| {
-                    !kept.contains(*oh) && by.iter().any(|o| !ohs.contains(o) || kept.contains(o))
-                })
-                .map(|(oh, _)| *oh)
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            kept.extend(more);
-        }
+        // Kept: what an object outside the set refers to, and what that refers to in turn.
+        let outside = referrers
+            .iter()
+            .filter(|(_, by)| by.iter().any(|o| !ohs.contains(o)))
+            .map(|(oh, _)| *oh);
+        let kept = crate::walk::reach(outside, |oh| {
+            Ok::<_, std::convert::Infallible>(within.get(oh).cloned().unwrap_or_default())
+        })
+        .unwrap_or_else(|e| match e {});
         let mut out = BTreeMap::new();
         for (oh, by) in referrers {
             let keeping: Vec<Id> = by

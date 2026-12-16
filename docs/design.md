@@ -3501,7 +3501,7 @@ IFD results through them. They cluttered the project and its completions.
   leaves empty, as `remove_view` does), so existing projects are cleaned up too.
 
 **D-113. `xin store prune` forgets the pins only pruned snapshots used** (implemented:
-`pins_to_prune` in `xin-cli/src/main.rs`; refines D-23, D-100, D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
+`pins_to_prune` in `xin-cli/src/main.rs`, `PinsUsed` in `xin-store/src/keep.rs`; refines D-23, D-100, D-105). The project's `xin.lock` was never pruned (D-23): which entries the graph still uses
 can't be told from the graph alone, and a pin dropped by mistake is silently pinned again to
 whatever the source serves then. So it only grew: every URL, branch and netbuild recipe ever
 tried stayed. Prune knows better than the graph: snapshot results name the lock keys each job
@@ -3523,7 +3523,7 @@ used (D-100), and prune decides which snapshots stay.
 - D-23's "never pruned" stays true of builds: nothing else removes entries.
 
 **D-114. Older snapshots keep their targets' runtime closure, not their build closure**
-(implemented: `full` in `xin-store/src/gc.rs`, `target_outputs` in
+(implemented: `full` in `xin-store/src/keep.rs`, `snapshot_roots` in `xin-store/src/gc.rs`, `target_outputs` in
 `xin-graph/src/snapshot.rs`; refines D-41, D-53, D-61). GC kept, for every snapshot in its window, the outputs of every job
 and every job's recipe inputs: the whole build closure. Under `xin watch` every save is a
 snapshot and all of today's are kept, so every version of every intermediate made today stayed,
@@ -3568,7 +3568,7 @@ not anything needs it, so the next `xin build` would run the job again.
   GC, is for later: it needs care while `xin watch` may start a new version that wants them.
 
 **D-116. The project declares how long its history keeps results: `xin.retention`**
-(implemented: `Retention` in `xin-store/src/gc.rs`, `declared_retention` in
+(implemented: `Retention` in `xin-store/src/keep.rs`, `declared_retention` in
 `xin-cli/src/main.rs`; refines
 D-41, D-105, D-113, D-114). GC's activity window (D-41) suits a project worked on now and then;
 one built by a cron job every hour, or a test project, wants "the last 10". The policy belongs

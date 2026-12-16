@@ -2965,29 +2965,12 @@ fn pins_to_prune(
     kept: &BTreeMap<Id, BTreeSet<xin_store::Keep>>,
 ) -> Res<PinsToPrune> {
     let l = LockFile::load(lock).pass()?;
-    let (mut keys, mut jobs) = (BTreeSet::new(), BTreeSet::new());
-    let lock_key = |v: &xin_store::Value| match v {
-        xin_store::Value::Str(k) => Id::parse_as(xin_store::HashKind::Lock, k).ok(),
-        _ => None,
-    };
+    let mut used = xin_store::PinsUsed::default();
     for snap in kept.keys() {
         match s.snapshot_result(snap).pass()? {
             Some(xin_store::Value::Object(r)) => {
-                let Some(xin_store::Value::Object(js)) = r.get("jobs") else {
-                    continue;
-                };
-                let per_job = r.get("lock_per_job") == Some(&xin_store::Value::Bool(true));
-                for (id, j) in js {
-                    match (per_job, j) {
-                        (true, xin_store::Value::Object(j)) => {
-                            if let Some(xin_store::Value::Array(a)) = j.get("lock") {
-                                keys.extend(a.iter().filter_map(lock_key));
-                            }
-                        }
-                        _ => {
-                            jobs.insert(id.clone());
-                        }
-                    }
+                if let Some(xin_store::Value::Object(js)) = r.get("jobs") {
+                    used.add(&r, js);
                 }
             }
             _ => {
@@ -2998,7 +2981,7 @@ fn pins_to_prune(
                 {
                     let before =
                         LockFile::parse(lock, &fs::read(s.object_path(&oh)).pass()?).pass()?;
-                    keys.extend(before.entries().map(|(k, _)| *k));
+                    used.keys.extend(before.entries().map(|(k, _)| *k));
                 }
             }
         }
@@ -3012,11 +2995,7 @@ fn pins_to_prune(
         .min();
     let gone = l
         .entries()
-        .filter(|(k, e)| {
-            !keys.contains(*k)
-                && e.used_by.is_disjoint(&jobs)
-                && oldest_s.is_some_and(|t| e.first_pinned < t)
-        })
+        .filter(|(k, e)| !used.contains(k, e) && oldest_s.is_some_and(|t| e.first_pinned < t))
         .map(|(k, e)| {
             let kind = match &e.spec {
                 xin_store::Value::Object(m) => match m.get("kind") {

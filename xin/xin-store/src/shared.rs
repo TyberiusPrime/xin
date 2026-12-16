@@ -416,13 +416,16 @@ impl Store {
         Ok(true)
     }
 
+    /// Where the recipe of `ih` is (`d/`).
+    pub(crate) fn recipe_path(&self, ih: &Id) -> std::path::PathBuf {
+        self.root()
+            .join("d")
+            .join(format!("{}.json", ih.digest.sharded_path()))
+    }
+
     /// The recipe of `ih` (`d/`), if this store has it.
     pub fn recipe(&self, ih: &Id) -> Result<Option<Value>> {
-        let path = self
-            .root()
-            .join("d")
-            .join(format!("{}.json", ih.digest.sharded_path()));
-        match fs::read(&path) {
+        match fs::read(self.recipe_path(ih)) {
             Ok(data) => Ok(Some(Value::decode_lenient(&data).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(passed(e)),

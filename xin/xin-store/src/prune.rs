@@ -16,6 +16,7 @@ use fs_err as fs;
 use crate::canon::Value;
 use crate::hash::{HashKind, Id};
 use crate::history::HistoryEntry;
+use crate::keep::{PinsUsed, Roots, Sources, job_ih, obj, snapshot_objects, str_of};
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
@@ -65,20 +66,6 @@ fn ok_state(state: &str) -> bool {
             | "fetched"
             | "resolved"
     )
-}
-
-fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
-    match v {
-        Value::Object(m) => Some(m),
-        _ => None,
-    }
-}
-
-fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a str> {
-    match m.get(k) {
-        Some(Value::Str(s)) => Some(s),
-        _ => None,
-    }
 }
 
 fn sharded(dir: &str, id: &Id, ext: &str) -> String {
@@ -173,8 +160,7 @@ impl<'a> Plan<'a> {
         let mut bad = Vec::new();
         let mut kept = BTreeMap::new();
         let mut ihs = BTreeSet::new();
-        let mut roots: BTreeSet<Id> = BTreeSet::new();
-        let mut nix_roots: BTreeSet<NixPath> = BTreeSet::new();
+        let mut roots = Roots::default();
         for id in wanted {
             let Some(j) = all_jobs.get(id).and_then(obj) else {
                 bad.push(format!("{id} (not in this build)"));
@@ -185,17 +171,8 @@ impl<'a> Plan<'a> {
                 bad.push(format!("{id} ({state})"));
                 continue;
             }
-            crate::gc::collect_refs(
-                j.get("outputs").unwrap_or(&Value::Null),
-                &mut roots,
-                &mut nix_roots,
-            );
-            if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
-                nix_roots.insert(p);
-            }
-            if let Some(ih) = str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok()) {
-                ihs.insert(ih);
-            }
+            roots.add_job(j, None);
+            ihs.extend(job_ih(j));
             kept.insert(id.clone(), Value::Object(j.clone()));
         }
         if !bad.is_empty() {
@@ -207,21 +184,7 @@ impl<'a> Plan<'a> {
             ))));
         }
         // The snapshot's own objects: graph, source files. The locks are cut down below.
-        if let Some(id) = str_of(m, "graph").and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
-            roots.insert(id);
-        }
-        for v in m
-            .get("sources")
-            .and_then(obj)
-            .into_iter()
-            .flat_map(|s| s.values())
-        {
-            if let Value::Str(s) = v
-                && let Ok(id) = Id::parse_as(HashKind::Oh, s)
-            {
-                roots.insert(id);
-            }
-        }
+        roots.objects.extend(snapshot_objects(m, false));
 
         let mut records = BTreeSet::new();
         let mut pruned = Pruned {
@@ -264,7 +227,7 @@ impl<'a> Plan<'a> {
                 records.insert((si, format!("{alt}/{e}")));
             }
             if let Some(recipe) = s.recipe(ih)? {
-                crate::gc::collect_refs(&recipe, &mut roots, &mut nix_roots);
+                roots.add(&recipe);
             }
             // The attempt that made the claim: its record and logs.
             let c = Value::decode_lenient(&fs::read(s.root().join(&claim)).pass()?).pass()?;
@@ -292,68 +255,37 @@ impl<'a> Plan<'a> {
         }
 
         // Objects and Nix paths, closed over references; a copied Nix import is an object.
-        let find = |oh: &Id| {
-            srcs.iter()
-                .position(|s| s.has_object(oh) && !s.is_glue(oh))
-                .or_else(|| srcs.iter().position(|s| s.available(oh)))
-        };
+        let sources = Sources::strict(srcs.clone());
+        let closure = sources.close(roots)?;
         let mut nix: BTreeMap<NixPath, NixImport> = BTreeMap::new();
         let mut archives = Vec::new();
+        for p in closure.nix {
+            let rec = sources
+                .nix_import(&p)?
+                .ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
+            // An archived path takes what it was made from along (D-106).
+            archives.extend(sources.nix_archive(&p)?);
+            nix.insert(p, rec);
+        }
+        // Each object from its store, after what it references; an object's Nix references
+        // must be imported before it is committed: a copied import's object comes first.
         let mut src_of: BTreeMap<Id, usize> = BTreeMap::new();
         let mut deps: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
-        let mut todo: Vec<Id> = roots.into_iter().collect();
-        let mut nix_todo: Vec<NixPath> = nix_roots.into_iter().collect();
-        while !todo.is_empty() || !nix_todo.is_empty() {
-            while let Some(oh) = todo.pop() {
-                if src_of.contains_key(&oh) {
-                    continue;
-                }
-                let si = find(&oh).ok_or(StoreError::MissingRef(oh))?;
-                src_of.insert(oh, si);
-                let refs = srcs[si].refs(&oh)?;
-                todo.extend(refs.iter().copied());
-                deps.insert(oh, refs);
-                nix_todo.extend(srcs[si].nix_refs(&oh)?);
-            }
-            while let Some(p) = nix_todo.pop() {
-                if nix.contains_key(&p) {
-                    continue;
-                }
-                let rec = srcs
-                    .iter()
-                    .find_map(|s| s.nix_import(&p).transpose())
-                    .transpose()?
-                    .ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
-                nix_todo.extend(rec.refs.iter().cloned());
-                if let ImportMode::Copied(oh) = rec.mode {
-                    todo.push(oh);
-                }
-                // An archived path takes what it was made from along (D-106).
-                if let Some(a) = srcs
-                    .iter()
-                    .find_map(|s| s.nix_archive(&p).transpose())
-                    .transpose()?
-                {
-                    nix_todo.extend(a.paths.iter().cloned());
-                    archives.push(a);
-                }
-                nix.insert(p, rec);
-            }
-        }
-        // An object's Nix references must be imported before it is committed: a copied
-        // import's object comes first.
-        for (oh, d) in deps.iter_mut() {
-            let si = src_of[oh];
-            for p in srcs[si].nix_refs(oh)? {
+        for oh in closure.objects {
+            let si = sources.find(&oh).ok_or(StoreError::MissingRef(oh))?;
+            let mut d = srcs[si].refs(&oh)?;
+            for p in srcs[si].nix_refs(&oh)? {
                 if let Some(NixImport {
                     mode: ImportMode::Copied(c),
                     ..
                 }) = nix.get(&p)
-                    && c != oh
+                    && *c != oh
                 {
                     d.push(*c);
                 }
             }
+            src_of.insert(oh, si);
+            deps.insert(oh, d);
         }
         let order = crate::walk::post_order(deps.keys().copied(), |oh| {
             Ok::<_, StoreError>(deps[oh].iter().copied())
@@ -374,26 +306,9 @@ impl<'a> Plan<'a> {
             _ => BTreeMap::new(),
         };
         // The locks, with only the pins the kept jobs used.
-        let keep = match result.get("lock_per_job") {
-            Some(Value::Bool(true)) => {
-                let mut keys = BTreeSet::new();
-                for j in kept.values().filter_map(obj) {
-                    for k in j.get("lock").into_iter().flat_map(|l| match l {
-                        Value::Array(a) => a.as_slice(),
-                        _ => &[],
-                    }) {
-                        if let Value::Str(k) = k
-                            && let Ok(k) = Id::parse_as(HashKind::Lock, k)
-                        {
-                            keys.insert(k);
-                        }
-                    }
-                }
-                KeepPins::Keys(keys)
-            }
-            _ => KeepPins::UsedBy(kept.keys().cloned().collect()),
-        };
-        pruned.pins_by_name = matches!(keep, KeepPins::UsedBy(_));
+        let mut used = PinsUsed::default();
+        used.add(&result, &kept);
+        pruned.pins_by_name = result.get("lock_per_job") != Some(&Value::Bool(true));
         let record = match from.snapshot_record(snap)? {
             Value::Object(r) => r,
             _ => {
@@ -409,25 +324,18 @@ impl<'a> Plan<'a> {
             }) else {
                 return Ok(None);
             };
-            let si = find(&oh).ok_or(StoreError::MissingRef(oh))?;
+            let si = sources.find(&oh).ok_or(StoreError::MissingRef(oh))?;
             let path = srcs[si].mount_source(&oh)?;
             let mut l =
                 crate::lock::LockFile::parse(Path::new("xin.lock"), &fs::read(&path).pass()?)
                     .map_err(|e| StoreError::Invalid(format!("snapshot {snap}: its lock: {e}")))?;
             let before = l.entries().count();
-            match &keep {
-                KeepPins::Keys(k) => {
-                    l.retain_keys(k);
-                }
-                KeepPins::UsedBy(jobs) => {
-                    let k: BTreeSet<Id> = l
-                        .entries()
-                        .filter(|(_, e)| !e.used_by.is_disjoint(jobs))
-                        .map(|(k, _)| *k)
-                        .collect();
-                    l.retain_keys(&k);
-                }
-            }
+            let k: BTreeSet<Id> = l
+                .entries()
+                .filter(|(k, e)| used.contains(k, e))
+                .map(|(k, _)| *k)
+                .collect();
+            l.retain_keys(&k);
             Ok(Some((l.render(), l.entries().count(), before)))
         };
         let lock_before = lock(record.get("config_before"))?;
@@ -584,14 +492,6 @@ impl<'a> Plan<'a> {
         pruned.snapshot = snap;
         Ok(pruned)
     }
-}
-
-/// Which lock entries a pruned clone keeps.
-enum KeepPins {
-    /// The ones the kept jobs used, as the snapshot recorded.
-    Keys(BTreeSet<Id>),
-    /// Older snapshots don't say: the ones whose `used_by` names a kept job.
-    UsedBy(BTreeSet<String>),
 }
 
 /// The names in a directory; none if it doesn't exist.

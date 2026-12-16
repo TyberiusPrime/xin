@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::canon::Value;
 use crate::codec::{from_slice, to_value};
-use crate::gc::{Keep, Window, obj, str_of};
 use crate::hash::{Digest, HashKind, Id};
 use crate::history::HistoryEntry;
+use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sharded_entries, str_of};
 use crate::report::{Pass, Report, passed};
 use crate::store::{Result, Store, StoreError, V1, force_remove, random_hex, write_file};
 
@@ -84,20 +84,6 @@ fn int(m: &BTreeMap<String, Value>, k: &str) -> i64 {
     }
 }
 
-/// Ids of a kind named anywhere in a value.
-fn ids_in(v: &Value, kind: HashKind, out: &mut BTreeSet<Id>) {
-    match v {
-        Value::Str(s) => {
-            if let Ok(id) = Id::parse_as(kind, s) {
-                out.insert(id);
-            }
-        }
-        Value::Array(a) => a.iter().for_each(|x| ids_in(x, kind, out)),
-        Value::Object(m) => m.values().for_each(|x| ids_in(x, kind, out)),
-        _ => {}
-    }
-}
-
 impl Store {
     fn history_dir(wt: Option<&str>) -> PathBuf {
         let refs = wt.map_or_else(PathBuf::new, |id| Path::new("worktrees").join(id));
@@ -137,24 +123,13 @@ impl Store {
     fn known_ihs(&self) -> Result<BTreeSet<Id>> {
         let mut out = BTreeSet::new();
         for (dir, suffix) in [("d", ".json"), ("x", "")] {
-            let shards = match fs::read_dir(self.root().join(dir)) {
-                Ok(it) => it,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(passed(e)),
-            };
-            for sh in shards {
-                let sh = sh.pass()?;
-                if !sh.file_type().pass()?.is_dir() {
-                    continue;
-                }
-                for e in fs::read_dir(sh.path()).pass()? {
-                    let name = e.pass()?.file_name().to_string_lossy().into_owned();
-                    let Some(hex) = name.strip_suffix(suffix) else {
-                        continue;
-                    };
-                    if let Ok(d) = Digest::from_hex(hex) {
-                        out.insert(Id::new(HashKind::Ih, d));
-                    }
+            for e in sharded_entries(self, dir)? {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if let Some(d) = name
+                    .strip_suffix(suffix)
+                    .and_then(|h| Digest::from_hex(h).ok())
+                {
+                    out.insert(Id::new(HashKind::Ih, d));
                 }
             }
         }
@@ -164,22 +139,9 @@ impl Store {
     /// Every log in `l/`, with its size.
     fn all_logs(&self) -> Result<Vec<(Id, u64)>> {
         let mut out = vec![];
-        let shards = match fs::read_dir(self.root().join("l")) {
-            Ok(it) => it,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(passed(e)),
-        };
-        for sh in shards {
-            let sh = sh.pass()?;
-            if !sh.file_type().pass()?.is_dir() {
-                continue;
-            }
-            for e in fs::read_dir(sh.path()).pass()? {
-                let e = e.pass()?;
-                if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst"))
-                {
-                    out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
-                }
+        for e in sharded_entries(self, "l")? {
+            if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst")) {
+                out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
             }
         }
         Ok(out)
@@ -212,23 +174,17 @@ impl Store {
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
+        let policy = Policy {
+            retention: opts.retention,
+            before_ms: opts.before_ms,
+            views: opts.keep.clone(),
+        };
         let Window {
             histories,
             snaps,
-            mut keep,
+            keep,
             ..
-        } = self.window(&opts.retention, now_ms)?;
-        if let Some(before) = opts.before_ms {
-            keep.retain(|_, why| why.contains(&Keep::Head) || why.contains(&Keep::Bookmark));
-            for (_, h) in &histories {
-                for e in h.iter().filter(|e| e.time_ms >= before) {
-                    keep.entry(e.snap).or_default().insert(Keep::After);
-                }
-            }
-        }
-        for s in &opts.keep {
-            keep.entry(*s).or_default().insert(Keep::View);
-        }
+        } = self.window(&policy, now_ms)?;
         let mut report = PruneReport {
             snapshots: snaps.len(),
             ..Default::default()
@@ -261,13 +217,7 @@ impl Store {
                 },
             };
             if let Some(jobs) = obj(&v).and_then(|m| m.get("jobs")).and_then(obj) {
-                for j in jobs.values().filter_map(obj) {
-                    if let Some(ih) =
-                        str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok())
-                    {
-                        live.insert(ih);
-                    }
-                }
+                live.extend(jobs.values().filter_map(obj).filter_map(job_ih));
             }
         }
         let known = self.known_ihs()?;
@@ -281,10 +231,9 @@ impl Store {
             }
         }
         let mut records: BTreeMap<Id, Vec<Record>> = BTreeMap::new();
-        let mut todo: Vec<Id> = live.iter().copied().collect();
-        while let Some(ih) = todo.pop() {
+        let live = crate::walk::reach(live, |ih| {
             let recs: Vec<Record> = self
-                .exec_records(&ih)?
+                .exec_records(ih)?
                 .into_iter()
                 .map(|(rel, v)| (rel, obj(&v).cloned().unwrap_or_default()))
                 .collect();
@@ -292,13 +241,9 @@ impl Store {
             for (_, r) in &recs {
                 ids_in(&Value::Object(r.clone()), HashKind::Ih, &mut named);
             }
-            records.insert(ih, recs);
-            for n in named {
-                if live.insert(n) {
-                    todo.push(n);
-                }
-            }
-        }
+            records.insert(*ih, recs);
+            Ok::<_, Report<StoreError>>(named)
+        })?;
 
         // Failed runs of a job that later succeeded (by job id; IH for records without one).
         let key = |ih: &Id, r: &BTreeMap<String, Value>| {
@@ -342,12 +287,7 @@ impl Store {
                 ));
             }
             dead_dirs.push(format!("x/{}", ih.digest.sharded_path()));
-            if self
-                .root()
-                .join("d")
-                .join(format!("{}.json", ih.digest.sharded_path()))
-                .exists()
-            {
+            if self.recipe_path(ih).exists() {
                 report.recipes += 1;
             }
         }
@@ -407,12 +347,7 @@ impl Store {
         }
         for (dir, ih) in dead_dirs.iter().zip(&dead) {
             let _ = fs::remove_dir(self.root().join(dir));
-            remove_file(
-                &self
-                    .root()
-                    .join("d")
-                    .join(format!("{}.json", ih.digest.sharded_path())),
-            )?;
+            remove_file(&self.recipe_path(ih))?;
         }
         for rel in &attempts {
             force_remove(&self.root().join(rel)).pass()?;

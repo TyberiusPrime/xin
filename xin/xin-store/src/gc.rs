@@ -17,7 +17,6 @@
 //! then reads the temp roots; writers write their temp root, then check the lock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -27,10 +26,13 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
-use crate::history::HistoryEntry;
-use crate::nix::{ImportMode, NixPath};
+use crate::keep::{
+    Policy, Roots, Sources, Window, job_ih, obj, sharded_entries, snapshot_objects, str_list,
+};
 use crate::report::{Pass, Report, passed};
 use crate::store::{Producer, Result, Store, StoreError};
+
+pub use crate::keep::{Keep, Retention};
 
 pub const GC_LOCK: &str = "gc.lock";
 
@@ -62,47 +64,6 @@ impl Default for GcOptions {
             only: None,
         }
     }
-}
-
-/// Which snapshots GC keeps (D-116): HEADs and bookmarks always, and the union of these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Retention {
-    /// The activity window (D-41): today, the last earlier day with changes, and the earliest
-    /// and median snapshot of this many earlier days with changes. `None`: no window.
-    pub days: Option<usize>,
-    /// The latest this many snapshots of each history (0: none).
-    pub last: usize,
-    /// The latest this many snapshots of each set of targets in each history (0: none).
-    pub last_per_target: usize,
-}
-
-impl Default for Retention {
-    fn default() -> Self {
-        Retention {
-            days: Some(30),
-            last: 0,
-            last_per_target: 0,
-        }
-    }
-}
-
-/// Why a snapshot is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Keep {
-    Head,
-    Bookmark,
-    Today,
-    LastActiveDay,
-    Earliest,
-    Median,
-    /// Made at or after the cut-off of `xin store prune --before` (D-105).
-    After,
-    /// A result view in the project is named after it (`xin-results@<snap>/`, D-105).
-    View,
-    /// One of the latest of its history ([`Retention::last`], D-116).
-    Last,
-    /// One of the latest of its set of targets ([`Retention::last_per_target`], D-116).
-    LastOfTarget,
 }
 
 #[derive(Clone, Debug)]
@@ -150,225 +111,7 @@ impl GcReport {
     }
 }
 
-/// One history entry as the window sees it.
-#[derive(Clone, Debug)]
-pub struct WindowEntry {
-    pub time_ms: i64,
-    pub snap: Id,
-    /// Did this snapshot change anything compared with what came before?
-    pub changed: bool,
-}
-
-/// The activity-based window. `day` maps unix ms to a day number (local time in
-/// production, so "today" is the user's today).
-pub fn select_window(
-    entries: &[WindowEntry],
-    now_ms: i64,
-    active_days: usize,
-    day: impl Fn(i64) -> i64,
-) -> BTreeMap<Id, BTreeSet<Keep>> {
-    let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
-    let today = day(now_ms);
-    let mut by_day: BTreeMap<i64, Vec<&WindowEntry>> = BTreeMap::new();
-    for e in entries {
-        by_day.entry(day(e.time_ms)).or_default().push(e);
-    }
-    let mut earlier_active = by_day
-        .iter()
-        .rev()
-        .filter(|(d, es)| **d < today && es.iter().any(|e| e.changed));
-    for e in by_day.get(&today).into_iter().flatten() {
-        keep.entry(e.snap).or_default().insert(Keep::Today);
-    }
-    if let Some((_, es)) = earlier_active.next() {
-        for e in es {
-            keep.entry(e.snap).or_default().insert(Keep::LastActiveDay);
-        }
-    }
-    for (_, es) in earlier_active.take(active_days) {
-        let mut changed: Vec<&&WindowEntry> = es.iter().filter(|e| e.changed).collect();
-        changed.sort_by_key(|e| (e.time_ms, e.snap));
-        keep.entry(changed[0].snap)
-            .or_default()
-            .insert(Keep::Earliest);
-        keep.entry(changed[changed.len() / 2].snap)
-            .or_default()
-            .insert(Keep::Median);
-    }
-    keep
-}
-
-/// The local calendar day of a unix ms time, as a number that sorts by date.
-pub fn local_day(ms: i64) -> i64 {
-    match jiff::Timestamp::from_millisecond(ms) {
-        Ok(t) => {
-            let d = jiff::tz::TimeZone::system().to_datetime(t).date();
-            i64::from(d.year()) * 1000 + i64::from(d.day_of_year())
-        }
-        Err(_) => ms.div_euclid(86_400_000),
-    }
-}
-
-pub(crate) fn obj(v: &Value) -> Option<&BTreeMap<String, Value>> {
-    match v {
-        Value::Object(m) => Some(m),
-        _ => None,
-    }
-}
-
-pub(crate) fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> Option<&'a str> {
-    match m.get(k) {
-        Some(Value::Str(s)) => Some(s),
-        _ => None,
-    }
-}
-
-/// A job's result, for change detection: did it work, and what did it produce.
-fn job_signature(j: &BTreeMap<String, Value>) -> String {
-    let ok = !matches!(str_of(j, "state"), Some("failed" | "blocked" | "skipped"));
-    let outputs = j
-        .get("outputs")
-        .map(|o| String::from_utf8_lossy(&o.encode()).into_owned());
-    format!("{ok} {outputs:?} {:?}", str_of(j, "nix_path"))
-}
-
-/// Strings in a value that name objects or Nix paths (recipes: base and inputs).
-pub(crate) fn collect_refs(v: &Value, objects: &mut BTreeSet<Id>, nix: &mut BTreeSet<NixPath>) {
-    match v {
-        Value::Str(s) => {
-            if let Ok(id) = Id::parse_as(HashKind::Oh, s) {
-                objects.insert(id);
-            } else if let Some(rest) = s.strip_prefix("/nix/store/") {
-                let base = rest.split('/').next().unwrap_or("");
-                if let Ok(p) = NixPath::new(&format!("/nix/store/{base}")) {
-                    nix.insert(p);
-                }
-            }
-        }
-        Value::Array(a) => a.iter().for_each(|x| collect_refs(x, objects, nix)),
-        Value::Object(m) => m.values().for_each(|x| collect_refs(x, objects, nix)),
-        _ => {}
-    }
-}
-
-/// The snapshots of every working directory and which of them keep their outputs (D-41).
-pub(crate) struct Window {
-    /// Each working directory (`None`: the project, else a clone, D-68) with its history.
-    pub histories: Vec<(Option<String>, Vec<HistoryEntry>)>,
-    /// Every snapshot in a history, with its result merged in.
-    pub snaps: BTreeMap<Id, BTreeMap<String, Value>>,
-    pub keep: BTreeMap<Id, BTreeSet<Keep>>,
-    /// The snapshots that keep their build closure (D-114): HEADs, bookmarks, the latest of
-    /// each target set in each history, and those that don't name their targets' outputs.
-    pub full: BTreeSet<Id>,
-}
-
-impl Store {
-    /// HEADs, bookmarks and the activity-based window of every working directory (D-41).
-    pub(crate) fn window(&self, retention: &Retention, now_ms: i64) -> Result<Window> {
-        // Every working directory: the project and its clones (D-68), each with its own
-        // history and HEAD.
-        let wts: Vec<Option<String>> = std::iter::once(None)
-            .chain(self.worktrees()?.into_iter().map(|w| Some(w.id)))
-            .collect();
-        let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-        let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
-        let mut histories = Vec::new();
-        let mut full = BTreeSet::new();
-        for wt in wts {
-            let history = self.history_of(wt.as_deref())?;
-            for e in &history {
-                if let std::collections::btree_map::Entry::Vacant(slot) = snaps.entry(e.snap) {
-                    let v = self.snapshot(&e.snap)?;
-                    slot.insert(obj(&v).cloned().unwrap_or_default());
-                }
-            }
-
-            // Change detection along the history.
-            let mut entries = Vec::new();
-            let mut last_job: BTreeMap<String, String> = BTreeMap::new();
-            let (mut last_graph, mut last_lock) = (None::<String>, None::<String>);
-            for e in &history {
-                let m = &snaps[&e.snap];
-                let graph = str_of(m, "graph").map(str::to_owned);
-                let lock = str_of(m, "config_after").map(str::to_owned);
-                let mut changed = graph != last_graph || lock != last_lock;
-                (last_graph, last_lock) = (graph, lock);
-                if let Some(jobs) = m.get("jobs").and_then(obj) {
-                    for (id, j) in jobs {
-                        let sig = job_signature(obj(j).unwrap_or(&BTreeMap::new()));
-                        if last_job.get(id) != Some(&sig) {
-                            changed = true;
-                            last_job.insert(id.clone(), sig);
-                        }
-                    }
-                }
-                entries.push(WindowEntry {
-                    time_ms: e.time_ms,
-                    snap: e.snap,
-                    changed,
-                });
-            }
-            if let Some(days) = retention.days {
-                for (snap, why) in select_window(&entries, now_ms, days, local_day) {
-                    keep.entry(snap).or_default().extend(why);
-                }
-            }
-            for e in history.iter().rev().take(retention.last) {
-                keep.entry(e.snap).or_default().insert(Keep::Last);
-            }
-            if retention.last_per_target > 0 {
-                let mut seen: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-                for e in history.iter().rev() {
-                    let n = seen
-                        .entry(
-                            snaps[&e.snap]
-                                .get("targets")
-                                .map(Value::encode)
-                                .unwrap_or_default(),
-                        )
-                        .or_default();
-                    if *n < retention.last_per_target {
-                        *n += 1;
-                        keep.entry(e.snap).or_default().insert(Keep::LastOfTarget);
-                    }
-                }
-            }
-            if let Some(h) = self.head_of(wt.as_deref())? {
-                keep.entry(h).or_default().insert(Keep::Head);
-                full.insert(h);
-            }
-            // The latest snapshot of each target set (D-114): switching between them rebuilds
-            // no intermediates.
-            let mut latest: BTreeMap<Vec<u8>, Id> = BTreeMap::new();
-            for e in &history {
-                let m = &snaps[&e.snap];
-                latest.insert(
-                    m.get("targets").map(Value::encode).unwrap_or_default(),
-                    e.snap,
-                );
-                if !m.contains_key("target_outputs") {
-                    full.insert(e.snap);
-                }
-            }
-            full.extend(latest.into_values());
-            histories.push((wt, history));
-        }
-        for (_, b) in self.bookmarks()? {
-            keep.entry(b).or_default().insert(Keep::Bookmark);
-            full.insert(b);
-        }
-        Ok(Window {
-            histories,
-            snaps,
-            keep,
-            full,
-        })
-    }
-}
-
-/// Holds `gc.lock`; removed on drop.
-/// `gc.lock`, held while it lives ([`Store::lock_exclusive`], GC).
+/// Holds `gc.lock` while it lives ([`Store::lock_exclusive`], GC); removed on drop.
 pub struct GcLock(PathBuf);
 
 impl Drop for GcLock {
@@ -401,131 +144,40 @@ impl Store {
 
         let mut report = GcReport::default();
         let now = jiff::Timestamp::now();
+        let policy = Policy {
+            retention: opts.retention,
+            ..Policy::default()
+        };
         let Window {
             histories,
             snaps,
             keep,
             full,
-        } = self.window(&opts.retention, now.as_millisecond())?;
+        } = self.window(&policy, now.as_millisecond())?;
         report.snapshots = snaps.len();
-        let all: Vec<(i64, Id)> = histories
-            .iter()
-            .flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap)))
-            .collect();
 
         // Roots: the result view, the projects that use this store, running processes.
-        let mut objects: BTreeSet<Id> = opts.extra_roots.iter().copied().collect();
-        let mut nix: BTreeSet<NixPath> = BTreeSet::new();
+        let mut roots = Roots {
+            objects: opts.extra_roots.iter().copied().collect(),
+            nix: BTreeSet::new(),
+        };
         let stale_before =
             (now - jiff::SignedDuration::from_hours(24 * opts.stale_days)).as_second();
         for root in self.project_roots()? {
-            objects.extend(root.objects.iter().copied());
+            roots.objects.extend(root.objects.iter().copied());
             let stale = root.updated < stale_before;
             report.project_roots.push(RootStatus { root, stale });
         }
         let (temp, temp_nix) = self.temp_roots()?;
         report.temp_roots = temp.len();
-        objects.extend(temp);
-        nix.extend(temp_nix);
+        roots.objects.extend(temp);
+        roots.nix.extend(temp_nix);
+        // Every snapshot's graph, locks and sources (they let it be rebuilt); a kept one's
+        // results.
         for (snap, m) in &snaps {
-            for k in ["graph", "config_before", "config_after"] {
-                if let Some(id) = str_of(m, k).and_then(|s| Id::parse_as(HashKind::Oh, s).ok()) {
-                    objects.insert(id);
-                }
-            }
-            // The files the graph was made from (D-66): kept like the graph.
-            for s in m
-                .get("sources")
-                .and_then(obj)
-                .into_iter()
-                .flat_map(|s| s.values())
-            {
-                if let Value::Str(s) = s
-                    && let Ok(id) = Id::parse_as(HashKind::Oh, s)
-                {
-                    objects.insert(id);
-                }
-            }
-            if !keep.contains_key(snap) {
-                continue;
-            }
-            if !full.contains(snap) {
-                // Only the targets' outputs: their runtime closure follows from `refs`.
-                let jobs = m.get("jobs").and_then(obj);
-                for (id, outs) in m.get("target_outputs").and_then(obj).into_iter().flatten() {
-                    let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) else {
-                        continue;
-                    };
-                    let names: BTreeSet<&str> = match outs {
-                        Value::Array(a) => a
-                            .iter()
-                            .filter_map(|o| {
-                                if let Value::Str(s) = o {
-                                    Some(s.as_str())
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect(),
-                        _ => BTreeSet::new(),
-                    };
-                    for (name, oh) in j.get("outputs").and_then(obj).into_iter().flatten() {
-                        if names.contains(name.as_str()) {
-                            collect_refs(oh, &mut objects, &mut nix);
-                        }
-                    }
-                    if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
-                        nix.insert(p);
-                    }
-                }
-                continue;
-            }
-            // Ephemeral jobs (D-115): their outputs are no root, not even as another job's
-            // input, unless the view links them.
-            let linked = m.get("target_outputs").and_then(obj);
-            let ephemeral: BTreeSet<&str> = match m.get("ephemeral") {
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .filter_map(|v| {
-                        if let Value::Str(s) = v {
-                            Some(s.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .filter(|id| !linked.is_some_and(|l| l.contains_key(*id)))
-                    .collect(),
-                _ => BTreeSet::new(),
-            };
-            let jobs = m.get("jobs").and_then(obj);
-            let mut dropped = BTreeSet::new();
-            for (id, j) in jobs.into_iter().flatten() {
-                let Some(j) = obj(j) else { continue };
-                if ephemeral.contains(id.as_str())
-                    && let Some(o) = j.get("outputs")
-                {
-                    collect_refs(o, &mut dropped, &mut BTreeSet::new());
-                }
-            }
-            for (id, j) in jobs.into_iter().flatten() {
-                let Some(j) = obj(j) else { continue };
-                if !ephemeral.contains(id.as_str()) {
-                    if let Some(o) = j.get("outputs") {
-                        collect_refs(o, &mut objects, &mut nix);
-                    }
-                    if let Some(p) = str_of(j, "nix_path").and_then(|p| NixPath::new(p).ok()) {
-                        nix.insert(p);
-                    }
-                }
-                // The recipe's inputs and base: what it takes to run the job again.
-                if let Some(ih) = str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok())
-                    && let Ok(data) = fs::read(self.recipe_path(&ih))
-                    && let Ok(recipe) = Value::decode_lenient(&data)
-                {
-                    let mut inputs = BTreeSet::new();
-                    collect_refs(&recipe, &mut inputs, &mut nix);
-                    objects.extend(inputs.difference(&dropped));
-                }
+            roots.objects.extend(snapshot_objects(m, true));
+            if keep.contains_key(snap) {
+                self.snapshot_roots(m, full.contains(snap), &mut roots);
             }
         }
         report.full = full
@@ -533,7 +185,10 @@ impl Store {
             .filter(|s| keep.contains_key(*s))
             .copied()
             .collect();
-        let mut all = all;
+        let mut all: Vec<(i64, Id)> = histories
+            .iter()
+            .flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap)))
+            .collect();
         all.sort();
         for (t, snap) in all {
             if let Some(why) = keep.get(&snap)
@@ -548,42 +203,17 @@ impl Store {
             }
         }
 
-        // Closure over refs; Nix paths of live objects; copied Nix imports are objects.
-        let mut live = BTreeSet::new();
-        loop {
-            // Objects not available (glue stubs) are live but have nothing to follow.
-            let roots: Vec<Id> = objects
-                .iter()
-                .copied()
-                .filter(|o| !live.contains(o))
-                .collect();
-            live.extend(crate::walk::reach(roots, |oh| {
-                if !self.available(oh) {
-                    return Ok(Vec::new());
-                }
-                nix.extend(self.nix_refs(oh)?);
-                self.refs(oh)
-            })?);
-            let nix_closure = self.nix_closure_lenient(&nix);
-            let copied: BTreeSet<Id> = nix_closure
-                .iter()
-                .filter_map(|p| match self.nix_import(p).ok().flatten()?.mode {
-                    ImportMode::Copied(id) => Some(id),
-                    ImportMode::Rooted => None,
-                })
-                .filter(|id| !live.contains(id))
-                .collect();
-            nix = nix_closure;
-            if copied.is_empty() {
-                break;
-            }
-            objects.extend(copied);
-        }
-        report.live_objects = live.iter().filter(|o| self.available(o)).count();
+        // Closed over references (objects that aren't here, like glue stubs into a store
+        // that is gone, are live but have nothing to follow).
+        let sources = Sources::lenient(self);
+        let live = sources.close(roots)?;
+        report.live_objects = live.objects.iter().filter(|o| self.available(o)).count();
 
         // Dead objects.
         for oh in self.all_objects()? {
-            if live.contains(&oh) || opts.only.as_ref().is_some_and(|only| !only.contains(&oh)) {
+            if live.objects.contains(&oh)
+                || opts.only.as_ref().is_some_and(|only| !only.contains(&oh))
+            {
                 continue;
             }
             let bytes = if self.is_glue(&oh) {
@@ -622,13 +252,12 @@ impl Store {
             .filter(|_| opts.only.is_none())
         {
             let name = p.basename().to_owned();
-            if self.nix_closure_lenient(&[p].into()).is_disjoint(&nix) {
+            if sources.nix_closure([p])?.is_disjoint(&live.nix) {
                 release.push((link, name));
             }
         }
         release.sort();
         report.nix_released = release.iter().map(|(_, n)| n.clone()).collect();
-
         // In a shared store, only our own failed attempts.
         let uid = unsafe { libc::getuid() };
         let failed: Vec<String> = self
@@ -668,44 +297,59 @@ impl Store {
         Ok(report)
     }
 
-    fn recipe_path(&self, ih: &Id) -> PathBuf {
-        self.root()
-            .join("d")
-            .join(format!("{}.json", ih.digest.sharded_path()))
-    }
-
-    /// The Nix closure from the import records, and what archived paths were made from
-    /// (D-106); paths without a record count as leaves.
-    fn nix_closure_lenient(&self, roots: &BTreeSet<NixPath>) -> BTreeSet<NixPath> {
-        let next = |p: &NixPath| {
-            let mut out = Vec::new();
-            if let Ok(Some(rec)) = self.nix_import(p) {
-                out.extend(rec.refs);
+    /// What a kept snapshot roots: with `full` its build closure, else its targets' runtime
+    /// closure (D-114). The build closure is every job's outputs but ephemeral jobs' the view
+    /// doesn't link (D-115), and what every job's recipe reads, but those.
+    fn snapshot_roots(&self, m: &BTreeMap<String, Value>, full: bool, roots: &mut Roots) {
+        let jobs = m.get("jobs").and_then(obj);
+        let linked = m.get("target_outputs").and_then(obj);
+        if !full {
+            // Only the targets' outputs: their runtime closure follows from `refs`.
+            for (id, outs) in linked.into_iter().flatten() {
+                if let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) {
+                    roots.add_job(j, Some(&str_list(Some(outs)).into_iter().collect()));
+                }
             }
-            if let Ok(Some(a)) = self.nix_archive(p) {
-                out.extend(a.paths);
+            return;
+        }
+        let ephemeral: BTreeSet<&str> = str_list(m.get("ephemeral"))
+            .into_iter()
+            .filter(|id| !linked.is_some_and(|l| l.contains_key(*id)))
+            .collect();
+        let mut dropped = Roots::default();
+        for (id, j) in jobs.into_iter().flatten() {
+            if ephemeral.contains(id.as_str())
+                && let Some(o) = obj(j).and_then(|j| j.get("outputs"))
+            {
+                dropped.add(o);
             }
-            Ok::<_, Infallible>(out)
-        };
-        crate::walk::reach(roots.iter().cloned(), next).unwrap_or_else(|e| match e {})
+        }
+        for (id, j) in jobs.into_iter().flatten() {
+            let Some(j) = obj(j) else { continue };
+            if !ephemeral.contains(id.as_str()) {
+                roots.add_job(j, None);
+            }
+            // The recipe's inputs and base: what it takes to run the job again.
+            if let Some(ih) = job_ih(j)
+                && let Some(recipe) = self.recipe(&ih).ok().flatten()
+            {
+                let mut inputs = Roots::default();
+                inputs.add(&recipe);
+                roots
+                    .objects
+                    .extend(inputs.objects.difference(&dropped.objects));
+                roots.nix.extend(inputs.nix);
+            }
+        }
     }
 
     /// Every object (and glue stub) in `o/`.
     fn all_objects(&self) -> Result<Vec<Id>> {
-        let mut out = Vec::new();
-        let shards = match fs::read_dir(self.root().join("o")) {
-            Ok(it) => it,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(passed(e)),
-        };
-        for sh in shards {
-            for e in fs::read_dir(sh.pass()?.path()).pass()? {
-                let name = e.pass()?.file_name();
-                if let Ok(d) = Digest::from_hex(&name.to_string_lossy()) {
-                    out.push(Id::new(HashKind::Oh, d));
-                }
-            }
-        }
+        let mut out: Vec<Id> = sharded_entries(self, "o")?
+            .into_iter()
+            .filter_map(|e| Digest::from_hex(&e.file_name().to_string_lossy()).ok())
+            .map(|d| Id::new(HashKind::Oh, d))
+            .collect();
         out.sort();
         Ok(out)
     }
@@ -825,90 +469,5 @@ fn tree_size(p: &Path) -> u64 {
             .unwrap_or(0)
     } else {
         m.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DAY: i64 = 86_400_000;
-    const HOUR: i64 = 3_600_000;
-
-    fn id(n: u8) -> Id {
-        Id::new(HashKind::Snap, Digest::of(&[n]))
-    }
-
-    fn e(day: i64, hour: i64, n: u8, changed: bool) -> WindowEntry {
-        WindowEntry {
-            time_ms: day * DAY + hour * HOUR,
-            snap: id(n),
-            changed,
-        }
-    }
-
-    #[test]
-    fn window_is_activity_based() {
-        let utc = |ms: i64| ms.div_euclid(DAY);
-        let entries = vec![
-            // Day 1: old, beyond the active window of 2.
-            e(1, 9, 1, true),
-            // Day 3: earliest 2, median of [2, 3, 4, 5] is 4 (the upper one); 6 changed nothing.
-            e(3, 8, 2, true),
-            e(3, 9, 3, true),
-            e(3, 10, 6, false),
-            e(3, 11, 4, true),
-            e(3, 12, 5, true),
-            // Day 5: only an unchanged build: not an active day.
-            e(5, 9, 7, false),
-            // Day 8: three changes.
-            e(8, 9, 8, true),
-            e(8, 10, 9, true),
-            e(8, 11, 10, true),
-            // Day 10: the last active day before today, kept completely.
-            e(10, 9, 11, true),
-            e(10, 10, 12, false),
-            // Day 20 = today: everything.
-            e(20, 1, 13, false),
-            e(20, 2, 14, true),
-        ];
-        let k = select_window(&entries, 20 * DAY + 5 * HOUR, 2, utc);
-        let kept: Vec<(u8, Vec<Keep>)> = (1..=14)
-            .filter_map(|n| k.get(&id(n)).map(|w| (n, w.iter().copied().collect())))
-            .collect();
-        use Keep::*;
-        assert_eq!(
-            kept,
-            vec![
-                (2, vec![Earliest]),
-                (4, vec![Median]),
-                (8, vec![Earliest]),
-                (9, vec![Median]),
-                (11, vec![LastActiveDay]),
-                (12, vec![LastActiveDay]),
-                (13, vec![Today]),
-                (14, vec![Today]),
-            ]
-        );
-        // A single change on a day is both its earliest and its median.
-        let k = select_window(
-            &[e(1, 1, 1, true), e(2, 1, 2, true), e(3, 1, 3, true)],
-            3 * DAY,
-            5,
-            utc,
-        );
-        assert_eq!(k[&id(1)], [Earliest, Median].into());
-        // Idempotent: a day thinned to its earliest and median (`xin store prune`) keeps both.
-        let day3 = [
-            e(3, 8, 2, true),
-            e(3, 11, 4, true),
-            e(10, 9, 11, true),
-            e(20, 1, 13, true),
-        ];
-        let k = select_window(&day3, 20 * DAY, 2, utc);
-        assert_eq!(
-            (k[&id(2)].clone(), k[&id(4)].clone()),
-            ([Earliest].into(), [Median].into())
-        );
     }
 }
