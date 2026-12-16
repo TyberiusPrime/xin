@@ -607,12 +607,22 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         import qc
 
     `source` is a `.py` file or a package directory of the project, or a node (or output) whose
-    output is one; a node is built first. The module's name is the file's (or the job's last
+    output is one; a node is built first. Code from outside the project comes as an ingest
+    named after the module: `xin.use(xin.ingest("kit", "../kit"))` (no build needed). The module's name is the file's (or the job's last
     segment), unless `name` is given. Editors find these modules through `.xin/py/`.
     """
     stack = user_stack()
     if isinstance(source, str):
         loc = os.path.normpath(os.path.join(_core.PROJECT, source))
+        if os.path.commonpath([loc, _core.PROJECT]) != _core.PROJECT:
+            # Code comes from the project or from nodes (D-75): an ingest is a node, and its
+            # id names the module.
+            mod = name or os.path.basename(loc).removesuffix(".py")
+            raise XinError(
+                f"xin.use: {source!r} is outside the project ({loc}): code comes from the project or from nodes.\n"
+                f"  Ingest it, under the module's name: xin.use(xin.ingest({json.dumps(mod)}, {json.dumps(source)}))\n"
+                f"{where(stack, 'used')}"
+            )
         try:
             kind = _code.load(loc)  # served by the parent (D-75)
         except _code.CodeError as e:

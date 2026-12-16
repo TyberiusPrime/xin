@@ -471,7 +471,8 @@ Make Python code importable, then `import` it as usual:
     import qc
 
 `source` is a `.py` file or a package directory of the project, or a node (or output) whose
-output is one; a node is built first. The module's name is the file's (or the job's last
+output is one; a node is built first. Code from outside the project comes as an ingest
+named after the module: `xin.use(xin.ingest("kit", "../kit"))` (no build needed). The module's name is the file's (or the job's last
 segment), unless `name` is given. Editors find these modules through `.xin/py/`.
 
 ### `xin.store` {#store}

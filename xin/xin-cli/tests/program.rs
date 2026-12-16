@@ -1918,10 +1918,54 @@ except PermissionError as e:
     let o = xin(dir, &["eval"]);
     assert!(!o.status.success());
     assert!(
-        text(&o).contains("is outside the project: code comes from the project or from nodes"),
+        text(&o).contains("is outside the project (")
+            && text(&o).contains(
+                r#"Ingest it, under the module's name: xin.use(xin.ingest("elsewhere", "../elsewhere.py"))"#
+            ),
         "{}",
         text(&o)
     );
+}
+
+/// Code from outside the project, as the error for `xin.use("../kit")` suggests: an ingest
+/// named after the module, a package or a file, served without an IFD round; edits to it count.
+#[test]
+fn use_of_code_outside_the_project() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proj");
+    fs::create_dir_all(tmp.path().join("kit/mykit")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        tmp.path().join("kit/mykit/__init__.py"),
+        "def hi():\n    return 'hi'\n",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("kit/one.py"), "N = 1\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+xin.use(xin.ingest("mykit", "../kit/mykit"))
+xin.use(xin.ingest("one", "../kit/one.py"))
+import mykit, one
+
+print(mykit.hi(), one.N)
+xin.literal("n.txt", "n", export=True)
+"#,
+    )
+    .unwrap();
+    let o = xin(&dir, &["build"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("hi 1") && !out.contains("IFD round"),
+        "{out}"
+    );
+    fs::write(tmp.path().join("kit/one.py"), "N = 2\n").unwrap();
+    let o = xin(&dir, &["build"]);
+    assert!(text(&o).contains("hi 2"), "{}", text(&o));
 }
 
 /// What the program prints is marked (`│ `), xin's messages are not, and they come in the
