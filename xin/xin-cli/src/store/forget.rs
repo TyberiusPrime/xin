@@ -50,11 +50,11 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
         let named: Option<Vec<String>> = match &graph {
             Some(g) if g.exports.contains_key(w) => Some(g.exports[w].keys().cloned().collect()),
             Some(g) if xin_graph::glob::is_glob(w) => {
-                let glob = xin_graph::glob::Glob::new(w).map_err(|e| err!("{e}"))?;
+                let glob = xin_graph::glob::glob_matcher(w).pass()?;
                 Some(
                     g.nodes
                         .keys()
-                        .filter(|id| glob.matches(id))
+                        .filter(|id| glob.is_match(id))
                         .cloned()
                         .collect(),
                 )

@@ -1140,7 +1140,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
         Some(job) => {
             // A glob (`'align/*'`) shows every matching job, with a JOB column.
             let many = xin_graph::glob::is_glob(job);
-            let glob = xin_graph::glob::Glob::new(job).map_err(|e| err!("{e}"))?;
+            let glob = xin_graph::glob::glob_matcher(job).pass()?;
             // Oldest first, as printed: each row's CHANGED compares it with the job's row above.
             let mut rows = Vec::new();
             let mut row_times = Vec::new();
@@ -1148,7 +1148,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             for e in entries.iter().rev() {
                 let (_, jobs) = jobs(store, &e.snap)?;
                 for (id, j) in &jobs {
-                    if !(if many { glob.matches(id) } else { id == job }) {
+                    if !(if many { glob.is_match(id) } else { id == job }) {
                         continue;
                     }
                     let result = format!("{}{}", outputs_str(j), s(j, "nix_path"));

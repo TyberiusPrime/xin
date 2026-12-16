@@ -2,57 +2,13 @@
 //! within a segment, `?` one character, `**` as a whole segment zero or more segments
 //! (`a/**/b` matches `a/b`; a trailing `/**` everything below, not the node itself).
 
-/// A checked pattern.
-#[derive(Clone, Debug)]
-pub struct Glob {
-    segs: Vec<String>,
-}
-
 /// Does `s` contain glob characters (so it is a pattern, not a job id)?
 pub fn is_glob(s: &str) -> bool {
     s.contains(['*', '?'])
 }
 
-impl Glob {
-    pub fn new(pattern: &str) -> Result<Glob, String> {
-        let segs: Vec<String> = pattern.split('/').map(str::to_owned).collect();
-        if segs.iter().any(|s| s.contains("**") && s != "**") {
-            return Err(format!(
-                "{pattern:?}: `**` only as a whole segment (`qc/**`, `**/report`, `a/**/b`)"
-            ));
-        }
-        Ok(Glob { segs })
-    }
-
-    pub fn matches(&self, id: &str) -> bool {
-        let parts: Vec<&str> = id.split('/').collect();
-        // A trailing `**` needs at least one segment (everything below, as in gitignore),
-        // unless it is the whole pattern.
-        if self.segs.len() > 1 && self.segs.last().is_some_and(|s| s == "**") {
-            let head = &self.segs[..self.segs.len() - 1];
-            return (0..parts.len()).any(|k| segs_match(head, &parts[..k]));
-        }
-        segs_match(&self.segs, &parts)
-    }
-}
-
-fn segs_match(pat: &[String], parts: &[&str]) -> bool {
-    match pat.split_first() {
-        None => parts.is_empty(),
-        Some((p, rest)) if p == "**" => (0..=parts.len()).any(|k| segs_match(rest, &parts[k..])),
-        Some((p, rest)) => parts.split_first().is_some_and(|(s, more)| {
-            seg_match(p.as_bytes(), s.as_bytes()) && segs_match(rest, more)
-        }),
-    }
-}
-
-fn seg_match(p: &[u8], s: &[u8]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some((b'*', rest)) => (0..=s.len()).any(|k| seg_match(rest, &s[k..])),
-        Some((b'?', rest)) => !s.is_empty() && seg_match(rest, &s[1..]),
-        Some((c, rest)) => s.first() == Some(c) && seg_match(rest, &s[1..]),
-    }
+pub fn glob_matcher(pattern: &str) -> Result<globset::GlobMatcher, globset::Error>{
+    Ok(globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher())
 }
 
 #[cfg(test)]
@@ -84,11 +40,20 @@ mod tests {
             ("x/**/y/**", "x/y", false),
             ("*/count", "qc/count", true),
             ("s*1", "s1", true),
+            ("gc**", "gca", true),
+            ("gc**", "gc/a", false),
+            ("gc**", "gca/a", false),
+            ("gc**", "g/c", false),
         ];
         for (p, id, want) in cases {
-            assert_eq!(Glob::new(p).unwrap().matches(id), want, "{p} ~ {id}");
+            assert_eq!(
+                glob_matcher(p).unwrap()
+                    .is_match(id),
+                want,
+                "{p} ~ {id}"
+            );
         }
-        assert!(Glob::new("qc**").is_err());
+        //assert!(glob_matcher("qc**").is_err()); behaviour change from teh old style
         assert!(is_glob("a/*") && !is_glob("a/b"));
     }
 }

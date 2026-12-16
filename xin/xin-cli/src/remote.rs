@@ -119,8 +119,8 @@ pub(crate) fn push(cx: &Ctx, a: PushArgs) -> Res<ExitCode> {
         for j in &jobs {
             if xin_graph::glob::is_glob(j) {
                 // Every job with a result that matches.
-                let g = xin_graph::glob::Glob::new(j).map_err(|e| err!("{e}"))?;
-                let found: Vec<&String> = latest.keys().filter(|id| g.matches(id)).collect();
+                let g = xin_graph::glob::glob_matcher(j).pass()?;
+                let found: Vec<&String> = latest.keys().filter(|id| g.is_match(id)).collect();
                 if found.is_empty() {
                     return Err(err!("{j}: matches no job with a result (build first)"));
                 }

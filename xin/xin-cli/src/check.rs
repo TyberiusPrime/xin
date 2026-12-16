@@ -609,10 +609,10 @@ fn run(
         .context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
     let kinds = a.kinds.kinds();
     let sc = scope(store, store_path, snap, &a.targets, &kinds)?;
-    let skip: Vec<xin_graph::glob::Glob> = a
+    let skip: Vec<_> = a
         .skip
         .iter()
-        .map(|g| xin_graph::glob::Glob::new(g))
+        .map(|g| xin_graph::glob::glob_matcher(g))
         .collect::<Result<_, _>>()
         .map_err(|e| err!("{e}"))?;
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
@@ -627,7 +627,7 @@ fn run(
     let conflicted = known_set(&evs);
     let needs = sc.graph.needs(sc.graph.nodes.keys().map(String::as_str));
     for id in &sc.ids {
-        if skip.iter().any(|g| g.matches(id)) {
+        if skip.iter().any(|g| g.is_match(id)) {
             skipped_by_user.push(id.clone());
             continue;
         }
