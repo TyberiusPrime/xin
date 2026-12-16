@@ -30,7 +30,7 @@ use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usa
 use crate::deadlock;
 use crate::fork::{Fork, HostSpec};
 use crate::host::{self, Event, Host, Phase};
-use crate::trace::{self, Seen, Tracer};
+use crate::trace::{self, Seen, TraceError, Tracer};
 
 pub const PLATFORM: &str = "x86_64-linux";
 /// Where the machine-readable input description lives inside the sandbox.
@@ -52,6 +52,8 @@ pub enum ExecError {
     Store(#[from] Passed<StoreError>),
     #[error(transparent)]
     Cgroup(#[from] Passed<CgroupError>),
+    #[error(transparent)]
+    Trace(#[from] Passed<TraceError>),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]

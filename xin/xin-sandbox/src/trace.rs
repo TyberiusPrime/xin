@@ -23,7 +23,9 @@
 //! inputs, not an enforcement.
 //!
 //! System calls go through `rustix`; the seccomp ones, which no crate offers with user
-//! notification, are in [`notify`] (D-57).
+//! notification, are in [`notify`] (D-57). Errors are [`TraceError`] reports, except in
+//! the `pre_exec` hook (`io::Error`, as `Command::pre_exec` wants: a report would allocate
+//! in the forked child) and in the calls below it, which return a plain [`Errno`].
 
 use std::collections::HashSet;
 use std::io::{self, IoSlice, IoSliceMut};
@@ -44,6 +46,26 @@ use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
 };
+use xin_store::{Pass, Passed, Report};
+
+#[derive(Debug, thiserror::Error)]
+pub enum TraceError {
+    #[error(transparent)]
+    Io(#[from] Passed<io::Error>),
+    /// A system call of the tracer, which has no path to report.
+    #[error("tracer: {what}: {source}")]
+    Sys { what: &'static str, source: Errno },
+    #[error("tracer: the child sent no listener")]
+    NoListener,
+    #[error("the tracer thread panicked")]
+    Panicked,
+}
+
+fn sys(what: &'static str) -> impl FnOnce(Errno) -> TraceError {
+    move |source| TraceError::Sys { what, source }
+}
+
+type Result<T, E = Report<TraceError>> = std::result::Result<T, E>;
 
 /// Name and version of the method, recorded with the result.
 pub const METHOD: &str = "seccomp-notify-2";
@@ -137,23 +159,24 @@ pub struct Seen {
 pub struct Tracer {
     child_end: Option<OwnedFd>,
     stop: Arc<AtomicBool>,
-    thread: JoinHandle<io::Result<Seen>>,
+    thread: JoinHandle<Result<Seen>>,
 }
 
 impl Tracer {
-    pub fn start() -> io::Result<Self> {
+    pub fn start() -> Result<Self> {
         let (ours, theirs) = rustix::net::socketpair(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
             SocketFlags::CLOEXEC,
             None,
         )
-        .map_err(|e| io::Error::other(format!("tracer socket pair: {e}")))?;
+        .map_err(sys("socket pair"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new()
             .name("xin-tracer".into())
-            .spawn(move || serve(ours, &stop2))?;
+            .spawn(move || serve(ours, &stop2))
+            .pass()?;
         Ok(Tracer {
             child_end: Some(theirs),
             stop,
@@ -182,7 +205,8 @@ impl Tracer {
                 sock,
                 listener.as_fd(),
                 rustix::process::getpid().as_raw_pid(),
-            )
+            )?;
+            Ok(())
         }
     }
 
@@ -192,12 +216,10 @@ impl Tracer {
     }
 
     /// Stop and collect. Call when no process of the job is left.
-    pub fn finish(mut self) -> io::Result<Seen> {
+    pub fn finish(mut self) -> Result<Seen> {
         self.child_end = None;
         self.stop.store(true, Ordering::Relaxed);
-        self.thread
-            .join()
-            .map_err(|_| io::Error::other("the tracer thread panicked"))?
+        self.thread.join().map_err(|_| TraceError::Panicked)?
     }
 }
 
@@ -280,7 +302,7 @@ fn filter() -> Vec<libc::sock_filter> {
 }
 
 /// Send `fd` and `pid` over `sock`. Async-signal-safe (runs between fork and exec).
-fn send_fd(sock: BorrowedFd, fd: BorrowedFd, pid: libc::pid_t) -> io::Result<()> {
+fn send_fd(sock: BorrowedFd, fd: BorrowedFd, pid: libc::pid_t) -> Result<(), Errno> {
     let data = pid.to_ne_bytes();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -297,7 +319,7 @@ fn send_fd(sock: BorrowedFd, fd: BorrowedFd, pid: libc::pid_t) -> io::Result<()>
 
 /// Receive the listener and the pid of the process that installed it; `None` if the
 /// child went away without sending.
-fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
+fn recv_fd(sock: &OwnedFd) -> Result<Option<(libc::pid_t, OwnedFd)>> {
     let mut data = [0u8; 4];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -307,7 +329,7 @@ fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
         &mut control,
         RecvFlags::CMSG_CLOEXEC,
     )
-    .map_err(|e| io::Error::other(format!("tracer: receiving the listener: {e}")))?;
+    .map_err(sys("receiving the listener"))?;
     if got.bytes == 0 {
         return Ok(None);
     }
@@ -315,19 +337,21 @@ fn recv_fd(sock: &OwnedFd) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
         RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
         _ => None,
     });
-    let listener =
-        listener.ok_or_else(|| io::Error::other("tracer: the child sent no listener"))?;
+    let Some(listener) = listener else {
+        Err(TraceError::NoListener)?
+    };
     Ok(Some((libc::pid_t::from_ne_bytes(data), listener)))
 }
 
 /// The tracer thread: answer every notification until the job is gone.
-fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
+fn serve(sock: OwnedFd, stop: &AtomicBool) -> Result<Seen> {
     let mut seen = Seen::default();
     let Some((bwrap_pid, listener)) = recv_fd(&sock)? else {
         return Ok(seen);
     };
     drop(sock);
-    let mut listener = notify::Listener::new(listener)?;
+    let mut listener =
+        notify::Listener::new(listener).map_err(sys("seccomp notification sizes"))?;
     let mut started = false;
     let tick = Timespec {
         tv_sec: 0,
@@ -338,7 +362,7 @@ fn serve(sock: OwnedFd, stop: &AtomicBool) -> io::Result<Seen> {
         let r = match rustix::event::poll(&mut pfd, Some(&tick)) {
             Ok(r) => r,
             Err(Errno::INTR) => continue,
-            Err(e) => return Err(io::Error::other(format!("tracer: poll: {e}"))),
+            Err(e) => Err(sys("poll")(e))?,
         };
         let revents = pfd[0].revents();
         if r == 0 || !revents.contains(PollFlags::IN) {
@@ -490,11 +514,18 @@ mod notify {
     use std::io;
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
+    use rustix::io::Errno;
+
+    /// The error of the last failed call. Allocates nothing.
+    fn last() -> Errno {
+        Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO)
+    }
+
     /// Install `filter` for this process and its future children, and return its
     /// listener. Needs `no_new_privs`. Async-signal-safe.
-    pub fn install(filter: &[libc::sock_filter]) -> io::Result<OwnedFd> {
+    pub fn install(filter: &[libc::sock_filter]) -> Result<OwnedFd, Errno> {
         let prog = libc::sock_fprog {
-            len: u16::try_from(filter.len()).map_err(|_| io::Error::other("filter too long"))?,
+            len: u16::try_from(filter.len()).map_err(|_| Errno::INVAL)?,
             filter: filter.as_ptr().cast_mut(),
         };
         // SAFETY: `prog` points to `filter`, which outlives the call; the kernel copies it.
@@ -507,7 +538,7 @@ mod notify {
             )
         };
         if fd < 0 {
-            return Err(io::Error::last_os_error());
+            return Err(last());
         }
         // SAFETY: a fresh descriptor, ours alone.
         Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
@@ -535,7 +566,7 @@ mod notify {
     }
 
     impl Listener {
-        pub fn new(fd: OwnedFd) -> io::Result<Self> {
+        pub fn new(fd: OwnedFd) -> Result<Self, Errno> {
             // SAFETY: plain data; zero is a valid value of every field.
             let mut sizes: libc::seccomp_notif_sizes = unsafe { std::mem::zeroed() };
             // SAFETY: the kernel fills `sizes`.
@@ -548,10 +579,7 @@ mod notify {
                 )
             } != 0
             {
-                return Err(io::Error::other(format!(
-                    "tracer: seccomp notification sizes: {}",
-                    io::Error::last_os_error()
-                )));
+                return Err(last());
             }
             // A newer kernel's structs may be larger than libc's. u64 elements: aligned
             // for both structs.
@@ -570,7 +598,7 @@ mod notify {
         }
 
         /// The next stopped call; blocks unless the listener polled readable.
-        pub fn recv(&mut self) -> io::Result<Notif> {
+        pub fn recv(&mut self) -> Result<Notif, Errno> {
             self.req.fill(0);
             // SAFETY: `req` is zeroed and at least as large as the kernel's seccomp_notif.
             if unsafe {
@@ -581,7 +609,7 @@ mod notify {
                 )
             } != 0
             {
-                return Err(io::Error::last_os_error());
+                return Err(last());
             }
             // SAFETY: the kernel wrote a seccomp_notif; the buffer is aligned for it.
             let n = unsafe { &*self.req.as_ptr().cast::<libc::seccomp_notif>() };
@@ -607,7 +635,7 @@ mod notify {
         }
 
         /// Let call `id` go on unchanged.
-        pub fn respond_continue(&mut self, id: u64) -> io::Result<()> {
+        pub fn respond_continue(&mut self, id: u64) -> Result<(), Errno> {
             self.resp.fill(0);
             {
                 // SAFETY: zeroed, aligned and large enough for seccomp_notif_resp.
@@ -624,7 +652,7 @@ mod notify {
                 )
             } != 0
             {
-                return Err(io::Error::last_os_error());
+                return Err(last());
             }
             Ok(())
         }
