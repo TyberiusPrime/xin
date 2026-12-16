@@ -171,11 +171,13 @@ fn an_edit_while_the_program_runs_is_not_lost() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     base(dir);
+    // The first version is quick: only v1's IFD round needs to take a while.
     let program = |mark: &str, extra: &str| {
+        let wait = if mark == "v0" { "" } else { "sleep 1; " };
         format!(
             r#"import xin
 sh = xin.with_base(xin.ingest("base"))
-slow = sh.build("slow", script=t"sleep 2; echo {mark} > out.txt")
+slow = sh.build("slow", script=t"{wait}echo {mark} > out.txt")
 
 async def main():
     await xin.read_text(slow, "out.txt")
@@ -304,11 +306,12 @@ fn an_edit_of_a_read_source_while_the_program_runs_is_not_lost() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     base(dir);
+    // `slow` names the source, so each version's IFD round builds it anew and takes a while.
     let program = |name: &str| {
         format!(
             r#"import xin
 sh = xin.with_base(xin.ingest("base"))
-slow = sh.build("slow", script=t"sleep 3; echo x > out.txt")
+slow = sh.build("slow", script=t"sleep 1; echo {name} > out.txt")
 
 async def main():
     text = await xin.read_text(xin.ingest("{name}"))

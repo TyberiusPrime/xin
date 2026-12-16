@@ -1307,11 +1307,11 @@ fn locations_are_verified_and_made_so() {
     assert!(where_(&g, "count").placed() && where_(&g, "count").extra().is_empty());
 }
 
-/// Three one-second jobs and a join, with `cpus` for the three.
-fn sleepers(cpus: &str, tag: &str) -> String {
+/// Three jobs of `secs` seconds and a join, with `cpus` for the three.
+fn sleepers(cpus: &str, secs: &str, tag: &str) -> String {
     let job = |i: u32| {
         format!(
-            r#""s{i}": {{"kind": "build", "drv": {{"base": "base", "script": "sleep 1; nproc > n; echo {i} >> n # {tag}"}}, "meta": {{"resources": {{"cpus": {cpus}}}}}}}"#
+            r#""s{i}": {{"kind": "build", "drv": {{"base": "base", "script": "sleep {secs}; nproc > n; echo {i} >> n # {tag}"}}, "meta": {{"resources": {{"cpus": {cpus}}}}}}}"#
         )
     };
     format!(
@@ -1364,7 +1364,7 @@ fn independent_jobs_run_in_parallel() {
         (t.elapsed(), e)
     };
     // One CPU each: the three overlap, on different CPUs.
-    let (took, e) = run(&sleepers("1", "a"));
+    let (took, e) = run(&sleepers("1", "1", "a"));
     assert!(
         took < std::time::Duration::from_millis(2500),
         "took {took:?}"
@@ -1389,16 +1389,19 @@ fn independent_jobs_run_in_parallel() {
     cpus.sort_by_key(|c| format!("{c:?}"));
     cpus.dedup();
     assert_eq!(cpus.len(), 3, "disjoint CPUs: {cpus:?}");
-    // `exclusive`: one at a time, each seeing every CPU.
-    let (took, e) = run(&sleepers("\"exclusive\"", "b"));
-    assert!(took >= std::time::Duration::from_secs(3), "took {took:?}");
+    // `exclusive`: one at a time, each seeing every CPU. (Shorter jobs: only a lower bound.)
+    let (took, e) = run(&sleepers("\"exclusive\"", "0.3", "b"));
+    assert!(
+        took >= std::time::Duration::from_millis(900),
+        "took {took:?}"
+    );
     let Status::Built { outputs, .. } = status(&e, "join") else {
         panic!()
     };
     let all = p.store.object_path(&outputs["out"]).join("all");
     assert_eq!(fs::read_to_string(all).unwrap(), "3\n1\n3\n2\n3\n3\n");
     // A count beyond the budget fails that job only.
-    let ok = parse(&sleepers("4", "c")).unwrap();
+    let ok = parse(&sleepers("4", "1", "c")).unwrap();
     let cx = Context {
         store: &p.store,
         sup: &p.sup,
@@ -1499,9 +1502,11 @@ fn remote_hits_build_without_the_bytes() {
         "3"
     );
 
-    // With the server gone, D builds everything itself, and says the remote was down.
+    // With the server gone, D builds everything itself, and says the remote was down. (Its
+    // socket is closed: connections are refused at once, without waiting for the timeout.)
     server.stop();
     running.join().unwrap();
+    drop(server);
     let mut d = project();
     client(&mut d);
     let e = d.eval(PIPELINE, &[]);

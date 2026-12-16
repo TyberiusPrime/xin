@@ -554,7 +554,8 @@ Options:
           Check at most this many jobs of each group (the least checked, the cheapest)
 
       --budget <BUDGET>
-          Start no job after this long, e.g. `90m`, `2h`; what isn't started stays unchecked
+          Start no job after this long, e.g. `90m`, `2h` (or `500ms`); what isn't started stays
+          unchecked
 
       --skip <GLOB>
           Leave out the jobs this glob or job id matches (repeatable). It is written into the

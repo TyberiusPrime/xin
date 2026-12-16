@@ -228,12 +228,13 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
     project(
         dir,
         &[
-            ("slow/s1", &[("r", "r1")], "sleep 2; cat $in_r > f", ""),
-            ("slow/s2", &[("r", "r2")], "sleep 2; cat $in_r > f", ""),
+            ("slow/s1", &[("r", "r1")], "sleep 0.5; cat $in_r > f", ""),
+            ("slow/s2", &[("r", "r2")], "sleep 0.5; cat $in_r > f", ""),
+            ("quick", &[("r", "r3")], "cat $in_r > f", ""),
             (
                 "sum",
-                &[("a", "slow/s1"), ("b", "slow/s2")],
-                "cat $in_a/f $in_b/f > f",
+                &[("a", "slow/s1"), ("b", "slow/s2"), ("c", "quick")],
+                "cat $in_a/f $in_b/f $in_c/f > f",
                 "",
             ),
         ],
@@ -241,8 +242,8 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
 
-    // One CPU, a second: the first job runs, the second doesn't start.
-    let o = xin(dir, &["check", "-j", "1", "--budget", "1s", "slow/*"]);
+    // One CPU and less time than a job takes: the first job runs, the second doesn't start.
+    let o = xin(dir, &["check", "-j", "1", "--budget", "400ms", "slow/*"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
@@ -259,7 +260,7 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
     );
 
     // A forgotten input is rebuilt (and compared) for the job that needs it.
-    let o = xin(dir, &["store", "forget", "slow/s1"]);
+    let o = xin(dir, &["store", "forget", "quick"]);
     assert!(o.status.success(), "{}", text(&o));
     let o = xin(dir, &["check", "sum"]);
     let out = text(&o);

@@ -1210,7 +1210,7 @@ with open('seen.json', 'w') as f:
         &e.sup,
         &stuck,
         &Hints {
-            deadlock_after: Some(Duration::from_secs(1)),
+            deadlock_after: Some(Duration::from_millis(400)),
             ..hint(&stuckfork, Some(host.clone()))
         },
     )

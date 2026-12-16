@@ -233,7 +233,8 @@ struct CheckArgs {
     /// Check at most this many jobs of each group (the least checked, the cheapest).
     #[arg(long, value_name = "K")]
     per_group: Option<usize>,
-    /// Start no job after this long, e.g. `90m`, `2h`; what isn't started stays unchecked.
+    /// Start no job after this long, e.g. `90m`, `2h` (or `500ms`); what isn't started stays
+    /// unchecked.
     #[arg(long, value_parser = parse_duration)]
     budget: Option<std::time::Duration>,
     /// Leave out the jobs this glob or job id matches (repeatable). It is written into the
@@ -3402,9 +3403,19 @@ fn locations(store_path: &std::path::Path, cmd: LocationsCmd) -> Res<ExitCode> {
     }
 }
 
+/// A duration on the command line: the graph's (`90s`, `90m`, `2h`, `1d`), or milliseconds
+/// (`500ms`), which the graph doesn't take.
 fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
-    xin_graph::format::parse_duration(s)
-        .ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h)"))
+    let ms = s
+        .trim()
+        .strip_suffix("ms")
+        .and_then(|n| n.trim().parse::<u64>().ok());
+    match ms {
+        Some(n) if n > 0 => Some(std::time::Duration::from_millis(n)),
+        Some(_) => None,
+        None => xin_graph::format::parse_duration(s),
+    }
+    .ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h, 500ms)"))
 }
 
 fn parse_memory(s: &str) -> Result<u64, String> {
@@ -3415,6 +3426,17 @@ fn parse_memory(s: &str) -> Result<u64, String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn durations_on_the_command_line() {
+        use std::time::Duration;
+        assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
+        assert_eq!(parse_duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
+        assert!(parse_duration("0ms").is_err());
+        assert!(parse_duration("1.5s").is_err());
+        assert!(parse_duration("ms").is_err());
+    }
 
     #[test]
     fn cli_is_consistent() {

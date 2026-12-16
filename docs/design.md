@@ -2909,8 +2909,9 @@ intact?", not "does it reproduce?".
   nondeterministic script is so for all its samples. Once a job differs, the rest of its group
   goes last. The goal is `--times n` reproductions (default 1); a job that needs more runs gets
   them in later rounds (each round runs every job once). `--per-group k` checks only k per
-  group (a smoke test), `--budget 2h` starts no job after that long (the rest stay unchecked).
-  An interrupted check resumes by itself next time, as the least-checked come first.
+  group (a smoke test), `--budget 2h` (or `500ms`) starts no job after that long (the rest
+  stay unchecked). An interrupted check resumes by itself next time, as the least-checked
+  come first.
 - **Downstream of a difference nothing is checked:** fixing the job gives everything that uses
   it new recipes, so their checks would be wasted. A job known to differ is reported, not run
   again.
