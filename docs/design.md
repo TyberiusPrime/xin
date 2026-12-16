@@ -1315,7 +1315,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   roots, temp roots, the store's own history), so only what nobody else needs is deleted.
   Realisations stay (D-1).
 
-**D-46. Parallel evaluation within a budget** (implemented: `xin-graph/src/eval.rs`,
+**D-46. Parallel evaluation within a budget** (implemented: `xin-graph/src/eval/`,
 `sched.rs`).
 - **The engine:** one scheduler thread owns the graph; nodes run on worker threads (builds
   block in `run_build`, so OS threads suffice, no async runtime). A node is *ready* when its
@@ -1453,7 +1453,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   content stream, resumed with HTTP `Range`.
 
 **D-50. Remotes in the evaluator; push is a copy over ssh** (implemented: `remotes` in
-`xin-graph/src/format.rs`, `Transfers` in `eval.rs`).
+`xin-graph/src/format.rs`, `Transfers` in `eval/transfers.rs`).
 - **Declared in the graph's `remotes`** (`[{"name", "url", "keys"}]`), not in `stores`:
   remotes are always asked after every local store (D-47), can't be placed into and hold no
   project roots, so one array with an order rule would only invite mistakes. Names share
@@ -1489,7 +1489,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   ssh's. The server keeps signing whatever its store claims. Implemented: D-52.
 
 **D-51. Follow-ups to D-46 and D-49.**
-- **Out of memory without a declared limit: once more, alone** (implemented: `eval.rs`). An
+- **Out of memory without a declared limit: once more, alone** (implemented: `eval/engine.rs`). An
   undeclared memory is only a reservation (D-46), so an OOM kill may be another job's fault
   (a peak bigger than last time, or a neighbour's). Such a job is queued once more with the
   whole memory budget reserved, so it runs alone (at the head of the queue nothing overtakes
@@ -1600,7 +1600,7 @@ job is built; after `meta.store` changes, results stay where they are until move
   no longer wanted finish and are dropped. Each job's result links are set as it settles
   (D-54), also in a version that is superseded later; removing stale links waits for a version
   that finishes. `stores` and `remotes` are those of the first version (a change needs a
-  restart). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval.rs`,
+  restart). Implemented: `evaluate_versions` and `supersede` in `xin-graph/src/eval/`,
   `xin-cli/src/watch.rs`.
 - **Not yet:** rename detection across versions (`renamed_from`), size-scaled estimates,
   an ETA in the progress display.
@@ -1698,7 +1698,7 @@ question is which inputs a job uses at all. The paths it opened are recorded as 
   paths themselves. It also shows what was reached through the inputs' runtime dependencies, and
   lists the inputs that were not used at all as candidates to drop.
 - Implemented: `xin-sandbox/src/trace.rs`, `accessed` in `xin-sandbox/src/exec.rs`, `traced` and
-  `trace_turned_on` in `xin-graph/src/eval.rs`, and `xin-cli/src/accessed.rs`.
+  `trace_turned_on` in `xin-graph/src/eval/run.rs`, and `xin-cli/src/accessed.rs`.
 
 **D-58. Scripts run with `pipefail`.** A `script` runs as `/bin/sh -e -o pipefail -c <script>`.
 With `-e` alone a pipeline's status is its last command's, so `broken | sort > out` "succeeds"
@@ -2869,7 +2869,7 @@ manifest), so such a store repairs itself on the next build.
 
 **D-93. Reproducibility checks: `xin check [targets…]`** (implements D-4's "`xin check`
 rebuilds on purpose to compare"; generalizes D-91's `xin check --cold`; implemented:
-`xin-cli/src/check.rs`, `Check` in `xin-graph/src/eval.rs`). A check reruns jobs whose result
+`xin-cli/src/check.rs`, `Check` in `xin-graph/src/eval/check.rs`). A check reruns jobs whose result
 exists, skipping the lookup, and claims their outputs as any rebuild does (§3.5): the same, or
 a conflict (D-22). `xin verify` stays the name for rehashing objects (§6.2): "are the bytes
 intact?", not "does it reproduce?".
@@ -3335,7 +3335,7 @@ as nothing roots them. `xin store nix archive` captures both.
   dedup needs a local index, §6.3), so two nixpkgs revisions cost two copies of the source.
 
 **D-107. A status line for `xin build` and `xin watch`** (implemented: `xin-cli/src/statusbar.rs`,
-`Load` in `xin-graph/src/eval.rs`; refines D-53, D-77, D-80). Between two lines of output a
+`Load` in `xin-graph/src/eval/mod.rs`; refines D-53, D-77, D-80). Between two lines of output a
 long build said nothing: was it working, waiting for memory, stuck? And `xin watch` couldn't be
 started on a program that didn't run yet.
 - **On a terminal, the bottom row says what goes on now**, redrawn a few times a second:
@@ -3545,7 +3545,7 @@ in its recipe was needed only to build it.
 - Later: a policy to choose (D-116), and where the runtime closure ends for nested projects.
 
 **D-115. Ephemeral jobs: outputs nothing keeps, made again only when needed** (implemented:
-`lazy` and `Transfers::makers` in `xin-graph/src/eval.rs`, `xin-store/src/gc.rs`; refines D-41,
+`lazy` and `Transfers::makers` in `xin-graph/src/eval/`, `xin-store/src/gc.rs`; refines D-41,
 D-114). Some intermediates are too big to keep even for HEAD: an unpacked archive, an unsorted
 BAM. Leaving them to GC alone is not enough: a build makes a collected output again whether or
 not anything needs it, so the next `xin build` would run the job again.

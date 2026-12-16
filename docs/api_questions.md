@@ -81,7 +81,7 @@ Format per entry:
     `out` is `<name>`, any other output is `<name>-<output>`.
   - A nix node gives exactly one store path, i.e. one output. To use several outputs of one
     package (`dev` and `lib`), declare one node each (`attr="zlib^dev"`, `attr="zlib^out"`).
-- **Refs:** D-35 (`nix` nodes); `xin-graph/src/eval.rs` (`several_outputs`),
+- **Refs:** D-35 (`nix` nodes); `xin-graph/src/eval/leaf.rs` (`several_outputs`),
   `xin-store/src/nix.rs` (`NixPath::name`).
 
 ## `xin job log tools/base` says "tools/base was resolved in its latest snapshot": what does that mean?
@@ -292,7 +292,7 @@ Format per entry:
 - **Later:** D-23's pruning belongs to making a store publishable, not tackled yet
   (`design.md` §9).
 - **Refs:** D-23 (lock file), D-18 (ingest), D-38 (snapshots carry the lock);
-  `xin-store/src/lock.rs`, `xin-graph/src/eval.rs`.
+  `xin-store/src/lock.rs`, `xin-graph/src/eval/`.
 
 ## Why does a nix pin store `paths` when the flake is already locked?
 
@@ -834,7 +834,7 @@ Format per entry:
   Not keyed by id: results and claims, execution records and `xin check`'s evidence (all by
   IH), and lock pins (by what is downloaded).
 - **Refs:** Q-10, D-46, D-53, D-61; `diff` in `xin/xin-cli/src/snapshot.rs`, `learn` in
-  `xin/xin-graph/src/eval.rs`; test `a_renamed_job_is_one_line_in_a_diff` in
+  `xin/xin-graph/src/eval/estimates.rs`; test `a_renamed_job_is_one_line_in_a_diff` in
   `xin/xin-cli/tests/snapshot.rs`.
 
 ## How do I get Tab completion for job ids?
