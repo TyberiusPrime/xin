@@ -39,6 +39,23 @@ pkg = xin.fetch("src/pkg", url=[
 They're tried in order until one downloads; the pin holds for all of them. The URLs aren't
 part of the data's identity: moving to another mirror with the same content changes nothing.
 
+## A server that turns xin away
+
+xin says it is `xin/<version>`. Some servers refuse that, or want a header a browser would
+send:
+
+```python
+data = xin.fetch(
+    "ref/annotation",
+    url="https://example.org/files/annotation.gtf.gz",
+    user_agent="Mozilla/5.0 (X11; Linux x86_64)",
+    headers={"Referer": "https://example.org/files/"},
+)
+```
+
+Both work for `git=` too. They aren't part of the pin: changing them downloads nothing again.
+Don't put tokens in `headers`: they show up in the graph and in `xin job log`.
+
 ## A tarball, unpacked
 
 ```python

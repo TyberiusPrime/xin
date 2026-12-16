@@ -70,13 +70,80 @@ pub enum FetchSpec {
         /// Expected SHA-256 of the downloaded file (hex or SRI `sha256-…`).
         sha256: Option<String>,
         unpack: Unpack,
+        http: Http,
     },
     Git {
         url: String,
         /// A commit, branch or tag; `None` is the remote's default branch.
         rev: Option<String>,
         submodules: bool,
+        http: Http,
     },
+}
+
+/// What a fetch tells the server beyond the URL (D-120): for servers that turn away
+/// `xin/<version>` or want a header. Not part of the identity or the lock key: they change
+/// how the content is asked for, not what it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Http {
+    /// Replaces `xin/<version>` as the `User-Agent`.
+    pub user_agent: Option<String>,
+    /// More request headers, name → value.
+    pub headers: BTreeMap<String, String>,
+}
+
+impl Http {
+    /// Header names are HTTP tokens; values and the user agent are one line. `User-Agent`
+    /// is set with `user_agent`, not as a header. The error names the field at fault.
+    pub fn check(&self) -> std::result::Result<(), (String, String)> {
+        let one_line = |v: &str| !v.chars().any(|c| matches!(c, '\r' | '\n' | '\0'));
+        if let Some(ua) = &self.user_agent
+            && (ua.trim().is_empty() || !one_line(ua))
+        {
+            return Err(("user_agent".into(), "expected one non-empty line".into()));
+        }
+        for (k, v) in &self.headers {
+            let at = format!("headers.{k}");
+            let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+            if k.is_empty() || !k.chars().all(token) {
+                return Err((at, "not a header name".into()));
+            }
+            if k.eq_ignore_ascii_case("user-agent") {
+                return Err((at, "set it with `user_agent`".into()));
+            }
+            if !one_line(v) {
+                return Err((at, "expected one line".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn user_agent(&self) -> &str {
+        self.user_agent.as_deref().unwrap_or(xin_store::USER_AGENT)
+    }
+
+    /// curl's arguments for them.
+    fn curl_args(&self) -> Vec<String> {
+        let mut a = vec!["--user-agent".to_owned(), self.user_agent().to_owned()];
+        for (k, v) in &self.headers {
+            a.push("--header".into());
+            a.push(format!("{k}: {v}"));
+        }
+        a
+    }
+
+    /// git's `-c` arguments for them (http(s) remotes).
+    fn git_args(&self) -> Vec<String> {
+        let mut a = vec![
+            "-c".to_owned(),
+            format!("http.userAgent={}", self.user_agent()),
+        ];
+        for (k, v) in &self.headers {
+            a.push("-c".into());
+            a.push(format!("http.extraHeader={k}: {v}"));
+        }
+        a
+    }
 }
 
 /// How a fetch was answered.
@@ -122,6 +189,7 @@ impl FetchSpec {
                 url,
                 rev,
                 submodules,
+                ..
             } => Key::Git {
                 url,
                 rev,
@@ -178,6 +246,12 @@ impl FetchSpec {
     fn source(&self) -> &str {
         match self {
             FetchSpec::Url { url, .. } | FetchSpec::Git { url, .. } => url,
+        }
+    }
+
+    fn http(&self) -> &Http {
+        match self {
+            FetchSpec::Url { http, .. } | FetchSpec::Git { http, .. } => http,
         }
     }
 }
@@ -589,10 +663,9 @@ fn download(
                     "--show-error",
                     "--retry",
                     "3",
-                    "--user-agent",
-                    xin_store::USER_AGENT,
-                    "--output",
                 ])
+                .args(spec.http().curl_args())
+                .arg("--output")
                 .arg(&file)
                 .arg("--")
                 .arg(u);
@@ -653,10 +726,11 @@ fn download(
             url,
             rev,
             submodules,
+            http,
         } => {
             let commit = match expected {
                 Some(c) => c.to_owned(),
-                None => ls_remote(url, rev.as_deref(), log)?,
+                None => ls_remote(url, rev.as_deref(), http, log)?,
             };
             let dir = st.payload();
             fs::create_dir(&dir).pass()?;
@@ -670,8 +744,7 @@ fn download(
                         "-c",
                         "advice.detachedHead=false",
                     ])
-                    .arg("-c")
-                    .arg(format!("http.userAgent={}", xin_store::USER_AGENT))
+                    .args(http.git_args())
                     .args([
                         "-c",
                         "filter.lfs.smudge=",
@@ -739,13 +812,12 @@ fn download(
 }
 
 /// Resolve a branch, tag or the default branch to a commit.
-fn ls_remote(url: &str, rev: Option<&str>, log: &mut Vec<u8>) -> Result<String> {
+fn ls_remote(url: &str, rev: Option<&str>, http: &Http, log: &mut Vec<u8>) -> Result<String> {
     let want = rev.unwrap_or("HEAD");
     let out = run(
         // `<tag>^{}` must be asked for explicitly to get an annotated tag's commit.
         Command::new("git")
-            .arg("-c")
-            .arg(format!("http.userAgent={}", xin_store::USER_AGENT))
+            .args(http.git_args())
             .args(["ls-remote", "--", url, want, &format!("{want}^{{}}")])
             .env("GIT_TERMINAL_PROMPT", "0"),
         log,
@@ -828,12 +900,14 @@ mod tests {
             mirrors: vec![],
             sha256: None,
             unpack: Unpack::None,
+            http: Http::default(),
         };
         let b = FetchSpec::Url {
             url: "https://mirror/x".into(),
             mirrors: vec![],
             sha256: None,
             unpack: Unpack::None,
+            http: Http::default(),
         };
         assert_eq!(a.identity("ab"), b.identity("ab"));
         assert_ne!(a.lock_key(), b.lock_key());
@@ -843,7 +917,41 @@ mod tests {
             mirrors: vec!["https://m/x".into()],
             sha256: None,
             unpack: Unpack::None,
+            http: Http::default(),
         };
         assert_eq!(a.lock_key(), c.lock_key());
+        // So do headers and the user agent (D-120).
+        let d = FetchSpec::Url {
+            url: "https://a/x".into(),
+            mirrors: vec![],
+            sha256: None,
+            unpack: Unpack::None,
+            http: Http {
+                user_agent: Some("Mozilla/5.0".into()),
+                headers: [("Referer".into(), "https://a/".into())].into(),
+            },
+        };
+        assert_eq!(
+            (a.lock_key(), a.identity("ab")),
+            (d.lock_key(), d.identity("ab"))
+        );
+    }
+
+    #[test]
+    fn http_checks() {
+        let h = |ua: Option<&str>, k: &str, v: &str| {
+            Http {
+                user_agent: ua.map(str::to_owned),
+                headers: [(k.to_owned(), v.to_owned())].into(),
+            }
+            .check()
+            .map_err(|(at, _)| at)
+        };
+        assert_eq!(h(Some("curl/8"), "Accept", "*/*"), Ok(()));
+        assert_eq!(h(Some(" "), "Accept", "x"), Err("user_agent".into()));
+        assert_eq!(h(None, "user-agent", "x"), Err("headers.user-agent".into()));
+        assert_eq!(h(None, "A B", "x"), Err("headers.A B".into()));
+        assert_eq!(h(None, "A:", "x"), Err("headers.A:".into()));
+        assert_eq!(h(None, "A", "x\r\nB: y"), Err("headers.A".into()));
     }
 }

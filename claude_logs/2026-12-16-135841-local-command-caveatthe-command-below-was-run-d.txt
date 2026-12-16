@@ -1,0 +1,1094 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ /clear                                                                        
+
+❯ our xin.fetch fetchers need the option to set headers and user agents to work 
+  around stupid sides blocking our xin user agent                               
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● Now the Python side and docs.
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Headers and user_agent on url and git fetches will be kept out of the identity
+  and lock key, since they control how content is downloaded rather than what
+  it is. I'm recording this as D-120. · summary
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  54:#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+     63:#[derive(Clone, Debug, PartialEq, Eq)]
+     87:#[derive(Clone, Debug, Default, PartialEq, Eq)]
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +108 -9
+       70          /// Expected SHA-256 of the downloaded file (hex or SR
+           I `sha256-…`).
+       71          sha256: Option<String>,
+       72          unpack: Unpack,
+       73 +        http: Http,                                           
+       74      },
+       75      Git {
+       76          url: String,
+       77          /// A commit, branch or tag; `None` is the remote's de
+           fault branch.
+       78          rev: Option<String>,
+       79          submodules: bool,
+       80 +        http: Http,                                           
+       81      },
+       82  }
+       83 
+       84 +/// What a fetch tells the server beyond the URL (D-120): for 
+          +servers that turn away                                        
+       85 +/// `xin/<version>` or want a header. Not part of the identity
+          + or the lock key: they change                                 
+       86 +/// how the content is asked for, not what it is.             
+       87 +#[derive(Clone, Debug, Default, PartialEq, Eq)]               
+       88 +pub struct Http {                                             
+       89 +    /// Replaces `xin/<version>` as the `User-Agent`.         
+       90 +    pub user_agent: Option<String>,                           
+       91 +    /// More request headers, name → value.                   
+       92 +    pub headers: BTreeMap<String, String>,                    
+       93 +}                                                             
+       94 +                                                              
+       95 +impl Http {                                                   
+       96 +    /// Header names are HTTP tokens; values and the user agen
+          +t are one line. `User-Agent`                                  
+       97 +    /// is set with `user_agent`, not as a header. The error n
+          +ames the field at fault.                                      
+       98 +    pub fn check(&self) -> std::result::Result<(), (String, St
+          +ring)> {                                                      
+       99 +        let one_line = |v: &str| !v.chars().any(|c| matches!(c
+          +, '\r' | '\n' | '\0'));                                       
+      100 +        if let Some(ua) = &self.user_agent                    
+      101 +            && (ua.trim().is_empty() || !one_line(ua))        
+      102 +        {                                                     
+      103 +            return Err(("user_agent".into(), "expected one non
+          +-empty line".into()));                                        
+      104 +        }                                                     
+      105 +        for (k, v) in &self.headers {                         
+      106 +            let at = format!("headers.{k}");                  
+      107 +            let token = |c: char| c.is_ascii_alphanumeric() ||
+          + "!#$%&'*+-.^_`|~".contains(c);                               
+      108 +            if k.is_empty() || !k.chars().all(token) {        
+      109 +                return Err((at, "not a header name".into())); 
+     … +155 lines (ctrl+o to expand)
+
+● Struct-update syntax doesn't work on enum variants, so I'll fix that test.
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/fetch.rs'…)
+  ⎿  8:use xin_sandbox::fetch::How;
+     9:use xin_sandbox::{FetchError, FetchSpec, Unpack, fetch};
+     5
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +4 -1
+      919          assert_eq!(a.lock_key(), c.lock_key());
+      920          // So do headers and the user agent (D-120).
+      921          let d = FetchSpec::Url {
+      922 +            url: "https://a/x".into(),                        
+      923 +            mirrors: vec![],                                  
+      924 +            sha256: None,                                     
+      925 +            unpack: Unpack::None,                             
+      926              http: Http {
+      927                  user_agent: Some("Mozilla/5.0".into()),
+      928                  headers: [("Referer".into(), "https://a/".into
+           ())].into(),
+      929              },
+      926 -            ..a.clone()                                       
+      930          };
+      931          assert_eq!((a.lock_key(), a.identity("ab")), (d.lock_k
+           ey(), d.identity("ab")));
+      932      }
+  ⎿  Updated xin/xin-sandbox/tests/fetch.rs +5
+      19          mirrors: vec![],
+      20          sha256: sha256.map(str::to_owned),
+      21          unpack,
+      22 +        http: Http::default(),                                 
+      23      }
+      24  }
+      25 
+     ...
+      329          url: url.clone(),
+      330          rev: Some("main".into()),
+      331          submodules: false,
+      332 +        http: Http::default(),                                
+      333      };
+      334      let f = fetch(&s, &mut lock, &branch, Some("src/lib")).unw
+           rap();
+      335      assert_eq!((f.how, f.pin.as_str()), (How::Pinned, c1.as_st
+           r()));
+     ...
+      355          url: url.clone(),
+      356          rev: Some("v1".into()),
+      357          submodules: false,
+      358 +        http: Http::default(),                                
+      359      };
+      360      let t = fetch(&s, &mut lock, &tag, None).unwrap();
+      361      assert_eq!((t.pin.as_str(), t.oh), (c1.as_str(), f.oh));
+     ...
+      363          url: format!("{url}/"),
+      364          rev: Some(c1.clone()),
+      365          submodules: false,
+      366 +        http: Http::default(),                                
+      367      };
+      368      let mut empty = LockFile::load(&tmp.path().join("other.loc
+           k")).unwrap();
+      369      let e = fetch(&s, &mut empty, &explicit, None).unwrap();
+     ...
+      410          mirrors: vec![],
+      411          sha256: None,
+      412          unpack: Unpack::None,
+      413 +        http: Http::default(),                                
+      414      };
+      415      fetch(&s, &mut lock, &spec, None).unwrap();
+      416      assert_eq!(
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i 's/pub use fetch::{FetchError, FetchSpec, Fetched, Unpack, fetch,
+      fetch_from};/pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack,
+      fetch, fetch…)
+  ⎿  Updated xin/xin-sandbox/src/lib.rs +1 -1
+      19      BuildJob, Failure, ForkHint, Hints, Input, Outcome, Ref, St
+          atus, enter_built, enter_failed,
+      20      ingest_busybox, run_build, run_build_into, stored_job,
+      21  };
+      22 -pub use fetch::{FetchError, FetchSpec, Fetched, Unpack, fetch, 
+         -fetch_from};                                                   
+      22 +pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack, f
+         +etch, fetch_from};                                             
+      23  pub use nix::{
+      24      ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Sele
+          ct, resolve, resolve_expr,
+      25  };
+  ⎿  Updated xin/xin-sandbox/tests/fetch.rs +68 -13
+       6 
+       7  use fs_err as fs;
+       8  use xin_sandbox::fetch::How;
+       9 -use xin_sandbox::{FetchError, FetchSpec, Unpack, fetch};       
+       9 +use xin_sandbox::{FetchError, FetchSpec, Http, Unpack, fetch}; 
+      10  use xin_store::{AsContext, InitOptions, LockFile, Store};
+      11 
+      12  fn store(dir: &Path, name: &str) -> Store {
+     ...
+      375      assert_eq!((e2.how, e2.oh), (How::Downloaded, f.oh));
+      376  }
+      377 
+      378 -/// Downloads say they are xin: `xin/<version>`, nothing about
+          - the user or the machine.                                     
+      379 -#[test]                                                       
+      380 -fn downloads_say_they_are_xin() {                             
+      378 +/// Serve one HTTP request on a local port: the URL to fetch, 
+          +and a handle that gives the                                   
+      379 +/// request's headers (names lowercased).                     
+      380 +fn one_request() -> (String, std::thread::JoinHandle<Vec<(Stri
+          +ng, String)>>) {                                              
+      381      use std::io::{BufRead, BufReader, Write};
+      382      let listener = std::net::TcpListener::bind("127.0.0.1:0").
+           unwrap();
+      383      let port = listener.local_addr().unwrap().port();
+      384      let server = std::thread::spawn(move || {
+      385          let (conn, _) = listener.accept().unwrap();
+      386 -        let mut agent = String::new();                        
+      386 +        let mut headers = Vec::new();                         
+      387          let mut r = BufReader::new(&conn);
+      388          loop {
+      389              let mut line = String::new();
+     ...
+      391              if line.trim().is_empty() {
+      392                  break;
+      393              }
+      394 -            if let Some((k, v)) = line.split_once(':')        
+      395 -                && k.eq_ignore_ascii_case("user-agent")       
+      396 -            {                                                 
+      397 -                agent = v.trim().to_owned();                  
+      394 +            if let Some((k, v)) = line.split_once(':') {      
+      395 +                headers.push((k.to_ascii_lowercase(), v.trim()
+          +.to_owned()));                                                
+      396              }
+      397          }
+      398          (&conn)
+      399              .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\
+           r\nConnection: close\r\n\r\nhi\n")
+     … +80 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +8 -2
+      134 
+      135      /// git's `-c` arguments for them (http(s) remotes).
+      136      fn git_args(&self) -> Vec<String> {
+      137 -        let mut a = vec!["-c".to_owned(), format!("http.userAg
+          -ent={}", self.user_agent())];                                 
+      137 +        let mut a = vec![                                     
+      138 +            "-c".to_owned(),                                  
+      139 +            format!("http.userAgent={}", self.user_agent()),  
+      140 +        ];                                                    
+      141          for (k, v) in &self.headers {
+      142              a.push("-c".into());
+      143              a.push(format!("http.extraHeader={k}: {v}"));
+     ...
+      931                  headers: [("Referer".into(), "https://a/".into
+           ())].into(),
+      932              },
+      933          };
+      931 -        assert_eq!((a.lock_key(), a.identity("ab")), (d.lock_k
+          -ey(), d.identity("ab")));                                     
+      934 +        assert_eq!(                                           
+      935 +            (a.lock_key(), a.identity("ab")),                 
+      936 +            (d.lock_key(), d.identity("ab"))                  
+      937 +        );                                                    
+      938      }
+      939 
+      940      #[test]
+
+● Sandbox builds. Next, the graph format parser:
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/format.rs'…)
+  ⎿      Snapshot: errors_name_the_place
+         Source: xin-graph/src/format.rs:2322
+         ──────────────────────────────────────────────────────────────────
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +29
+      748      strip: Option<u64>,
+      749      rev: Option<String>,
+      750      submodules: Option<bool>,
+      751 +    user_agent: Option<String>,                               
+      752 +    #[serde(default)]                                         
+      753 +    headers: BTreeMap<String, String>,                        
+      754  }
+      755 
+      756  /// A build input: a reference, a list of them, or labelled on
+           es.
+     ...
+      1509              );
+      1510          }
+      1511      };
+      1512 +    // D-120: how to ask, for either kind.                   
+      1513 +    let http = xin_sandbox::Http {                           
+      1514 +        user_agent: d.user_agent,                            
+      1515 +        headers: d.headers,                                  
+      1516 +    };                                                       
+      1517 +    if let Err((k, msg)) = http.check() {                    
+      1518 +        return invalid(at(&k), msg);                         
+      1519 +    }                                                        
+      1520      match (urls, d.git) {
+      1521          (Some(mut urls), None) => {
+      1522              if d.rev.is_some() {
+     ...
+      1557                  mirrors: urls,
+      1558                  sha256: d.sha256,
+      1559                  unpack,
+      1560 +                http,                                        
+      1561              })
+      1562          }
+      1563          (None, Some(git)) => {
+     ...
+      1574                  url: git,
+      1575                  rev: d.rev,
+      1576                  submodules: d.submodules.unwrap_or(false),
+      1577 +                http,                                        
+      1578              })
+      1579          }
+      1580          _ => invalid(format!("{id}.drv"), "needs exactly one 
+            of `url` and `git`"),
+     ...
+      2211              (url.as_str(), mirrors.as_slice()),
+      2212              ("https://a/x", &["https://b/x".to_owned()][..])
+      2213          );
+     … +19 lines (ctrl+o to expand)
+  ⎿  Created xin/xin-graph/src/.format.rs.pending-snap +1
+      1 +{"run_id":"7cba1567-3d8a-495a-a70c-16130b68d2c9","line":2322,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        +rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        +rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        +snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        +t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        +alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        + of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        +r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        +ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        +ted one line\nl.drv.files.\"../x\": a relative path without empt
+        +y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        +hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        +ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        + at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        +'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        +ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        +drv: unknown field `resources`, expected one of `script`, `argv`
+        +, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        +t_env`\na.meta: unknown field `salt`, expected one of `resources
+        +`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        +v: invalid type: string \"no\", expected a boolean\na: missing f
+        +ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        +b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        +a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        +d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        +main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        +nlocations.a: no node has this id\nlocations.a: invalid type: st
+        +ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        +separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        +at version 1\ninvalid JSON: EOF while parsing an object at line 
+        +1 column 20\na.m … [+2249 chars]                                
+
+● As expected. Accepting the snapshot, then doing the Python side:
+
+● Bash(INSTA_UPDATE=always cargo nextest run -p xin-graph errors_name_the_place
+      2>&1 | tail -2; git diff --stat -- xin-graph; python3 - <<'EOF'
+      p='xin-py/py/xin/__init…)
+  ⎿          FAIL [   0.029s] (1/1) xin-graph format::tests::errors_name_th
+     e_place
+     error: test run failed
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +1
+      1  {"run_id":"7cba1567-3d8a-495a-a70c-16130b68d2c9","line":2322,"ne
+         w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+         rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+         rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+         snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+         t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+         alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+          of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+         r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+         ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+         ted one line\nl.drv.files.\"../x\": a relative path without empt
+         y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+         hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+         ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+          at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+         't be below it\nl.drv.files.a: invalid type: integer `1`, expect
+         ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+         drv: unknown field `resources`, expected one of `script`, `argv`
+         , `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+         t_env`\na.meta: unknown field `salt`, expected one of `resources
+         `, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+         v: invalid type: string \"no\", expected a boolean\na: missing f
+         ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+         b\" has no output \"plots\" (it has: out)\na: dependency cycle:
+         a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+         d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+         main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+         nlocations.a: no node has this id\nlocations.a: invalid type: st
+         ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+         separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+         at version 1\ninvalid JSON: EOF while parsing an object at line
+         1 column 20\na.m … [+2249 chars]
+      2 +{"run_id":"d8ab8777-39e3-434d-ac9b-ecd44fffdd0a","line":2322,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        +rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        +rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        +snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        +t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        +alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        + of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        +r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        +ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        +ted one line\nl.drv.files.\"../x\": a relative path without empt
+        +y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        +hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        +ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        + at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        +'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        +ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        +drv: unknown field `resources`, expected one of `script`, `argv`
+        +, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        +t_env`\na.meta: unknown field `salt`, expected one of `resources
+        +`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        +v: invalid type: string \"no\", expected a boolean\na: missing f
+        +ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        +b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        +a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        +d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        +main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        +nlocations.a: no node has this id\nlocations.a: invalid type: st
+        +ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        +separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        +at version 1\ninvalid JSON: EOF while parsing an object at line 
+        +1 column 20\na.m … [+2249 chars]                                
+  ⎿  Updated xin/xin-py/py/xin/__init__.py +7 -1
+      362      strip: int | None = None,
+      363      rev: str | None = None,
+      364      submodules: bool | None = None,
+      365 +    user_agent: str | None = None,                            
+      366 +    headers: Mapping[str, str] | None = None,                 
+      367      export: Export = False,
+      368  ) -> Node:
+      369      """A download, done by xin outside the sandbox (jobs have 
+           no network).
+     ...
+      375      `url` may be a list of mirrors of the same file, tried in
+           order until one downloads:
+      376      `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0
+           .tar.gz"]`. The pin holds for
+      377      all of them.
+      378 +                                                              
+      379 +    For servers that turn xin away, `user_agent` replaces `xin
+          +/<version>` and `headers` adds                                
+      380 +    request headers: `headers={"Referer": "https://example.org
+          +/"}`. They don't change the pin.                              
+      381 +    They are in the graph and the job log: no secrets.        
+      382      """
+      377 -    f = {"url": url if url is None or isinstance(url, str) els
+          -e list(url), "git": git, "sha256": sha256, "unpack": unpack, "
+          -strip": strip, "rev": rev, "submodules": submodules}          
+      383 +    f = {"url": url if url is None or isinstance(url, str) els
+          +e list(url), "git": git, "sha256": sha256, "unpack": unpack, "
+          +strip": strip, "rev": rev, "submodules": submodules, "user_age
+          +nt": user_agent, "headers": None if headers is None else dict(
+          +headers)}                                                     
+      384      return _core.export_as(STATE.declare(id, "fetch", f, user_
+           stack()), export)
+      385 
+      386 
+
+● Bash((cargo insta accept 2>&1 | tail -3); cargo nextest run -p xin-graph
+      errors_name_the_place 2>&1 | tail -2; git status --short)
+  ⎿  help: view all installed commands with `cargo --list`
+     help: find a package to install `insta` with `cargo search cargo-insta
+     `
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +1
+      1  {"run_id":"7cba1567-3d8a-495a-a70c-16130b68d2c9","line":2322,"ne
+         w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+         rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+         rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+         snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+         t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+         alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+          of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+         r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+         ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+         ted one line\nl.drv.files.\"../x\": a relative path without empt
+         y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+         hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+         ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+          at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+         't be below it\nl.drv.files.a: invalid type: integer `1`, expect
+         ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+         drv: unknown field `resources`, expected one of `script`, `argv`
+         , `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+         t_env`\na.meta: unknown field `salt`, expected one of `resources
+         `, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+         v: invalid type: string \"no\", expected a boolean\na: missing f
+         ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+         b\" has no output \"plots\" (it has: out)\na: dependency cycle:
+         a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+         d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+         main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+         nlocations.a: no node has this id\nlocations.a: invalid type: st
+         ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+         separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+         at version 1\ninvalid JSON: EOF while parsing an object at line
+         1 column 20\na.m … [+2249 chars]
+      2  {"run_id":"d8ab8777-39e3-434d-ac9b-ecd44fffdd0a","line":2322,"ne
+         w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+         rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+         rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+         snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+         t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+         alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+          of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+         r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+         ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+         ted one line\nl.drv.files.\"../x\": a relative path without empt
+         y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+         hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+         ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+          at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+         't be below it\nl.drv.files.a: invalid type: integer `1`, expect
+         ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+         drv: unknown field `resources`, expected one of `script`, `argv`
+         , `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+         t_env`\na.meta: unknown field `salt`, expected one of `resources
+         `, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+         v: invalid type: string \"no\", expected a boolean\na: missing f
+         ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+         b\" has no output \"plots\" (it has: out)\na: dependency cycle:
+         a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+         d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+         main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+         nlocations.a: no node has this id\nlocations.a: invalid type: st
+         ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+         separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+         at version 1\ninvalid JSON: EOF while parsing an object at line
+         1 column 20\na.m … [+2249 chars]
+      3 +{"run_id":"6180b622-ba58-4f00-b828-abac3bb3d608","line":2322,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        +rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        +rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        +snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        +t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        +alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        + of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        +r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        +ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        +ted one line\nl.drv.files.\"../x\": a relative path without empt
+        +y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        +hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        +ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        + at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        +'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        +ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        +drv: unknown field `resources`, expected one of `script`, `argv`
+        +, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        +t_env`\na.meta: unknown field `salt`, expected one of `resources
+        +`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        +v: invalid type: string \"no\", expected a boolean\na: missing f
+        +ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        +b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        +a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        +d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        +main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        +nlocations.a: no node has this id\nlocations.a: invalid type: st
+        +ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        +separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        +at version 1\ninvalid JSON: EOF while parsing an object at line 
+        +1 column 20\na.m … [+2249 chars]                                
+
+● No cargo-insta here, so I'll edit the inline snapshot by hand and delete the
+  pending file.
+
+● Bash(rm xin-graph/src/.format.rs.pending-snap && python3 - <<'EOF'
+      p='xin-graph/src/format.rs'…)
+  ⎿  ────────────
+          Summary [   0.022s] 1 test run: 1 passed, 51 skipped
+  ⎿  Deleted xin/xin-graph/src/.format.rs.pending-snap -3
+      1 -{"run_id":"7cba1567-3d8a-495a-a70c-16130b68d2c9","line":2322,"ne
+        -w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        -rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        -rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        -snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        -t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        -alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        - of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        -r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        -ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        -ted one line\nl.drv.files.\"../x\": a relative path without empt
+        -y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        -hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        -ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        - at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        -'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        -ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        -drv: unknown field `resources`, expected one of `script`, `argv`
+        -, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        -t_env`\na.meta: unknown field `salt`, expected one of `resources
+        -`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        -v: invalid type: string \"no\", expected a boolean\na: missing f
+        -ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        -b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        -a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        -d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        -main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        -nlocations.a: no node has this id\nlocations.a: invalid type: st
+        -ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        -separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        -at version 1\ninvalid JSON: EOF while parsing an object at line 
+        -1 column 20\na.m … [+2249 chars]                                
+      2 -{"run_id":"d8ab8777-39e3-434d-ac9b-ecd44fffdd0a","line":2322,"ne
+        -w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        -rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        -rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        -snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        -t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        -alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        - of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        -r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        -ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        -ted one line\nl.drv.files.\"../x\": a relative path without empt
+        -y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        -hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        -ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        - at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        -'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        -ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        -drv: unknown field `resources`, expected one of `script`, `argv`
+        -, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        -t_env`\na.meta: unknown field `salt`, expected one of `resources
+        -`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        -v: invalid type: string \"no\", expected a boolean\na: missing f
+        -ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        -b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        -a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        -d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        -main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        -nlocations.a: no node has this id\nlocations.a: invalid type: st
+        -ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        -separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        -at version 1\ninvalid JSON: EOF while parsing an object at line 
+        -1 column 20\na.m … [+2249 chars]                                
+      3 -{"run_id":"6180b622-ba58-4f00-b828-abac3bb3d608","line":2322,"ne
+        -w":{"module_name":"xin_graph__format__tests","snapshot_name":"er
+        -rors_name_the_place","metadata":{"source":"xin-graph/src/format.
+        -rs","assertion_line":2322,"expression":"errors.join(\"\\n\")"},"
+        -snapshot":"a.drv: unknown field `inptus`, expected one of `scrip
+        -t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `s
+        -alt`, `list_env`\nf.drv.url: expected a URL, or a non-empty list
+        - of URLs (mirrors, tried in order)\nf.drv.url: expected a URL, o
+        -r a non-empty list of URLs (mirrors, tried in order)\nf.drv.head
+        -ers.User-Agent: set it with `user_agent`\nf.drv.headers.A: expec
+        -ted one line\nl.drv.files.\"../x\": a relative path without empt
+        -y, `.` or `..` segments\nl.drv.files.\"/x\": a relative path wit
+        -hout empty, `.` or `..` segments\nl.drv.files.\"a//b\": a relati
+        -ve path without empty, `.` or `..` segments\nl.drv.files: empty:
+        - at least one file\nl.drv.files: \"a\" is a file, so \"a/b\" can
+        -'t be below it\nl.drv.files.a: invalid type: integer `1`, expect
+        -ed a string\nl.drv.executable: \"b\" is not one of the files\na.
+        -drv: unknown field `resources`, expected one of `script`, `argv`
+        -, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `lis
+        -t_env`\na.meta: unknown field `salt`, expected one of `resources
+        -`, `store`, `group`, `trace`, `fork`, `ephemeral`\na.drv.list_en
+        -v: invalid type: string \"no\", expected a boolean\na: missing f
+        -ield `drv`\na.drv.inputs.i: no node \"nope\"\na.drv.inputs.i: \"
+        -b\" has no output \"plots\" (it has: out)\na: dependency cycle: 
+        -a -> c -> a\na.drv: missing field `base`\ndefaults: unknown fiel
+        -d `drv`, expected `meta`\ngraph.sources: invalid type: string \"
+        -main.py\", expected a sequence\ngraph.sources: not a path: \"\"\
+        -nlocations.a: no node has this id\nlocations.a: invalid type: st
+        -ring \"x.py:1\", expected a sequence\n../x: invalid job id (`/`-
+        -separated segments of [A-Za-z0-9._+-])\ngraph.xin: expected form
+        -at version 1\ninvalid JSON: EOF while parsing an object at line 
+        -1 column 20\na.m … [+2249 chars]                                
+  ⎿  Updated xin/xin-graph/src/format.rs +2
+      2323          a.drv: unknown field `inptus`, expected one of `scrip
+            t`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`,
+             `salt`, `list_env`
+      2324          f.drv.url: expected a URL, or a non-empty list of URL
+            s (mirrors, tried in order)
+      2325          f.drv.url: expected a URL, or a non-empty list of URL
+            s (mirrors, tried in order)
+      2326 +        f.drv.headers.User-Agent: set it with `user_agent`   
+      2327 +        f.drv.headers.A: expected one line                   
+      2328          l.drv.files."../x": a relative path without empty, `.
+            ` or `..` segments
+      2329          l.drv.files."/x": a relative path without empty, `.`
+            or `..` segments
+      2330          l.drv.files."a//b": a relative path without empty, `.
+            ` or `..` segments
+
+● Now the docs: the graph format table, the how-to, and D-120 in the design doc.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  ../target_claude/debug/xin
+  ⎿  Updated docs/design.md +15 -1
+      1104  - Downloads say they are xin: user agent `xin/<version>` for
+            curl, git over http(s) and the
+      1105    remote client (`xin_store::USER_AGENT`), nothing about the
+            user or the machine. Data portals
+      1106    ask tools to identify themselves, and the request no longer
+             depends on the host's curl. It
+      1107 -  is not part of the IH; no per-fetch override yet (that woul
+           -d come with D-97's headers).                                 
+      1107 +  is not part of the IH. A fetch may set its own (`user_agent
+           +`, D-120).                                                   
+      1108  - Not yet: mirrors lists, other hash algorithms (md5 of data
+            providers, D-17), zip, git LFS,
+      1109    content-defined resumable downloads, fetching through a rem
+            ote store first.
+      1110 
+     ...
+      3653  - A claim no longer checks the staged file's link count after
+             `link` reports `EEXIST`: that
+      3654    was an NFS workaround, and network filesystems are out of s
+            cope (D-56).
+      3655 
+      3656 +**D-120. A fetch may set its user agent and request headers**
+           + (refines D-30, D-39; plain                                  
+      3657 +headers ahead of D-97's secret ones). Some servers turn away 
+           +`xin/<version>` (or any                                      
+      3658 +non-browser agent), or want a `Referer` or an `Accept`.      
+      3659 +- **Form:** `"user_agent": "<agent>"` and `"headers": {"<name
+           +>": "<value>"}` in a fetch's                                 
+      3660 +  `drv`, for `url` and `git` alike. Python: `xin.fetch(id, …,
+           + user_agent=, headers=)`.                                    
+      3661 +- **Used:** curl `--user-agent` and `--header`, for every mir
+           +ror; git `http.userAgent` and                                
+      3662 +  `http.extraHeader` (http(s) remotes only), for `ls-remote`,
+           + fetch and submodules.                                       
+      3663 +- **Not identity, not the lock key:** like mirrors (D-88), th
+           +ey say how to ask, not what the                              
+      3664 +  content is (D-17). Changing them keeps the pin; content tha
+           +t differs is a mismatch as ever.                             
+      3665 +- **Checked when the graph is read:** a header name is an HTT
+           +P token, a value and the agent                               
+      3666 +  are one line (no header smuggling); `User-Agent` in `header
+           +s` is refused, use `user_agent`.                             
+      3667 +- **Not for secrets:** they are in the graph, the recipe's co
+           +mmand line and the job log.                                  
+      3668 +  Tokens wait for D-97.                                      
+      3669 +                                                             
+      3670  ## 9. Parked topics
+      3671  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+      3672 
+  ⎿  Updated docs/content/reference/graph-format.md +3 -1
+      202  | `strip` | optional, tar | leading path components to drop (`
+           1` for most release tarballs) |
+      203  | `rev` | optional, git | branch, tag or full commit; default:
+            the remote's default branch |
+      204  | `submodules` | optional, git | `true` to check out submodule
+           s too |
+      205 +| `user_agent` | optional | the `User-Agent` to send instead o
+          +f `xin/<version>`, for servers that turn xin away (D-120) |   
+      206 +| `headers` | optional | more request headers, `{"Referer": "h
+          +ttps://…/"}`; not for secrets (they are in the job log). `User
+          +-Agent` goes in `user_agent` |                                
+      207 
+      208  - Output: `out`. A git checkout has no `.git` directory.
+      209  - Fetches run outside the sandbox, with network. Build jobs ne
+           ver have network (netbuilds do, D-83).
+      208 -- Identity is the content (sha256 or commit), not the URL: a m
+          -irror with the same hash is a cache                           
+      210 +- Identity is the content (sha256 or commit), not the URL, use
+          +r agent or headers: a mirror with the same hash is a cache    
+      211    hit, and a known fetch never touches the network.
+      212  - Without `sha256` (or with a branch or tag), the first build
+           pins what it got in `xin.lock`
+      213    (trust on first use). Later downloads must match the pin: a
+           mismatch is an error.
+  ⎿  Updated docs/content/how-to/download-data.md +17
+      39  They're tried in order until one downloads; the pin holds for a
+          ll of them. The URLs aren't
+      40  part of the data's identity: moving to another mirror with the
+          same content changes nothing.
+      41 
+      42 +## A server that turns xin away                                
+      43 +                                                               
+      44 +xin says it is `xin/<version>`. Some servers refuse that, or wa
+         +nt a header a browser would                                    
+      45 +send:                                                          
+      46 +                                                               
+      47 +```python                                                      
+      48 +data = xin.fetch(                                              
+      49 +    "ref/annotation",                                          
+      50 +    url="https://example.org/files/annotation.gtf.gz",         
+      51 +    user_agent="Mozilla/5.0 (X11; Linux x86_64)",              
+      52 +    headers={"Referer": "https://example.org/files/"},         
+      53 +)                                                              
+      54 +```                                                            
+      55 +                                                               
+      56 +Both work for `git=` too. They aren't part of the pin: changing
+         + them downloads nothing again.                                 
+      57 +Don't put tokens in `headers`: they show up in the graph and in
+         + `xin job log`.                                                
+      58 +                                                               
+      59  ## A tarball, unpacked
+      60 
+      61  ```python
+
+● Bash(cd /project && python3 docs/gen_reference.py target_claude/debug/xin &&
+      git diff --stat docs/content/reference/)
+  ⎿  wrote /project/docs/content/reference/cli.md and /project/docs/content
+     /reference/python-api.md
+      docs/content/reference/graph-format.md | 4 +++-
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/python-api.md +6
+      86      strip: int | None = None,
+      87      rev: str | None = None,
+      88      submodules: bool | None = None,
+      89 +    user_agent: str | None = None,                             
+      90 +    headers: Mapping[str, str] | None = None,                  
+      91      export: Export = False,
+      92  ) -> Node
+      93  ```
+     ...
+      102  `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0.tar
+           .gz"]`. The pin holds for
+      103  all of them.
+      104 
+      105 +For servers that turn xin away, `user_agent` replaces `xin/<ve
+          +rsion>` and `headers` adds                                    
+      106 +request headers: `headers={"Referer": "https://example.org/"}`
+          +. They don't change the pin.                                  
+      107 +They are in the graph and the job log: no secrets.            
+      108 +                                                              
+      109  ### `xin.literal` {#literal}
+      110 
+      111  ```python
+
+● Next I'll check whether there's an existing Python-level test for fetch fields
+  that I should extend:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿      running 1 test
+         test fetch_user_agent_and_headers ... FAILED
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +42
+      473      }
+      474  }
+      475 
+      476 +/// A fetch's user agent and headers go into the graph; bad on
+          +es are refused there (D-120).                                 
+      477 +#[test]                                                       
+      478 +fn fetch_user_agent_and_headers() {                           
+      479 +    if !sandbox_tests() {                                     
+      480 +        return;                                               
+      481 +    }                                                         
+      482 +    let tmp = tempfile::tempdir().unwrap();                   
+      483 +    let dir = tmp.path();                                     
+      484 +    let program = |headers: &str| {                           
+      485 +        fs::write(                                            
+      486 +            dir.join("xinfile.py"),                           
+      487 +            format!(                                          
+      488 +                r#"import xin                                 
+      489 +xin.fetch("f", url="https://example.org/f", user_agent="Mozill
+          +a/5.0", headers={headers}, export=True)                       
+      490 +"#                                                            
+      491 +            ),                                                
+      492 +        )                                                     
+      493 +        .unwrap();                                            
+      494 +    };                                                        
+      495 +    program(r#"{"Referer": "https://example.org/"}"#);        
+      496 +    let o = xin(dir, &["eval"]);                              
+      497 +    assert!(o.status.success(), "{}", text(&o));              
+      498 +    let graph: String = fs::read_to_string(dir.join("xin.json"
+          +))                                                            
+      499 +        .unwrap()                                             
+      500 +        .split_whitespace()                                   
+      501 +        .collect();                                           
+      502 +    for want in [                                             
+      503 +        r#""user_agent":"Mozilla/5.0""#,                      
+      504 +        r#""headers":{"Referer":"https://example.org/"}"#,    
+      505 +    ] {                                                       
+      506 +        assert!(graph.contains(want), "{want}: {graph}");     
+      507 +    }                                                         
+      508 +    program(r#"{"User-Agent": "x"}"#);                        
+      509 +    let o = xin(dir, &["eval"]);                              
+      510 +    assert!(!o.status.success());                             
+      511 +    assert!(                                                  
+      512 +        text(&o).contains("f.drv.headers.User-Agent: set it wi
+          +th `user_agent`"),                                            
+     … +8 lines (ctrl+o to expand)
+
+● The validation works, and the error points at the xinfile line. The message is
+  just formatted differently than I guessed, so I'll fix the expected string.
+
+● Bash(sed -i 's/text(&o).contains("f.drv.headers.User-Agent: set it with
+      `user_agent`")/text(\&o).contains("f: drv.headers.User-Agent: set it with
+      `user_agent`")/' xi…)  ⎿          PASS [   4.363s] ( 73/268) xin-cli::watch an_edit_of_a_read_so
+     urce_while_the_program_runs_is_not_lost
+     ────────────
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +1 -1
+      509      let o = xin(dir, &["eval"]);
+      510      assert!(!o.status.success());
+      511      assert!(
+      512 -        text(&o).contains("f.drv.headers.User-Agent: set it wi
+          -th `user_agent`"),                                            
+      512 +        text(&o).contains("f: drv.headers.User-Agent: set it w
+          +ith `user_agent`"),                                           
+      513          "{}",
+      514          text(&o)
+      515      );
+  ⎿  Created xin/xin-graph/src/.format.rs.pending-snap +2
+      1 +{"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2061,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+        +eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+        +rtion_line":2061,"expression":"table.join(\"\\n\")"},"snapshot":
+        +"build: drv script argv base inputs path outputs env salt list_e
+        +nv | meta resources store group trace fork ephemeral\nfetch: drv
+        + url git sha256 unpack strip rev submodules user_agent headers |
+        + meta \ningest: drv path | meta \nliteral: drv files executable 
+        +| meta \nnetbuild: drv script argv base inputs path oh env salt 
+        +list_env | meta resources store group trace\nnix: drv flake attr
+        + expr inputs | meta \nreference: drv path | meta"},"old":{"modul
+        +e_name":"xin_graph__format__tests","metadata":{},"snapshot":"bui
+        +ld: drv script argv base inputs path outputs env salt list_env |
+        + meta resources store group trace fork ephemeral\nfetch: drv url
+        + git sha256 unpack strip rev submodules | meta \ningest: drv pat
+        +h | meta \nliteral: drv files executable | meta \nnetbuild: drv 
+        +script argv base inputs path oh env salt list_env | meta resourc
+        +es store group trace\nnix: drv flake attr expr inputs | meta \nr
+        +eference: drv path | meta"}}                                    
+      2 +{"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2492,"ne
+        +w":null,"old":null}                                             
+
+● Bash(cargo nextest run -p xin-graph field_tables 2>&1 | grep -B3 -A25
+      "panicked" | head -40)
+  ⎿    stderr ───
+
+         thread 'format::tests::field_tables' (45310) panicked at /home/.ca
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +1
+      1  {"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2061,"ne
+         w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+         eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+         rtion_line":2061,"expression":"table.join(\"\\n\")"},"snapshot":
+         "build: drv script argv base inputs path outputs env salt list_e
+         nv | meta resources store group trace fork ephemeral\nfetch: drv
+          url git sha256 unpack strip rev submodules user_agent headers |
+          meta \ningest: drv path | meta \nliteral: drv files executable
+         | meta \nnetbuild: drv script argv base inputs path oh env salt
+         list_env | meta resources store group trace\nnix: drv flake attr
+          expr inputs | meta \nreference: drv path | meta"},"old":{"modul
+         e_name":"xin_graph__format__tests","metadata":{},"snapshot":"bui
+         ld: drv script argv base inputs path outputs env salt list_env |
+          meta resources store group trace fork ephemeral\nfetch: drv url
+          git sha256 unpack strip rev submodules | meta \ningest: drv pat
+         h | meta \nliteral: drv files executable | meta \nnetbuild: drv
+         script argv base inputs path oh env salt list_env | meta resourc
+         es store group trace\nnix: drv flake attr expr inputs | meta \nr
+         eference: drv path | meta"}}
+      2  {"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2492,"ne
+         w":null,"old":null}
+      3 +{"run_id":"6f5a2d46-3f70-46ab-aa28-1199d3bdaa5e","line":2061,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+        +eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+        +rtion_line":2061,"expression":"table.join(\"\\n\")"},"snapshot":
+        +"build: drv script argv base inputs path outputs env salt list_e
+        +nv | meta resources store group trace fork ephemeral\nfetch: drv
+        + url git sha256 unpack strip rev submodules user_agent headers |
+        + meta \ningest: drv path | meta \nliteral: drv files executable 
+        +| meta \nnetbuild: drv script argv base inputs path oh env salt 
+        +list_env | meta resources store group trace\nnix: drv flake attr
+        + expr inputs | meta \nreference: drv path | meta"},"old":{"modul
+        +e_name":"xin_graph__format__tests","metadata":{},"snapshot":"bui
+        +ld: drv script argv base inputs path outputs env salt list_env |
+        + meta resources store group trace fork ephemeral\nfetch: drv url
+        + git sha256 unpack strip rev submodules | meta \ningest: drv pat
+        +h | meta \nliteral: drv files executable | meta \nnetbuild: drv 
+        +script argv base inputs path oh env salt list_env | meta resourc
+        +es store group trace\nnix: drv flake attr expr inputs | meta \nr
+        +eference: drv path | meta"}}                                    
+
+● Bash(cargo nextest run -p xin-graph field_tables 2>&1 | grep -E "^\s+[0-9]*
+      +[0-9]* │[+-]|│[+-]" | head; rm -f xin-graph/src/.format.rs.pending-snap;
+      sed -n 2030,207…)
+  ⎿          2       │-fetch: drv url git sha256 unpack strip rev submodule
+     s | meta
+                   2 │+fetch: drv url git sha256 unpack strip rev submodule
+     … +40 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-graph/src/.format.rs.pending-snap -3
+      1 -{"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2061,"ne
+        -w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+        -eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+        -rtion_line":2061,"expression":"table.join(\"\\n\")"},"snapshot":
+        -"build: drv script argv base inputs path outputs env salt list_e
+        -nv | meta resources store group trace fork ephemeral\nfetch: drv
+        - url git sha256 unpack strip rev submodules user_agent headers |
+        - meta \ningest: drv path | meta \nliteral: drv files executable 
+        -| meta \nnetbuild: drv script argv base inputs path oh env salt 
+        -list_env | meta resources store group trace\nnix: drv flake attr
+        - expr inputs | meta \nreference: drv path | meta"},"old":{"modul
+        -e_name":"xin_graph__format__tests","metadata":{},"snapshot":"bui
+        -ld: drv script argv base inputs path outputs env salt list_env |
+        - meta resources store group trace fork ephemeral\nfetch: drv url
+        - git sha256 unpack strip rev submodules | meta \ningest: drv pat
+        -h | meta \nliteral: drv files executable | meta \nnetbuild: drv 
+        -script argv base inputs path oh env salt list_env | meta resourc
+        -es store group trace\nnix: drv flake attr expr inputs | meta \nr
+        -eference: drv path | meta"}}                                    
+      2 -{"run_id":"0c7ad54b-c3b2-4142-b0f6-a96e4b7059c5","line":2492,"ne
+        -w":null,"old":null}                                             
+      3 -{"run_id":"6f5a2d46-3f70-46ab-aa28-1199d3bdaa5e","line":2061,"ne
+        -w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+        -eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+        -rtion_line":2061,"expression":"table.join(\"\\n\")"},"snapshot":
+        -"build: drv script argv base inputs path outputs env salt list_e
+        -nv | meta resources store group trace fork ephemeral\nfetch: drv
+        - url git sha256 unpack strip rev submodules user_agent headers |
+        - meta \ningest: drv path | meta \nliteral: drv files executable 
+        -| meta \nnetbuild: drv script argv base inputs path oh env salt 
+        -list_env | meta resources store group trace\nnix: drv flake attr
+        - expr inputs | meta \nreference: drv path | meta"},"old":{"modul
+        -e_name":"xin_graph__format__tests","metadata":{},"snapshot":"bui
+        -ld: drv script argv base inputs path outputs env salt list_env |
+        - meta resources store group trace fork ephemeral\nfetch: drv url
+        - git sha256 unpack strip rev submodules | meta \ningest: drv pat
+        -h | meta \nliteral: drv files executable | meta \nnetbuild: drv 
+        -script argv base inputs path oh env salt list_env | meta resourc
+        -es store group trace\nnix: drv flake attr expr inputs | meta \nr
+        -eference: drv path | meta"}}                                    
+
+● Bash(sed -i 's/^        fetch: drv url git sha256 unpack strip rev submodules
+      | meta $/        fetch: drv url git sha256 unpack strip rev submodules
+      user_agent heade…)
+  ⎿          PASS [   2.166s] (266/268) xin-sandbox::build deadlock_is_kill
+     ed
+             PASS [   2.247s] (267/268) xin-sandbox::build fork_host_runs_j
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +1 -1
+      2060              .collect();
+      2061          insta::assert_snapshot!(table.join("\n"), @r"
+      2062          build: drv script argv base inputs path outputs env s
+            alt list_env | meta resources store group trace fork ephemera
+            l
+      2063 -        fetch: drv url git sha256 unpack strip rev submodules
+           - | meta                                                      
+      2063 +        fetch: drv url git sha256 unpack strip rev submodules
+           + user_agent headers | meta                                   
+      2064          ingest: drv path | meta
+      2065          literal: drv files executable | meta
+      2066          netbuild: drv script argv base inputs path oh env sal
+            t list_env | meta resources store group trace
+
+● All 268 tests pass and clippy is clean. Before committing, a quick check that
+  git accepts the config flags as built:
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● git accepts the flags. Committing my files only (docs/refactor-plan.md was
+  already modified and isn't mine):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I added user_agent and headers options to xin.fetch. They work for both url=
+  and git= fetches. All tests and clippy pass, and I committed it with jj,
+  leaving out your separate change to docs/refactor-plan.md.
+
+  xin.fetch("ref/annotation",
+            url="https://example.org/files/annotation.gtf.gz",
+            user_agent="Mozilla/5.0 (X11; Linux x86_64)",
+            headers={"Referer": "https://example.org/files/"})
+
+  How it works (recorded as D-120 in docs/design.md)
+  - URL fetches: curl gets --user-agent and one --header per entry, and this
+    applies to every mirror. Without user_agent it still sends xin/<version>.
+  - git fetches: the options become git's http.userAgent and http.extraHeader
+    settings. They apply to the branch/tag lookup, the fetch and submodules, but
+    only for http(s) remotes.
+  - Pins are unaffected: like mirrors, these options aren't part of the
+    content's identity or its xin.lock entry. Changing them doesn't trigger a
+    new download or change the pin.
+  - Checked when the graph is read:
+    - Header names must be valid HTTP header names.
+    - Each value and the user agent must be a single line, so nobody can slip
+      extra headers in.
+    - A User-Agent entry in headers is refused with a message pointing to
+      user_agent.
+
+    These errors name the field and the xinfile line.
+
+  Don't put tokens in headers. They end up in xin.json, on curl's command line
+  and in xin job log. That's how D-97 already planned it: secret headers come
+  from a separate mechanism that isn't built yet.
+
+  Where the changes are:
+  - Code: FetchSpec gets a new Http struct in xin-sandbox/src/fetch.rs, the
+    graph parser in xin-graph/src/format.rs reads the new fields, and xin.fetch
+    takes them in Python.
+  - Tests:
+    - A local HTTP server checks that the custom agent and headers are actually
+      sent, and that a fetch without them gets the same pin.
+    - Unit tests cover the validation, the graph parser and the Python →
+      xin.json path.
+  - Docs: the graph-format table, a new how-to section ("A server that turns xin
+    away") and the regenerated Python API reference.
+
+  cargo-insta isn't installed here, so I updated the two inline snapshots in
+  format.rs by hand.
+
+  The git side has no automated test, because the offline tests use file://
+  remotes, which ignore HTTP headers. I only confirmed that git accepts the
+  settings without complaint.
+
+✻ Sautéed for 3m 6s · done 1:55 PM
+
+※ recap: You asked for custom user agents and headers on xin fetches so blocking sites will accept downloads. That's done and committed as D-120; the next step is trying it against a real site that blocks xin, since the git path isn't tested over HTTP. (turn off recaps in /config)

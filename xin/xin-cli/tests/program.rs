@@ -473,6 +473,48 @@ xin.nix("tools/env", expr="{ ws, system }: builtins.toFile \"x\" ws", inputs={"w
     }
 }
 
+/// A fetch's user agent and headers go into the graph; bad ones are refused there (D-120).
+#[test]
+fn fetch_user_agent_and_headers() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let program = |headers: &str| {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!(
+                r#"import xin
+xin.fetch("f", url="https://example.org/f", user_agent="Mozilla/5.0", headers={headers}, export=True)
+"#
+            ),
+        )
+        .unwrap();
+    };
+    program(r#"{"Referer": "https://example.org/"}"#);
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph: String = fs::read_to_string(dir.join("xin.json"))
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for want in [
+        r#""user_agent":"Mozilla/5.0""#,
+        r#""headers":{"Referer":"https://example.org/"}"#,
+    ] {
+        assert!(graph.contains(want), "{want}: {graph}");
+    }
+    program(r#"{"User-Agent": "x"}"#);
+    let o = xin(dir, &["eval"]);
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("f: drv.headers.User-Agent: set it with `user_agent`"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// `export=` on every kind of node, and `node.export()` (D-90).
 #[test]
 fn export_from_any_node() {

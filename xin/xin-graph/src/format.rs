@@ -748,6 +748,9 @@ struct FetchDrv {
     strip: Option<u64>,
     rev: Option<String>,
     submodules: Option<bool>,
+    user_agent: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
 }
 
 /// A build input: a reference, a list of them, or labelled ones.
@@ -1506,6 +1509,14 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
             );
         }
     };
+    // D-120: how to ask, for either kind.
+    let http = xin_sandbox::Http {
+        user_agent: d.user_agent,
+        headers: d.headers,
+    };
+    if let Err((k, msg)) = http.check() {
+        return invalid(at(&k), msg);
+    }
     match (urls, d.git) {
         (Some(mut urls), None) => {
             if d.rev.is_some() {
@@ -1546,6 +1557,7 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                 mirrors: urls,
                 sha256: d.sha256,
                 unpack,
+                http,
             })
         }
         (None, Some(git)) => {
@@ -1562,6 +1574,7 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
                 url: git,
                 rev: d.rev,
                 submodules: d.submodules.unwrap_or(false),
+                http,
             })
         }
         _ => invalid(format!("{id}.drv"), "needs exactly one of `url` and `git`"),
@@ -2047,7 +2060,7 @@ mod tests {
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
-        fetch: drv url git sha256 unpack strip rev submodules | meta 
+        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta 
         ingest: drv path | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv base inputs path oh env salt list_env | meta resources store group trace
@@ -2198,6 +2211,22 @@ mod tests {
             (url.as_str(), mirrors.as_slice()),
             ("https://a/x", &["https://b/x".to_owned()][..])
         );
+        // A user agent and headers (D-120), for `url` and `git`.
+        let g = parse(&wrap(
+            r#""f":{"kind":"fetch","drv":{"git":"https://a/r","user_agent":"Mozilla/5.0","headers":{"Referer":"https://a/"}}}"#,
+        ))
+        .unwrap();
+        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Git { http, .. }) = &g.nodes["f"] else {
+            panic!()
+        };
+        assert_eq!(http.user_agent.as_deref(), Some("Mozilla/5.0"));
+        assert_eq!(http.headers["Referer"], "https://a/");
+        errors.push(err(&wrap(
+            r#""f":{"kind":"fetch","drv":{"url":"https://a","headers":{"User-Agent":"x"}}}"#,
+        )));
+        errors.push(err(&wrap(
+            r#""f":{"kind":"fetch","drv":{"url":"https://a","headers":{"A":"x\ny"}}}"#,
+        )));
         for files in [
             r#"{"../x":"t"}"#,
             r#"{"/x":"t"}"#,
@@ -2294,6 +2323,8 @@ mod tests {
         a.drv: unknown field `inptus`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
+        f.drv.headers.User-Agent: set it with `user_agent`
+        f.drv.headers.A: expected one line
         l.drv.files."../x": a relative path without empty, `.` or `..` segments
         l.drv.files."/x": a relative path without empty, `.` or `..` segments
         l.drv.files."a//b": a relative path without empty, `.` or `..` segments

@@ -202,10 +202,12 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 | `strip` | optional, tar | leading path components to drop (`1` for most release tarballs) |
 | `rev` | optional, git | branch, tag or full commit; default: the remote's default branch |
 | `submodules` | optional, git | `true` to check out submodules too |
+| `user_agent` | optional | the `User-Agent` to send instead of `xin/<version>`, for servers that turn xin away (D-120) |
+| `headers` | optional | more request headers, `{"Referer": "https://…/"}`; not for secrets (they are in the job log). `User-Agent` goes in `user_agent` |
 
 - Output: `out`. A git checkout has no `.git` directory.
 - Fetches run outside the sandbox, with network. Build jobs never have network (netbuilds do, D-83).
-- Identity is the content (sha256 or commit), not the URL: a mirror with the same hash is a cache
+- Identity is the content (sha256 or commit), not the URL, user agent or headers: a mirror with the same hash is a cache
   hit, and a known fetch never touches the network.
 - Without `sha256` (or with a branch or tag), the first build pins what it got in `xin.lock`
   (trust on first use). Later downloads must match the pin: a mismatch is an error.

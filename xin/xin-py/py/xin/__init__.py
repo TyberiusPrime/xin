@@ -362,6 +362,8 @@ def fetch(
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
+    user_agent: str | None = None,
+    headers: Mapping[str, str] | None = None,
     export: Export = False,
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
@@ -373,8 +375,12 @@ def fetch(
     `url` may be a list of mirrors of the same file, tried in order until one downloads:
     `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0.tar.gz"]`. The pin holds for
     all of them.
+
+    For servers that turn xin away, `user_agent` replaces `xin/<version>` and `headers` adds
+    request headers: `headers={"Referer": "https://example.org/"}`. They don't change the pin.
+    They are in the graph and the job log: no secrets.
     """
-    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules}
+    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers)}
     return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
 
 

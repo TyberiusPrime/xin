@@ -19,7 +19,7 @@ pub use exec::{
     BuildJob, Failure, ForkHint, Hints, Input, Outcome, Ref, Status, enter_built, enter_failed,
     ingest_busybox, run_build, run_build_into, stored_job,
 };
-pub use fetch::{FetchError, FetchSpec, Fetched, Unpack, fetch, fetch_from};
+pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack, fetch, fetch_from};
 pub use nix::{
     ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Select, resolve, resolve_expr,
 };

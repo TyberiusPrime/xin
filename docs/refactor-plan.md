@@ -190,9 +190,9 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 
 | Hand-written now | Candidate | Caveat |
 |---|---|---|
-| Raw key mode (`keys.rs`), escape codes and window size in `statusbar.rs` | `crossterm`; perhaps `indicatif` for the bottom status line | Our redraw rules (D-107) are specific; try first |
-| ELF parsing (`xin-py/src/elf.rs`) | `goblin` or `object` | Resolving through RUNPATH stays ours |
-| seccomp filter and user notification (`trace.rs`, 17 `unsafe`) | `libseccomp` | Needs the C library (from Nix); `seccompiler` lacks user notification |
+| LATER; Raw key mode (`keys.rs`), escape codes and window size in `statusbar.rs` | `crossterm`; perhaps `indicatif` for the bottom status line | Our redraw rules (D-107) are specific; try first |
+| DONT: ELF parsing (`xin-py/src/elf.rs`) | `goblin` or `object` | Resolving through RUNPATH stays ours |
+| DONE: seccomp filter and user notification (`trace.rs`, 17 `unsafe`) | `libseccomp` | Needs the C library (from Nix); `seccompiler` lacks user notification |
 | DONE: Job-id globs (`xin-graph/src/glob.rs`) | `globset` with `literal_separator(true)` | Check `**` edge cases against the existing tests - ommit that edge case, doesn't matter |
 
 ## Phase 1j: tests

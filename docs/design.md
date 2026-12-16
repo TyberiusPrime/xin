@@ -1104,7 +1104,7 @@ are well-tested tools, and the fetchers stay declarative (no user code).
 - Downloads say they are xin: user agent `xin/<version>` for curl, git over http(s) and the
   remote client (`xin_store::USER_AGENT`), nothing about the user or the machine. Data portals
   ask tools to identify themselves, and the request no longer depends on the host's curl. It
-  is not part of the IH; no per-fetch override yet (that would come with D-97's headers).
+  is not part of the IH. A fetch may set its own (`user_agent`, D-120).
 - Not yet: mirrors lists, other hash algorithms (md5 of data providers, D-17), zip, git LFS,
   content-defined resumable downloads, fetching through a remote store first.
 
@@ -3652,6 +3652,20 @@ directory (`Store::put_immutable`, `Store::put_replace`); elsewhere it is a hidd
   before the rename too.
 - A claim no longer checks the staged file's link count after `link` reports `EEXIST`: that
   was an NFS workaround, and network filesystems are out of scope (D-56).
+
+**D-120. A fetch may set its user agent and request headers** (refines D-30, D-39; plain
+headers ahead of D-97's secret ones). Some servers turn away `xin/<version>` (or any
+non-browser agent), or want a `Referer` or an `Accept`.
+- **Form:** `"user_agent": "<agent>"` and `"headers": {"<name>": "<value>"}` in a fetch's
+  `drv`, for `url` and `git` alike. Python: `xin.fetch(id, …, user_agent=, headers=)`.
+- **Used:** curl `--user-agent` and `--header`, for every mirror; git `http.userAgent` and
+  `http.extraHeader` (http(s) remotes only), for `ls-remote`, fetch and submodules.
+- **Not identity, not the lock key:** like mirrors (D-88), they say how to ask, not what the
+  content is (D-17). Changing them keeps the pin; content that differs is a mismatch as ever.
+- **Checked when the graph is read:** a header name is an HTTP token, a value and the agent
+  are one line (no header smuggling); `User-Agent` in `headers` is refused, use `user_agent`.
+- **Not for secrets:** they are in the graph, the recipe's command line and the job log.
+  Tokens wait for D-97.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

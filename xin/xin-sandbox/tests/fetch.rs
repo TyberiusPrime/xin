@@ -6,7 +6,7 @@ use std::process::Command;
 
 use fs_err as fs;
 use xin_sandbox::fetch::How;
-use xin_sandbox::{FetchError, FetchSpec, Unpack, fetch};
+use xin_sandbox::{FetchError, FetchSpec, Http, Unpack, fetch};
 use xin_store::{AsContext, InitOptions, LockFile, Store};
 
 fn store(dir: &Path, name: &str) -> Store {
@@ -19,6 +19,7 @@ fn url_spec(file: &Path, sha256: Option<&str>, unpack: Unpack) -> FetchSpec {
         mirrors: vec![],
         sha256: sha256.map(str::to_owned),
         unpack,
+        http: Http::default(),
     }
 }
 
@@ -328,6 +329,7 @@ fn git_branch_tofu_and_explicit_commit() {
         url: url.clone(),
         rev: Some("main".into()),
         submodules: false,
+        http: Http::default(),
     };
     let f = fetch(&s, &mut lock, &branch, Some("src/lib")).unwrap();
     assert_eq!((f.how, f.pin.as_str()), (How::Pinned, c1.as_str()));
@@ -353,6 +355,7 @@ fn git_branch_tofu_and_explicit_commit() {
         url: url.clone(),
         rev: Some("v1".into()),
         submodules: false,
+        http: Http::default(),
     };
     let t = fetch(&s, &mut lock, &tag, None).unwrap();
     assert_eq!((t.pin.as_str(), t.oh), (c1.as_str(), f.oh));
@@ -360,6 +363,7 @@ fn git_branch_tofu_and_explicit_commit() {
         url: format!("{url}/"),
         rev: Some(c1.clone()),
         submodules: false,
+        http: Http::default(),
     };
     let mut empty = LockFile::load(&tmp.path().join("other.lock")).unwrap();
     let e = fetch(&s, &mut empty, &explicit, None).unwrap();
@@ -371,15 +375,15 @@ fn git_branch_tofu_and_explicit_commit() {
     assert_eq!((e2.how, e2.oh), (How::Downloaded, f.oh));
 }
 
-/// Downloads say they are xin: `xin/<version>`, nothing about the user or the machine.
-#[test]
-fn downloads_say_they_are_xin() {
+/// Serve one HTTP request on a local port: the URL to fetch, and a handle that gives the
+/// request's headers (names lowercased).
+fn one_request() -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
-        let mut agent = String::new();
+        let mut headers = Vec::new();
         let mut r = BufReader::new(&conn);
         loop {
             let mut line = String::new();
@@ -387,29 +391,85 @@ fn downloads_say_they_are_xin() {
             if line.trim().is_empty() {
                 break;
             }
-            if let Some((k, v)) = line.split_once(':')
-                && k.eq_ignore_ascii_case("user-agent")
-            {
-                agent = v.trim().to_owned();
+            if let Some((k, v)) = line.split_once(':') {
+                headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
             }
         }
         (&conn)
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nhi\n")
             .unwrap();
-        agent
+        headers
     });
+    (format!("http://127.0.0.1:{port}/x"), server)
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    headers
+        .iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// Downloads say they are xin: `xin/<version>`, nothing about the user or the machine.
+#[test]
+fn downloads_say_they_are_xin() {
+    let (url, server) = one_request();
     let tmp = tempfile::tempdir().unwrap();
     let s = store(tmp.path(), "store");
     let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
     let spec = FetchSpec::Url {
-        url: format!("http://127.0.0.1:{port}/x"),
+        url,
         mirrors: vec![],
         sha256: None,
         unpack: Unpack::None,
+        http: Http::default(),
     };
     fetch(&s, &mut lock, &spec, None).unwrap();
+    let agent = format!("xin/{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(header(&server.join().unwrap(), "user-agent"), [agent]);
+}
+
+/// For servers that turn xin away: another user agent and more headers (D-120), which
+/// don't change the pin.
+#[test]
+fn downloads_with_user_agent_and_headers() {
+    let (url, server) = one_request();
+    let tmp = tempfile::tempdir().unwrap();
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let plain = FetchSpec::Url {
+        url,
+        mirrors: vec![],
+        sha256: None,
+        unpack: Unpack::None,
+        http: Http::default(),
+    };
+    let FetchSpec::Url { url, .. } = &plain else {
+        unreachable!()
+    };
+    let spec = FetchSpec::Url {
+        url: url.clone(),
+        mirrors: vec![],
+        sha256: None,
+        unpack: Unpack::None,
+        http: Http {
+            user_agent: Some("Mozilla/5.0 (X11; Linux x86_64)".into()),
+            headers: [
+                ("Accept".into(), "*/*".into()),
+                ("Referer".into(), "https://example.org/".into()),
+            ]
+            .into(),
+        },
+    };
+    let f = fetch(&s, &mut lock, &spec, None).unwrap();
+    let headers = server.join().unwrap();
     assert_eq!(
-        server.join().unwrap(),
-        format!("xin/{}", env!("CARGO_PKG_VERSION"))
+        header(&headers, "user-agent"),
+        ["Mozilla/5.0 (X11; Linux x86_64)"]
     );
+    assert_eq!(header(&headers, "accept"), ["*/*"]);
+    assert_eq!(header(&headers, "referer"), ["https://example.org/"]);
+    // The same pin without them: no download (the server is gone).
+    assert_eq!(fetch(&s, &mut lock, &plain, None).unwrap().oh, f.oh);
 }
