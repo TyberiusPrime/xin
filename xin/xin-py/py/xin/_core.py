@@ -634,7 +634,7 @@ class _JobFields(TypedDict, total=False):
     args: Template
     argv: Sequence[str]
     inputs: Mapping[str, InputValue]
-    path: Sequence[str | Node | Output]
+    path: str | Node | Output | Sequence[str | Node | Output]
     env: Mapping[str, str]
     base: Ref | Caller
     salt: str
@@ -1951,6 +1951,8 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         except XinError as e:
             raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     conv = convert_fields(fields, f"{id}: ")
+    if isinstance(conv.get("path"), (str, Node, Output)):
+        conv["path"] = [conv["path"]]  # one tool needs no list: `path=samtools`
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))
     env: dict[str, str] = dict(conv.get("env", {}))
     group = None

@@ -400,6 +400,10 @@ sh = xin.with_base(xin.ingest("base"))
 lock = sh.netbuild("lock", script=t"uv lock --exclude-newer 2025-11-01", memory="2G")
 xin.netbuild("pinned", base=xin.ingest("base"), script=t"true", oh="{oh}")
 sh.build("use", script=t"cat {{lock}}/uv.lock > out.txt", export=True)
+tool = xin.ingest("tool", "base")
+sh.build("one-tool", script=t"true", path=tool)
+sh.netbuild("one-tool-net", script=t"true", path=tool)
+sh.build("two-tools", script=t"true", path=[tool, lock])
 "#
         ),
     )
@@ -410,6 +414,20 @@ sh.build("use", script=t"cat {{lock}}/uv.lock > out.txt", export=True)
     assert!(graph.contains(r#""kind": "netbuild""#), "{graph}");
     assert!(graph.contains(&format!(r#""oh": "{oh}""#)), "{graph}");
     assert!(graph.contains(r#""memory": "2G""#), "{graph}");
+    // `path=` takes one tool as well as a list.
+    for (id, path) in [
+        ("one-tool", r#"["tool"]"#),
+        ("one-tool-net", r#"["tool"]"#),
+        ("two-tools", r#"["tool","lock"]"#),
+    ] {
+        let node = &graph[graph.find(&format!(r#""{id}": {{"#)).unwrap()..];
+        let node = &node[..node.find("\n    },").unwrap_or(node.len())];
+        let compact: String = node.split_whitespace().collect();
+        assert!(
+            compact.contains(&format!(r#""path":{path}"#)),
+            "{id}: {node}"
+        );
+    }
 
     // `outputs` is not one of its fields.
     fs::write(dir.join("xinfile.py"), "import xin\nxin.netbuild(\"x\", base=xin.ingest(\"base\"), script=t\"true\", outputs=[\"a\"])\n").unwrap();

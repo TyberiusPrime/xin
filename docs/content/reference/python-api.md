@@ -212,7 +212,7 @@ def build(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -248,7 +248,7 @@ What the job computes (changing it rebuilds):
 - `script` or `argv`: the command, one of the two;
 - `inputs`: more inputs, name to node (or a list or dict of nodes), as `$in_<name>`;
 - `outputs`: the output names, default `["out"]`; each is a directory, `$out_<name>`;
-- `path`: tools whose `bin/` goes on `PATH`, in this order;
+- `path`: tools whose `bin/` goes on `PATH`, in this order (one needs no list: `path=samtools`);
 - `env`: more environment variables;
 - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
   with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
@@ -284,7 +284,7 @@ def netbuild(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -597,7 +597,7 @@ def Builder.build(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -635,7 +635,7 @@ def Builder.netbuild(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -840,7 +840,7 @@ def Node.set(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -858,7 +858,7 @@ def Node.set(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -1023,7 +1023,7 @@ def Selection.set(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,
@@ -1041,7 +1041,7 @@ def Selection.set(
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
+    path: str | Node | Output | Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
     salt: str | None = None,

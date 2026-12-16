@@ -434,7 +434,7 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
     - `script` or `argv`: the command, one of the two;
     - `inputs`: more inputs, name to node (or a list or dict of nodes), as `$in_<name>`;
     - `outputs`: the output names, default `["out"]`; each is a directory, `$out_<name>`;
-    - `path`: tools whose `bin/` goes on `PATH`, in this order;
+    - `path`: tools whose `bin/` goes on `PATH`, in this order (one needs no list: `path=samtools`);
     - `env`: more environment variables;
     - `base`: the base environment (`/bin/sh` and the end of `PATH`), required; bind it once
       with `xin.with_base(base)` (a builder) or `functools.partial(xin.build, base=…)`;
