@@ -2600,7 +2600,8 @@ script is de-indented) and invisible to editors. As a node it is data like any o
   directory: the store object doesn't change, only what the script names. Reads (D-67) do the
   same: `await xin.read_toml(pyproject)` reads the file; `xin.ls` still lists the directory.
 - **Not:** promoting `script=t"…"` to a literal (the script is the recipe's command, and its
-  shape drives D-53's groups), nor taking t-strings as inputs directly. `script=` accepts a
+  shape drives D-53's groups), nor taking t-strings as inputs directly. (A long script is one
+  since D-128; its shape still comes from the template.) `script=` accepts a
   literal like any node.
 - **`script=` takes a plain `str` too, as `xin.literal` does:** used as written, nothing
   substituted and no de-indenting (inputs come in through `inputs=`). A node in an f-string is
@@ -3787,6 +3788,24 @@ first records where it came from and is compared with it. A library function cal
 - **It suggests** making the node once and keeping it: the call outside the loop, or the
   function cached (`@functools.cache`). xin offers no cache of its own: Python's is enough.
 - Not an error: the graph is right, only slower to make.
+
+**D-128. A script longer than 1 KiB is a literal node the job runs** (implemented:
+`_script_literal` and `SCRIPT_LITERAL` in `xin-py/py/xin/_core.py`, the test
+`long_scripts_are_literals`; amends D-85's "not a literal"). Every job carried its whole script
+in the graph and in its recipe (`d/`): `dev/larger`'s 1809 scripts were 1.6 MB of a 4 MB graph,
+from 782 distinct texts, and scripts of a megabyte run by hundreds of jobs are coming. Each copy
+is parsed, hashed and stored again.
+- **The program, not the store, does it:** a rendered script over 1 KiB becomes a literal
+  `xin-scripts/<sha256, 16 hex>` with one file (`script.sh`, or the builder language's
+  extension), declared once per text; the job runs it as a script file is run (`exec /bin/sh -e
+  -o pipefail $in_script/script.sh`, `exec <interpreter> <file> <args>`). Its text is in the graph
+  and the store once; recipes name its output. No format change.
+- **The group (D-53)** still comes from the template's shape.
+- **Jobs share a literal only when their scripts are the same text:** what differs per job goes
+  in as `{x:env}` or `args=` (the docs say so). In `dev/larger` 675 scripts of 1-2 KiB were 22
+  texts: the graph went from 4.0 to 2.9 MB.
+- A job's recipe changes when its script crosses the threshold: it builds again once.
+- **Not yet:** scripts with a prelude (D-91, `meta.fork`) keep their text.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

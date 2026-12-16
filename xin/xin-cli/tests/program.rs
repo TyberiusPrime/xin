@@ -1506,6 +1506,63 @@ for i in range(5):
     );
 }
 
+/// A script longer than 1 KiB is a literal node the job runs: one per text, however many jobs
+/// run it, and they build as before; with `args=` too.
+#[test]
+fn long_scripts_are_literals() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "echo", "cat"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::write(
+        dir.join("xinfile.py"),
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+pad = "# " + "x" * 1100
+for n in ["a", "b", "c"]:
+    sh.build(f"long/{n}", script=t"""
+        {pad}
+        echo {n:env} > out.txt
+        """, export=True)
+    sh.build(f"args/{n}", script=t"""
+        {pad}
+        echo "$1" > out.txt
+        """, args=t"{n}", export=True)
+sh.build("short", script=t"echo short > out.txt", export=True)
+"##,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert_eq!(graph.matches(r#""kind": "literal""#).count(), 2, "{graph}");
+    assert_eq!(graph.matches(&"x".repeat(1100)).count(), 2, "{graph}");
+    for n in ["a", "b", "c"] {
+        for job in ["long", "args"] {
+            let got =
+                fs::read_to_string(dir.join(format!("xin-results/{job}/{n}/out.txt"))).unwrap();
+            assert_eq!(got, format!("{n}\n"), "{job}/{n}");
+        }
+    }
+    assert!(
+        graph.contains(r#""script": "echo short > out.txt"#),
+        "{graph}"
+    );
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

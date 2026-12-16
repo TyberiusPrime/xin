@@ -94,7 +94,7 @@ def fetch(
 
 A download, done by xin outside the sandbox (jobs have no network).
 
-Either `url` or `git` (with `rev`: a branch, tag or commit). Without `sha256` or a commit,
+Either `url` or `git` (e.g. "https://github.com/TyberiusPrime/xin", with `rev`: a branch, tag or commit). Without `sha256` or a commit,
 the first download is pinned in `xin.lock`, and later downloads must match it.
 
 `unpack` says what becomes the output of a `url`:
@@ -253,6 +253,9 @@ in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xi
 `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
 in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
 `python.builder("bin/python3").build(…)` (`Builder`).
+A script longer than 1 KiB (as rendered) is kept once, as a literal node
+(`xin-scripts/<hash>`), and run as a file: jobs whose scripts are the same text share it.
+So pass what differs per job as `{value:env}` or `args=`, not as text in the script.
 
 What the job computes (changing it rebuilds):
 - `script` or `argv`: the command, one of the two;

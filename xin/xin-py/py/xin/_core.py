@@ -1843,11 +1843,25 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
     return out
 
 
+SCRIPT_LITERAL = 1024
+"""A rendered script longer than this (bytes) is a literal node the job runs (D-128): its text
+is in the graph and the store once, however many jobs run it."""
+
+
+def _script_literal(code: str, ext: str, stack: Stack) -> Node:
+    """The literal node holding the script `code`, named after its hash: one per text."""
+    id = f"xin-scripts/{hashlib.sha256(code.encode()).hexdigest()[:16]}"
+    if id not in STATE.nodes:  # declared once: the jobs that share it don't count as redeclaring it
+        STATE.declare(id, "literal", {"files": {f"script.{ext}": code}}, stack, absolute=True)
+    return Node(id)
+
+
 def _script(
-    conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str]
+    conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str], stack: Stack
 ) -> tuple[str, str, dict[str, Any] | None] | None:
     """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
-    language, or a file; with `args`. And with a prelude, its `meta.fork` (D-91)."""
+    language, or a file; with `args`. And with a prelude, its `meta.fork` (D-91). A long script
+    is a literal node the job runs (D-128)."""
     script, args = conv.get("script"), conv.pop("args", None)
     lists = conv.get("list_env", True) is not False
     # A plain string is a template without values, rendered without de-indenting.
@@ -1859,7 +1873,14 @@ def _script(
             raise XinError("args= needs script=")
         return None
     if builder is None and isinstance(script, Template) and args is None:
-        return (*render(script, inputs, env, strip=strip, lists=lists), None)
+        code, shape = render(script, inputs, env, strip=strip, lists=lists)
+        if len(code.encode()) <= SCRIPT_LITERAL:
+            return code, shape, None
+        if not code.endswith("\n"):
+            code += "\n"
+        lit = Interpolation(_script_literal(code, "sh", stack), "script")
+        text, _ = render(Template("exec /bin/sh -e -o pipefail ", lit), inputs, env, strip=False, lists=lists)
+        return text + "\n", shape, None
     if builder is not None and builder.preludes:
         return _fork_script(script, args, builder, inputs, env, lists)
     texts: list[str] = []
@@ -1875,10 +1896,13 @@ def _script(
             code, shape = render(script, inputs, env, strip=strip, lists=lists)
             if not code.endswith("\n"):
                 code += "\n"
-            delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
-            texts.append(f"cat > /tmp/xin-script.sh <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
-            sh("exec /bin/sh -e -o pipefail /tmp/xin-script.sh")
+            if len(code.encode()) > SCRIPT_LITERAL:
+                sh("exec /bin/sh -e -o pipefail ", Interpolation(_script_literal(code, "sh", stack), "script"))
+            else:
+                delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
+                texts.append(f"cat > /tmp/xin-script.sh <<'{delim}'\n{code}{delim}\n")
+                sh("exec /bin/sh -e -o pipefail /tmp/xin-script.sh")
         else:
             sh("exec /bin/sh -e -o pipefail ", Interpolation(script, "script"))
     else:
@@ -1889,10 +1913,13 @@ def _script(
             code, shape = render(script, inputs, env, builder.lang, strip=strip, lists=lists)
             if not code.endswith("\n"):
                 code += "\n"
-            delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
-            texts.append(f"cat > /tmp/xin-script.{ext} <<'{delim}'\n{code}{delim}\n")
             shapes.append(shape)
-            sh("exec ", prog, f" /tmp/xin-script.{ext}")
+            if len(code.encode()) > SCRIPT_LITERAL:
+                sh("exec ", prog, " ", Interpolation(_script_literal(code, ext, stack), "script"))
+            else:
+                delim = "XIN_" + hashlib.sha256(code.encode()).hexdigest()[:12]
+                texts.append(f"cat > /tmp/xin-script.{ext} <<'{delim}'\n{code}{delim}\n")
+                sh("exec ", prog, f" /tmp/xin-script.{ext}")
         else:
             sh("exec ", prog, " ", Interpolation(script, "script"))
     if args is not None:
@@ -1964,7 +1991,7 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
     conv = {"script": vals["script"], "args": vals.pop("args", None)}
     if conv["args"] is None:
         del conv["args"]
-    rendered = _script(conv, n.builder, inputs, env)
+    rendered = _script(conv, n.builder, inputs, env, stacks[-1] if stacks else n.stack)
     assert rendered is not None
     vals["script"] = rendered[0]
     if rendered[2] is None:
@@ -2017,7 +2044,7 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         # The interpreter's own tools come first on PATH.
         assert builder.program is not None
         conv["path"] = [builder.program.of, *conv.get("path", [])]
-    rendered = _script(conv, builder, inputs, env)
+    rendered = _script(conv, builder, inputs, env, stack)
     # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
     derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
     if rendered is not None:
