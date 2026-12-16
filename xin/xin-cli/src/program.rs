@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use xin_store::{Pass, Report, passed};
@@ -21,6 +22,9 @@ struct ProgramHost {
     loaded: xin_py::MadeFrom,
     /// Stops this run (`xin watch`, D-110): its children are registered there.
     stopper: Option<Arc<watch::Stopper>>,
+    /// Its IFD rounds so far, and how long they took together.
+    rounds: usize,
+    in_rounds: Duration,
 }
 
 impl ProgramHost {
@@ -84,7 +88,19 @@ impl xin_py::Host for ProgramHost {
                 jobs.join(", ")
             ))
         );
-        self.build_export(graph, xin_py::IFD_EXPORT)
+        let start = Instant::now();
+        let r = self.build_export(graph, xin_py::IFD_EXPORT);
+        let took = start.elapsed();
+        self.rounds += 1;
+        self.in_rounds += took;
+        println!(
+            "{}",
+            style::quiet(&format!(
+                "    IFD round {round}: {:.2}s",
+                took.as_secs_f64()
+            ))
+        );
+        r
     }
 
     fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String> {
@@ -146,10 +162,26 @@ pub(crate) fn run_program_loaded(
         store: store.map(Path::to_owned),
         loaded: xin_py::MadeFrom::new(),
         stopper,
+        rounds: 0,
+        in_rounds: Duration::ZERO,
     };
+    let start = Instant::now();
     let r = std::env::current_exe()
         .pass()
         .and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
+    if host.rounds > 0 {
+        let total = start.elapsed();
+        println!(
+            "{}",
+            style::quiet(&format!(
+                "    {} IFD round{}: {:.2}s, of {:.2}s for the program",
+                host.rounds,
+                if host.rounds == 1 { "" } else { "s" },
+                host.in_rounds.as_secs_f64(),
+                total.as_secs_f64()
+            ))
+        );
+    }
     let mut loaded = host.loaded;
     if loaded.is_empty() {
         loaded.insert(
