@@ -1088,6 +1088,30 @@ mod _xin {
         crate::check::node(id, &parse(node)?).map_err(PyValueError::new_err)
     }
 
+    /// The fields of each kind of node, as the graph format reads them (JSON):
+    /// `{"kinds": {kind: {"drv": [...], "meta": [...]}}, "resources": [...]}`. The program's
+    /// tables come from here, so a field is added once, in `xin_graph::format`.
+    #[pyfunction]
+    fn node_fields() -> String {
+        use std::collections::BTreeMap;
+        use xin_graph::format::{KINDS, KindFields, kind_fields, resource_fields};
+        #[derive(serde::Serialize)]
+        struct Tables {
+            kinds: BTreeMap<&'static str, KindFields>,
+            resources: &'static [&'static str],
+        }
+        let kinds = KINDS
+            .iter()
+            .map(|k| (*k, kind_fields(k).expect("a known kind")))
+            .collect();
+        let t = Tables {
+            kinds,
+            resources: resource_fields(),
+        };
+        let v = xin_store::to_value(&t).expect("lists of names");
+        String::from_utf8(v.pretty()).expect("JSON is UTF-8")
+    }
+
     /// `(is a package, file name)` of a module of the embedded library, or None.
     #[pyfunction]
     fn lib_module(name: &str) -> Option<(bool, &'static str)> {

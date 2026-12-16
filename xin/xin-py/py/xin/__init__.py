@@ -40,7 +40,7 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from string.templatelib import Template
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Unpack
 
 if TYPE_CHECKING:
     import asyncio
@@ -52,6 +52,7 @@ from ._core import (
     CALLER,
     STATE,
     Builder,
+    BuildFields,
     Caller,
     Code,
     Export,
@@ -60,6 +61,7 @@ from ._core import (
     ExportRef,
     Exports,
     InputValue,
+    NetbuildFields,
     Node,
     Output,
     Read,
@@ -376,29 +378,7 @@ def fetch(
     return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
 
 
-def build(
-    id: str,
-    *,
-    script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
-    argv: Sequence[str] | None = None,
-    inputs: Mapping[str, InputValue] | None = None,
-    outputs: Sequence[str] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
-    env: Mapping[str, str] | None = None,
-    base: Ref | Caller | None = None,
-    salt: str | None = None,
-    list_env: bool | None = None,
-    cpus: int | Literal["all", "exclusive"] | None = None,
-    memory: int | str | None = None,
-    pids: int | None = None,
-    walltime: int | str | None = None,
-    store: str | Store | None = None,
-    group: str | None = None,
-    trace: bool | None = None,
-    ephemeral: bool | None = None,
-    export: Export = False,
-) -> Node:
+def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> Node:
     """A job: a script run in the sandbox, with its inputs read-only and no network.
 
     `script` is a t-string (`t"…"`, or `rt'''…'''` so backslashes stay), run with
@@ -443,32 +423,11 @@ def build(
     `True` its `out` to `default`, `"qc"` its `out` to `qc`, `{"pdf": True, "png": True}` those
     outputs to `default`.
     """
-    fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
-    return _build(id, fields, export, None)
+    _core.check_kwargs("build", fields, BuildFields.__optional_keys__)
+    return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None)
 
 
-def netbuild(
-    id: str,
-    *,
-    script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
-    argv: Sequence[str] | None = None,
-    inputs: Mapping[str, InputValue] | None = None,
-    path: Sequence[str | Node | Output] | None = None,
-    env: Mapping[str, str] | None = None,
-    base: Ref | Caller | None = None,
-    oh: str | None = None,
-    salt: str | None = None,
-    list_env: bool | None = None,
-    cpus: int | Literal["all", "exclusive"] | None = None,
-    memory: int | str | None = None,
-    pids: int | None = None,
-    walltime: int | str | None = None,
-    store: str | Store | None = None,
-    group: str | None = None,
-    trace: bool | None = None,
-    export: Export = False,
-) -> Node:
+def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields]) -> Node:
     """A job with network: for what xin's fetchers can't download, such as other version control
     systems or a resolution that looks things up (`uv lock --exclude-newer <date>`).
 
@@ -481,8 +440,8 @@ def netbuild(
     downstream. A run whose output differs from the pin fails; `xin lock update <id>` accepts the
     new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
     """
-    fields = {k: v for k, v in locals().items() if k not in ("id", "export") and v is not None}
-    return _build(id, fields, export, None, kind="netbuild")
+    _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)
+    return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")
 
 
 def _build(

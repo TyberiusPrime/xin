@@ -132,7 +132,7 @@ def signature(fn: ast.FunctionDef | ast.AsyncFunctionDef, owner: str = "", skip_
     for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True):
         pieces.append(arg(a, d))
     if args.kwarg:
-        pieces.append("**" + arg(args.kwarg, None))
+        pieces.extend(unpacked(args.kwarg) or ["**" + arg(args.kwarg, None)])
     ret = f" -> {ast.unparse(fn.returns)}" if fn.returns else ""
     prefix = "async def " if isinstance(fn, ast.AsyncFunctionDef) else "def "
     one = f"{prefix}{owner}{fn.name}({', '.join(pieces)}){ret}"
@@ -140,6 +140,27 @@ def signature(fn: ast.FunctionDef | ast.AsyncFunctionDef, owner: str = "", skip_
         return one
     inner = "".join(f"    {p},\n" for p in pieces)
     return f"{prefix}{owner}{fn.name}(\n{inner}){ret}"
+
+
+def unpacked(a: ast.arg) -> list[str]:
+    """`**fields: Unpack[BuildFields]` as keyword parameters, as the stubs write it: the
+    TypedDict's fields, its bases' first."""
+    ann = a.annotation
+    if not (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name) and ann.value.id == "Unpack"):
+        return []
+
+    def fields(name: str) -> list[str]:
+        cls = find(modules(), name)
+        assert isinstance(cls, ast.ClassDef), name
+        out = [f for b in cls.bases if isinstance(b, ast.Name) and b.id != "TypedDict" for f in fields(b.id)]
+        for node in cls.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                f = f"{node.target.id}: {ast.unparse(node.annotation)} | None = None"
+                if f not in out:
+                    out.append(f)
+        return out
+
+    return fields(ast.unparse(ann.slice))
 
 
 def arg(a: ast.arg, default: ast.expr | None) -> str:

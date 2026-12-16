@@ -9,8 +9,10 @@ build = "build.rs"
 fs-err = "3.3.2"
 libc = "0.2.191"
 pyo3 = { version = "0.27.2", default-features = false, features = ["macros"] }
+serde = { version = "1", features = ["derive"] }
 thiserror = "2.0.21"
 toml_edit = "0.25.21"
+xin-graph = { version = "0.1.0", path = "../xin-graph" }
 xin-sandbox = { version = "0.1.0", path = "../xin-sandbox" }
 xin-store = { version = "0.1.0", path = "../xin-store" }
 

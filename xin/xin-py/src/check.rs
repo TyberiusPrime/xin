@@ -1,6 +1,7 @@
 //! Validation of one node as the program declares it, so that a mistake is raised at the
 //! Python call that made it (D-59). The graph as a whole is parsed by `xin_graph::parse` when
 //! it is built; this checks what can be checked for one node alone (no dangling references).
+//! Which fields each kind has comes from the graph format (`xin_graph::format::kind_fields`).
 
 use xin_store::Value;
 
@@ -85,40 +86,13 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
     let kind = str_of(get(n, "kind")).unwrap_or("");
     let empty = Value::object::<&str>([]);
     let drv = get(n, "drv").unwrap_or(&empty);
-    let (d, m): (&[&str], &[&str]) = match kind {
-        "build" => (
-            &[
-                "script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env",
-            ],
-            &["resources", "store", "group", "trace", "fork", "ephemeral"],
-        ),
-        "netbuild" => (
-            &[
-                "script", "argv", "base", "inputs", "path", "oh", "env", "salt", "list_env",
-            ],
-            &["resources", "store", "group", "trace"],
-        ),
-        "ingest" | "reference" => (&["path"], &[]),
-        "literal" => (&["files", "executable"], &[]),
-        "nix" => (&["flake", "attr", "expr", "inputs"], &[]),
-        "fetch" => (
-            &[
-                "url",
-                "git",
-                "sha256",
-                "unpack",
-                "strip",
-                "rev",
-                "submodules",
-            ],
-            &[],
-        ),
-        _ => return Err(format!("unknown kind {kind:?}")),
+    let Some(f) = xin_graph::format::kind_fields(kind) else {
+        return Err(format!("unknown kind {kind:?}"));
     };
-    fields("drv", drv, d)?;
+    fields("drv", drv, &f.drv)?;
     let meta = get(n, "meta");
     if let Some(meta) = meta {
-        fields("meta", meta, m)?;
+        fields("meta", meta, &f.meta)?;
     }
     match kind {
         "build" | "netbuild" => {
@@ -176,7 +150,7 @@ pub fn node(id: &str, n: &Value) -> Result<(), String> {
                     return Err(format!("group {g:?} is not in job id syntax"));
                 }
                 if let Some(r) = get(meta, "resources") {
-                    fields("resources", r, &["cpus", "memory", "pids", "walltime"])?;
+                    fields("resources", r, xin_graph::format::resource_fields())?;
                 }
             }
         }

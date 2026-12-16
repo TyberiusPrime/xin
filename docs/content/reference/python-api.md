@@ -201,11 +201,11 @@ Applies to nodes declared before it too, but a node the program already read can
 def build(
     id: str,
     *,
+    export: Export = False,
     script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    outputs: Sequence[str] | None = None,
     path: Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
@@ -218,8 +218,8 @@ def build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
-    export: Export = False,
 ) -> Node
 ```
 
@@ -273,6 +273,7 @@ outputs to `default`.
 def netbuild(
     id: str,
     *,
+    export: Export = False,
     script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
@@ -280,7 +281,6 @@ def netbuild(
     path: Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
-    oh: str | None = None,
     salt: str | None = None,
     list_env: bool | None = None,
     cpus: int | Literal['all', 'exclusive'] | None = None,
@@ -290,7 +290,7 @@ def netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    export: Export = False,
+    oh: str | None = None,
 ) -> Node
 ```
 
@@ -581,11 +581,11 @@ library can use the builder alone.
 def Builder.build(
     id: str,
     *,
+    export: Export = False,
     script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
-    outputs: Sequence[str] | None = None,
     path: Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
@@ -598,8 +598,8 @@ def Builder.build(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
+    outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
-    export: Export = False,
 ) -> Node
 ```
 
@@ -619,6 +619,7 @@ The builder's node goes on `PATH` first; `base` defaults to the builder's (`buil
 def Builder.netbuild(
     id: str,
     *,
+    export: Export = False,
     script: Template | str | Node | Output | None = None,
     args: Template | None = None,
     argv: Sequence[str] | None = None,
@@ -626,7 +627,6 @@ def Builder.netbuild(
     path: Sequence[str | Node | Output] | None = None,
     env: Mapping[str, str] | None = None,
     base: Ref | Caller | None = None,
-    oh: str | None = None,
     salt: str | None = None,
     list_env: bool | None = None,
     cpus: int | Literal['all', 'exclusive'] | None = None,
@@ -636,7 +636,7 @@ def Builder.netbuild(
     store: str | Store | None = None,
     group: str | None = None,
     trace: bool | None = None,
-    export: Export = False,
+    oh: str | None = None,
 ) -> Node
 ```
 
@@ -821,7 +821,45 @@ to `default`, `False` nothing. The node, for chaining:
 `tool = nixpkgs.pkg("samtools").export()`.
 
 ```python
-def Node.set(*, override: bool = False, **fields: Unpack[Fields]) -> Node
+def Node.set(
+    *,
+    override: bool = False,
+    script: Template | str | Node | Output | None = None,
+    args: Template | None = None,
+    argv: Sequence[str] | None = None,
+    inputs: Mapping[str, InputValue] | None = None,
+    path: Sequence[str | Node | Output] | None = None,
+    env: Mapping[str, str] | None = None,
+    base: Ref | Caller | None = None,
+    salt: str | None = None,
+    list_env: bool | None = None,
+    cpus: int | Literal['all', 'exclusive'] | None = None,
+    memory: int | str | None = None,
+    pids: int | None = None,
+    walltime: int | str | None = None,
+    store: str | Store | None = None,
+    group: str | None = None,
+    trace: bool | None = None,
+    outputs: Sequence[str] | None = None,
+    ephemeral: bool | None = None,
+    script: Template | str | Node | Output | None = None,
+    args: Template | None = None,
+    argv: Sequence[str] | None = None,
+    inputs: Mapping[str, InputValue] | None = None,
+    path: Sequence[str | Node | Output] | None = None,
+    env: Mapping[str, str] | None = None,
+    base: Ref | Caller | None = None,
+    salt: str | None = None,
+    list_env: bool | None = None,
+    cpus: int | Literal['all', 'exclusive'] | None = None,
+    memory: int | str | None = None,
+    pids: int | None = None,
+    walltime: int | str | None = None,
+    store: str | Store | None = None,
+    group: str | None = None,
+    trace: bool | None = None,
+    oh: str | None = None,
+) -> Node
 ```
 
 Change fields of this node; takes the keyword arguments of `build`.
@@ -965,7 +1003,45 @@ The nodes a `tree[...]` pattern matches.
 - `pattern: str`: The pattern, with the current prefix (`under`).
 
 ```python
-def Selection.set(*, override: bool = False, **fields: Unpack[Fields]) -> None
+def Selection.set(
+    *,
+    override: bool = False,
+    script: Template | str | Node | Output | None = None,
+    args: Template | None = None,
+    argv: Sequence[str] | None = None,
+    inputs: Mapping[str, InputValue] | None = None,
+    path: Sequence[str | Node | Output] | None = None,
+    env: Mapping[str, str] | None = None,
+    base: Ref | Caller | None = None,
+    salt: str | None = None,
+    list_env: bool | None = None,
+    cpus: int | Literal['all', 'exclusive'] | None = None,
+    memory: int | str | None = None,
+    pids: int | None = None,
+    walltime: int | str | None = None,
+    store: str | Store | None = None,
+    group: str | None = None,
+    trace: bool | None = None,
+    outputs: Sequence[str] | None = None,
+    ephemeral: bool | None = None,
+    script: Template | str | Node | Output | None = None,
+    args: Template | None = None,
+    argv: Sequence[str] | None = None,
+    inputs: Mapping[str, InputValue] | None = None,
+    path: Sequence[str | Node | Output] | None = None,
+    env: Mapping[str, str] | None = None,
+    base: Ref | Caller | None = None,
+    salt: str | None = None,
+    list_env: bool | None = None,
+    cpus: int | Literal['all', 'exclusive'] | None = None,
+    memory: int | str | None = None,
+    pids: int | None = None,
+    walltime: int | str | None = None,
+    store: str | Store | None = None,
+    group: str | None = None,
+    trace: bool | None = None,
+    oh: str | None = None,
+) -> None
 ```
 
 Change fields of every matching node; takes the keyword arguments of `build`.

@@ -1,7 +1,7 @@
 """Renders `xin/__init__.pyi`: the public API with its types and docstrings, for editors and
 type checkers (`.xin/py/xin/`). Generated from the loaded module, so it can't drift.
 
-`**fields: Unpack[Fields]` is written out as keyword parameters: that reads better in a hover,
+`**fields: Unpack[Fields]` (and `BuildFields`, `NetbuildFields`) is written out as keyword parameters: that reads better in a hover,
 and checkers that don't handle `Unpack` (ty) still catch a misspelled field."""
 
 from __future__ import annotations
@@ -73,11 +73,12 @@ def _params(fn: Callable[..., Any], *, method: bool) -> tuple[list[str], str]:
     star = False
     for p in sig.parameters.values():
         ann = p.annotation if p.annotation is not inspect.Parameter.empty else None
-        if p.kind is p.VAR_KEYWORD and ann == "Unpack[Fields]":
+        if p.kind is p.VAR_KEYWORD and ann is not None and ann.startswith("Unpack["):
             if not star:
                 out.append("*")
                 star = True
-            for name, t in annotationlib.get_annotations(_core.Fields, format=Format.STRING).items():
+            fields = getattr(_core, ann.removeprefix("Unpack[").removesuffix("]"))
+            for name, t in annotationlib.get_annotations(fields, format=Format.STRING).items():
                 out.append(f"{name}: {t} | None = None")
             continue
         if p.kind is p.KEYWORD_ONLY and not star:

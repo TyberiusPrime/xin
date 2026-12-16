@@ -164,6 +164,23 @@ Python ≈4.6k (`_core.py` 2.3k); ≈90 `unsafe` blocks, mostly raw `libc`.
 - `State` (364 lines), `Builder` and `Packages` in `_core.py` restate the node kinds that
   `format.rs` defines. Share the field tables: generate the Python side from the Rust
   definitions (or a common schema) so a new field is added once.
+- **Status (done):** the field tables had three copies: the graph format's structs
+  (`format.rs`), the lists in `xin-py/src/check.rs`, and `DRV`, `NET_DRV`, `RESOURCES`, `META`,
+  `KIND_FIELDS` in `_core.py`; and the typed keyword arguments five: `Fields` (which had
+  drifted: no `ephemeral`, no `oh`), `xin.build`, `xin.netbuild`, `Builder.build`,
+  `Builder.netbuild`. Now `xin_graph::format::kind_fields` reads each kind's fields from the
+  structs' `Deserialize` (the struct is the one place a field is added); `check.rs` and the
+  program's tables (`_xin.node_fields()`) take them from there. In Python each field's type is
+  written once, in `BuildFields` / `NetbuildFields` (and `Fields`, both for `set`), and the four
+  signatures are `**fields: Unpack[…]`, written out as keyword parameters by the stubs and the
+  reference as before; `check_kwargs` gives Python's error for a misspelled one. The test
+  `job_fields_match_the_graph_format` fails when a field is added to one side only. Output: the
+  graph parser's "expected one of" lists the fields in the order the program's checks always did
+  (its own commit); the reference shows `export` first, `outputs` and `oh` last, and `set` with
+  its fields; `set(base=xin.CALLER)` is a clear error instead of a failure when the graph is
+  written. A field is now added in the struct and in one TypedDict (plus its meaning and docs).
+- Not done: `check.rs` still has its own checks of one node, with its own messages, beside
+  `parse_node`; making it call `parse_node` would change those messages.
 
 ## Phase 1i: terminal UI and low-level crates (each tried, kept only if smaller and equal)
 

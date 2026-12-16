@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import difflib
 import hashlib
 import inspect
 import json
@@ -491,30 +492,7 @@ class Builder:
             raise XinError(f"{what}: unknown lang {lang!r} ({', '.join(LANGS)})")
         self.program, self.lang = program, lang
 
-    def build(
-        self,
-        id: str,
-        *,
-        script: Template | str | Node | Output | None = None,
-        args: Template | None = None,
-        argv: Sequence[str] | None = None,
-        inputs: Mapping[str, InputValue] | None = None,
-        outputs: Sequence[str] | None = None,
-        path: Sequence[str | Node | Output] | None = None,
-        env: Mapping[str, str] | None = None,
-        base: Ref | Caller | None = None,
-        salt: str | None = None,
-        list_env: bool | None = None,
-        cpus: int | Literal["all", "exclusive"] | None = None,
-        memory: int | str | None = None,
-        pids: int | None = None,
-        walltime: int | str | None = None,
-        store: str | Store | None = None,
-        group: str | None = None,
-        trace: bool | None = None,
-        ephemeral: bool | None = None,
-        export: Export = False,
-    ) -> Node:
+    def build(self, id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> Node:
         """A job whose script is in this builder's language, with its base; takes what `xin.build`
         takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
 
@@ -527,50 +505,30 @@ class Builder:
         inputs through `args` (a t-string in shell syntax: `t"{reads} out.txt"`) or `inputs=`.
         The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
         """
-        fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
-        if base is None and self.base is not None:
-            fields["base"] = self.base
-        if self.program is not None and (argv is not None or script is None):
+        check_kwargs("Builder.build", fields, BuildFields.__optional_keys__)
+        given: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
+        if "base" not in given and self.base is not None:
+            given["base"] = self.base
+        if self.program is not None and ("argv" in given or "script" not in given):
             raise XinError(f"{self!r}.build({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
-        return _build(id, fields, export, self if self.program is not None else None)
+        return _build(id, given, export, self if self.program is not None else None)
 
-    def netbuild(
-        self,
-        id: str,
-        *,
-        script: Template | str | Node | Output | None = None,
-        args: Template | None = None,
-        argv: Sequence[str] | None = None,
-        inputs: Mapping[str, InputValue] | None = None,
-        path: Sequence[str | Node | Output] | None = None,
-        env: Mapping[str, str] | None = None,
-        base: Ref | Caller | None = None,
-        oh: str | None = None,
-        salt: str | None = None,
-        list_env: bool | None = None,
-        cpus: int | Literal["all", "exclusive"] | None = None,
-        memory: int | str | None = None,
-        pids: int | None = None,
-        walltime: int | str | None = None,
-        store: str | Store | None = None,
-        group: str | None = None,
-        trace: bool | None = None,
-        export: Export = False,
-    ) -> Node:
+    def netbuild(self, id: str, *, export: Export = False, **fields: Unpack[NetbuildFields]) -> Node:
         """`xin.netbuild` with this builder's language and base: a job with network, identified by
         its one output (`out`), which is pinned in `xin.lock` on first run."""
-        fields = {k: v for k, v in locals().items() if k not in ("self", "id", "export") and v is not None}
-        if base is None and self.base is not None:
-            fields["base"] = self.base
-        if self.program is not None and (argv is not None or script is None):
+        check_kwargs("Builder.netbuild", fields, NetbuildFields.__optional_keys__)
+        given: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
+        if "base" not in given and self.base is not None:
+            given["base"] = self.base
+        if self.program is not None and ("argv" in given or "script" not in given):
             raise XinError(f"{self!r}.netbuild({id!r}): give script= (argv= runs no interpreter: use xin.with_base)")
         if self.preludes:
             raise XinError(f"{self!r}.netbuild({id!r}): a netbuild has no prelude (it always runs in a sandbox of its own)")
         from . import _build  # pyright: ignore[reportPrivateUsage]
 
-        return _build(id, fields, export, self if self.program is not None else None, kind="netbuild")
+        return _build(id, given, export, self if self.program is not None else None, kind="netbuild")
 
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
@@ -664,17 +622,21 @@ def _job_of(ref: str) -> str | None:
 # ---------------------------------------------------------------- fields
 
 
-class Fields(TypedDict, total=False):
-    """The keyword arguments of `build`, which `set` can change."""
+# The fields of jobs (D-36): which a node of each kind has, and where each goes (`drv`, `meta`,
+# `meta.resources`), is the graph format's (`xin_graph::format`, through `_xin.node_fields()`);
+# here is each field's Python type, once. `args` is Python's own (rendered into `script`),
+# `fork` is set by a builder with a prelude. The test `job_fields_match_the_graph_format` checks
+# that the two agree.
 
-    script: Template | Node | Output
+
+class _JobFields(TypedDict, total=False):
+    script: Template | str | Node | Output
     args: Template
     argv: Sequence[str]
     inputs: Mapping[str, InputValue]
-    outputs: Sequence[str]
     path: Sequence[str | Node | Output]
     env: Mapping[str, str]
-    base: Ref
+    base: Ref | Caller
     salt: str
     list_env: bool
     cpus: int | Literal["all", "exclusive"]
@@ -686,11 +648,42 @@ class Fields(TypedDict, total=False):
     trace: bool
 
 
-DRV = ("script", "argv", "base", "inputs", "path", "outputs", "env", "salt", "list_env")
-NET_DRV = tuple(k for k in DRV if k != "outputs") + ("oh",)  # D-83: one output; `oh` pins it
+class BuildFields(_JobFields, total=False):
+    """The keyword arguments of `xin.build` and `Builder.build`."""
+
+    outputs: Sequence[str]
+    ephemeral: bool
+
+
+class NetbuildFields(_JobFields, total=False):
+    """The keyword arguments of `xin.netbuild` and `Builder.netbuild`."""
+
+    oh: str
+
+
+class Fields(BuildFields, NetbuildFields, total=False):
+    """The fields `set` can change: those of `build` and `netbuild`."""
+
+
+def check_kwargs(fn: str, given: Mapping[str, object], known: frozenset[str]) -> None:
+    """Python's error for a keyword argument `fn` doesn't take, for a `**fields: Unpack[…]`."""
+    for k in given:
+        if k not in known:
+            close = difflib.get_close_matches(k, sorted(known), n=1)
+            hint = f". Did you mean {close[0]!r}?" if close else ""
+            raise TypeError(f"{fn}() got an unexpected keyword argument {k!r}{hint}")
+
+
+_NODE_FIELDS: dict[str, Any] = json.loads(_xin.node_fields())
+KIND_FIELDS: dict[str, tuple[str, ...]] = {k: tuple(f["drv"]) for k, f in _NODE_FIELDS["kinds"].items()}
+"""The fields of each kind's `drv`."""
+DRV = KIND_FIELDS["build"]
+NET_DRV = KIND_FIELDS["netbuild"]  # D-83: one output; `oh` pins it
 BUILDS = ("build", "netbuild")
-RESOURCES = ("cpus", "memory", "pids", "walltime")
-META = ("store", "group", "trace", "fork", "ephemeral")
+RESOURCES: tuple[str, ...] = tuple(_NODE_FIELDS["resources"])
+META = tuple(dict.fromkeys(m for k in BUILDS for m in _NODE_FIELDS["kinds"][k]["meta"] if m != "resources"))
+"""A build's `meta`, but for `resources`: as one table for both kinds, the format then says
+what a netbuild lacks."""
 
 
 class NodeDef:
@@ -956,9 +949,14 @@ class State:
                 unawaited(v, f"{pattern}: {k}")
             except XinError as e:
                 raise XinError(f"{e}\n{where(stack, 'set')}") from None
+        if isinstance(fields.get("base"), Caller):
+            raise XinError(
+                f"{pattern}: base=xin.CALLER is a builder's (xin.with_base(xin.CALLER)), taken where a job is declared; "
+                f"set a base itself\n{where(stack, 'set')}"
+            )
         conv = convert_fields(fields, f"{pattern}: ")
         op = SetOp(pattern, conv, override, stack)
-        recipe = [k for k in conv if k in DRV + ("oh",) or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
+        recipe = [k for k in conv if k in DRV + NET_DRV or (pattern in self.nodes and self.nodes[pattern].kind not in BUILDS)]
         if exact and pattern in self.frozen and recipe:
             raise XinError(
                 f"{pattern} can't be changed: the program read it before, and what it read came from the recipe as it was\n"
@@ -1135,15 +1133,6 @@ class State:
                         f"{where(jobs[parent][1], parent)}\n{where(st, id)}"
                     )
         return {id: sorted(outs) for id, (outs, _) in sorted(jobs.items())}
-
-
-KIND_FIELDS: dict[str, tuple[str, ...]] = {
-    "ingest": ("path",),
-    "reference": ("path",),
-    "nix": ("flake", "attr", "expr", "inputs"),
-    "fetch": ("url", "git", "sha256", "unpack", "strip", "rev", "submodules"),
-    "literal": ("files", "executable"),
-}
 
 
 def _drv(kind: str) -> tuple[str, ...]:
@@ -1993,4 +1982,4 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
 
 
 # Nix (D-35, D-64, D-89) builds on this module, so it comes last.
-from ._nix import Flake, nix_version  # noqa: E402
+from ._nix import Flake, nix_version

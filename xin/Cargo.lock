@@ -1882,9 +1882,11 @@ dependencies = [
  "insta",
  "libc",
  "pyo3",
+ "serde",
  "tempfile",
  "thiserror",
  "toml_edit",
+ "xin-graph",
  "xin-sandbox",
  "xin-store",
 ]

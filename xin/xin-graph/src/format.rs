@@ -860,6 +860,98 @@ enum WalltimeRaw {
     Text(String),
 }
 
+// -- The field tables: what each kind reads, from the structs above, for the checks the Python
+// program makes before a graph exists (D-59) and for the program itself. A field is added to
+// a struct, and only there.
+
+/// The fields of one kind's `drv` and `meta`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct KindFields {
+    pub drv: Vec<&'static str>,
+    pub meta: Vec<&'static str>,
+}
+
+/// Every kind of node, in the order error messages list them.
+pub const KINDS: [&str; 7] = [
+    "build",
+    "fetch",
+    "ingest",
+    "literal",
+    "netbuild",
+    "nix",
+    "reference",
+];
+
+/// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`,
+/// a netbuild no `outputs`, `fork` or `ephemeral` (`parse_node` says why when it meets them).
+pub fn kind_fields(kind: &str) -> Option<KindFields> {
+    let without = |fields: &'static [&'static str], drop: &[&str]| {
+        fields
+            .iter()
+            .copied()
+            .filter(|f| !drop.contains(f))
+            .collect()
+    };
+    let (drv, meta) = match kind {
+        "build" => (
+            without(fields_of::<BuildDrv>(), &["oh"]),
+            without(fields_of::<BuildMeta>(), &[]),
+        ),
+        "netbuild" => (
+            without(fields_of::<BuildDrv>(), &["outputs"]),
+            without(fields_of::<BuildMeta>(), &["fork", "ephemeral"]),
+        ),
+        "ingest" | "reference" => (fields_of::<PathDrv>().to_vec(), vec![]),
+        "literal" => (fields_of::<LiteralDrv>().to_vec(), vec![]),
+        "nix" => (fields_of::<NixDrv>().to_vec(), vec![]),
+        "fetch" => (fields_of::<FetchDrv>().to_vec(), vec![]),
+        _ => return None,
+    };
+    Some(KindFields { drv, meta })
+}
+
+/// The fields of a build's `meta.resources`.
+pub fn resource_fields() -> &'static [&'static str] {
+    fields_of::<ResourcesRaw>()
+}
+
+/// The fields a struct reads, as its `Deserialize` names them: it asks the deserializer
+/// for a struct with these fields, which is all this one answers.
+fn fields_of<T: DeserializeOwned>() -> &'static [&'static str] {
+    struct Fields(Option<&'static [&'static str]>);
+    #[derive(Debug, thiserror::Error)]
+    #[error("asked for the fields only")]
+    struct Done;
+    impl serde::de::Error for Done {
+        fn custom<E: std::fmt::Display>(_: E) -> Self {
+            Done
+        }
+    }
+    impl<'de> serde::Deserializer<'de> for &mut Fields {
+        type Error = Done;
+        fn deserialize_any<V: serde::de::Visitor<'de>>(self, _: V) -> Result<V::Value, Done> {
+            Err(Done)
+        }
+        fn deserialize_struct<V: serde::de::Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Done> {
+            self.0 = Some(fields);
+            Err(Done)
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+            identifier ignored_any
+        }
+    }
+    let mut f = Fields(None);
+    let _ = T::deserialize(&mut f);
+    f.0.expect("a struct with named fields")
+}
+
 fn yes() -> bool {
     true
 }
@@ -1291,9 +1383,7 @@ fn parse_node(
         other => {
             return invalid(
                 format!("{id}.kind"),
-                format!(
-                    "unknown kind {other:?} (build, fetch, ingest, literal, netbuild, nix, reference)"
-                ),
+                format!("unknown kind {other:?} ({})", KINDS.join(", ")),
             );
         }
     })
@@ -1866,6 +1956,28 @@ fn a_cycle<'a>(needs: &Needs<'a>) -> Option<Vec<&'a str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_tables() {
+        let table: Vec<String> = KINDS
+            .iter()
+            .map(|k| {
+                let f = kind_fields(k).unwrap();
+                format!("{k}: drv {} | meta {}", f.drv.join(" "), f.meta.join(" "))
+            })
+            .collect();
+        insta::assert_snapshot!(table.join("\n"), @r"
+        build: drv script argv base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
+        fetch: drv url git sha256 unpack strip rev submodules | meta 
+        ingest: drv path | meta 
+        literal: drv files executable | meta 
+        netbuild: drv script argv base inputs path oh env salt list_env | meta resources store group trace
+        nix: drv flake attr expr inputs | meta 
+        reference: drv path | meta 
+        ");
+        assert_eq!(resource_fields(), ["cpus", "memory", "pids", "walltime"]);
+        assert_eq!(kind_fields("nope"), None);
+    }
 
     const EXAMPLE: &str = r#"{
       "xin": 1,
