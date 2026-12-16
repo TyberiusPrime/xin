@@ -3776,6 +3776,18 @@ before its own, in `xin snapshot list`, `xin job history` and `HEAD~n`.
   Every evaluation (each round, and the build) asked again.
 - Under `xin watch` a round's jobs still don't count against the build's budget.
 
+**D-127. A node declared the same way more than 5 times is a warning** (implemented:
+`State.redeclared` in `xin-py/py/xin/_core.py`, the test `redeclared_nodes`). Declaring a node
+again with the same fields is allowed (libraries share nodes), but each declaration after the
+first records where it came from and is compared with it. A library function called in a loop
+(`genome.dna()` per colony: 675 times for 4 nodes) spent a third of a program's time on that.
+- **When the program ends**, one warning per place in the program the declarations come from
+  (the outermost frame), so the nodes one call makes come together. It names the nodes declared
+  most often, and shows where the one nearest that call was declared: the function to keep.
+- **It suggests** making the node once and keeping it: the call outside the loop, or the
+  function cached (`@functools.cache`). xin offers no cache of its own: Python's is enough.
+- Not an error: the graph is right, only slower to make.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

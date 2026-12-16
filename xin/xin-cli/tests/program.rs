@@ -1464,6 +1464,48 @@ async def main() -> None:
     assert_eq!(m.get("config_before"), Some(&xin_store::Value::Null));
 }
 
+/// A node declared the same way more than 5 times is a warning, one per place in the program
+/// the declarations come from, naming the node declared most often.
+#[test]
+fn redeclared_nodes() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+
+def tool():
+    xin.literal("helper.sh", "echo hi")
+    return xin.literal("tool.sh", "echo tool")
+
+
+def often():
+    return xin.literal("often.txt", "x")
+
+
+for i in range(6):
+    tool()
+for i in range(5):
+    often()
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("warning: helper.sh (6 times), tool.sh (6 times): declared again and again")
+            && out.contains("@functools.cache")
+            && out.contains("xinfile.py:14")
+            && out.matches("declared again and again").count() == 1,
+        "{out}"
+    );
+}
+
 /// Reads are asked when made (reads made together share a round), and a forgotten `await` is
 /// caught: a read or coroutine in a script, text or field is an error; one never awaited, a
 /// warning naming the line it was made at.

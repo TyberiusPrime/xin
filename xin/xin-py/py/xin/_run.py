@@ -529,7 +529,7 @@ def main(project: str, program: str, stubs: bool) -> int:
         for root, (job, _, stack) in _core.STATE.editors.items():
             if job not in graph["nodes"]:
                 raise _core.XinError(f"xin.editor: {job} (for {root!r}) is not a node of the graph\n{_core.where(stack, 'declared')}")
-        for w in _core.STATE.flake_warnings() + _core.STATE.same_leaves():
+        for w in _core.STATE.flake_warnings() + _core.STATE.same_leaves() + _core.STATE.redeclared():
             _message("warning", w.removeprefix("warning: "))
     except BaseException as e:  # noqa: BLE001
         _report(e)

@@ -711,6 +711,10 @@ META = tuple(dict.fromkeys(m for k in BUILDS for m in _NODE_FIELDS["kinds"][k]["
 what a netbuild lacks."""
 
 
+REDECLARED = 5
+"""How often a node may be declared (the same way) before the program is told to keep it."""
+
+
 class NodeDef:
     __slots__ = ("also", "builder", "caller", "derived", "fields", "group", "id", "kind", "prefixed", "stack")
 
@@ -965,6 +969,28 @@ class State:
                     f"warning: flake {name!r} has {len(pins)} pins, each with its own packages; "
                     f"`xin.follow({name!r}, url)` makes them one\n{places}"
                 )
+        return out
+
+    def redeclared(self) -> list[str]:
+        """Nodes declared the same way more than `REDECLARED` times: each declaration after the
+        first is compared with it, a cost a large program notices. One warning per place in the
+        program they come from (a call in a loop): the nodes a call makes come together."""
+        by_place: dict[Frame | None, list[NodeDef]] = {}
+        for n in self.nodes.values():
+            if len(n.also) + 1 > REDECLARED:
+                by_place.setdefault(n.stack[0] if n.stack else None, []).append(n)
+        out: list[str] = []
+        for ns in by_place.values():
+            # First the one declared most often, nearest the call: the function to keep.
+            ns.sort(key=lambda n: (-len(n.also), len(n.stack), n.id))
+            shown = ", ".join(f"{n.id} ({len(n.also) + 1} times)" for n in ns[:3])
+            more = f" and {len(ns) - 3} more" if len(ns) > 3 else ""
+            out.append(
+                f"{shown}{more}: declared again and again, the same each time. Every declaration after "
+                "the first is compared with it, which slows the program down: make the node once and "
+                "keep it, e.g. call the function that makes it outside the loop, or cache that "
+                f"function (`@functools.cache`)\n{where(ns[0].stack, 'declared')}"
+            )
         return out
 
     def same_leaves(self) -> list[str]:
