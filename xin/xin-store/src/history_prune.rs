@@ -17,8 +17,9 @@ use crate::codec::{from_slice, to_value};
 use crate::hash::{Digest, HashKind, Id};
 use crate::history::HistoryEntry;
 use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sharded_entries, str_of};
+use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, passed};
-use crate::store::{Result, Store, StoreError, V1, force_remove, random_hex, write_file};
+use crate::store::{Result, Store, StoreError, V1, force_remove, random_hex};
 
 /// An execution record: its store-relative path and its fields.
 type Record = (String, BTreeMap<String, Value>);
@@ -393,9 +394,8 @@ impl Store {
             };
             let v = to_value(&V1 { v: 1, rec: marker }).pass()?;
             let path = dir.join(format!("{first:015}-pruned-{}.json", random_hex(4)));
-            let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
-            write_file(&tmp, &v.pretty(), 0o640)?;
-            fs::rename(&tmp, &path).pass()?;
+            place_atomically_overwrite(&sibling_tmp(&path), &path, &v.pretty(), Opts::mode(0o640))
+                .pass()?;
         }
         Ok(())
     }

@@ -11,9 +11,10 @@ use fs_err as fs;
 
 use crate::canon::Value;
 use crate::hash::{Digest, HashKind, Id};
+use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
-use crate::store::{Result, Store, StoreError, random_hex, write_file};
+use crate::store::{Result, Store, StoreError, random_hex};
 
 /// A clone's id file, next to the store path it opens (`<clone>/.xin/worktree`, D-68).
 pub const WORKTREE_FILE: &str = "worktree";
@@ -99,6 +100,7 @@ impl Store {
     /// Record what happened to a snapshot's jobs (D-53), once: `jobs` and `config_after`.
     pub fn put_snapshot_result(&self, snap: &Id, result: &Value) -> Result<()> {
         self.put_immutable(&self.result_path(snap), &result.pretty())
+            .map(drop)
     }
 
     /// What happened to a snapshot's jobs; `None` while it runs or if it was interrupted.
@@ -177,10 +179,8 @@ impl Store {
             return Ok(());
         }
         self.ensure_dirs(path.parent().expect("has a parent"))?;
-        let tmp = path.with_file_name(format!(".tmp-{}", random_hex(8)));
-        write_file(&tmp, root.as_os_str().as_bytes(), 0o640)?;
-        fs::rename(&tmp, &path).pass()?;
-        Ok(())
+        let bytes = root.as_os_str().as_bytes();
+        place_atomically_overwrite(&sibling_tmp(&path), &path, bytes, Opts::mode(0o640)).pass()
     }
 
     /// The clones that use this store (D-68), by id.
@@ -353,10 +353,9 @@ impl Store {
     pub fn write_check_session(&self, time_ms: i64, session: &str, record: &Value) -> Result<()> {
         let dir = self.root().join("refs/checks");
         self.ensure_dirs(&dir)?;
-        let tmp = dir.join(format!(".tmp-{}", random_hex(8)));
-        write_file(&tmp, &record.pretty(), 0o640)?;
-        fs::rename(&tmp, dir.join(format!("{time_ms:015}-{session}.json"))).pass()?;
-        Ok(())
+        let path = dir.join(format!("{time_ms:015}-{session}.json"));
+        let opts = Opts::mode(0o640);
+        place_atomically_overwrite(&sibling_tmp(&path), &path, &record.pretty(), opts).pass()
     }
 
     /// The check sessions (D-93), oldest first: their session id and record.
@@ -391,10 +390,8 @@ impl Store {
         let path = self.root().join("refs").join(rel);
         let parent = path.parent().expect("ref has a parent");
         self.ensure_dirs(parent)?;
-        let tmp = parent.join(format!(".tmp-{}", random_hex(8)));
-        write_file(&tmp, format!("{snap}\n").as_bytes(), 0o640)?;
-        fs::rename(&tmp, &path).pass()?;
-        Ok(())
+        let opts = Opts::mode(0o640);
+        place_atomically_overwrite(&sibling_tmp(&path), &path, &format!("{snap}\n"), opts).pass()
     }
 
     fn get_ref(&self, rel: &Path) -> Result<Option<Id>> {

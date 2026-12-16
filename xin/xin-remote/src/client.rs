@@ -14,7 +14,8 @@ use fs_err as fs;
 use serde::{Deserialize, Deserializer, Serialize};
 use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
 use xin_store::{
-    HashKind, Id, NixPath, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed,
+    HashKind, Id, NixPath, Opts, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed,
+    place_atomically_overwrite, sibling_tmp,
 };
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
@@ -193,12 +194,10 @@ impl Remote {
         let Ok(v) = xin_store::to_value(&mark) else {
             return;
         };
-        let tmp = self
-            .marks
-            .join(format!(".{}.{}", std::process::id(), until));
-        let _ = fs::create_dir_all(&self.marks)
-            .and_then(|()| fs::write(&tmp, v.pretty()))
-            .and_then(|()| fs::rename(&tmp, self.mark_path()));
+        let path = self.mark_path();
+        let _ = fs::create_dir_all(&self.marks).and_then(|()| {
+            place_atomically_overwrite(&sibling_tmp(&path), &path, &v.pretty(), Opts::default())
+        });
     }
 
     fn clear_mark(&self) {

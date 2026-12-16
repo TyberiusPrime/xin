@@ -17,8 +17,9 @@ use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, HashKind, Id, Oh};
 use crate::nix::{ImportMode, NixPath};
+use crate::place::{Content, Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, passed};
-use crate::store::{Result, Store, StoreError, V1, hostname, random_hex, unix_now, write_file};
+use crate::store::{Result, Store, StoreError, V1, hostname, unix_now};
 
 /// Temp roots, in a lease's directory `tmp/<lease>/`.
 const TEMP_ROOTS: &str = "roots";
@@ -156,14 +157,12 @@ impl Store {
     /// Write (replace) a project's root. Needs a lease.
     pub fn set_project_root(&self, root: &ProjectRoot) -> Result<()> {
         check_project_id(&root.project)?;
-        let tmp = self.lease().expect("No lease").tmp_path("root");
-        write_file(
-            &tmp,
-            &to_value(&V1 { v: 1, rec: root }).pass()?.pretty(),
-            self.header().read.file_mode(),
-        )?;
-        fs::rename(&tmp, self.project_root_path(&root.project)).pass()?;
-        Ok(())
+        let bytes = to_value(&V1 { v: 1, rec: root }).pass()?.pretty();
+        self.put_replace(
+            &self.project_root_path(&root.project),
+            &bytes,
+            self.file_opts(),
+        )
     }
 
     /// Remove a project's root (`xin store unroot`, `xin store detach`). Its objects
@@ -403,14 +402,15 @@ impl Store {
             return Ok(false);
         }
         let link = self.object_path(oh);
-        let tmp = link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
-        fs_err::os::unix::fs::symlink(&target, &tmp).pass()?;
-        if self.is_glue(oh) {
-            fs::rename(&tmp, &link).pass()?;
-        } else {
-            // Manifest first, then the object to the trash (§6.2), then the stub in its place.
+        // A real object: manifest first, then the object to the trash (§6.2), then the stub
+        // in its place.
+        let replaces_object = !self.is_glue(oh);
+        if replaces_object {
             self.trash(oh)?;
-            fs::rename(&tmp, &link).pass()?;
+        }
+        let content = Content::Symlink(&target);
+        place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default()).pass()?;
+        if replaces_object {
             self.sweep_trash();
         }
         Ok(true)
@@ -485,11 +485,10 @@ impl Store {
                 continue;
             }
             let link = self.object_path(&oh);
-            let tmp =
-                link.with_file_name(format!(".glue-{}-{}", oh.digest.to_hex(), random_hex(4)));
-            fs_err::os::unix::fs::symlink(fs::canonicalize(other.object_path(&oh)).pass()?, &tmp)
+            let target = fs::canonicalize(other.object_path(&oh)).pass()?;
+            let content = Content::Symlink(&target);
+            place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default())
                 .pass()?;
-            fs::rename(&tmp, &link).pass()?;
             n += 1;
         }
         Ok(n)

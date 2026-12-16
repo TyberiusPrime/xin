@@ -17,7 +17,7 @@ use crate::codec::{from_slice, to_value};
 use crate::hash::{Id, Oh, SHARD_CHARS};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
-use crate::store::{Result, Store, StoreError, write_file};
+use crate::store::{Result, Store, StoreError};
 
 /// `/nix/store` is fixed: it's what makes absolute Nix paths acceptable (D-9.3).
 pub const NIX_STORE: &str = "/nix/store";
@@ -284,15 +284,7 @@ impl Store {
 
     /// Write a record of `n/`, replacing what is there.
     fn put_nix_rec(&self, dst: &Path, rec: &impl Serialize) -> Result<()> {
-        let tmp = self.lease()?.tmp_path("nix");
-        self.ensure_dir(dst.parent().expect("sharded path"))?;
-        write_file(
-            &tmp,
-            &to_value(rec).pass()?.pretty(),
-            self.header().read.file_mode(),
-        )?;
-        fs::rename(&tmp, dst).pass()?;
-        Ok(())
+        self.put_replace(dst, &to_value(rec).pass()?.pretty(), self.file_opts())
     }
 
     /// Read a record of `n/`; `None` if there is none.

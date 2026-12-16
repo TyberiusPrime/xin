@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::canon::{CanonError, Value};
 use crate::codec::{from_slice, to_value};
 use crate::hash::{HashKind, Id};
+use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Passed, Report, passed};
 
 #[derive(Debug, thiserror::Error)]
@@ -333,17 +334,8 @@ impl LockFile {
         if fs::read(&self.path).is_ok_and(|now| now == text) {
             return Ok(());
         }
-        let name = self
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let tmp = self
-            .path
-            .with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-        fs::write(&tmp, text).pass()?;
-        fs::rename(&tmp, &self.path).pass()?;
-        Ok(())
+        let tmp = sibling_tmp(&self.path);
+        place_atomically_overwrite(&tmp, &self.path, &text, Opts::default()).pass()
     }
 }
 

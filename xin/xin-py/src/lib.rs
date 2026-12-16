@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use fs_err as fs;
 use pyo3::prelude::*;
 use xin_store::Value;
-use xin_store::{Pass, Passed, Report, passed};
+use xin_store::{Opts, Pass, Passed, Report, passed, place_atomically_overwrite, sibling_tmp};
 
 include!(concat!(env!("OUT_DIR"), "/xin/modules.rs"));
 
@@ -263,9 +263,7 @@ fn finish(
     let file = root.join("xin.json");
     // Unchanged: not written, so that `xin watch` doesn't wake itself up.
     if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
-        let tmp = root.join(".xin.json.tmp");
-        fs::write(&tmp, &text).pass()?;
-        fs::rename(&tmp, &file).pass()?;
+        place_atomically_overwrite(&sibling_tmp(&file), &file, &text, Opts::default()).pass()?;
     }
     let mut modules = BTreeMap::new();
     if let Some(Value::Array(ms)) = obj(&done)?.get("modules") {
@@ -825,9 +823,8 @@ fn write_stubs(root: &Path, stubs: &str) -> io::Result<()> {
     let path = stubs_path(root);
     let dir = path.parent().expect("has a parent");
     fs::create_dir_all(dir)?;
-    let tmp = dir.join("__init__.pyi.tmp");
-    fs::write(&tmp, format!("{}{stubs}", stubs_mark()))?;
-    fs::rename(&tmp, &path)?;
+    let text = format!("{}{stubs}", stubs_mark());
+    place_atomically_overwrite(&sibling_tmp(&path), &path, &text, Opts::default())?;
     fs::write(dir.join("py.typed"), "")
 }
 

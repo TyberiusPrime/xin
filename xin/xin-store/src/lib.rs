@@ -14,6 +14,7 @@ pub mod keep;
 pub mod lock;
 pub mod nar;
 pub mod nix;
+pub mod place;
 pub mod prune;
 pub mod reference;
 pub mod report;
@@ -37,6 +38,9 @@ pub use ingest::Ingested;
 pub use keep::PinsUsed;
 pub use lock::{LockEntry, LockError, LockFile};
 pub use nix::{ImportMode, NixArchive, NixImport, NixPath};
+pub use place::{
+    Content, Opts, place_atomically_first_wins, place_atomically_overwrite, sibling_tmp,
+};
 pub use prune::Pruned;
 pub use reference::{RefChanged, Referenced};
 pub use report::{AsContext, Pass, Passed, Report, io_kind, passed, passed_as};

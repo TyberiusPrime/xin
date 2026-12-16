@@ -18,8 +18,9 @@ use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, Id};
 use crate::history::utc;
 use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat_cache_value, still_current};
+use crate::place::{Content, Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, io_kind, passed};
-use crate::store::{Result, Store, StoreError, manifest_value, random_hex};
+use crate::store::{Result, Store, StoreError, manifest_value};
 
 /// The record `ext/<sh>/<hex>.json`: where reference `oh` points.
 #[serde_as]
@@ -296,9 +297,9 @@ impl Store {
                 return Ok(());
             }
             self.ensure_dir(link.parent().expect("sharded path"))?;
-            let tmp = link.with_file_name(format!(".ref-{}-{}", oh.digest.to_hex(), random_hex(4)));
-            fs_err::os::unix::fs::symlink(src, &tmp).pass()?;
-            fs::rename(&tmp, &link).pass()?;
+            let content = Content::Symlink(src);
+            place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default())
+                .pass()?;
         }
         // Older content of the same path is gone: its stub would show the new data.
         let stale: Vec<Id> = self

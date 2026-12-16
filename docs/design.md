@@ -3639,6 +3639,20 @@ where a maintained crate does the same.
 - **Kept ours:** hashing, sealing and the content stream (they are the format), cgroup v2,
   bubblewrap, the deadlock watchdog, fetching through the real tools (D-29).
 
+**D-119. Files are placed atomically through one helper** (`xin_store::place`). Every file
+xin writes for others to read (records, refs, manifests, logs, `xin.lock`, `xin.json`, glue
+and reference symlinks) is written in full under a temporary name, synced, then moved into
+place in one step: `place_atomically_overwrite` (`rename`, replaces) or
+`place_atomically_first_wins` (`link`, keeps the file already there: write-once records and
+content-addressed files). The content is bytes, a file to copy or a symlink; the options are
+an exact mode and zstd compression. Inside a store the temporary file is in the lease's
+directory (`Store::put_immutable`, `Store::put_replace`); elsewhere it is a hidden sibling,
+`.<name>.tmp-<random>`, which listings that skip dot files don't see.
+- Files written outside a store (`xin.lock`, `xin.json`, stubs, remote marks) are now synced
+  before the rename too.
+- A claim no longer checks the staged file's link count after `link` reports `EEXIST`: that
+  was an NFS workaround, and network filesystems are out of scope (D-56).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::Permissions;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use fs_err as fs;
@@ -19,6 +19,9 @@ use crate::canon::{CanonError, Value};
 use crate::codec::{CanonBytes, from_slice, to_value};
 use crate::hash::{Digest, HashKind, Id, IdError, Ih, Oh, SHARD_CHARS};
 use crate::nix::NixPath;
+use crate::place::{
+    Content, Opts, place_atomically_first_wins, place_atomically_overwrite, write_new,
+};
 use crate::report::{Pass, Passed, Report, passed};
 use crate::seal::{self, Capture, ReadPolicy, ScanResult, ScanSpec, SealError};
 use crate::tree::Node;
@@ -375,9 +378,9 @@ impl Store {
         }
         // The header is written last: a directory without one is not a store.
         let tmp = root.join("tmp").join(format!(".header-{}", random_hex(8)));
-        write_file(&tmp, &header.to_value().pretty(), header.read.file_mode())?;
-        let dst = root.join(HEADER);
-        fs::rename(&tmp, &dst).pass()?;
+        let opts = Opts::mode(header.read.file_mode());
+        place_atomically_overwrite(&tmp, &root.join(HEADER), &header.to_value().pretty(), opts)
+            .pass()?;
         fsync_dir(root)?;
         Self::open(root, Some(&header.store_id))
     }
@@ -824,11 +827,7 @@ impl Store {
             let tmp = stage.dir.join("failed");
             fs::create_dir(&tmp).pass()?;
             set_mode(&tmp, meta_dir_mode(&self.header))?;
-            write_file(
-                &tmp.join(FAILED_IH),
-                format!("{ih}\n").as_bytes(),
-                self.header.read.file_mode(),
-            )?;
+            write_new(&tmp.join(FAILED_IH), &format!("{ih}\n"), self.file_opts()).pass()?;
             match fs::rename(&tmp, base.join(name)) {
                 Ok(()) => return Ok(name.to_owned()),
                 // Another process was first: look again.
@@ -931,7 +930,7 @@ impl Store {
         outputs: &BTreeMap<String, Id>,
         exec: Option<&str>,
     ) -> Result<ClaimOutcome> {
-        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         for oh in outputs.values() {
             if oh.kind != HashKind::Oh || !self.has_object(oh) {
                 return Err(Report::new(StoreError::OutputNotCommitted(*oh)));
@@ -954,32 +953,18 @@ impl Store {
         .pass()?
         .pretty();
 
-        let tmp = lease.tmp_path("claim");
-        write_file(&tmp, &record, self.header.read.file_mode())?;
         let dst = self.claim_path(ih);
-        self.ensure_dir(dst.parent().expect("sharded path"))?;
-        let linked = fs::hard_link(&tmp, &dst);
-        let outcome = match linked {
-            Ok(()) => ClaimOutcome::New,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let existing = fs::read(&dst).pass()?;
-                if fs::metadata(&tmp).pass()?.nlink() == 2 {
-                    // NFS: link() reported failure after succeeding on a retransmit.
-                    // Our staged file having a second link proves the claim is ours.
-                    ClaimOutcome::New
-                } else {
-                    let canonical = parse_claim_outputs(&dst, &existing)?;
-                    if &canonical == outputs {
-                        ClaimOutcome::Same
-                    } else {
-                        self.record_conflict(ih, &tmp, &outputs_v)?;
-                        ClaimOutcome::Conflict { canonical }
-                    }
-                }
+        let outcome = if self.put_immutable(&dst, &record)? {
+            ClaimOutcome::New
+        } else {
+            let canonical = parse_claim_outputs(&dst, &fs::read(&dst).pass()?)?;
+            if &canonical == outputs {
+                ClaimOutcome::Same
+            } else {
+                self.record_conflict(ih, &record, &outputs_v)?;
+                ClaimOutcome::Conflict { canonical }
             }
-            Err(e) => return Err(passed(e)),
         };
-        let _ = fs::remove_file(&tmp);
         // After the claim (alternate claims included): the index only points at claims.
         for oh in outputs.values() {
             self.index_producer(oh, &ih.digest.to_hex(), b"")?;
@@ -994,7 +979,7 @@ impl Store {
             .join("p")
             .join(oh.digest.sharded_path())
             .join(name);
-        self.put_immutable(&dst, content)
+        self.put_immutable(&dst, content).map(drop)
     }
 
     /// Record that `oh` was ingested from `src` (D-37).
@@ -1089,16 +1074,12 @@ impl Store {
             .join(format!("{}.zst", log.digest.sharded_path()))
     }
 
-    fn record_conflict(&self, ih: &Id, tmp: &Path, outputs_v: &Value) -> Result<()> {
+    fn record_conflict(&self, ih: &Id, record: &[u8], outputs_v: &Value) -> Result<()> {
         let base = self.claim_path(ih);
-        let alt_dir = base.with_extension("alt");
-        self.ensure_dir(&alt_dir)?;
-        let alt = alt_dir.join(format!("{}.json", Digest::of(&outputs_v.encode()).to_hex()));
-        match fs::hard_link(tmp, &alt) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(passed(e)),
-        }
+        let alt = base
+            .with_extension("alt")
+            .join(format!("{}.json", Digest::of(&outputs_v.encode()).to_hex()));
+        self.put_immutable(&alt, record)?;
         let marker = base.with_extension("conflict");
         match fs::OpenOptions::new()
             .write(true)
@@ -1322,17 +1303,13 @@ impl Store {
         let mpath = self.manifest_path(oh);
         let mdir = mpath.parent().expect("sharded path");
         self.ensure_dirs(mdir)?;
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         for (dst, bytes) in [
             (self.tree_path(oh), tree.encode()),
             (mpath.clone(), manifest.pretty()),
         ] {
-            let t = self
-                .lease
-                .as_ref()
-                .ok_or(StoreError::ReadOnly)?
-                .tmp_path("manifest");
-            write_file(&t, &bytes, self.header.read.file_mode())?;
-            fs::rename(&t, &dst).pass()?;
+            place_atomically_overwrite(&lease.tmp_path("manifest"), &dst, &bytes, self.file_opts())
+                .pass()?;
             fsync_dir(mdir)?;
         }
         Ok(())
@@ -1399,12 +1376,7 @@ impl Store {
 
     ///read the log by it's l/ hash.
     pub fn read_log(&self, id: &Id) -> Option<String> {
-        use std::fs::File;
-        let filename = self
-            .root
-            .join("l")
-            .join(format!("{}.zst", id.digest.sharded_path()));
-        let dec = &mut zstd::Decoder::new(File::open(filename).ok()?).ok()?;
+        let dec = &mut zstd::Decoder::new(std::fs::File::open(self.log_path(id)).ok()?).ok()?;
         let mut buf = Vec::new();
         dec.read_to_end(&mut buf).ok()?;
         Some(std::string::String::from_utf8_lossy(&buf).to_string())
@@ -1412,72 +1384,52 @@ impl Store {
 
     /// Move a log file (written inside one of our stages) into `l/` (content-addressed).
     /// Logs are stored zstd compressed; the `log_` id is the hash of the uncompressed bytes.
-    /// Placement is atomic.
+    /// Placement is atomic (D-119).
     pub fn put_log_file(&self, path: &Path) -> Result<Id> {
-        use std::io::Seek;
         let mut h = blake3::Hasher::new();
-        let mut f = fs::File::open(path).pass()?;
-        io::copy(&mut f, &mut h).pass()?;
+        io::copy(&mut fs::File::open(path).pass()?, &mut h).pass()?;
         let id = Id::new(HashKind::Log, Digest(*h.finalize().as_bytes()));
-        let dst = self
-            .root
-            .join("l")
-            .join(format!("{}.zst", id.digest.sharded_path()));
-        self.ensure_dir(dst.parent().expect("sharded path"))?;
-        if dst.exists() {
-            let _ = fs::remove_file(path);
-            Ok(id) //This happens because of the content-addressed dedup!
-        } else {
-            let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
-            // tmp dir is per-process, so no collision since these calls run sequentially
-            let tmp = lease.tmp_path("log");
-            let f_tmp = fs::File::create(&tmp).pass()?;
-            set_mode(&tmp, self.header.read.file_mode())?; //which will apply to dst when hard linking
-            let mut enc = zstd::Encoder::new(f_tmp, 3).pass()?;
-            f.seek(std::io::SeekFrom::Start(0)).pass()?;
-            io::copy(&mut f, &mut enc).pass()?;
-            enc.finish().pass()?;
-            // hard link & unilnk, because hard link
-            // will not overwrite an existing file, unlike rename
-            let r = fs::hard_link(&tmp, &dst);
-            let _ = fs::remove_file(path);
-            let _ = fs::remove_file(tmp);
-            match r {
-                Ok(()) => Ok(id),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(id),
-                Err(e) => Err(passed(e)),
-            }
-        }
+        // Content-addressed: a log that is there already is the same log.
+        let placed = self.place(&self.log_path(&id), Content::File(path), true);
+        let _ = fs::remove_file(path);
+        placed.map(|_| id)
     }
 
-    /// Write-once record: stage in our lease, then link into place (existing = fine).
-    pub(crate) fn put_immutable(&self, dst: &Path, bytes: &[u8]) -> Result<()> {
-        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
-        if dst.exists() {
-            return Ok(());
-        }
-        let mut dir = PathBuf::new();
-        for c in dst
-            .parent()
-            .expect("record path")
-            .strip_prefix(&self.root)
-            .expect("in store")
-            .components()
-        {
-            dir.push(c);
-            self.ensure_dir(&self.root.join(&dir))?;
-        }
-        let tmp = lease.tmp_path("rec");
-        write_file(&tmp, bytes, self.header.read.file_mode())?;
-        let r = fs::hard_link(&tmp, dst);
-        let _ = fs::remove_file(&tmp);
-        match r {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(passed(e)),
-        }
+    /// Write-once file (records, recipes, claims): staged in our lease, then linked into
+    /// place; one that is there already is kept (D-119). True if it was placed by us.
+    pub(crate) fn put_immutable<'a>(
+        &self,
+        dst: &Path,
+        content: impl Into<Content<'a>>,
+    ) -> Result<bool> {
+        self.place(dst, content.into(), false)
     }
-    //todo: refactor common code in put_immutable, put_log_file (which should be put_compressed?)
+
+    fn place(&self, dst: &Path, content: Content, zstd: bool) -> Result<bool> {
+        if dst.exists() {
+            return Ok(false);
+        }
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        self.ensure_dirs(dst.parent().expect("record path"))?;
+        let opts = match zstd {
+            true => self.file_opts().zstd(3),
+            false => self.file_opts(),
+        };
+        place_atomically_first_wins(&lease.tmp_path("rec"), dst, content, opts).pass()
+    }
+
+    /// Replace a file outside `o/` (Nix records, project roots, `cache/`): staged in our
+    /// lease, then renamed into place (D-119).
+    pub(crate) fn put_replace(&self, dst: &Path, bytes: &[u8], opts: Opts) -> Result<()> {
+        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+        self.ensure_dirs(dst.parent().expect("record path"))?;
+        place_atomically_overwrite(&lease.tmp_path("rec"), dst, bytes, opts).pass()
+    }
+
+    /// The mode of the store's files (its read setting, D-27), exactly.
+    pub(crate) fn file_opts(&self) -> Opts {
+        Opts::mode(self.header.read.file_mode())
+    }
 
     /// Directories outside objects: created with the store's meta-directory mode.
     /// [`Store::ensure_dir`] for `dir` and its parents inside the store.
@@ -1502,7 +1454,7 @@ impl Store {
         let name = random_hex(16);
         let file = self.root.join("roots/tmp").join(&name);
         let info = lease_info().pretty();
-        write_file(&file, &info, 0o640)?;
+        write_new(&file, &info, Opts::mode(0o640)).pass()?;
         let tmp = self.root.join("tmp").join(&name);
         if let Err(e) = fs::create_dir(&tmp) {
             let _ = fs::remove_file(&file);
@@ -1518,22 +1470,7 @@ impl Store {
     /// Replace a file below `cache/` (rebuildable data, never authoritative).
     /// Write a file under `cache/` (derived data: ingest stat cache, estimates), atomically.
     pub fn write_cache_entry(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        let lease = self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
-        let mut dir = PathBuf::new();
-        for c in path
-            .parent()
-            .expect("cache path")
-            .strip_prefix(&self.root)
-            .expect("in store")
-            .components()
-        {
-            dir.push(c);
-            self.ensure_dir(&self.root.join(&dir))?;
-        }
-        let tmp = lease.tmp_path("cache");
-        write_file(&tmp, bytes, 0o640)?;
-        fs::rename(&tmp, path).pass()?;
-        Ok(())
+        self.put_replace(path, bytes, Opts::mode(0o640))
     }
 
     /// Number of objects (including glue stubs) in `o/`.
@@ -1777,8 +1714,8 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
             ] {
                 let t = tmp.join(format!(".upgrade-{}", tmp_count));
                 tmp_count += 1;
-                write_file(&t, &bytes, header.read.file_mode())?;
-                fs::rename(&t, &dst).pass()?;
+                place_atomically_overwrite(&t, &dst, &bytes, Opts::mode(header.read.file_mode()))
+                    .pass()?;
             }
             manifests += 1;
             changed = true;
@@ -1788,8 +1725,8 @@ pub fn upgrade(root: &Path) -> Result<Upgraded> {
         }
     }
     let t = tmp.join(format!(".header-{}", random_hex(8)));
-    write_file(&t, &header.to_value().pretty(), header.read.file_mode())?;
-    fs::rename(&t, &hpath).pass()?;
+    let opts = Opts::mode(header.read.file_mode());
+    place_atomically_overwrite(&t, &hpath, &header.to_value().pretty(), opts).pass()?;
     fsync_dir(root)?;
     Ok(Upgraded { from, manifests })
 }
@@ -1828,19 +1765,6 @@ fn meta_dir_mode(h: &Header) -> u32 {
 
 fn set_mode(p: &Path, mode: u32) -> Result<()> {
     fs::set_permissions(p, Permissions::from_mode(mode)).pass()
-}
-
-pub(crate) fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .pass()?;
-    f.write_all(data).pass()?;
-    f.sync_all().pass()?;
-    drop(f);
-    set_mode(path, mode)
 }
 
 fn fsync_dir(dir: &Path) -> Result<()> {

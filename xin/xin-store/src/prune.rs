@@ -393,6 +393,7 @@ impl<'a> Plan<'a> {
                 &to.root().join(rel),
                 &fs::read(self.srcs[si].root().join(rel)).pass()?,
             )
+            .map(drop)
         };
         // Nix imports first: committing an object checks that its Nix references are known.
         for rec in self.nix.values() {
