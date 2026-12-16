@@ -58,6 +58,9 @@ pub enum Unpack {
     None,
     /// A tar archive (any compression `tar` detects), minus `strip` leading components.
     Tar { strip: u32 },
+    /// A zip archive, minus `strip` leading components. Unpacked by xin itself (no `unzip`
+    /// on the host needed): files, directories, symlinks and the executable bit.
+    Zip { strip: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -752,6 +755,10 @@ fn download(
                     )?;
                     fs::remove_file(&file).pass()?;
                 }
+                Unpack::Zip { strip } => {
+                    unzip(&file, &st.payload(), *strip)?;
+                    fs::remove_file(&file).pass()?;
+                }
             }
             let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
             Ok((got, oh))
@@ -878,6 +885,69 @@ fn ls_remote(url: &str, rev: Option<&str>, http: &Http, log: &mut Vec<u8>) -> Re
                 "{url}: no branch or tag {want:?} (use a full commit hash for commits)"
             )))
         })
+}
+
+/// Unpack the zip archive `file` into the new directory `dest`, dropping `strip` leading
+/// path components (entries with no more than that are left out, as `tar` does). Entries
+/// whose name would leave `dest` (absolute, `..`) are an error. Symlinks are made last, so
+/// no entry is written through one.
+fn unzip(file: &std::path::Path, dest: &std::path::Path, strip: u32) -> Result<()> {
+    use std::path::{Component, PathBuf};
+    let bad =
+        |what: String| Report::new(FetchError::Invalid(format!("{}: {what}", file.display())));
+    let mut zip = zip::ZipArchive::new(fs::File::open(file).pass()?)
+        .map_err(|e| bad(format!("not a zip archive: {e}")))?;
+    fs::create_dir(dest).pass()?;
+    let mut symlinks = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| bad(format!("entry {i}: {e}")))?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err(bad(format!("entry {:?} leaves the archive", entry.name())));
+        };
+        let rel: PathBuf = name
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .skip(strip as usize)
+            .collect();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let path = dest.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&path).pass()?;
+        } else if entry.is_symlink() {
+            let mut target = Vec::new();
+            entry.read_to_end(&mut target).pass()?;
+            use std::os::unix::ffi::OsStringExt;
+            symlinks.push((path, std::ffi::OsString::from_vec(target)));
+        } else {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).pass()?;
+            }
+            let exec = entry.unix_mode().is_some_and(|m| m & 0o111 != 0);
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .pass()?;
+            io::copy(&mut entry, &mut out)
+                .map_err(|e| bad(format!("entry {:?}: {e}", entry.name())))?;
+            if exec {
+                use std::os::unix::fs::PermissionsExt;
+                out.set_permissions(std::fs::Permissions::from_mode(0o755))
+                    .pass()?;
+            }
+        }
+    }
+    for (path, target) in symlinks {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).pass()?;
+        }
+        fs_err::os::unix::fs::symlink(&target, &path).pass()?;
+    }
+    Ok(())
 }
 
 /// Remove `.git` directories and files (submodules have `.git` files).

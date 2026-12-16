@@ -78,13 +78,22 @@ The host is the one in the URLs, and is matched exactly: `files.example.org` is 
 At most four fetches run in all. A [netbuild](../network-jobs/#name-the-server-it-downloads-from)
 that downloads from the same server can take its turn with them (`hosts=`).
 
-## A tarball, unpacked
+## An archive, unpacked
 
 ```python
 src = xin.fetch("src/tool", url="https://example.org/tool-2.1.tar.gz", unpack="tar", strip=1)
+ref = xin.fetch("ref/atlas", url="https://example.org/atlas-v3.zip", unpack="zip")
 ```
 
-`strip=1` drops the top directory, as `tar --strip-components=1` does.
+The output is then a directory with the archive's contents instead of the downloaded file.
+`unpack="tar"` reads any compression the host's `tar` does (`.tar.gz`, `.tar.xz`, `.tar.zst`,
+…); `unpack="zip"` reads zip archives (xin unpacks those itself, no `unzip` needed).
+
+`strip=1` drops the top directory, as `tar --strip-components=1` does: `tool-2.1/bin/tool`
+becomes `bin/tool`. Look inside an archive first (`tar -tf`, `unzip -l`) to see whether it has
+one.
+
+A `sha256` is the hash of the archive as downloaded.
 
 ## A git repository
 

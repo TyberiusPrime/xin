@@ -388,7 +388,7 @@ def fetch(
     url: str | Sequence[str] | None = None,
     git: str | None = None,
     sha256: str | None = None,
-    unpack: Literal["none", "tar"] | None = None,
+    unpack: Literal["none", "tar", "zip"] | None = None,
     strip: int | None = None,
     rev: str | None = None,
     submodules: bool | None = None,
@@ -398,9 +398,19 @@ def fetch(
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
 
-    Either `url` (with `unpack="tar"` and `strip=1` for a release tarball) or `git` (with `rev`:
-    a branch, tag or commit). Without `sha256` or a commit, the first download is pinned in
-    `xin.lock`, and later downloads must match it.
+    Either `url` or `git` (with `rev`: a branch, tag or commit). Without `sha256` or a commit,
+    the first download is pinned in `xin.lock`, and later downloads must match it.
+
+    `unpack` says what becomes the output of a `url`:
+    - `"none"` (the default): the downloaded file itself.
+    - `"tar"`: a directory, the file unpacked as a tar archive, compressed or not (gzip, bzip2,
+      xz, zstd: whatever the host's `tar` reads).
+    - `"zip"`: a directory, the file unpacked as a zip archive (by xin itself: files,
+      directories, symlinks and the executable bit).
+
+    `strip` (only with `"tar"` or `"zip"`) drops that many leading path components, as
+    `tar --strip-components` does: `strip=1` for the usual `tool-1.2/` top directory of a
+    release archive. The sha256 is that of the downloaded file, not of what it unpacks to.
 
     `url` may be a list of mirrors of the same file, tried in order until one downloads:
     `[".../contrib/x_1.0.tar.gz", ".../contrib/Archive/x/x_1.0.tar.gz"]`. The pin holds for

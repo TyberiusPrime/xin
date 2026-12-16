@@ -199,14 +199,18 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 |---|---|---|
 | `url` *or* `git` | required | what to download (curl), or the repository to check out (git). `url` may be a list of mirrors of the same file, tried in order until one downloads (D-88); the lock key is the first |
 | `sha256` | optional, url | the file's expected SHA-256 (hex, or SRI `sha256-<base64>`) |
-| `unpack` | optional, url | `none` (default: the file is the output) or `tar` (any compression) |
-| `strip` | optional, tar | leading path components to drop (`1` for most release tarballs) |
+| `unpack` | optional, url | what the output is: `none` (default) the file itself; `tar` a directory, the file unpacked as a tar archive (any compression the host's `tar` reads); `zip` a directory, the file unpacked as a zip archive (by xin itself, D-124) |
+| `strip` | optional, tar/zip | leading path components to drop, as `tar --strip-components`; entries with no more than that are left out (`1` for most release archives; default `0`) |
 | `rev` | optional, git | branch, tag or full commit; default: the remote's default branch |
 | `submodules` | optional, git | `true` to check out submodules too |
 | `user_agent` | optional | the `User-Agent` to send instead of `xin/<version>`, for servers that turn xin away (D-120) |
 | `headers` | optional | more request headers, `{"Referer": "https://…/"}`; not for secrets (they are in the job log). `User-Agent` goes in `user_agent` |
 
 - Output: `out`. A git checkout has no `.git` directory.
+- Unpacking keeps files, directories, symlinks and the executable bit. A zip entry naming a
+  path outside the archive (absolute, `..`) is an error.
+- `sha256` is the hash of the downloaded file, whatever `unpack` says. The unpack mode (with
+  `strip`) is part of the identity: one file unpacked two ways makes two objects.
 - Fetches run outside the sandbox, with network. Build jobs never have network (netbuilds do, D-83).
 - Identity is the content (sha256 or commit), not the URL, user agent or headers: a mirror with the same hash is a cache
   hit, and a known fetch never touches the network.

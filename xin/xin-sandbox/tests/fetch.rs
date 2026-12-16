@@ -284,6 +284,98 @@ fn url_with_explicit_sha256_and_tar() {
     ));
 }
 
+/// A zip archive written with the `zip` crate: (name, contents or symlink target, unix mode).
+fn write_zip(path: &Path, entries: &[(&str, &str, u32)]) {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for &(name, body, mode) in entries {
+        let opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(mode);
+        if name.ends_with('/') {
+            w.add_directory(name, opts).unwrap();
+        } else if mode & 0o170000 == 0o120000 {
+            w.add_symlink(name, body, opts).unwrap();
+        } else {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+    }
+    w.finish().unwrap();
+}
+
+#[test]
+fn url_zip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("pkg.zip");
+    write_zip(
+        &archive,
+        &[
+            ("pkg-1.0/", "", 0o755),
+            ("pkg-1.0/README", "hi\n", 0o644),
+            ("pkg-1.0/bin/tool", "#!/bin/sh\n", 0o755),
+            ("pkg-1.0/readme", "README", 0o120777),
+        ],
+    );
+    let s = store(tmp.path(), "store");
+    let mut lock = LockFile::load(&tmp.path().join("xin.lock")).unwrap();
+    let got = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&archive, None, Unpack::Zip { strip: 1 }),
+        None,
+    )
+    .unwrap();
+    let dir = s.object_path(&got.oh);
+    assert_eq!(fs::read_to_string(dir.join("README")).unwrap(), "hi\n");
+    assert_eq!(
+        fs::read_link(dir.join("readme")).unwrap(),
+        Path::new("README")
+    );
+    let mode = |p: &str| fs::metadata(dir.join(p)).unwrap().permissions().mode();
+    assert!(mode("bin/tool") & 0o100 != 0);
+    assert!(mode("README") & 0o100 == 0);
+
+    // Unpacked without strip, the same download is other content with another identity.
+    let whole = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&archive, Some(&got.pin), Unpack::Zip { strip: 0 }),
+        None,
+    )
+    .unwrap();
+    assert_ne!(whole.ih, got.ih);
+    assert!(s.object_path(&whole.oh).join("pkg-1.0/bin/tool").is_file());
+
+    // An entry outside the archive's directory is an error, not a file written there.
+    let evil = tmp.path().join("evil.zip");
+    write_zip(&evil, &[("../escaped", "x", 0o644)]);
+    let e = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&evil, None, Unpack::Zip { strip: 0 }),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("leaves the archive"), "{e}");
+    assert!(!tmp.path().join("escaped").exists());
+
+    // Not a zip at all.
+    let text = tmp.path().join("text.zip");
+    fs::write(&text, "not a zip\n").unwrap();
+    let e = fetch(
+        &s,
+        &mut lock,
+        &url_spec(&text, None, Unpack::Zip { strip: 0 }),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("not a zip archive"), "{e}");
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")

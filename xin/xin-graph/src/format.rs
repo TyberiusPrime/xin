@@ -1627,21 +1627,26 @@ fn parse_fetch(id: &str, d: FetchDrv) -> Result<FetchSpec> {
             let unpack = match d.unpack.as_deref().unwrap_or("none") {
                 "none" => {
                     if d.strip.is_some() {
-                        return invalid(at("strip"), "only with \"unpack\": \"tar\"");
+                        return invalid(at("strip"), "only with \"unpack\": \"tar\" or \"zip\"");
                     }
                     Unpack::None
                 }
-                "tar" => Unpack::Tar {
-                    strip: match d.strip {
+                mode @ ("tar" | "zip") => {
+                    let strip = match d.strip {
                         None => 0,
                         Some(n) if n < 100 => n as u32,
                         Some(_) => return invalid(at("strip"), "expected a small integer"),
-                    },
-                },
+                    };
+                    if mode == "tar" {
+                        Unpack::Tar { strip }
+                    } else {
+                        Unpack::Zip { strip }
+                    }
+                }
                 other => {
                     return invalid(
                         at("unpack"),
-                        format!("unknown unpack mode {other:?} (none, tar)"),
+                        format!("unknown unpack mode {other:?} (none, tar, zip)"),
                     );
                 }
             };

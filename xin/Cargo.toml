@@ -22,5 +22,6 @@
     tempfile = "3.27.0"
     thiserror = "2.0.21"
     zstd = "0.14.5"
+    zip = { version = "9.9.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 
     insta = { version = "1", features = ["filters"] }

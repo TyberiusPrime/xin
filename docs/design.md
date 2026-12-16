@@ -1083,8 +1083,9 @@ adds nothing once a generator exists.
 **D-39. `fetch` nodes, URL and git** (implemented: `xin-sandbox/src/fetch.rs`). They are the
 D-17/D-30 FODs. xin runs them outside the sandbox with the host's `curl`, `git` and `tar`: these
 are well-tested tools, and the fetchers stay declarative (no user code).
-- **URL:** `{url, sha256?, unpack: none|tar, strip?}`. IH = H(kind fetch, type url, sha256,
-  unpack). `sha256` accepts hex or SRI. `unpack: none` makes the file itself the object.
+- **URL:** `{url, sha256?, unpack: none|tar|zip, strip?}`. IH = H(kind fetch, type url, sha256,
+  unpack). `sha256` accepts hex or SRI. `unpack: none` makes the file itself the object; `zip`
+  is unpacked by xin itself (D-124).
 - **git:** `{git, rev?, submodules?}`. `rev` is a branch, tag or full commit (default: the remote's
   HEAD). IH = H(kind fetch, type git, commit, submodules). Branches and tags are resolved with
   `git ls-remote` (annotated tags peeled). The fetch is a shallow fetch of the commit, with a full
@@ -3726,6 +3727,18 @@ read `t"cp {data}/{name} ."`, which puts the name into the script as text next t
   whole expression as for `{x.path("a")}` (`$in_x_path_a`), so a loop's paths share one input.
   The left operand is a name, maybe dotted, maybe with one string argument (`data.out("x")`);
   anything else falls back to the whole expression.
+
+**D-124. `unpack: zip`** (implemented: `Unpack::Zip` and `unzip` in
+`xin-sandbox/src/fetch.rs`; extends D-39). Zip archives are common for data and Windows-first
+tools, and GNU tar can't read them.
+- **Unpacked in-process with the `zip` crate**, not the host's `unzip`: one host tool fewer,
+  and `unzip` has no `--strip-components`. Methods: stored, deflate(64), bzip2, lzma, xz, zstd.
+- `strip` as for `tar`: entries with no more components than that are left out.
+- Files, directories, symlinks (made last, so no entry is written through one) and the executable
+  bit; other modes, owners and times are not kept (the store normalizes them anyway). An entry
+  naming a path outside the archive (absolute, `..`) is an error.
+- Identity: `unpack` is `{"zip": {"strip": n}}` in IH and the lock key, beside
+  `{"tar": {"strip": n}}`, so the same download unpacked either way are different objects.
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
