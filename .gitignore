@@ -8,5 +8,3 @@ dev/
 # the docs site, built by hugo
 docs/public/
 docs/.hugo_build.lock
-# 3.4 MiB, over jj's size limit, and only needed for mermaid diagrams (none yet)
-docs/themes/hugo-book/static/mermaid.min.js

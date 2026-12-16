@@ -398,7 +398,7 @@ def fetch(
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
 
-    Either `url` or `git` (with `rev`: a branch, tag or commit). Without `sha256` or a commit,
+    Either `url` or `git` (e.g. "https://github.com/TyberiusPrime/xin", with `rev`: a branch, tag or commit). Without `sha256` or a commit,
     the first download is pinned in `xin.lock`, and later downloads must match it.
 
     `unpack` says what becomes the output of a `url`:

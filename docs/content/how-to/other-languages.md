@@ -41,6 +41,7 @@ async def main() -> None:
 ```
 
 Same date and packages, same environment, on any machine and in a year.
+[xinkit's documentation](https://tyberiusprime.github.io/xinkit/) has the rest.
 
 ## Completion in the editor
 

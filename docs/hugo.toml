@@ -8,6 +8,12 @@ theme = "hugo-book"
   BookPortableLinks = true
   BookRepo = 'https://github.com/TyberiusPrime/xin'
 
+# Below the page list: the companion library's docs.
+[[menu.after]]
+  name = "xinkit documentation"
+  url = "https://tyberiusprime.github.io/xinkit/"
+  weight = 10
+
 
 # hugo-book's shortcodes (columns, tabs, …) emit raw HTML.
 [markup.goldmark.renderer]

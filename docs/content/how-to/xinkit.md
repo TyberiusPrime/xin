@@ -17,6 +17,10 @@ given day:
 
 Same date and packages, same environment: on your machine, on a colleague's, in a year.
 
+This page is the short version. xinkit has
+[documentation of its own](https://tyberiusprime.github.io/xinkit/): a tutorial, how-to
+guides, its full API, and how an environment is made.
+
 ## Load it
 
 xinkit is fetched like data, pinned in `xin.lock` on first use, and loaded with `xin.use`:
@@ -109,7 +113,10 @@ A package from another date than the rest: `UV2Nix(…).env(date, packages, newe
 Another Python: `UV2Nix(nixpkgs, python="python312", hash_seed=0)`.
 
 Each method returns a new builder, so a configured one can be shared between projects and
-refined. xinkit's own documentation (the docstrings of `UV2Nix` and `NixR`) has the rest.
+refined. [xinkit's documentation](https://tyberiusprime.github.io/xinkit/) has the rest:
+[fixing a Python package](https://tyberiusprime.github.io/xinkit/how-to/fix-python-package/),
+[an R package](https://tyberiusprime.github.io/xinkit/how-to/fix-r-package/), and
+[the full API](https://tyberiusprime.github.io/xinkit/reference/python-api/).
 
 ## A server that only answers wget
 

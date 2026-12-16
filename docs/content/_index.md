@@ -80,7 +80,8 @@ Every build is a snapshot you can list, compare and go back to.
 [xinkit](https://github.com/TyberiusPrime/xinkit) is xin's companion library: Python
 environments from PyPI and R environments from CRAN and Bioconductor, as they were on a given
 date, built reproducibly through Nix. See
-[Python and R environments as of a date](how-to/xinkit/).
+[Python and R environments as of a date](how-to/xinkit/), and
+[xinkit's documentation](https://tyberiusprime.github.io/xinkit/) for all of it.
 
 
 ## How these docs are organised
