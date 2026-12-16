@@ -110,7 +110,7 @@ sh.build("index", script=t"bwa index -p idx {genome.path('genome.fa.gz')}")
 ```
 
 The output is a directory holding the file, named after the URL (or `filename=`). It takes
-what `xin.fetch` takes for a URL: mirrors as a list, `unpack="tar"` and `strip=1`,
+what `xin.fetch` takes for a URL: mirrors as a list, `unpack="tar"` or `"zip"` and `strip=1`,
 `user_agent=` (default wget's own) and `headers=`, and also `wget_args=` (`["--timeout=600"]`).
 
 It takes turns at its server with the fetches there: one download at a time, unless
