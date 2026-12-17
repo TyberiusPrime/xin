@@ -3943,7 +3943,8 @@ a pin should follow it without downloading again.
   shared store only and print the pinned line; a `--id` that writes a job into a file is out
   (D-23: xin doesn't edit the program).
 
-**D-133. `args=` is a list, one item per argument** (refines D-63). `args` was a t-string in
+**D-133. `args=` is a list, one item per argument** (implemented: `render_args` and
+`_check_args` in `xin-py/py/xin/_core.py`, the test `args_are_one_word_each`; refines D-63). `args` was a t-string in
 shell syntax, appended to the command: the shell split and globbed it, so `args=t"*"` expanded
 to the job's files, `$(…)` ran, and a value with a space became two arguments. Nothing needs
 that: a script that wants to split or glob does it itself, where it can be seen. And `args` is

@@ -1,4 +1,4 @@
 import xin
 
 data = xin.ingest("data.tsv")
-xin.build("x", base=data, argv=["true"], args=t"{data}")
+xin.build("x", base=data, argv=["true"], args=[data])

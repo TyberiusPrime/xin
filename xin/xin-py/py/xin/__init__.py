@@ -51,6 +51,7 @@ from . import _code, _core, _nix
 from ._core import (
     CALLER,
     STATE,
+    Arg,
     Builder,
     BuildFields,
     Caller,
@@ -87,6 +88,7 @@ from ._nix import Flake, NixValue, Packages
 
 __all__ = [
     "CALLER",
+    "Arg",
     "Builder",
     "Caller",
     "Code",
@@ -455,8 +457,9 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
     The job runs in its first output's directory; awk's braces are written `{{ }}`.
     A plain string is used as written: nothing substituted, indentation kept (inputs then come
     in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
-    `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
-    in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
+    `/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a list, one
+    item per argument (`[reads, "out.txt", t"--min={cutoff}"]`), appended to the command: text is
+    quoted (no globbing or splitting), a node is its path, a list of nodes one argument per path. Scripts in other languages:
     `python.builder("bin/python3").build(…)` (`Builder`).
     A script longer than 1 KiB (as rendered) is kept once, as a literal node
     (`xin-scripts/<hash>`), and run as a file: jobs whose scripts are the same text share it.

@@ -460,11 +460,16 @@ def _secret_names(v: object, who: str) -> list[str]:
     return names
 
 
-def _secrets_in(*templates: object) -> set[str]:
-    """The secrets written into a script or its args (`{token}`)."""
-    return {
-        i.value.name for t in templates if isinstance(t, Template) for i in t.interpolations if isinstance(i.value, Secret)
-    }
+def _secrets_in(script: object, args: object) -> set[str]:
+    """The secrets written into a script or its args (`{token}`, or an item of `args`)."""
+    items: list[object] = [script, *(args if isinstance(args, (list, tuple)) else [])]  # pyright: ignore[reportUnknownVariableType]
+    found: set[str] = set()
+    for t in items:
+        if isinstance(t, Secret):
+            found.add(t.name)
+        elif isinstance(t, Template):
+            found |= {i.value.name for i in t.interpolations if isinstance(i.value, Secret)}
+    return found
 
 
 class Code:
@@ -495,6 +500,8 @@ class Code:
 
 type Ref = Node | Output | Code | str
 type InputValue = Ref | Sequence[Ref] | Mapping[str, Ref]
+type Arg = str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]
+"""One item of `args=` (D-133): one argument, or one per path for a list or dict of nodes."""
 
 
 class Lang(NamedTuple):
@@ -598,7 +605,7 @@ class Builder:
         `/etc/xin/inputs.json`: `open({table})` in Python, `readLines({table})` in R (which needs
         `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as
         text (`{name!r}` for a Python string). Nothing is substituted in a file: it gets its
-        inputs through `args` (a t-string in shell syntax: `t"{reads} out.txt"`) or `inputs=`.
+        inputs through `args` (a list, one item per argument: `[reads, "out.txt"]`) or `inputs=`.
         The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
         """
         check_kwargs("Builder.build", fields, BuildFields.__optional_keys__)
@@ -727,7 +734,7 @@ def _job_of(ref: str) -> str | None:
 
 class _JobFields(TypedDict, total=False):
     script: Template | str | Node | Output
-    args: Template
+    args: Sequence[Arg]
     argv: Sequence[str]
     inputs: Mapping[str, InputValue]
     path: str | Node | Output | Sequence[str | Node | Output]
@@ -1870,6 +1877,103 @@ def render(
     return script, "\x00".join(shape)
 
 
+_SHELL_SAFE = re.compile(r"[A-Za-z0-9._+@%=,:/-]+")
+
+
+def _shell_quote(text: str) -> str:
+    """`text` as one shell word, taken literally."""
+    if _SHELL_SAFE.fullmatch(text):
+        return text
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+_ARGS_FORM = 'args=[reads, "out.txt", t"--min={cutoff}"]'
+
+
+def _check_args(v: object, who: str = "") -> list[Arg]:
+    """`args=` as given (D-133): a list, each item one argument."""
+    if isinstance(v, (Template, str)):
+        raise XinError(
+            f"{who}args is a list, one item per argument ({_ARGS_FORM}), not "
+            + ("a t-string" if isinstance(v, Template) else "a string")
+            + ": its items are passed as they are, not split or expanded by the shell"
+        )
+    if not isinstance(v, (list, tuple)):
+        raise XinError(f"{who}args is a list, one item per argument ({_ARGS_FORM}), not {type(v).__name__}")
+    items: list[Arg] = []
+    for i, x in enumerate(v):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        if isinstance(x, bool) or not (
+            isinstance(x, (str, int, float, Template, Secret, SubPath, *_XIN_VALUES)) or _is_ref(x)
+        ):
+            raise XinError(
+                f"{who}args[{i}] is {x!r} ({type(x).__name__}): an argument is a string, a number, a node, "  # pyright: ignore[reportUnknownArgumentType]
+                "an output, a .path(), a list or dict of nodes, or a t-string"
+            )
+        items.append(x)  # pyright: ignore[reportUnknownArgumentType]
+    return items
+
+
+def _arg_name(v: object) -> str:
+    """The name of the input a bare node in `args` becomes: its job id's last segment; for a
+    list or dict of nodes, the last segment of the ids' common parent (`samples` for
+    `samples/a`, `samples/b`)."""
+    if isinstance(v, SubPath):
+        v = v.of
+    if isinstance(v, (Node, Output)):
+        return _name(v.id.rsplit("/", 1)[-1])
+    if isinstance(v, Code):
+        return _name(v.name)
+    if isinstance(v, (list, tuple, Mapping)):
+        xs: list[object] = list(v.values() if isinstance(v, Mapping) else v)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        ids = [x.id.split("/")[:-1] for x in xs if isinstance(x, (Node, Output))]
+        common = os.path.commonprefix(ids) if ids else []
+        if common:
+            return _name(common[-1])
+    return "args"
+
+
+def render_args(args: list[Arg], inputs: dict[str, Any], env: dict[str, str], lists: bool) -> tuple[str, str]:
+    """`args=` (D-133) → the shell text appended to the command, and its shape. Each item is
+    one argument: text is quoted, a node is its path (`$in_<name>`, as in a script); a list or
+    dict of nodes is one argument per path."""
+
+    def one(i: Interpolation) -> tuple[str, str, bool]:
+        """One interpolation rendered: its text, its shape, whether it is text to quote."""
+        text, shape = render(Template(i), inputs, env, strip=False, lists=lists)
+        return text, shape, shape == "<text>"
+
+    words: list[str] = []
+    shapes: list[str] = []
+    for n, item in enumerate(args):
+        if isinstance(item, Template):
+            parts: list[str] = []
+            for p in item:
+                if isinstance(p, str):
+                    if p:
+                        parts.append(_shell_quote(p))
+                    shapes.append(p)
+                    continue
+                v = p.value
+                if isinstance(v, (list, tuple, Mapping)) and _is_ref(v):
+                    raise XinError(
+                        f"args[{n}]: {{{p.expression}}} is a list of nodes, which is several arguments, not part of "
+                        f"one: give it as an item of its own (args=[{p.expression}, …])"
+                    )
+                text, shape, quote = one(p)
+                parts.append(_shell_quote(text) if quote else text)
+                shapes.append(shape)
+            words.append("".join(parts) or "''")
+            continue
+        if isinstance(item, (str, int, float)) and not isinstance(item, bool):
+            words.append(_shell_quote(str(item)))
+            shapes.append("<text>")
+            continue
+        text, shape, _ = one(Interpolation(item, _arg_name(item)))
+        words.append(text)  # `$in_<name>`, as in a script
+        shapes.append(shape)
+    return " ".join(words), "\x02".join(shapes)
+
+
 class Plain:
     """A script given as a plain string: used as written (no substitution, no de-indenting), as
     `xin.literal` takes one. Kept apart from the rendered script, which is a `str` too."""
@@ -1908,9 +2012,7 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
                 )
             out[k] = v
         elif k == "args":
-            if not isinstance(v, Template):
-                raise XinError("args must be a t-string in shell syntax (t\"{reads} out.txt\")")
-            out[k] = v
+            out[k] = _check_args(v, who)
         elif k == "inputs":
             out[k] = {str(name): _input(x, f"{who}inputs[{str(name)!r}]") for name, x in v.items()}
         elif k == "base":
@@ -1945,7 +2047,7 @@ def _script(
     """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
     language, or a file; with `args`. And with a prelude, its `meta.fork` (D-91). A long script
     is a literal node the job runs (D-128)."""
-    script, args = conv.get("script"), conv.pop("args", None)
+    script, args = conv.get("script"), conv.pop("args", None) or None
     lists = conv.get("list_env", True) is not False
     # A plain string is a template without values, rendered without de-indenting.
     strip = not isinstance(script, Plain)
@@ -2005,16 +2107,16 @@ def _script(
                 sh("exec ", prog, f" /tmp/xin-script.{ext}")
         else:
             sh("exec ", prog, " ", Interpolation(script, "script"))
-    if args is not None:
-        text, shape = render(args, inputs, env, lists=lists)
-        texts.append(" " + " ".join(text.split("\n")).strip())
+    if args:
+        text, shape = render_args(args, inputs, env, lists)
+        texts.append(" " + text)
         shapes.append(shape)
     return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes), None
 
 
 def _fork_script(
     script: Template | Plain | Node | Output | Code,
-    args: Template | None,
+    args: list[Arg] | None,
     builder: Builder,
     inputs: dict[str, Any],
     env: dict[str, str],
@@ -2045,9 +2147,8 @@ def _fork_script(
     pre_inputs, pre_env = sorted(set(inputs) - seen_in), sorted(set(env) - seen_env)
     body = part(script, "script")
     args_text = ""
-    if args is not None:
-        text, shape = render(args, inputs, env, lists=lists)
-        args_text = " ".join(text.split("\n")).strip()
+    if args:
+        args_text, shape = render_args(args, inputs, env, lists)
         shapes.append(shape)
     fork = {
         "host": builder.host,

@@ -1,0 +1,164 @@
+{
+  "exports": {
+    "default": {
+      "count": [
+        "out"
+      ],
+      "deep": [
+        "out"
+      ],
+      "first": [
+        "out"
+      ],
+      "sizes": [
+        "out"
+      ]
+    }
+  },
+  "locations": {
+    "count": [
+      "xinfile.py:35"
+    ],
+    "data/samples.tsv": [
+      "xinfile.py:18"
+    ],
+    "deep": [
+      "xinfile.py:22"
+    ],
+    "first": [
+      "xinfile.py:49"
+    ],
+    "scripts/count.py": [
+      "xinfile.py:35"
+    ],
+    "scripts/head.sh": [
+      "xinfile.py:49"
+    ],
+    "sizes": [
+      "xinfile.py:38"
+    ],
+    "tools/base": [
+      "xinfile.py:7"
+    ],
+    "tools/perl": [
+      "xinfile.py:14"
+    ],
+    "tools/python": [
+      "xinfile.py:13"
+    ]
+  },
+  "nodes": {
+    "count": {
+      "drv": {
+        "base": "tools/base",
+        "inputs": {
+          "builder": "tools/python",
+          "samples_tsv": "data/samples.tsv",
+          "script": "scripts/count.py"
+        },
+        "path": [
+          "builder"
+        ],
+        "script": "exec $in_builder/bin/python3 $in_script $in_samples_tsv n.txt\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "t/t-dfcd1aeffc99"
+      }
+    },
+    "data/samples.tsv": {
+      "drv": {
+        "path": "data/samples.tsv"
+      },
+      "kind": "ingest"
+    },
+    "deep": {
+      "drv": {
+        "base": "tools/base",
+        "inputs": {
+          "builder": "tools/python",
+          "samples": "data/samples.tsv"
+        },
+        "path": [
+          "builder"
+        ],
+        "script": "cat > /tmp/xin-script.py <<'XIN_18c4abdeae52'\nimport csv\nwith open(__import__(\"json\").load(open(\"/etc/xin/inputs.json\"))[\"samples\"][\"path\"]) as f, open(\"deep.tsv\", \"w\") as out:\n    for row in csv.DictReader(f, delimiter=\"\\t\"):\n        if int(row[\"reads\"]) >= 100:\n            print(row[\"sample\"], row[\"reads\"], sep=\"\\t\", file=out)\nXIN_18c4abdeae52\nexec $in_builder/bin/python3 /tmp/xin-script.py\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "t/t-31072ab5bccb"
+      }
+    },
+    "first": {
+      "drv": {
+        "base": "tools/base",
+        "inputs": {
+          "samples_tsv": "data/samples.tsv",
+          "script": "scripts/head.sh"
+        },
+        "script": "exec /bin/sh -e -o pipefail $in_script $in_samples_tsv first.tsv\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "t/t-40b52c5b62f8"
+      }
+    },
+    "scripts/count.py": {
+      "drv": {
+        "path": "scripts/count.py"
+      },
+      "kind": "ingest"
+    },
+    "scripts/head.sh": {
+      "drv": {
+        "path": "scripts/head.sh"
+      },
+      "kind": "ingest"
+    },
+    "sizes": {
+      "drv": {
+        "base": "tools/base",
+        "inputs": {
+          "builder": "tools/perl",
+          "dict_samples_samples_again_samples": {
+            "again": "data/samples.tsv",
+            "samples": "data/samples.tsv"
+          }
+        },
+        "path": [
+          "builder"
+        ],
+        "script": "cat > /tmp/xin-script.pl <<'XIN_ff67ca48251b'\nmy %in = (do { my $h = (do { require JSON::PP; open(my $f, \"<\", \"/etc/xin/inputs.json\") or die \"$!\"; local $/; JSON::PP::decode_json(<$f>) })->{dict_samples_samples_again_samples}; map { ($_ => $h->{$_}{path}) } sort keys %$h });\nopen(my $o, \">\", \"sizes.txt\") or die;\nfor my $label (sort keys %in) { print $o $label, \"\\t\", -s $in{$label}, \"\\n\"; }\nXIN_ff67ca48251b\nexec $in_builder/bin/perl /tmp/xin-script.pl\n"
+      },
+      "kind": "build",
+      "meta": {
+        "group": "t/t-f1ed2363fca6"
+      }
+    },
+    "tools/base": {
+      "drv": {
+        "expr": "pkgs: pkgs.buildEnv { name = \"xin-base\"; paths = [ pkgs.bashInteractive pkgs.coreutils pkgs.gnused ]; }",
+        "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+      },
+      "kind": "nix"
+    },
+    "tools/perl": {
+      "drv": {
+        "attr": "perl^out",
+        "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+      },
+      "kind": "nix"
+    },
+    "tools/python": {
+      "drv": {
+        "attr": "python3",
+        "flake": "github:NixOS/nixpkgs/6aee2eedcd705cc9d95d35c676d38b533ef8ac0b"
+      },
+      "kind": "nix"
+    }
+  },
+  "sources": [
+    "xinfile.py"
+  ],
+  "xin": 1
+}

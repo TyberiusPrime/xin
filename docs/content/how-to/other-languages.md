@@ -81,11 +81,12 @@ ran.
 ## Script files
 
 ```python
-python.build("count", script=xin.ingest("scripts/count.py"), args=t"{samples} n.txt")
+python.build("count", script=xin.ingest("scripts/count.py"), args=[samples, "n.txt"])
 ```
 
 The file is ingested like data: editing it rebuilds the job. Nothing is substituted in it;
-it gets its inputs as arguments (`args`, in shell syntax) or by name from
+it gets its inputs as arguments (`args`, a list: one item per argument, text taken literally,
+nodes as their paths) or by name from
 `/etc/xin/inputs.json` (see [the job's environment](../../reference/job-environment/)).
 Shell script files work the same with `sh.build(…, script=xin.ingest("scripts/run.sh"))`.
 

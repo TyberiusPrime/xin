@@ -850,7 +850,7 @@ impl Progress<'_> {
                 // log or script to point to, the error above is all there is.
                 let hints = if ih.is_some() {
                     format!(
-                        "\n          logs: \"xin job log {q}\"    script: \"xin job show {q}\"{enter}"
+                        "\n          logs: \"xin job log {q}\"\n       script: \"xin job show {q}\"{enter}"
                     )
                 } else {
                     String::new()

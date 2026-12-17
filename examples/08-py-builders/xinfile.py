@@ -32,7 +32,7 @@ py.build(
 )
 
 # A Python file: nothing is substituted in it; it gets its inputs as arguments.
-py.build("count", export=True, script=xin.ingest("scripts/count.py"), args=t"{samples} n.txt")
+py.build("count", export=True, script=xin.ingest("scripts/count.py"), args=[samples, "n.txt"])
 
 # Inline Perl; a dict of inputs is a list of label, path pairs.
 perl.build(
@@ -46,4 +46,4 @@ perl.build(
 )
 
 # A shell file, run by the base's /bin/sh.
-sh.build("first", export=True, script=xin.ingest("scripts/head.sh"), args=t"{samples} first.tsv")
+sh.build("first", export=True, script=xin.ingest("scripts/head.sh"), args=[samples, "first.tsv"])

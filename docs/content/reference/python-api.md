@@ -219,7 +219,7 @@ def build(
     *,
     export: Export = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -250,8 +250,9 @@ A job: a script run in the sandbox, with its inputs read-only and no network.
 The job runs in its first output's directory; awk's braces are written `{{ }}`.
 A plain string is used as written: nothing substituted, indentation kept (inputs then come
 in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
-`/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a t-string
-in shell syntax (`t"{reads} out.txt"`) appended to the command. Scripts in other languages:
+`/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a list, one
+item per argument (`[reads, "out.txt", t"--min={cutoff}"]`), appended to the command: text is
+quoted (no globbing or splitting), a node is its path, a list of nodes one argument per path. Scripts in other languages:
 `python.builder("bin/python3").build(…)` (`Builder`).
 A script longer than 1 KiB (as rendered) is kept once, as a literal node
 (`xin-scripts/<hash>`), and run as a file: jobs whose scripts are the same text share it.
@@ -294,7 +295,7 @@ def netbuild(
     *,
     export: Export = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -626,7 +627,7 @@ def Builder.build(
     *,
     export: Export = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -655,7 +656,7 @@ node becomes an expression of the language for its path, read from
 `/etc/xin/inputs.json`: `open({table})` in Python, `readLines({table})` in R (which needs
 `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as
 text (`{name!r}` for a Python string). Nothing is substituted in a file: it gets its
-inputs through `args` (a t-string in shell syntax: `t"{reads} out.txt"`) or `inputs=`.
+inputs through `args` (a list, one item per argument: `[reads, "out.txt"]`) or `inputs=`.
 The builder's node goes on `PATH` first; `base` defaults to the builder's (`builder(…, base=)`).
 
 ```python
@@ -664,7 +665,7 @@ def Builder.netbuild(
     *,
     export: Export = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -875,7 +876,7 @@ def Node.set(
     *,
     override: bool = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -893,7 +894,7 @@ def Node.set(
     outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -1071,7 +1072,7 @@ def Selection.set(
     *,
     override: bool = False,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -1089,7 +1090,7 @@ def Selection.set(
     outputs: Sequence[str] | None = None,
     ephemeral: bool | None = None,
     script: Template | str | Node | Output | None = None,
-    args: Template | None = None,
+    args: Sequence[Arg] | None = None,
     argv: Sequence[str] | None = None,
     inputs: Mapping[str, InputValue] | None = None,
     path: str | Node | Output | Sequence[str | Node | Output] | None = None,
@@ -1167,6 +1168,7 @@ A mistake in the graph program. The message names the line(s) it comes from.
 
 For annotations in libraries.
 
+- `xin.Arg`: `str | int | float | Template | Node | Output | Code | SubPath | Secret | Sequence[Ref] | Mapping[str, Ref]`
 - `xin.ExportMap`: `Literal[False] | str | Mapping[str, bool | str]`
 - `xin.Export`: `bool | str | Mapping[str, bool]`
 - `xin.Exportable`: `Node | Output | Selection | ExportRef | str`

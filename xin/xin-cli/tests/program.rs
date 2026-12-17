@@ -56,6 +56,21 @@ const CASES: &[(&str, Option<&[&str]>)] = &[
         Some(&["args= needs script=", "xinfile.py:4"]),
     ),
     (
+        "args-list-in-t-string",
+        Some(&[
+            "args[0]: {samples} is a list of nodes, which is several arguments",
+            "xinfile.py:6",
+        ]),
+    ),
+    (
+        "args-t-string",
+        Some(&[
+            "args is a list, one item per argument",
+            "not a t-string",
+            "xinfile.py:4",
+        ]),
+    ),
+    (
         "bad-label",
         Some(&[
             r#"a: drv.inputs.x: invalid label "bad/label""#,
@@ -1348,7 +1363,7 @@ index = xin.ingest("index", "base")
 reads = xin.ingest("reads", "setup.py")
 py = sh.builder(xin.ingest("python", "base"), "bin/python3")
 fast = py.prelude("align/prelude", t"idx = open({index}).name\nn = {4:env}").prelude("align/prelude", xin.ingest("setup.py"))
-fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=t"{reads} out.txt")
+fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=[reads, "out.txt"])
 "#,
     )
     .unwrap();
@@ -1611,7 +1626,7 @@ for n in ["a", "b", "c"]:
     sh.build(f"args/{n}", script=t"""
         {pad}
         echo "$1" > out.txt
-        """, args=t"{n}", export=True)
+        """, args=[n], export=True)
 sh.build("short", script=t"echo short > out.txt", export=True)
 "##,
     )
@@ -1633,6 +1648,31 @@ sh.build("short", script=t"echo short > out.txt", export=True)
         graph.contains(r#""script": "echo short > out.txt"#),
         "{graph}"
     );
+}
+
+/// `args=` is a list, one argument per item (D-133): text is quoted for the shell, nodes are
+/// their paths, a list of nodes one argument per path, a t-string one argument.
+#[test]
+fn args_are_one_word_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+reads = xin.ingest("reads", "xinfile.py")
+samples = [xin.ingest(f"samples/{n}", "xinfile.py") for n in "ab"]
+cutoff = "it's 5"
+xin.build("x", base=reads, script=t"echo \"$@\" > out.txt",
+          args=["a b", "*", "$HOME", 3, reads, samples, t"--min={cutoff}", t"--in={reads}", ""])
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let want = r#"exec /bin/sh -e -o pipefail /tmp/xin-script.sh 'a b' '*' '$HOME' 3 $in_reads $in_samples --min='it'\"'\"'s 5' --in=$in_reads ''\n"#;
+    assert!(graph.contains(want), "{want}\n{graph}");
 }
 
 /// `xin.use` of an ingest is served from the project, as `xin.use("lib/x.py")` is: no IFD round.

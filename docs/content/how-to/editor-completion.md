@@ -15,7 +15,7 @@ async def main() -> None:
     env = await UV2Nix(nixpkgs, hash_seed=0).env("2025-10-30", ["pandas", "scipy"])
     xin.editor(env, root="scripts")
     python = sh.builder(env, "bin/python3")
-    python.build("stats", script=xin.ingest("scripts/stats.py"), args=t"{table}")
+    python.build("stats", script=xin.ingest("scripts/stats.py"), args=[table])
 ```
 
 `xin.editor(python, root="scripts")` does the same: a builder stands for the node its

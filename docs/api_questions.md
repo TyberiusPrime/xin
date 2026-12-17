@@ -1006,11 +1006,12 @@ Format per entry:
 ## What `args=` is
 
 - **Q:** Why must `args=` be a t-string? Aren't args just passed to the script on its command line?
-- **A:** They are put on the command line, but as shell text: `args` is a t-string in shell
-  syntax that gets added after the command (`… /tmp/xin-script.sh {reads} out.txt`). It is not
-  a list of argv strings. Nodes in it become their paths (and inputs of the job). Plain values
-  are inserted as they are, without quoting, so the shell splits and globs them. Use it for a
-  script that's a file (`xin.ingest("scripts/x.sh")`), where nothing is substituted, or to keep
-  an inline script's text the same across many jobs (`$1` in the script, the value in `args`),
-  so a long one is stored once (D-128).
-- **Refs:** D-63 (`args=`); `xin-py/py/xin/_core.py` (`_fields`, the `args` check).
+- **A (since D-133):** `args` is a list, one item per argument, added to the command line:
+  `args=[reads, "out.txt", t"--min={cutoff}"]`. Text is quoted, so the shell doesn't split or
+  glob it (`"*"` and `"a b"` arrive as they are). A node is its path, a list of nodes one argument
+  per path, and a t-string is one argument made of its parts. Before D-133 it was one t-string in
+  shell syntax, which the shell parsed.
+  - Use it for a script that's a file (`xin.ingest("scripts/x.sh")`), where nothing is
+    substituted, or to keep an inline script's text the same across many jobs (`"$1"` in the
+    script, the value in `args`), so that a long one is stored once (D-128).
+- **Refs:** D-63, D-133; `xin-py/py/xin/_core.py` (`render_args`, `_check_args`).
