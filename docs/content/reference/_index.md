@@ -9,6 +9,7 @@ bookCollapseSection: true
 The facts, to look up.
 
 - [Command line](cli/): every command and option (generated from `xin --help`).
+- [UI](ui/): documentation on the interactive UIs
 - [Python API](python-api/): the `xin` package for `xinfile.py` (generated from its source).
 - [Graph format](graph-format/): `xin.json`, the graph the program writes, or that you write
   yourself.

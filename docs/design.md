@@ -3358,13 +3358,13 @@ as nothing roots them. `xin store nix archive` captures both.
 long build said nothing: was it working, waiting for memory, stuck? And `xin watch` couldn't be
 started on a program that didn't run yet.
 - **On a terminal, the bottom row says what goes on now**, redrawn a few times a second:
-  `⠹ 12/40 done · 3 running · 2 waiting for CPUs/memory · 1 looking up · 22 waiting for
-  inputs · 1 failed  0:42  │ cpu 7.3/16 · mem 3.1 GiB`. A spinner turns while anything runs;
-  counts that are zero are left out (but `running`). *Looking up*: ready jobs being asked of
-  the stores whether their result exists or they must run. `cancelled, stopping`: jobs of a
+  `⠹ 12/40 · 3 run · 2 queued · 1 lookup · 22 blocked · 1 failed 0:42 │ cpu 7.3/16 mem
+  3.1 GiB`. A spinner turns while anything runs; counts that are zero are left out (but
+  `run`). Short words, so that it fits a terminal (the long form was ~120 columns): Enter's
+  report spells them out, and `docs/content/ui/status-line.md` explains each. *lookup*: ready jobs being asked of
+  the stores whether their result exists or they must run. `stopping`: jobs of a
   superseded version (D-53) that are being killed. In `xin watch` the watcher's step comes
-  first (`change seen: checking what changed`, `running xinfile.py`), then `done: … · watching
-  for changes`, and `xinfile.py failed` (yellow) while the latest change didn't load.
+  first (`change seen: checking what changed`, `running xinfile.py`), then `done: … · watching`, and `xinfile.py failed` (yellow) while the latest change didn't load.
 - **CPU and memory are those of xin's cgroup scope** (D-32): `cpu.stat`'s `usage_usec` over the
   last interval (CPUs in use, of the budget's), `memory.current`. xin and every job it runs.
 - **A scroll region keeps the row free**: everything else, also the output of child processes
@@ -3724,8 +3724,8 @@ hour-long job nearly done is lost. Wanted: stop handing out work, but let what r
 - **`xin build` then ends**, exit code 130 as for Ctrl-C (stopped by you, not done). **`xin
   watch` waits** for the next change: `watching for changes`; the next version clears the flag
   and runs as usual. A change while jobs are still finishing is a new version at once (D-53).
-- **The status line** says `finishing, starting nothing (x)` while jobs end, then `stopped
-  (x): <k>/<n> done · watching for changes`. `Load::draining`; the watcher's `busy` counts only
+- **The status line** says `x: finishing` while jobs end, then `stopped
+  (x): <k>/<n> done · watching`. `Load::draining`; the watcher's `busy` counts only
   what runs.
 - Ctrl-C after `x` still cancels what runs.
 
@@ -3866,6 +3866,52 @@ sandbox lacked cProfile's extension.
   `xin.use(node)` code, `<xin>/xin/…` for the library).
 - On `xin eval` (the program alone: the natural place) and `xin build`; not on `watch`, where
   every save would print a report. Later: Python 3.15's sampler, once xin embeds 3.15.
+
+**D-132. `xin fetch <url>`: download, pin and store a URL from the command line** (proposed,
+not implemented; refines D-17, D-23, D-83). Large downloads are started by hand today: wget in a
+terminal, then `xin.ingest` (which loses where the file came from), or a build that does
+nothing else. Data also moves between hosts and tools (a portal moves its files to Globus), and
+a pin should follow it without downloading again.
+- **`xin fetch <url> [--unpack tar|zip] [--strip n] [--user-agent …] [--header …]`** downloads
+  with xin's own fetcher, exactly as a `xin.fetch(url=…)` node with those fields would. The
+  object goes into the project store (`--store`), and the pin goes into `xin.lock` under the
+  key that node would have (`{kind: fetch, url, unpack}`), with `used_by: ["xin fetch"]`. It
+  prints the line to paste, `xin.fetch("<id>", url="…", sha256="…")`, and the object's path.
+  A later build of an unpinned `xin.fetch` of that URL is a lock hit with the object present:
+  no network. Writing the pinned line makes the lock entry unnecessary.
+- **It is a fetch node, run alone.** Same code path (`xin-sandbox::fetch`), same exec record
+  (`kind: fetch`, its log), same rules: an existing pin that the download doesn't match is a
+  hard error, `--update` re-pins. Mirrors: the URL may be repeated.
+- **`--from <file>`: adopt a download done elsewhere.** The file is hashed and ingested as the
+  fetch's object, and pinned under the URL's key, without network. It is the URL's content
+  only by the user's word, so the lock entry says `"adopted": true`. `xin lock list` shows it.
+  `xin check --include fetches <job>` (D-93) and `xin lock update` download for real and
+  settle it: a different file is the usual mismatch. This is how a wget or browser download (behind a login, a
+  click-through licence) becomes an ordinary pinned fetch.
+- **Extending it to netbuilds.** A netbuild has no URL. Its lock key is its recipe hash R,
+  known only once its inputs are built (D-83). So the command names a job of the graph
+  instead:
+  - `xin fetch --job <id>…` builds only those fetch and netbuild nodes (and the inputs they
+    need, such as the tools), pins them, and prints `oh=` lines to paste. It is a narrow
+    `xin build`, useful for starting the big downloads first.
+  - `xin fetch --job <id> --from <dir>` adopts an existing directory as a netbuild's output:
+    R is evaluated, the directory ingested, and its OH pinned under R (`adopted`, as above).
+  - **Pins that carry over to a new recipe.** A netbuild's IH is its OH, so two netbuilds with
+    the same output are one object: a `fetch_globus` given a `fetch_wget`'s pin as `oh=` is a
+    cache hit without network. This works now (xinkit's `fetch_globus` documents it). Two ways
+    to do it without copying hashes:
+    - `xin lock carry <old-job> <new-job>`: write the old job's pin under the new job's R
+      (`adopted`, `carried_from: <old key>`). The program stays free of hashes.
+    - When a netbuild's R has no pin but the lock has a pin for the same job id under another
+      key, the build says so and names `xin lock carry` instead of downloading at once. This is
+      opt-in per run (`--carry`), because a silent carry would hide a genuine change of
+      recipe.
+  - `xin check --include netbuilds` of an adopted or carried netbuild runs it and compares,
+    as for any netbuild.
+    That is the proof that the new source serves the same bytes.
+- **Not decided:** whether `xin fetch` without a project (no `xin.lock`) should write to a
+  shared store only and print the pinned line; a `--id` that writes a job into a file is out
+  (D-23: xin doesn't edit the program).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

@@ -265,27 +265,26 @@ impl Status {
             match &st.load {
                 Some(l) if running => {
                     if l.draining {
-                        out.push((
-                            " finishing, starting nothing (x) ·".to_owned(),
-                            Some(style::YELLOW),
-                        ));
+                        out.push((" x: finishing ·".to_owned(), Some(style::YELLOW)));
                     }
-                    let mut counts = vec![format!("{}/{} done", l.done, l.total)];
+                    // Short words: the line has to fit a terminal. `docs/content/ui/status-line.md`
+                    // says what each means.
+                    let mut counts = vec![format!("{}/{}", l.done, l.total)];
                     for (n, what) in [
-                        (l.running, "running"),
-                        (l.queued, "waiting for CPUs/memory"),
-                        (l.deciding, "looking up"),
-                        (l.downloading, "downloading"),
-                        (l.blocked(), "waiting for inputs"),
-                        (l.stopping, "cancelled, stopping"),
+                        (l.running, "run"),
+                        (l.queued, "queued"),
+                        (l.deciding, "lookup"),
+                        (l.downloading, "dl"),
+                        (l.blocked(), "blocked"),
+                        (l.stopping, "stopping"),
                     ] {
-                        if n > 0 || what == "running" {
+                        if n > 0 || what == "run" {
                             counts.push(format!("{n} {what}"));
                         }
                     }
                     let elapsed = st
                         .since
-                        .map(|s| format!("  {}", clock(s.elapsed())))
+                        .map(|s| format!(" {}", clock(s.elapsed())))
                         .unwrap_or_default();
                     out.push((format!(" {}{elapsed}", counts.join(" · ")), None));
                     if l.failed > 0 {
@@ -314,7 +313,7 @@ impl Status {
                         ));
                     }
                     if st.watching && st.phase.is_none() {
-                        out.push((" · watching for changes".to_owned(), Some(style::DIM)));
+                        out.push((" · watching".to_owned(), Some(style::DIM)));
                     }
                 }
                 None if st.phase.is_none() && st.watching => {
@@ -326,7 +325,7 @@ impl Status {
                 out.push((format!(" · {b}"), Some(style::YELLOW)));
             }
             if let Some(u) = usage {
-                out.push((format!("  │ {u}"), Some(style::DIM)));
+                out.push((format!(" │ {u}"), Some(style::DIM)));
             }
             out
         })
@@ -488,7 +487,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
                 cpu_before = Some((usec, now));
             }
             let cpu = cpu_rate
-                .map(|r| format!("cpu {r:.1}/{cpus} · "))
+                .map(|r| format!("cpu {r:.1}/{cpus} "))
                 .unwrap_or_default();
             usage = Some(format!("{cpu}mem {}", crate::util::human(mem)));
         }
@@ -623,8 +622,8 @@ mod tests {
         );
         assert!(s.busy());
         assert_eq!(
-            line(&s, Some("cpu 1.5/8 · mem 1.0G")),
-            "⠋ 3/10 done · 2 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping · 1 failed  │ cpu 1.5/8 · mem 1.0G"
+            line(&s, Some("cpu 1.5/8 mem 1.0G")),
+            "⠋ 3/10 · 2 run · 1 queued · 4 blocked · 1 stopping · 1 failed │ cpu 1.5/8 mem 1.0G"
         );
         s.load(&Load {
             done: 10,
@@ -671,7 +670,7 @@ mod tests {
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
         assert_eq!(
             line(&s, None),
-            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching for changes"
+            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching"
         );
         // `x` (D-122): what runs finishes, what waits counts as nothing to do.
         s.load(&Load {
@@ -684,7 +683,7 @@ mod tests {
         assert!(s.busy());
         assert_eq!(
             line(&s, None),
-            "⠋ finishing, starting nothing (x) · 4/10 done · 1 running · 1 waiting for CPUs/memory · 4 waiting for inputs · 1 cancelled, stopping  0:00 · 1 failed"
+            "⠋ x: finishing · 4/10 · 1 run · 1 queued · 4 blocked · 1 stopping 0:00 · 1 failed"
         );
         s.load(&Load {
             done: 4,
@@ -698,7 +697,7 @@ mod tests {
         assert!(!s.busy());
         assert_eq!(
             line(&s, None),
-            "· stopped (x): 4/10 done, 1 failed · watching for changes"
+            "· stopped (x): 4/10 done, 1 failed · watching"
         );
         s.load(&Load {
             done: 10,
@@ -711,7 +710,7 @@ mod tests {
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(
             line(&s, None),
-            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching for changes · xinfile.py failed"
+            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching · xinfile.py failed"
         );
         s.load(&Load {
             failed: 0,
@@ -724,10 +723,7 @@ mod tests {
         assert_eq!(at.len(), 8, "{at}");
         assert_eq!(
             line(&s, None),
-            format!(
-                "· ✔ done: 1 node in {} at {at} · watching for changes",
-                duration(took)
-            )
+            format!("· ✔ done: 1 node in {} at {at} · watching", duration(took))
         );
     }
 
