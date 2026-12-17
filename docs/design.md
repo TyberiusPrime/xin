@@ -2425,17 +2425,21 @@ child's own errors and warnings (xin's, about the program) came the same way.
   under it (indented, `name: value` fields, log lines behind a gutter). On a terminal, a line
   too long for it wraps at a space with its continuation indented to where it belongs (the
   message's column, a field's value, the gutter); never between the outcome and the message;
-  a word longer than a line stays whole. Piped output is never wrapped. A call stack names a
-  file only where it changes: `xinfile.py:115, called from :112, :109, lib.py:3`
-  (`xin_graph::format::brief_stack`; `--json` keeps it whole).
+  a word longer than a line stays whole, and a line never breaks right after a `<-`. Piped
+  output is never wrapped.
+- **Where a job was declared is a trace,** innermost call first, a file named only where it
+  changes (`xin_graph::format::trace_lines`): on one line
+  `(trace: other.py:6 <- xinfile.py:120 <- :114 <- :110)` (a skipped job, messages); in a
+  block or `xin job show`, a new line where the file changes:
+  `trace: other.py:6` / `<- xinfile.py:120 <- :114 <- :110`. `--json` keeps the whole stack
+  (`declared`).
 - **The `FAILED` block** (`Progress::failed`, a `format::Block`): under the job id,
   indented to its column, the error, then one `name: value` line each (a value's further
-  lines aligned under its first): `time-till-failure`, `declared` (the program's call stack,
-  innermost first, `called from …` below), `stderr` (its last 10 lines behind a gutter, with
+  lines aligned under its first): `time-till-failure`, `trace` (where the program declared it), `stderr` (its last 10 lines behind a gutter, with
   how many there are and the command for all of them; or `(empty)`), `stdout` (how many lines
   and the command; or `(empty)`), `outputs`, `script`, `inspect`. A line without a value is
   left out; a job that never ran (no ih) has only the error. `xin job show` has the same
-  `declared` stack (`--json`: `declared`, a list).
+  `trace` (`--json`: `declared`, the whole stack as a list).
 - **`xin job show`** of a failed job has a `failed` line with the same path, or says it is
   gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run ended.
 - **`xin job enter`** takes a job id, that path (or the store-relative `failed/<name>/<attempt>`,

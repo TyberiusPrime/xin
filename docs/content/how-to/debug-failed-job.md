@@ -12,7 +12,7 @@ commands to go further:
 FAILED    report
           exit code 1
           time-till-failure: 0.1s
-          declared: xinfile.py:30
+          trace: xinfile.py:30
           stderr: all 1 line(s)
           │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
           stdout: (empty)

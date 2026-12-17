@@ -899,15 +899,12 @@ impl Progress<'_> {
         if ran {
             b.field("time-till-failure", &crate::format::duration(wall));
         }
-        let stack = self.current.borrow().declared_stack(id).map(|s| {
-            let s = xin_graph::format::brief_stack(&s);
-            let (at, callers) = s.split_first().expect("a stack is not empty");
-            std::iter::once(at.to_string())
-                .chain(callers.iter().map(|c| format!("called from {c}")))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        b.optional_field("declared", stack);
+        let trace = self
+            .current
+            .borrow()
+            .declared_stack(id)
+            .map(|s| xin_graph::format::trace_lines(&s).join("\n"));
+        b.optional_field("trace", trace);
         let tail = |which| record.and_then(|r| log::log_tail(self.store, r, which, STDERR_TAIL));
         // The end of its stderr, which usually says what went wrong.
         match tail("stderr") {

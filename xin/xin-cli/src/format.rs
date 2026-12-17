@@ -137,18 +137,15 @@ pub(crate) fn wrap(line: &str, hang: usize, width: Option<usize>) -> Vec<String>
             true => hang.min(chars.len()),
             false => chars.iter().position(|(_, c)| *c != ' ').unwrap_or(0),
         };
-        let cut = chars[..=limit.min(chars.len() - 1)]
-            .iter()
-            .rposition(|(_, c)| *c == ' ')
+        // A space is a break, unless right after an arrow (`a <- b`): that goes with what
+        // follows it.
+        let breaks = |i: usize| chars[i].1 == ' ' && !rest[..chars[i].0].ends_with("<-");
+        let cut = (0..=limit.min(chars.len() - 1))
+            .rev()
+            .find(|&i| breaks(i))
             .filter(|i| *i > start)
             // No room: break at the first space after it, the long word whole.
-            .or_else(|| {
-                chars
-                    .iter()
-                    .skip(limit.max(start + 1))
-                    .position(|(_, c)| *c == ' ')
-                    .map(|i| i + limit.max(start + 1))
-            });
+            .or_else(|| (limit.max(start + 1)..chars.len()).find(|&i| breaks(i)));
         let Some(cut) = cut else {
             out.push(format!("{}{rest}", " ".repeat(indent)));
             return out;
@@ -254,27 +251,39 @@ mod tests {
     fn blocks() {
         let mut b = Block::with_width("FAILED", "j", None);
         b.indented("exit code 2\n\nmore");
-        b.field("declared", "a.py:1\ncalled from :2");
+        b.field("trace", "a.py:1\n<- b.py:2 <- :3");
         b.optional_field("outputs", None::<&str>);
         b.optional_field("script", Some("x"));
         b.quoted(&["log".to_owned()]);
         assert_eq!(
             b.finish(),
-            "FAILED    j\n          exit code 2\n\n          more\n          declared: a.py:1\n                    called from :2\n          script: x\n          │ log"
+            "FAILED    j\n          exit code 2\n\n          more\n          trace: a.py:1\n                 <- b.py:2 <- :3\n          script: x\n          │ log"
         );
     }
 
     #[test]
     fn wrapping() {
-        let line = "skipped   test (x.py:115, called from :112, :109): its input failed";
+        let line = "skipped   test (trace: x.py:115 <- :112 <- :109): its input failed";
         assert_eq!(
             wrap(line, INDENT, Some(40)),
             [
-                "skipped   test (x.py:115, called from",
-                "          :112, :109): its input failed"
+                "skipped   test (trace: x.py:115 <- :112",
+                "          <- :109): its input failed"
             ]
         );
         assert_eq!(wrap(line, INDENT, None), [line]);
+        // Never right after an arrow.
+        assert_eq!(
+            wrap(
+                "skipped   t (trace: x.py:16 <- :19 <- :24): failed",
+                INDENT,
+                Some(40)
+            ),
+            [
+                "skipped   t (trace: x.py:16 <- :19",
+                "          <- :24): failed"
+            ]
+        );
         assert_eq!(wrap("short", INDENT, Some(40)), ["short"]);
         // A word longer than the line stays whole.
         let long = format!("FAILED    {} after", "x".repeat(50));

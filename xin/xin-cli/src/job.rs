@@ -673,11 +673,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
         snap8(&snap)
     );
     let mut col = Column::new();
-    let brief =
-        xin_graph::format::brief_stack(&declared.iter().map(String::as_str).collect::<Vec<_>>());
-    for (i, at) in brief.iter().enumerate() {
-        let called = if i == 0 { "" } else { "called from " };
-        col.line("declared", &format!("{called}{at}"));
+    let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
+    for l in xin_graph::format::trace_lines(&trace) {
+        col.line("trace", &l);
     }
     if !exports.is_empty() {
         println!("exports  {}", exports.join(", "));

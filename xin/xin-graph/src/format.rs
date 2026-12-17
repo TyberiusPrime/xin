@@ -438,16 +438,11 @@ impl Graph {
         Some(stack.iter().rev().map(String::as_str).collect())
     }
 
-    /// Where the graph program declared node `id`, for messages: `"lib.py:10, called from
-    /// xinfile.py:58, :40"` (innermost call first, a file named again only when it changes;
-    /// see [`brief_stack`]), if the graph says.
+    /// Where the graph program declared node `id`, for messages, as one line:
+    /// `"trace: lib.py:10 <- xinfile.py:58 <- :40"` (see [`trace_lines`]), if the graph says.
     pub fn declared(&self, id: &str) -> Option<String> {
-        let stack = brief_stack(&self.declared_stack(id)?);
-        let (at, callers) = stack.split_first()?;
-        Some(match callers {
-            [] => at.clone(),
-            _ => format!("{at}, called from {}", callers.join(", ")),
-        })
+        let lines = trace_lines(&self.declared_stack(id)?);
+        Some(format!("trace: {}", lines.join(" ")))
     }
 
     /// Open the declared `stores` (D-42), relative paths against the project `root`.
@@ -2155,23 +2150,22 @@ pub fn parse_size(s: &str) -> Option<u64> {
 }
 
 /// `90s`, `30m`, `2h`, `1d`.
-/// A call stack (`file:line` each) with each file named only where it changes from the entry
-/// before: `["xinfile.py:115", ":112", "lib.py:3", ":9"]`.
-pub fn brief_stack(stack: &[&str]) -> Vec<String> {
-    let file = |at: &str| at.rsplit_once(':').map_or(at, |(f, _)| f).to_owned();
-    stack
-        .iter()
-        .enumerate()
-        .map(|(i, at)| {
-            match (
-                i.checked_sub(1).map(|p| file(stack[p])),
-                at.rsplit_once(':'),
-            ) {
-                (Some(prev), Some((f, line))) if prev == f => format!(":{line}"),
-                _ => (*at).to_owned(),
-            }
-        })
-        .collect()
+/// A call stack (`file:line` each, innermost call first) as a trace, one line per run of
+/// calls in the same file, a file named only where it changes:
+/// `["other.py:6", "<- xinfile.py:120 <- :114 <- :110"]`. Joined by spaces it is one line.
+pub fn trace_lines(stack: &[&str]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut file = None;
+    for at in stack {
+        let (f, line) = at.rsplit_once(':').unwrap_or((at, ""));
+        match lines.last_mut() {
+            Some(last) if file == Some(f) => last.push_str(&format!(" <- :{line}")),
+            Some(_) => lines.push(format!("<- {at}")),
+            None => lines.push((*at).to_owned()),
+        }
+        file = Some(f);
+    }
+    lines
 }
 
 pub fn parse_duration(s: &str) -> Option<Duration> {
@@ -2627,15 +2621,22 @@ mod tests {
         .unwrap();
         assert_eq!(
             g.declared("a").as_deref(),
-            Some("lib.py:3, called from main.py:9")
+            Some("trace: lib.py:3 <- main.py:9")
         );
-        assert_eq!(g.declared("b").as_deref(), Some("main.py:2"));
+        assert_eq!(g.declared("b").as_deref(), Some("trace: main.py:2"));
         assert_eq!(g.declared("c"), None);
         assert_eq!(g.declared_stack("a"), Some(vec!["lib.py:3", "main.py:9"]));
         assert_eq!(g.declared_stack("c"), None);
         assert_eq!(
-            brief_stack(&["x.py:115", "x.py:112", "lib.py:3", "lib.py:9", "x.py:2"]),
-            ["x.py:115", ":112", "lib.py:3", ":9", "x.py:2"]
+            trace_lines(&[
+                "o.py:6", "x.py:120", "x.py:114", "x.py:110", "lib.py:3", "x.py:2"
+            ]),
+            [
+                "o.py:6",
+                "<- x.py:120 <- :114 <- :110",
+                "<- lib.py:3",
+                "<- x.py:2"
+            ]
         );
         errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));
         errors.push(err(r#"{"xin":2,"nodes":{}}"#));
