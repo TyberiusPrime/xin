@@ -318,6 +318,7 @@ fn run_build_inner(
                     ih: Some(o.ih),
                     record: Some(o.record),
                     kept: o.failed,
+                    wall: o.wall,
                 },
                 None,
             )

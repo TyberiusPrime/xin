@@ -646,6 +646,7 @@ mod tests {
                 ih: None,
                 record: None,
                 kept: None,
+                wall: Duration::from_secs(0),
             },
         );
         s.settled(

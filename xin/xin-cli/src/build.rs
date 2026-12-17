@@ -829,6 +829,7 @@ impl Progress<'_> {
                 ih,
                 kept,
                 record,
+                wall,
             } => {
                 // The job and where it was declared, then the error on lines of its own, under
                 // the job id (a command xin ran first, on one line), then where to look.
@@ -886,7 +887,17 @@ impl Progress<'_> {
                     ),
                     None => String::new(),
                 };
-                format!("FAILED    {id}\n         {declared}\n{why}{tail}\n{outputs}{hints}\n")
+                let str_wall = if ih.is_some() {
+                    format!(
+                        "\n          time-till-failure: {}",
+                        crate::statusbar::duration(*wall)
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "FAILED    {id}{str_wall}\n         {declared}\n{why}{tail}\n{outputs}{hints}\n"
+                )
             }
             Status::Blocked { ih } => format!(
                 "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
@@ -1039,6 +1050,8 @@ pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// `xin build -q` leaves out what was already there, never what did something (D-78).
@@ -1056,7 +1069,8 @@ mod tests {
             why: "x".into(),
             ih: None,
             record: None,
-            kept: None
+            kept: None,
+            wall: Duration::from_secs(0)
         }));
         assert!(!unremarkable(&Status::Skipped {
             because: "x".into()

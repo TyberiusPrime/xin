@@ -108,6 +108,7 @@ pub enum Status {
         ih: Option<Id>,
         record: Option<String>,
         kept: Option<String>,
+        wall: Duration,
     },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked {
@@ -411,6 +412,7 @@ fn failed_status(ih: Option<Id>, why: impl Into<String>) -> Status {
         ih,
         record: None,
         kept: None,
+        wall: Duration::from_secs(0)
     }
 }
 
