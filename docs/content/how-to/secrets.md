@@ -5,8 +5,11 @@ weight: 15
 
 # Use a token or password in a netbuild
 
-Some downloads need credentials: an API token, a data portal's password, a client secret. Write
-them neither into `xinfile.py` nor into `xin.json`. Name a *secret* instead, and give its value to
+Some downloads need credentials: an API token, a data portal's password, a client secret, a proxy server. 
+
+They don't change the outcome, but are necessary to build.
+
+Write them neither into `xinfile.py` nor into `xin.json`. Name a *secret* instead, and give its value to
 xin on your machine:
 
 ```python
@@ -46,9 +49,20 @@ file = "~/.config/globus/client-secret"      # a file
 
 `secrets.toml` and the files it names must be yours and readable by you alone (`chmod 600`,
 or 400): xin refuses others, and says how to fix them. A file's or a command's value loses one
-trailing newline. Without an entry, xin reads the
-environment variable `XIN_SECRET_<NAME>` (`XIN_SECRET_PORTAL`; `.` and `-` become `_`), handy
-in CI. A secret that is set nowhere fails the job, and the message says where to set it.
+trailing newline. A secret the file doesn't name fails the job, and the message says where to
+add it: xin never takes a value from anywhere the file doesn't point to.
+
+To use another file, for a project's own secrets say, set `XIN_SECRETS_FILE` to its path
+(in your shell, or in a direnv `.envrc`); the program can't choose it. It must exist then, and
+the same rules hold. Keep it out of version control.
+
+In CI, where secrets arrive as environment variables, write a file that names them:
+
+```sh
+install -m 600 /dev/null "$RUNNER_TEMP/secrets.toml"
+printf '[portal]\nenv = "PORTAL_TOKEN"\n' > "$RUNNER_TEMP/secrets.toml"
+XIN_SECRETS_FILE="$RUNNER_TEMP/secrets.toml" xin build
+```
 
 xin asks for a value only when a job that needs it runs. A result already in a store, or on a
 remote, needs no secret: whoever doesn't have the token can still build the rest from there.

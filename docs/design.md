@@ -3088,8 +3088,12 @@ is not tracked, not hashed, not copied into the store.
     script (`{token}`) is its file's path and adds it; `secrets=` names others.
   - Sources: `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), a table
     per secret with exactly one of `env = "VAR"`, `file = "path"` (`~/` allowed) or
-    `command = ["argv", …]` (run with the terminal's stdin and stderr, for a passphrase). Else
-    the variable `XIN_SECRET_<NAME>` (upper case, `.`/`-` as `_`), for CI. `secrets.toml` and
+    `command = ["argv", …]` (run with the terminal's stdin and stderr, for a passphrase).
+    `$XIN_SECRETS_FILE` names another file (a project's; it must exist then). There is no
+    fallback by convention (an earlier `XIN_SECRET_<NAME>` was dropped): a variable of that
+    name would become a secret unasked, and xin's environment reaches every process it starts
+    (curl, git, nix; jobs not, their environment is cleared). CI names its variables with
+    `env = "…"` in a file it writes. `secrets.toml` and
     `file` sources must be the user's own, mode 0600 or 0400 (checked on the open file); xin
     refuses others with the `chmod` that fixes them. The location is the user's, not the
     program's: a project can't point xin at another file. A file's or a

@@ -1681,9 +1681,16 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
     if !scoped("netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs") {
         return;
     }
-    // D-97: the value comes from xin's environment here; only this test runs in this process.
-    // SAFETY: no other thread reads the environment yet.
-    unsafe { std::env::set_var("XIN_SECRET_TOK", "s3cr3t-value-42") };
+    // D-97: a secrets file of this test's own, its value from a variable it names. Only this
+    // test runs in this process. SAFETY: no other thread reads the environment yet.
+    let conf = tempfile::tempdir().unwrap();
+    let file = conf.path().join("secrets.toml");
+    fs::write(&file, "[tok]\nenv = \"TEST_TOKEN\"\n").unwrap();
+    fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    unsafe {
+        std::env::set_var("XIN_SECRETS_FILE", &file);
+        std::env::set_var("TEST_TOKEN", "s3cr3t-value-42");
+    }
     let e = env();
     let net = |script: &str| BuildJob {
         net: true,
@@ -1754,7 +1761,8 @@ fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("secret \"not-there\" is not set") && err.contains("XIN_SECRET_NOT_THERE"),
+        err.contains("secret \"not-there\" is not set: add a [not-there] table to")
+            && err.contains("secrets.toml"),
         "{err}"
     );
     // Only netbuilds take secrets.

@@ -2,9 +2,10 @@
 //! recipe; their values come from the user's configuration when the job runs, are mounted
 //! read-only at `/run/secrets/<name>`, and are kept out of logs, records and outputs.
 //!
-//! Where a value comes from: `$XDG_CONFIG_HOME/xin/secrets.toml` (else
-//! `~/.config/xin/secrets.toml`), one table per secret with one of `env`, `file` or
-//! `command`; else the environment variable `XIN_SECRET_<NAME>`.
+//! Where a value comes from: the file `$XIN_SECRETS_FILE`, else
+//! `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), one table per
+//! secret with one of `env`, `file` or `command`. Nothing else: a secret is always named in
+//! that file, never found by convention.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,14 +27,10 @@ pub const MIN_LEN: usize = 6;
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
     #[error(
-        "secret {name:?} is not set: add a [{name}] table to {} (env = \"…\", file = \"…\" or command = [\"…\"]), or set {var}",
+        "secret {name:?} is not set: add a [{name}] table to {} (env = \"…\", file = \"…\" or command = [\"…\"])",
         config.display()
     )]
-    Missing {
-        name: String,
-        config: PathBuf,
-        var: String,
-    },
+    Missing { name: String, config: PathBuf },
     #[error("secret {name:?}: {why}")]
     Source { name: String, why: String },
     #[error("{}: {why}", path.display())]
@@ -53,32 +50,23 @@ pub fn valid_name(n: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// The environment variable a secret may come from: `XIN_SECRET_<NAME>`, upper case, `.`
-/// and `-` as `_`.
-pub fn env_var(name: &str) -> String {
-    let n: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("XIN_SECRET_{n}")
-}
-
-/// The user's secrets configuration.
-pub fn config_path() -> PathBuf {
+/// The user's secrets configuration, and whether `$XIN_SECRETS_FILE` chose it (then it must
+/// exist).
+pub fn config_path() -> (PathBuf, bool) {
+    if let Some(f) = std::env::var_os(SECRETS_FILE).filter(|v| !v.is_empty()) {
+        return (PathBuf::from(f), true);
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         });
-    base.join("xin").join("secrets.toml")
+    (base.join("xin").join("secrets.toml"), false)
 }
+
+/// The variable that names another secrets file than the user's own (a project's, say).
+pub const SECRETS_FILE: &str = "XIN_SECRETS_FILE";
 
 /// A secret's value. It never prints: `Debug` shows the name only.
 #[derive(Clone)]
@@ -118,7 +106,7 @@ enum Source {
 /// once.
 static RESOLVED: Mutex<BTreeMap<String, Arc<Vec<u8>>>> = Mutex::new(BTreeMap::new());
 
-/// The secret `name`'s value, from its configured source or `XIN_SECRET_<NAME>`.
+/// The secret `name`'s value, from its source in the secrets file.
 pub fn resolve(name: &str) -> Result<Secret> {
     if !valid_name(name) {
         return Err(Report::new(SecretError::Source {
@@ -133,21 +121,16 @@ pub fn resolve(name: &str) -> Result<Secret> {
             value: v.clone(),
         });
     }
-    let config = config_path();
-    let sources = read_config(&config)?;
-    let var = env_var(name);
+    let (config, chosen) = config_path();
+    let sources = read_config(&config, chosen)?;
     let value = match sources.get(name) {
         Some(s) => from_source(name, s)?,
-        None => match std::env::var_os(&var) {
-            Some(v) => v.into_encoded_bytes(),
-            None => {
-                return Err(Report::new(SecretError::Missing {
-                    name: name.into(),
-                    config,
-                    var,
-                }));
-            }
-        },
+        None => {
+            return Err(Report::new(SecretError::Missing {
+                name: name.into(),
+                config,
+            }));
+        }
     };
     if value.len() < MIN_LEN {
         return Err(Report::new(SecretError::Source {
@@ -165,7 +148,8 @@ pub fn resolve(name: &str) -> Result<Secret> {
     })
 }
 
-fn read_config(path: &Path) -> Result<BTreeMap<String, Source>> {
+/// `must`: the file was chosen with `$XIN_SECRETS_FILE`, so a missing one is an error.
+fn read_config(path: &Path, must: bool) -> Result<BTreeMap<String, Source>> {
     let text = match read_private(path) {
         Ok(t) => String::from_utf8(t).map_err(|_| {
             Report::new(SecretError::Config {
@@ -173,7 +157,9 @@ fn read_config(path: &Path) -> Result<BTreeMap<String, Source>> {
                 why: "not UTF-8".into(),
             })
         })?,
-        Err(e) if io_kind(&e) == Some(io::ErrorKind::NotFound) => return Ok(BTreeMap::new()),
+        Err(e) if !must && io_kind(&e) == Some(io::ErrorKind::NotFound) => {
+            return Ok(BTreeMap::new());
+        }
         Err(e) => return Err(e),
     };
     parse_config(path, &text)
@@ -479,7 +465,6 @@ mod tests {
         for bad in ["", ".hidden", "a/b", "a b", &"x".repeat(65)] {
             assert!(!valid_name(bad), "{bad:?}");
         }
-        assert_eq!(env_var("ena.token-2"), "XIN_SECRET_ENA_TOKEN_2");
     }
 
     #[test]
@@ -526,7 +511,7 @@ mod tests {
             (0o700, false),
         ] {
             fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
-            let r = read_config(&p);
+            let r = read_config(&p, true);
             assert_eq!(r.is_ok(), ok, "{mode:o}: {r:?}");
             if !ok {
                 let e = r.unwrap_err().to_string();
@@ -548,10 +533,15 @@ mod tests {
         assert_eq!(from_source("a", &Source::File(f)).unwrap(), b"hunter22");
         // No configuration at all is fine.
         assert!(
-            read_config(&dir.path().join("none.toml"))
+            read_config(&dir.path().join("none.toml"), false)
                 .unwrap()
                 .is_empty()
         );
+        // Unless $XIN_SECRETS_FILE named it.
+        let e = read_config(&dir.path().join("none.toml"), true)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("none.toml"), "{e}");
     }
 
     #[test]

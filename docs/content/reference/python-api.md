@@ -1265,10 +1265,10 @@ script names it in `secrets=`. Only netbuilds take secrets: they are identified 
 output, so a token that gives other data fails against the pin instead of passing unnoticed.
 
 The value comes from your configuration when the job runs, never before (a result found in
-a store needs none): `~/.config/xin/secrets.toml` names its source,
+a store needs none). `~/.config/xin/secrets.toml`, or the file `$XIN_SECRETS_FILE` names,
+says where from (mode 0600, yours):
 
     [globus]
     command = ["pass", "show", "globus/token"]   # or env = "GLOBUS_TOKEN", file = "~/.globus-token"
 
-else the environment variable `XIN_SECRET_GLOBUS`. The job's logs show it as
-`[secret globus]`; an output that holds it fails the job.
+The job's logs show it as `[secret globus]`; an output that holds it fails the job.
