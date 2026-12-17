@@ -137,8 +137,8 @@ pub(crate) fn wrap(line: &str, hang: usize, width: Option<usize>) -> Vec<String>
             true => hang.min(chars.len()),
             false => chars.iter().position(|(_, c)| *c != ' ').unwrap_or(0),
         };
-        // A space is a break, unless right before an arrow (`a <- b`): that ends the line.
-        let breaks = |i: usize| chars[i].1 == ' ' && !rest[chars[i].0..].starts_with(" <-");
+        // A space is a break, unless right before an arrow (`a -> b`): that ends the line.
+        let breaks = |i: usize| chars[i].1 == ' ' && !rest[chars[i].0..].starts_with(" ->");
         let cut = (0..=limit.min(chars.len() - 1))
             .rev()
             .find(|&i| breaks(i))
@@ -250,24 +250,24 @@ mod tests {
     fn blocks() {
         let mut b = Block::with_width("FAILED", "j", None);
         b.indented("exit code 2\n\nmore");
-        b.field("trace", "a.py:1 <-\nb.py:2 <- :3");
+        b.field("trace", "a.py:3 -> :1 ->\nb.py:2");
         b.optional_field("outputs", None::<&str>);
         b.optional_field("script", Some("x"));
         b.quoted(&["log".to_owned()]);
         assert_eq!(
             b.finish(),
-            "FAILED    j\n          exit code 2\n\n          more\n          trace: a.py:1 <-\n                 b.py:2 <- :3\n          script: x\n          │ log"
+            "FAILED    j\n          exit code 2\n\n          more\n          trace: a.py:3 -> :1 ->\n                 b.py:2\n          script: x\n          │ log"
         );
     }
 
     #[test]
     fn wrapping() {
-        let line = "skipped   test (trace: x.py:115 <- :112 <- :109): its input failed";
+        let line = "skipped   test (trace: x.py:115 -> :112 -> :109): its input failed";
         assert_eq!(
             wrap(line, INDENT, Some(40)),
             [
-                "skipped   test (trace: x.py:115 <-",
-                "          :112 <- :109): its input",
+                "skipped   test (trace: x.py:115 ->",
+                "          :112 -> :109): its input",
                 "          failed"
             ]
         );
@@ -275,12 +275,12 @@ mod tests {
         // Never right before an arrow: it ends the line.
         assert_eq!(
             wrap(
-                "skipped   t (trace: x.py:16 <- :19 <- :24): failed",
+                "skipped   t (trace: x.py:16 -> :19 -> :24): failed",
                 INDENT,
                 Some(38)
             ),
             [
-                "skipped   t (trace: x.py:16 <- :19 <-",
+                "skipped   t (trace: x.py:16 -> :19 ->",
                 "          :24): failed"
             ]
         );

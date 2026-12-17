@@ -431,15 +431,15 @@ impl Graph {
         }
     }
 
-    /// Where the graph program declared node `id`: the call stack, innermost call first
-    /// (`["lib.py:10", "xinfile.py:58"]`), if the graph says.
+    /// Where the graph program declared node `id`: the call stack, outermost call first, as
+    /// a Python traceback (`["xinfile.py:58", "lib.py:10"]`), if the graph says.
     pub fn declared_stack(&self, id: &str) -> Option<Vec<&str>> {
         let stack = self.locations.get(id).filter(|l| !l.is_empty())?;
-        Some(stack.iter().rev().map(String::as_str).collect())
+        Some(stack.iter().map(String::as_str).collect())
     }
 
     /// Where the graph program declared node `id`, for messages, as one line:
-    /// `"trace: lib.py:10 <- xinfile.py:58 <- :40"` (see [`trace_lines`]), if the graph says.
+    /// `"trace: xinfile.py:40 -> :58 -> lib.py:10"` (see [`trace_lines`]), if the graph says.
     pub fn declared(&self, id: &str) -> Option<String> {
         let lines = trace_lines(&self.declared_stack(id)?);
         Some(format!("trace: {}", lines.join(" ")))
@@ -2149,10 +2149,9 @@ pub fn parse_size(s: &str) -> Option<u64> {
     n.checked_mul(1 << shift)
 }
 
-/// `90s`, `30m`, `2h`, `1d`.
-/// A call stack (`file:line` each, innermost call first) as a trace, one line per run of
+/// A call stack (`file:line` each, outermost call first) as a trace, one line per run of
 /// calls in the same file, a file named only where it changes, each line but the last ending
-/// in the arrow to the next: `["other.py:6 <-", "xinfile.py:120 <- :114 <- :110"]`. Joined by
+/// in the arrow to the next: `["xinfile.py:110 -> :114 -> :120 ->", "other.py:6"]`. Joined by
 /// spaces it is one line.
 pub fn trace_lines(stack: &[&str]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -2160,9 +2159,9 @@ pub fn trace_lines(stack: &[&str]) -> Vec<String> {
     for at in stack {
         let (f, line) = at.rsplit_once(':').unwrap_or((at, ""));
         match lines.last_mut() {
-            Some(last) if file == Some(f) => last.push_str(&format!(" <- :{line}")),
+            Some(last) if file == Some(f) => last.push_str(&format!(" -> :{line}")),
             Some(last) => {
-                last.push_str(" <-");
+                last.push_str(" ->");
                 lines.push((*at).to_owned());
             }
             None => lines.push((*at).to_owned()),
@@ -2172,6 +2171,7 @@ pub fn trace_lines(stack: &[&str]) -> Vec<String> {
     lines
 }
 
+/// `90s`, `30m`, `2h`, `1d`.
 pub fn parse_duration(s: &str) -> Option<Duration> {
     let (n, u) = split_unit(s)?;
     let mult = match u {
@@ -2625,21 +2625,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             g.declared("a").as_deref(),
-            Some("trace: lib.py:3 <- main.py:9")
+            Some("trace: main.py:9 -> lib.py:3")
         );
         assert_eq!(g.declared("b").as_deref(), Some("trace: main.py:2"));
         assert_eq!(g.declared("c"), None);
-        assert_eq!(g.declared_stack("a"), Some(vec!["lib.py:3", "main.py:9"]));
+        assert_eq!(g.declared_stack("a"), Some(vec!["main.py:9", "lib.py:3"]));
         assert_eq!(g.declared_stack("c"), None);
         assert_eq!(
             trace_lines(&[
-                "o.py:6", "x.py:120", "x.py:114", "x.py:110", "lib.py:3", "x.py:2"
+                "x.py:2", "lib.py:3", "x.py:110", "x.py:114", "x.py:120", "o.py:6"
             ]),
             [
-                "o.py:6 <-",
-                "x.py:120 <- :114 <- :110 <-",
-                "lib.py:3 <-",
-                "x.py:2"
+                "x.py:2 ->",
+                "lib.py:3 ->",
+                "x.py:110 -> :114 -> :120 ->",
+                "o.py:6"
             ]
         );
         errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));

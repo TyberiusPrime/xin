@@ -478,7 +478,7 @@ pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
     graph_of(store, snap)?.declared(job)
 }
 
-/// Where the graph of snapshot `snap` declared `job`: its call stack, innermost call first
+/// Where the graph of snapshot `snap` declared `job`: its call stack, outermost call first
 /// (see `Graph::declared_stack`).
 pub fn declared_stack(store: &Store, snap: &Id, job: &str) -> Vec<String> {
     graph_of(store, snap)

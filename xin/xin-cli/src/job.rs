@@ -542,7 +542,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
     let runs = records(store, &ih)?;
     let kept = s(&j, "kept");
     let file = script.as_deref().and_then(|t| script_file(t, &recipe));
-    // Where the graph program declared it, innermost call first.
+    // Where the graph program declared it, outermost call first.
     let declared = crate::snapshot::declared_stack(store, &snap, job);
 
     if how == ShowAs::Json {

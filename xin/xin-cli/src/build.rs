@@ -944,7 +944,7 @@ impl Progress<'_> {
         b.finish() + "\n"
     }
 
-    /// ` (<where>)`: where the graph program declared a job, innermost call first.
+    /// ` (<where>)`: where the graph program declared a job, outermost call first.
     fn declared(&self, id: &str) -> String {
         self.current
             .borrow()
