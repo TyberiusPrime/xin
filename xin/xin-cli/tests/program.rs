@@ -1739,6 +1739,156 @@ sh.build("file", script=xin.ingest("each.sh"), args=args, export=True)
     }
 }
 
+/// `xin job show`: what a job is, top to bottom (exports, recipe, base, inputs by job and store
+/// path, arguments, outputs, its run and what it used, its script file), without hints; and
+/// all of it as JSON.
+#[test]
+fn job_show_says_what_a_job_is() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "cat"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::write(dir.join("copy.sh"), "cat \"$1\" > \"$2\"\n").unwrap();
+    fs::write(dir.join("reads"), "r\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+reads = xin.ingest("reads")
+sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MODE": "fast"}, export=True)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let o = xin(dir, &["job", "show", "copy"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{}", text(&o));
+    let heads: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().filter(|_| !l.starts_with(' ')))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "job", "state", "exports", "ih", "recipe", "base", "inputs", "args", "env", "outputs",
+            "ran", "used", "script"
+        ],
+        "{out}"
+    );
+    let line = |head: &str| {
+        out.lines()
+            .find(|l| l.starts_with(&format!("{head:<9}")))
+            .unwrap_or_else(|| panic!("no {head} in {out}"))
+            .to_owned()
+    };
+    assert_eq!(line("exports"), "exports  default");
+    assert!(
+        line("ih").starts_with("ih       ih_") && line("ih").len() == 9 + 67,
+        "{out}"
+    );
+    assert!(
+        line("recipe").starts_with("recipe   .xin/store/d/"),
+        "{out}"
+    );
+    assert!(
+        line("base").starts_with("base     base  .xin/store/o/"),
+        "{out}"
+    );
+    assert!(
+        line("inputs").starts_with("inputs   reads   reads  .xin/store/o/"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n         script  copy.sh  .xin/store/o/"),
+        "{out}"
+    );
+    assert!(
+        line("args").starts_with("args     .xin/store/o/") && line("args").ends_with("  (reads)"),
+        "{out}"
+    );
+    assert!(out.contains("\n         out.txt\n"), "{out}");
+    assert_eq!(line("env"), "env      MODE=fast");
+    assert!(
+        line("outputs").starts_with("outputs  out  .xin/store/o/"),
+        "{out}"
+    );
+    assert!(line("ran").ends_with(", ok  (run 1 of 1)"), "{out}");
+    assert!(line("used").starts_with("used     cpu  "), "{out}");
+    assert!(out.contains("\n         memory "), "{out}");
+    assert!(
+        line("script").starts_with("script   copy.sh  .xin/store/o/"),
+        "{out}"
+    );
+    assert!(!out.contains("xin job"), "no hints: {out}");
+
+    let o = xin(dir, &["job", "show", "copy", "--script"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "exec /bin/sh -e -o pipefail $in_script \"$@\"\n"
+    );
+
+    use xin_store::Value;
+    let o = xin(dir, &["job", "show", "copy", "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let Value::Object(m) = Value::decode_lenient(&o.stdout).unwrap() else {
+        panic!("not an object")
+    };
+    for k in [
+        "job",
+        "state",
+        "snapshot",
+        "exports",
+        "ih",
+        "recipe",
+        "base",
+        "path",
+        "inputs",
+        "args",
+        "env",
+        "outputs",
+        "runs",
+        "latest_run",
+        "script",
+        "script_file",
+        "argv",
+    ] {
+        assert!(m.contains_key(k), "{k} in {m:?}");
+    }
+    assert_eq!(m["runs"], Value::Int(1));
+    let Value::Array(args) = &m["args"] else {
+        panic!()
+    };
+    let Value::Object(first) = &args[0] else {
+        panic!()
+    };
+    assert_eq!(first["input"], Value::str("reads"));
+    let Value::Str(p) = &first["path"] else {
+        panic!()
+    };
+    assert!(p.starts_with('/') && p.contains("/.xin/store/o/"), "{p}");
+    let Value::Object(outs) = &m["outputs"] else {
+        panic!()
+    };
+    let Value::Object(out) = &outs["out"] else {
+        panic!()
+    };
+    assert!(matches!(&out["oh"], Value::Str(oh) if oh.starts_with("oh_")));
+}
+
 /// `xin.use` of an ingest is served from the project, as `xin.use("lib/x.py")` is: no IFD round.
 #[test]
 fn use_of_an_ingest_needs_no_round() {

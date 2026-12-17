@@ -41,8 +41,9 @@ hash: it finds the run that made that output. `xin job history` takes such a pat
 ## See what the job was given
 
 ```console
-$ xin job show report           # state, inputs, base, script
+$ xin job show report           # state, inputs and outputs in the store, args, its run, script
 $ xin job show report --script  # the script as it ran, inputs filled in
+$ xin job show report --json    # all of it, for jq
 ```
 
 ## Open a shell in its sandbox

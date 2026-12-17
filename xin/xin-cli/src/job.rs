@@ -22,7 +22,9 @@ use crate::{Res, accessed, complete, log, snapshot};
 pub(crate) enum JobCmd {
     /// What a job is and what happened to it, and its script.
     ///
-    /// State, outputs, base, inputs (by job), env, its latest run, and its script.
+    /// State, exports, recipe, base, inputs (by job), arguments, env, outputs, its latest run and
+    /// what it used, and its script. Objects are shown as paths into the store. `xin job log
+    /// <job> --list` lists all runs.
     Show {
         /// A job id.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
@@ -30,9 +32,13 @@ pub(crate) enum JobCmd {
         /// Look it up in this snapshot instead of the latest one that has it.
         #[arg(add = ArgValueCompleter::new(complete::snapshots), long, visible_alias = "snapshot")]
         snap: Option<String>,
-        /// Print only the script (or command), e.g. to pipe it somewhere.
-        #[arg(long)]
+        /// Print only the script (or command) as it runs, e.g. to pipe it somewhere. For a script
+        /// file, the line that runs it.
+        #[arg(long, conflicts_with = "json")]
         script: bool,
+        /// Print it all as JSON: full ids, absolute paths, the latest run's record as stored.
+        #[arg(long)]
+        json: bool,
     },
     /// The runs behind an object or job, and their logs.
     ///
@@ -113,10 +119,20 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
     // The result view `xin job log` and others take paths in.
     let results = Path::new(xin_graph::results::RESULTS_DIR);
     let found = match cmd {
-        JobCmd::Show { job, snap, script } => {
+        JobCmd::Show {
+            job,
+            snap,
+            script,
+            json,
+        } => {
             let s = cx.open()?;
             let snap = resolve_given(&s, snap.as_deref())?;
-            show(&s, &job, snap.as_ref(), script)?;
+            let how = match (script, json) {
+                (true, _) => ShowAs::Script,
+                (_, true) => ShowAs::Json,
+                _ => ShowAs::Text,
+            };
+            show(&s, &job, snap.as_ref(), how)?;
             true
         }
         JobCmd::Log {
@@ -213,12 +229,13 @@ fn outputs(j: &Entry) -> BTreeMap<String, Id> {
         .collect()
 }
 
-/// `oh` → `job:output`, from a snapshot's jobs: what an input object is.
-fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<Id, String>> {
+/// What an input is, from a snapshot's jobs: an object (`oh_…`) or a Nix path → the job
+/// (`job:output`) that has it.
+fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (id, j) in jobs(store, snap)?.1 {
         for (o, oh) in outputs(&j) {
-            out.entry(oh).or_insert_with(|| {
+            out.entry(oh.to_string()).or_insert_with(|| {
                 if o == "out" {
                     id.clone()
                 } else {
@@ -226,13 +243,60 @@ fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<Id, String>> {
                 }
             });
         }
+        let nix = s(&j, "nix_path");
+        if !nix.is_empty() {
+            out.entry(nix.to_owned()).or_insert_with(|| id.clone());
+        }
     }
     Ok(out)
 }
 
-fn short(id: &Id) -> String {
-    let t = id.to_string();
-    t[..t.len().min(15)].to_owned()
+/// The exports (D-61) of the snapshot's graph that have `job`. Empty when the graph can't be
+/// read: it is only said, not needed.
+fn exports_of(store: &Store, snap: &Id, job: &str) -> Vec<String> {
+    let graph = || -> Option<xin_graph::Graph> {
+        let v = store.snapshot(snap).ok()?;
+        let Value::Object(m) = v else { return None };
+        let oh = Id::parse_as(HashKind::Oh, s(&m, "graph")).ok()?;
+        let text = fs_err::read_to_string(store.object_path(&oh)).ok()?;
+        xin_graph::parse(&text).ok()
+    };
+    graph().map_or_else(Vec::new, |g| {
+        g.exports
+            .iter()
+            .filter(|(_, e)| e.contains_key(job))
+            .map(|(n, _)| n.clone())
+            .collect()
+    })
+}
+
+/// A path for a person: relative to the current directory when it is inside it, else absolute
+/// (D-79), with `suffix` appended; a link on a terminal (D-81).
+fn shown_path(abs: &Path, suffix: &str) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let abs = if abs.is_absolute() {
+        abs.to_path_buf()
+    } else {
+        cwd.join(abs)
+    };
+    let shown = abs
+        .strip_prefix(&cwd)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| abs.clone());
+    crate::style::file_link(&abs, &format!("{}{suffix}", shown.display()))
+}
+
+/// Absolute, for `--json`.
+fn abs_path(p: &Path) -> String {
+    if p.is_absolute() {
+        p.display().to_string()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(p)
+            .display()
+            .to_string()
+    }
 }
 
 fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
@@ -256,59 +320,341 @@ fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
 /// person to look at: relative to the current directory when it is inside it, else absolute
 /// (D-79); a link on a terminal (D-81). `xin job enter` takes it.
 pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
-    let p = store.root().join(rel);
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let abs = if p.is_absolute() { p } else { cwd.join(p) };
-    let shown = abs
-        .strip_prefix(&cwd)
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|_| abs.clone());
-    // A link to it, on a terminal (D-81).
-    crate::style::file_link(&abs, &format!("{}/", shown.display()))
+    shown_path(&store.root().join(rel), "/")
 }
 
-/// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one (without its
-/// arguments, D-134).
-fn script_of(argv: &[Vec<u8>]) -> Option<String> {
-    xin_sandbox::split_script(argv).map(|(s, _)| String::from_utf8_lossy(s).into_owned())
+/// An argument as text for a person: as it is when the shell would take it so, else quoted.
+fn word(a: &str) -> String {
+    let plain = !a.is_empty()
+        && a.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+@%=,:/-".contains(&b));
+    if plain {
+        a.to_owned()
+    } else {
+        xin_graph::shell_word(a)
+    }
+}
+
+/// How `xin job show` prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShowAs {
+    Text,
+    /// Only the script or command, for piping.
+    Script,
+    Json,
+}
+
+/// One reference of a recipe (its base, an input): the object or Nix path, where it is, and
+/// the job that has it.
+struct Shown {
+    r: Ref,
+    path: std::path::PathBuf,
+    producer: Option<String>,
+}
+
+impl Shown {
+    fn new(store: &Store, what: &BTreeMap<String, String>, r: &Ref) -> Shown {
+        let (key, path) = match r {
+            Ref::Object(oh) => (oh.to_string(), store.object_path(oh)),
+            Ref::Nix(p) => (p.as_str().to_owned(), p.as_path().to_path_buf()),
+        };
+        Shown {
+            r: r.clone(),
+            path,
+            producer: what.get(&key).cloned(),
+        }
+    }
+
+    /// `<job>  <path>`, the job left out when unknown.
+    fn text(&self) -> String {
+        let path = shown_path(&self.path, "");
+        match &self.producer {
+            Some(p) => format!("{p}  {path}"),
+            None => path,
+        }
+    }
+
+    fn json(&self) -> Value {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "ref".to_owned(),
+            match &self.r {
+                Ref::Object(oh) => Value::id(*oh),
+                Ref::Nix(p) => Value::str(p.as_str()),
+            },
+        );
+        m.insert("path".to_owned(), Value::str(abs_path(&self.path)));
+        if let Some(p) = &self.producer {
+            m.insert("job".to_owned(), Value::str(p));
+        }
+        Value::Object(m)
+    }
+}
+
+/// One of the job's arguments: as the job gets it, and the input it is (or has) a path of.
+struct ShownArg {
+    value: String,
+    /// The input's name, its reference, and the argument with the store path in place of the
+    /// sandbox's.
+    input: Option<(String, Shown, String)>,
+}
+
+/// The job's arguments (D-134), each with the input whose path it has.
+fn shown_args(
+    store: &Store,
+    what: &BTreeMap<String, String>,
+    recipe: &BuildJob,
+    args: &[Vec<u8>],
+) -> Vec<ShownArg> {
+    // Each input's paths as the job sees them, longest first (a path inside another's).
+    let mut paths: Vec<(String, String, Ref)> = Vec::new();
+    for (name, input) in &recipe.inputs {
+        let arg = xin_sandbox::Arg(vec![xin_sandbox::ArgPart::Input {
+            name: name.clone(),
+            sub: None,
+        }]);
+        for (p, r) in arg.resolve(&recipe.inputs).into_iter().zip(input.refs()) {
+            paths.push((name.clone(), String::from_utf8_lossy(&p).into_owned(), r));
+        }
+    }
+    paths.sort_by_key(|(_, p, _)| std::cmp::Reverse(p.len()));
+    args.iter()
+        .map(|a| {
+            let value = String::from_utf8_lossy(a).into_owned();
+            let input = paths
+                .iter()
+                .find(|(_, p, _)| value.contains(p.as_str()))
+                .map(|(name, p, r)| {
+                    let shown = Shown::new(store, what, r);
+                    let at = shown.path.display().to_string();
+                    (name.clone(), shown, value.replacen(p.as_str(), &at, 1))
+                });
+            ShownArg { value, input }
+        })
+        .collect()
+}
+
+/// A script file the job runs (`exec <interpreter> $in_<name>[/<file>] …`, D-63, D-128): its
+/// input's name and the path inside it.
+fn script_file<'a>(script: &'a str, recipe: &BuildJob) -> Option<(&'a str, Option<&'a str>)> {
+    let line = script.trim_end();
+    if line.contains('\n') || !line.starts_with("exec ") {
+        return None;
+    }
+    // The last input on the line: the interpreter's comes before it.
+    let word = line.split(' ').rfind(|w| w.starts_with("$in_"))?;
+    let (name, sub) = match word[4..].split_once('/') {
+        Some((n, s)) => (n, Some(s)),
+        None => (&word[4..], None),
+    };
+    matches!(recipe.inputs.get(name), Some(Input::One(Ref::Object(_)))).then_some((name, sub))
+}
+
+/// An execution record's fields, as an object.
+fn records(store: &Store, ih: &Id) -> Res<Vec<Entry>> {
+    let mut runs: Vec<Entry> = store
+        .exec_records(ih)
+        .pass()?
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    runs.sort_by_key(|r| match r.get("start_ms") {
+        Some(Value::Int(i)) => *i,
+        _ => 0,
+    });
+    Ok(runs)
+}
+
+/// `<time> UTC, <wall>s, <status>[: detail]` of a run.
+fn ran_text(r: &Entry) -> String {
+    let int = |k: &str| match r.get(k) {
+        Some(Value::Int(i)) => *i,
+        _ => 0,
+    };
+    let detail = match r.get("detail") {
+        Some(Value::Int(i)) => format!(" {i}"),
+        Some(Value::Str(d)) => format!(": {d}"),
+        _ => String::new(),
+    };
+    format!(
+        "{} UTC, {:.1}s, {}{detail}",
+        crate::log::utc(int("start_ms")),
+        int("wall_ms") as f64 / 1000.0,
+        s(r, "status"),
+    )
+}
+
+/// Print `head` (padded to the column) before the first line, blanks before the rest.
+struct Column {
+    first: bool,
+}
+
+impl Column {
+    fn new() -> Column {
+        Column { first: true }
+    }
+
+    fn line(&mut self, head: &str, text: &str) {
+        let h = if std::mem::take(&mut self.first) {
+            head
+        } else {
+            ""
+        };
+        println!("{h:<9}{text}");
+    }
 }
 
 /// `xin job show <job>`: what the job is (its recipe, with inputs named by job) and what
-/// happened to it. `script_only`: just the command, for piping.
-pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> Res<()> {
+/// happened to it.
+pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()> {
     let (snap, j) = match entry(store, job, snap) {
         Ok(x) => x,
         Err(e) => match crate::snapshot::hosts(store, job, snap)? {
-            Some(hosts) => return show_hosts(store, job, &hosts, script_only),
+            Some(hosts) => return show_hosts(store, job, &hosts, how),
             None => return Err(e),
         },
     };
     let (ih, recipe) = the_recipe(store, &j, job)?;
-    let command = match script_of(&recipe.argv) {
-        Some(script) => script,
-        None => {
-            recipe
-                .argv
-                .iter()
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ")
-                + "\n"
-        }
+    let (script, args) = match xin_sandbox::split_script(&recipe.argv) {
+        Some((s, a)) => (Some(String::from_utf8_lossy(s).into_owned()), a.to_vec()),
+        None => (None, vec![]),
     };
-    if script_only {
+    let lossy = |a: &Vec<u8>| String::from_utf8_lossy(a).into_owned();
+    let command = match &script {
+        Some(s) => s.clone(),
+        None => recipe.argv.iter().map(lossy).collect::<Vec<_>>().join(" ") + "\n",
+    };
+    if how == ShowAs::Script {
         print!("{command}");
         return Ok(());
     }
     let what = producers(store, &snap)?;
-    let name = |r: &Ref| match r {
-        Ref::Object(oh) => format!(
-            "{}  {}",
-            what.get(oh).map_or("(an object)", String::as_str),
-            short(oh)
-        ),
-        Ref::Nix(p) => p.as_str().to_owned(),
-    };
+    let exports = exports_of(store, &snap, job);
+    let shown = |r: &Ref| Shown::new(store, &what, r);
+    let base = shown(&recipe.base);
+    let args = shown_args(store, &what, &recipe, &args);
+    let outs = outputs(&j);
+    let runs = records(store, &ih)?;
+    let kept = s(&j, "kept");
+    let file = script.as_deref().and_then(|t| script_file(t, &recipe));
+
+    if how == ShowAs::Json {
+        let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
+        let mut m: BTreeMap<String, Value> = BTreeMap::new();
+        let mut put = |k: &str, v: Value| {
+            m.insert(k.to_owned(), v);
+        };
+        put("job", Value::str(job));
+        put("state", Value::str(s(&j, "state")));
+        if !s(&j, "why").is_empty() {
+            put("why", Value::str(s(&j, "why")));
+        }
+        put("snapshot", Value::str(snap.to_string()));
+        put("exports", strs(&exports));
+        put("ih", Value::id(ih));
+        put("recipe", Value::str(abs_path(&store.recipe_path(&ih))));
+        if !s(&j, "store").is_empty() {
+            put("store", Value::str(s(&j, "store")));
+        }
+        put("base", base.json());
+        put("path", strs(&recipe.path));
+        let inputs = recipe
+            .inputs
+            .iter()
+            .map(|(n, i)| {
+                let v = match i {
+                    Input::One(r) => shown(r).json(),
+                    Input::List(rs) => Value::Array(rs.iter().map(|r| shown(r).json()).collect()),
+                    Input::Labelled(m) => Value::Object(
+                        m.iter()
+                            .map(|(l, r)| (l.clone(), shown(r).json()))
+                            .collect(),
+                    ),
+                };
+                (n.clone(), v)
+            })
+            .collect();
+        put("inputs", Value::Object(inputs));
+        let args = args
+            .iter()
+            .map(|a| {
+                let mut o = BTreeMap::from([("value".to_owned(), Value::str(&a.value))]);
+                if let Some((name, r, _)) = &a.input {
+                    o.insert("input".to_owned(), Value::str(name));
+                    o.insert("path".to_owned(), Value::str(abs_path(&r.path)));
+                }
+                Value::Object(o)
+            })
+            .collect();
+        put("args", Value::Array(args));
+        put(
+            "env",
+            Value::Object(
+                recipe
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::str(String::from_utf8_lossy(v))))
+                    .collect(),
+            ),
+        );
+        if !recipe.salt.is_empty() {
+            put("salt", Value::str(&recipe.salt));
+        }
+        let outputs = recipe
+            .outputs
+            .iter()
+            .map(|o| {
+                let v = match outs.get(o) {
+                    Some(oh) => Value::object([
+                        ("oh", Value::id(*oh)),
+                        ("path", Value::str(abs_path(&store.object_path(oh)))),
+                    ]),
+                    None => Value::Null,
+                };
+                (o.clone(), v)
+            })
+            .collect();
+        put("outputs", Value::Object(outputs));
+        put("runs", Value::Int(runs.len() as i64));
+        put(
+            "latest_run",
+            runs.last().cloned().map_or(Value::Null, Value::Object),
+        );
+        if !kept.is_empty() {
+            let at = store.root().join(kept);
+            put(
+                "failed",
+                Value::object([
+                    ("path", Value::str(abs_path(&at))),
+                    ("exists", Value::Bool(at.exists())),
+                ]),
+            );
+        }
+        match &script {
+            Some(t) => put("script", Value::str(t)),
+            None => put("script", Value::Null),
+        }
+        if let Some((name, sub)) = file {
+            let Some(Input::One(r)) = recipe.inputs.get(name) else {
+                unreachable!("script_file checks it")
+            };
+            let mut o = shown(r).json();
+            if let (Value::Object(o), Some(sub)) = (&mut o, sub) {
+                o.insert("file".to_owned(), Value::str(sub));
+            }
+            put("script_file", o);
+        }
+        put(
+            "argv",
+            Value::Array(recipe.argv.iter().map(|a| Value::str(lossy(a))).collect()),
+        );
+        std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
+        return Ok(());
+    }
+
     let state = s(&j, "state");
     let why = s(&j, "why").lines().next().unwrap_or("");
     println!("job      {job}");
@@ -321,132 +667,142 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, script_only: bool) -> R
         },
         snap8(&snap)
     );
-    println!("ih       {}", short(&ih));
-    let outs = outputs(&j);
-    for (i, o) in recipe.outputs.iter().enumerate() {
-        let oh = outs.get(o).map_or("-".to_owned(), short);
-        println!(
-            "{}{o}  {oh}",
-            if i == 0 { "outputs  " } else { "         " }
-        );
+    if !exports.is_empty() {
+        println!("exports  {}", exports.join(", "));
     }
+    println!("ih       {ih}");
+    println!("recipe   {}", shown_path(&store.recipe_path(&ih), ""));
     if !s(&j, "store").is_empty() {
         println!("store    {}", s(&j, "store"));
     }
-    println!("base     {}", name(&recipe.base));
-    if !recipe.path.is_empty() {
-        println!("path     {}", recipe.path.join(" "));
-    }
-    let mut first = true;
+    println!("base     {}", base.text());
+    let mut col = Column::new();
+    let width = recipe.inputs.keys().map(String::len).max().unwrap_or(0);
     for (n, input) in &recipe.inputs {
-        let head = if std::mem::take(&mut first) {
-            "inputs   "
+        let on_path = if recipe.path.contains(n) {
+            "  (on PATH)"
         } else {
-            "         "
+            ""
         };
         match input {
-            Input::One(r) => println!("{head}{n}  {}", name(r)),
+            Input::One(r) => col.line(
+                "inputs",
+                &format!("{n:<width$}  {}{on_path}", shown(r).text()),
+            ),
             Input::List(rs) => {
-                println!("{head}{n}  (a list of {})", rs.len());
+                col.line(
+                    "inputs",
+                    &format!("{n:<width$}  (a list of {}){on_path}", rs.len()),
+                );
                 for r in rs {
-                    println!("           {}", name(r));
+                    col.line("", &format!("  {}", shown(r).text()));
                 }
             }
             Input::Labelled(m) => {
-                println!("{head}{n}  (labelled, {})", m.len());
+                col.line(
+                    "inputs",
+                    &format!("{n:<width$}  (labelled, {}){on_path}", m.len()),
+                );
                 for (l, r) in m {
-                    println!("           {l}: {}", name(r));
+                    col.line("", &format!("  {l}: {}", shown(r).text()));
                 }
             }
         }
     }
+    let mut col = Column::new();
+    for a in &args {
+        match &a.input {
+            Some((name, r, value)) => {
+                let text = if *value == r.path.display().to_string() {
+                    shown_path(&r.path, "")
+                } else {
+                    word(value)
+                };
+                col.line("args", &format!("{text}  ({name})"))
+            }
+            _ => col.line("args", &word(&a.value)),
+        }
+    }
+    let mut col = Column::new();
     for (k, v) in &recipe.env {
-        println!("env      {k}={}", String::from_utf8_lossy(v));
+        col.line("env", &format!("{k}={}", String::from_utf8_lossy(v)));
     }
     if !recipe.salt.is_empty() {
         println!("salt     {}", recipe.salt);
     }
-    // The latest run.
-    let mut runs: Vec<Entry> = store
-        .exec_records(&ih)
-        .pass()?
-        .into_iter()
-        .filter_map(|(_, r)| match r {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .collect();
-    runs.sort_by_key(|r| match r.get("start_ms") {
-        Some(Value::Int(i)) => *i,
-        _ => 0,
-    });
-    if let Some(r) = runs.last() {
-        let int = |k: &str| match r.get(k) {
-            Some(Value::Int(i)) => *i,
-            _ => 0,
-        };
-        let detail = match r.get("detail") {
-            Some(Value::Int(i)) => format!(" {i}"),
-            Some(Value::Str(d)) => format!(": {d}"),
-            _ => String::new(),
-        };
-        println!(
-            "ran      {} UTC, {:.1}s, {}{detail}  ({} run(s): `xin job log {q} --list`)",
-            crate::log::utc(int("start_ms")),
-            int("wall_ms") as f64 / 1000.0,
-            s(r, "status"),
-            runs.len(),
-            q = xin_graph::shell_word(job),
-        );
-        if let Some(u) = crate::log::usage_detail(r) {
-            println!("used     {u}");
+    let mut col = Column::new();
+    let width = recipe.outputs.iter().map(String::len).max().unwrap_or(0);
+    for o in &recipe.outputs {
+        let at = outs
+            .get(o)
+            .map_or("-".to_owned(), |oh| shown_path(&store.object_path(oh), ""));
+        col.line("outputs", &format!("{o:<width$}  {at}"));
+    }
+    match runs.last() {
+        Some(r) => {
+            println!("ran      {}  (run {n} of {n})", ran_text(r), n = runs.len());
+            let parts = crate::log::usage_parts(r).unwrap_or_default();
+            let width = parts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+            let mut col = Column::new();
+            for (k, v) in parts {
+                col.line("used", &format!("{k:<width$}  {v}"));
+            }
         }
-    } else {
-        println!(
+        None => println!(
             "ran      never here (its result came from elsewhere: a cache hit from another store or a remote)"
-        );
+        ),
     }
     // D-79: what the failed run left.
-    let kept = s(&j, "kept");
     if !kept.is_empty() {
-        let q = xin_graph::shell_word(job);
         match store.root().join(kept).exists() {
-            true => println!(
-                "failed   {}  (its outputs; `xin job enter {q}` opens a shell there)",
-                kept_dir(store, kept)
-            ),
-            false => println!("failed   {kept}: deleted (`xin failed gc`)"),
+            true => println!("failed   {}", kept_dir(store, kept)),
+            false => println!("failed   {kept}: deleted"),
         }
     }
-    match script_of(&recipe.argv) {
-        Some(_) => println!(
-            "script   (/bin/sh -e -o pipefail; `xin job show {} --script` prints only this)",
-            xin_graph::shell_word(job)
+    match (&script, file) {
+        (Some(_), Some((name, sub))) => {
+            let Some(Input::One(r)) = recipe.inputs.get(name) else {
+                unreachable!("script_file checks it")
+            };
+            let r = shown(r);
+            let path = match sub {
+                Some(sub) => r.path.join(sub),
+                None => r.path.clone(),
+            };
+            let job = r.producer.as_deref().unwrap_or("");
+            // A long inline script is kept as a literal (D-128): its text, as an inline one's.
+            if job.starts_with("xin-scripts/") {
+                println!("script   {}", shown_path(&path, ""));
+                for line in fs_err::read_to_string(&path).unwrap_or_default().lines() {
+                    println!("  {line}");
+                }
+            } else {
+                println!("script   {}  {}", job, shown_path(&path, ""));
+            }
+        }
+        (Some(t), None) => {
+            println!("script   /bin/sh -e -o pipefail -c");
+            for line in t.lines() {
+                println!("  {line}");
+            }
+        }
+        (None, _) => println!(
+            "command  {}",
+            recipe
+                .argv
+                .iter()
+                .map(|a| word(&lossy(a)))
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
-        None => println!(
-            "command  (`xin job show {} --script` prints only this)",
-            xin_graph::shell_word(job)
-        ),
-    }
-    for line in command.lines() {
-        println!("  {line}");
     }
     Ok(())
 }
 
 /// `xin job show <host>` for a fork host's id (D-91): each of its hosts (one per CPU count),
 /// its latest start and the script that runs its prelude.
-fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<()> {
-    let q = xin_graph::shell_word(host);
-    if !script_only {
-        println!(
-            "host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)"
-        );
-    }
-    if ids.is_empty() {
-        println!("ran      never: its jobs ran cold (or not here)");
-        return Ok(());
-    }
+fn show_hosts(store: &Store, host: &str, ids: &[Id], how: ShowAs) -> Res<()> {
+    let mut hosts = Vec::new();
     for ih in ids {
         let recipe = match store.recipe(ih).pass()? {
             Some(Value::Object(m)) => m,
@@ -467,15 +823,11 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
             },
             _ => String::new(),
         };
-        if script_only {
-            print!("{script}");
-            continue;
-        }
         let cpus = match recipe.get("cpus") {
             Some(Value::Int(n)) => *n,
             _ => 0,
         };
-        println!("identity {}  ({cpus} cpu(s))", short(ih));
+        // Its starts, in the order the store lists them.
         let runs: Vec<Entry> = store
             .exec_records(ih)
             .pass()?
@@ -485,33 +837,69 @@ fn show_hosts(store: &Store, host: &str, ids: &[Id], script_only: bool) -> Res<(
                 _ => None,
             })
             .collect();
-        match runs.last() {
-            Some(r) => {
-                let int = |k: &str| match r.get(k) {
-                    Some(Value::Int(i)) => Some(*i),
-                    _ => None,
-                };
-                let ready = int("ready_ms").map_or("its prelude didn't finish".to_owned(), |ms| {
-                    format!("prelude {:.1}s", ms as f64 / 1000.0)
-                });
-                let detail = match r.get("detail") {
-                    Some(Value::Str(d)) => format!(": {d}"),
-                    _ => String::new(),
-                };
-                println!(
-                    "ran      {} UTC, {:.1}s, {}{detail}; {ready}, {} job(s) forked  ({} start(s): `xin job log {q} --list`)",
-                    crate::log::utc(int("start_ms").unwrap_or(0)),
-                    int("wall_ms").unwrap_or(0) as f64 / 1000.0,
-                    s(r, "status"),
-                    int("forked").unwrap_or(0),
-                    runs.len(),
-                );
+        hosts.push((ih, script, cpus, runs));
+    }
+    match how {
+        ShowAs::Script => {
+            for (_, script, _, _) in &hosts {
+                print!("{script}");
             }
-            None => println!("ran      not yet"),
         }
-        println!("script   (/bin/sh -e -o pipefail; it runs the prelude, then serves its jobs)");
-        for line in script.lines() {
-            println!("  {line}");
+        ShowAs::Json => {
+            let list = hosts
+                .iter()
+                .map(|(ih, script, cpus, runs)| {
+                    Value::object([
+                        ("ih", Value::id(**ih)),
+                        ("recipe", Value::str(abs_path(&store.recipe_path(ih)))),
+                        ("cpus", Value::Int(*cpus)),
+                        ("runs", Value::Int(runs.len() as i64)),
+                        (
+                            "latest_run",
+                            runs.last().cloned().map_or(Value::Null, Value::Object),
+                        ),
+                        ("script", Value::str(script)),
+                    ])
+                })
+                .collect();
+            let v = Value::object([("host", Value::str(host)), ("hosts", Value::Array(list))]);
+            std::io::Write::write_all(&mut std::io::stdout(), &v.pretty()).pass()?;
+        }
+        ShowAs::Text => {
+            println!(
+                "host     {host}  (a fork host: its jobs fork from it once their shared prelude ran)"
+            );
+            if hosts.is_empty() {
+                println!("ran      never: its jobs ran cold (or not here)");
+            }
+            for (ih, script, cpus, runs) in &hosts {
+                println!("ih       {ih}  ({cpus} cpu(s))");
+                println!("recipe   {}", shown_path(&store.recipe_path(ih), ""));
+                match runs.last() {
+                    Some(r) => {
+                        let ready = match r.get("ready_ms") {
+                            Some(Value::Int(ms)) => format!("prelude {:.1}s", *ms as f64 / 1000.0),
+                            _ => "its prelude didn't finish".to_owned(),
+                        };
+                        let forked = match r.get("forked") {
+                            Some(Value::Int(n)) => *n,
+                            _ => 0,
+                        };
+                        println!(
+                            "ran      {}; {ready}, {forked} job(s) forked  (start {n} of {n})",
+                            ran_text(r),
+                            n = runs.len()
+                        );
+                    }
+                    None => println!("ran      not yet"),
+                }
+                println!(
+                    "script   /bin/sh -e -o pipefail -c  (it runs the prelude, then serves its jobs)"
+                );
+                for line in script.lines() {
+                    println!("  {line}");
+                }
+            }
         }
     }
     Ok(())

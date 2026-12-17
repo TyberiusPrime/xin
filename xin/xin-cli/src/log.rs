@@ -293,14 +293,12 @@ fn usage_short(rec: &BTreeMap<String, Value>) -> String {
     }
 }
 
-/// Everything measured about a run, in one line (`xin job show`, `xin job log --run`).
-pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
+/// Everything measured about a run, labelled (`xin job show`, one per line; `--json`).
+pub(crate) fn usage_parts(rec: &BTreeMap<String, Value>) -> Option<Vec<(&'static str, String)>> {
     let (u, s) = (used(rec, "cpu_user_us")?, used(rec, "cpu_system_us")?);
-    let mut parts = vec![format!(
-        "cpu {} (user {}, system {})",
-        secs(u + s),
-        secs(u),
-        secs(s)
+    let mut parts = vec![(
+        "cpu",
+        format!("{} (user {}, system {})", secs(u + s), secs(u), secs(s)),
     )];
     if let Some(m) = used(rec, "memory_peak_bytes") {
         let requested = match rec.get("resources") {
@@ -316,22 +314,37 @@ pub(crate) fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
         let of = requested
             .map(|q| format!(" of {} reserved", crate::util::human(q)))
             .unwrap_or_default();
-        parts.push(format!("peak memory {}{of}", crate::util::human(m)));
+        parts.push(("memory", format!("{} peak{of}", crate::util::human(m))));
     }
     if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used(rec, "write_bytes")) {
-        parts.push(format!(
-            "read {}, wrote {}",
-            crate::util::human(r),
-            crate::util::human(w)
+        parts.push((
+            "io",
+            format!(
+                "read {}, wrote {}",
+                crate::util::human(r),
+                crate::util::human(w)
+            ),
         ));
     }
     if let Some(p) = used(rec, "pids_peak") {
-        parts.push(format!("{p} process(es) at most"));
+        parts.push(("processes", format!("{p} at most")));
     }
     if let Some(k) = used(rec, "oom_kills").filter(|k| *k > 0) {
-        parts.push(format!("{k} killed for lack of memory"));
+        parts.push(("oom", format!("{k} killed for lack of memory")));
     }
-    Some(parts.join(", "))
+    Some(parts)
+}
+
+/// Everything measured about a run, in one line (`xin job log --run`).
+fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
+    let parts = usage_parts(rec)?;
+    Some(
+        parts
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 /// Every IH job `job` had in the snapshots of the history, in the order they first appear.

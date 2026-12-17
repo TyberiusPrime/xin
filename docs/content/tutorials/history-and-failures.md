@@ -139,19 +139,22 @@ run 1/1  2026-12-12 18:59:11 UTC      0.0s  cpu     0.0s  peak  412.0 KiB  exit 
 cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
 ```
 
-What the job is: its inputs, and its script as it ran, with `{sizes}` turned into `$in_sizes`:
+What the job is: its inputs (by job, and where they are in the store), what its run used,
+what the failed run left, and its script as it ran, with `{sizes}` turned into `$in_sizes`:
 
 ```console
 $ xin job show report
 job      report
 state    failed: exit code 1  (snapshot e45bccee)
-ih       ih_2fc9a94538ab
+ih       ih_2fc9a94538ab…
+recipe   .xin/store/d/2f/2fc9a94538ab….json
+base     base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base
+inputs   means  means  .xin/store/o/e2/e29be97667bb…
+         sizes  sizes  .xin/store/o/08/088e2facb9ee…
 outputs  out  -
-base     /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base
-inputs   means  means  oh_e29be97667bb
-         sizes  sizes  oh_088e2facb9ee
 …
-script   (/bin/sh -e -o pipefail; `xin job show 'report' --script` prints only this)
+failed   .xin/store/failed/2fc9a945/…/
+script   /bin/sh -e -o pipefail -c
   echo '# Group sizes' > report.md
   cat $in_sizes/size.tsv >> report.md
   echo '# Mean weight' >> report.md

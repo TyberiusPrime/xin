@@ -300,7 +300,9 @@ Options:
 ```text
 What a job is and what happened to it, and its script.
 
-State, outputs, base, inputs (by job), env, its latest run, and its script.
+State, exports, recipe, base, inputs (by job), arguments, env, outputs, its latest run and what it
+used, and its script. Objects are shown as paths into the store. `xin job log <job> --list` lists
+all runs.
 
 Usage: xin job show [OPTIONS] <JOB>
 
@@ -325,7 +327,11 @@ Options:
           [possible values: auto, always, never]
 
       --script
-          Print only the script (or command), e.g. to pipe it somewhere
+          Print only the script (or command) as it runs, e.g. to pipe it somewhere. For a script
+          file, the line that runs it
+
+      --json
+          Print it all as JSON: full ids, absolute paths, the latest run's record as stored
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`)

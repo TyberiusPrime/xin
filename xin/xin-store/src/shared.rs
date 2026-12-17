@@ -418,7 +418,7 @@ impl Store {
     }
 
     /// Where the recipe of `ih` is (`d/`).
-    pub(crate) fn recipe_path(&self, ih: &Id) -> std::path::PathBuf {
+    pub fn recipe_path(&self, ih: &Id) -> std::path::PathBuf {
         self.root()
             .join("d")
             .join(format!("{}.json", ih.digest.sharded_path()))
