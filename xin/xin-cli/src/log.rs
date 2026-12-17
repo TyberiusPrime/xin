@@ -62,9 +62,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                     return Ok(Target::Hosts(hosts));
                 }
                 return Err(err!(
-                    "{job} is not a job of snapshot {} (see `xin job history {}`)",
+                    "{job} is not a job of snapshot {} (see `xin job history {}`){}",
                     crate::format::snap8(snap),
-                    xin_graph::shell_word(job)
+                    xin_graph::shell_word(job),
+                    crate::snapshot::did_you_mean(store, job, Some(snap))
                 ));
             }
         },
@@ -165,8 +166,9 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         return Err(err!(
             "{what:?}: not a job, not a path into the store (in {} or another result view) and \
              not a hash prefix (≥ 4 hex characters). Failed jobs have no result; use the ih \
-             from `xin build` or `xin failed list`",
-            results.display()
+             from `xin build` or `xin failed list`{}",
+            results.display(),
+            crate::snapshot::did_you_mean(store, job, snap)
         ));
     }
     let prefix = prefix.to_ascii_lowercase();

@@ -20,6 +20,7 @@ mod snapshot;
 mod statusbar;
 mod store;
 mod style;
+mod suggest;
 mod util;
 mod watch;
 

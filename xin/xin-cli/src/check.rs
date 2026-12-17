@@ -1409,13 +1409,19 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
     let (snap, entry) = match given {
         Some(s) => (
             *s,
-            jobs(store, s)?
-                .1
-                .remove(job)
-                .with_context(|| format!("{job} is not a job of snapshot {}", snap8(s)))?,
+            jobs(store, s)?.1.remove(job).with_context(|| {
+                format!(
+                    "{job} is not a job of snapshot {}{}",
+                    snap8(s),
+                    crate::snapshot::did_you_mean(store, job, Some(s))
+                )
+            })?,
         ),
         None => latest_job(store, job)?.with_context(|| {
-            format!("{job}: not a job of any snapshot in the history (built yet?)")
+            format!(
+                "{job}: not a job of any snapshot in the history (built yet?){}",
+                crate::snapshot::did_you_mean(store, job, None)
+            )
         })?,
     };
     let ih = parse_id(HashKind::Ih, str_of(&entry, "ih"))

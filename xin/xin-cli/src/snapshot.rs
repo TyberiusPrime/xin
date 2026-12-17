@@ -1198,7 +1198,11 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
             if rows.is_empty() {
                 more();
                 let what = if many { "no job matches" } else { "not" };
-                println!("{job}: {what} in the last {} snapshot(s)", entries.len());
+                println!(
+                    "{job}: {what} in the last {} snapshot(s){}",
+                    entries.len(),
+                    did_you_mean(store, job, None)
+                );
                 return Ok(());
             }
             more();
@@ -1520,6 +1524,19 @@ impl<'s> Before<'s> {
         }
         None
     }
+}
+
+/// For a message saying `job` is not a job: the job ids of snapshot `snap` (default: the
+/// latest build) that look like it, as `"\n  did you mean: …?"`, or nothing.
+pub fn did_you_mean(store: &Store, job: &str, snap: Option<&Id>) -> String {
+    let snap = match snap {
+        Some(s) => Some(*s),
+        None => store.history().ok().and_then(|h| h.last().map(|e| e.snap)),
+    };
+    let Some((_, jobs)) = snap.and_then(|s| jobs(store, &s).ok()) else {
+        return String::new();
+    };
+    crate::suggest::did_you_mean(job, jobs.keys().map(String::as_str))
 }
 
 /// The most recent snapshot entry for `job`: (snapshot, entry).

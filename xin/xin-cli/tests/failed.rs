@@ -41,6 +41,26 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
         "{out}"
     );
     assert!(long.contains("│ 30\n") && !long.contains("│ 20\n"), "{out}");
+    // A job id that is almost one: the commands name the ones it may have meant.
+    for cmd in [
+        &["job", "show", "shrt"][..],
+        &["job", "log", "shrt"],
+        &["job", "enter", "shrt"],
+        &["check", "diff", "shrt"],
+    ] {
+        let o = xin(dir, cmd);
+        assert!(
+            !o.status.success() && text(&o).contains("\n  did you mean: short?"),
+            "{cmd:?}: {}",
+            text(&o)
+        );
+    }
+    let o = xin(dir, &["job", "history", "shrt"]);
+    assert!(
+        text(&o).contains("\n  did you mean: short?"),
+        "{}",
+        text(&o)
+    );
     // Each command on a line of its own, under the job id.
     assert!(
         long.contains("\n          script: \"xin job show 'long'\"\n          inspect: \"xin job enter 'long'\"\n"),

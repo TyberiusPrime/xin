@@ -209,13 +209,18 @@ fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
         Some(snap) => match jobs(store, snap)?.1.remove(job) {
             Some(j) => Ok((*snap, j)),
             None => Err(err!(
-                "{job} is not a job of snapshot {} (see `xin job history {}`)",
+                "{job} is not a job of snapshot {} (see `xin job history {}`){}",
                 snap8(snap),
-                xin_graph::shell_word(job)
+                xin_graph::shell_word(job),
+                crate::snapshot::did_you_mean(store, job, Some(snap))
             )),
         },
-        None => latest_job(store, job)?
-            .ok_or_else(|| err!("{job}: not a job of any snapshot in the history (built yet?)")),
+        None => latest_job(store, job)?.ok_or_else(|| {
+            err!(
+                "{job}: not a job of any snapshot in the history (built yet?){}",
+                crate::snapshot::did_you_mean(store, job, None)
+            )
+        }),
     }
 }
 
@@ -946,8 +951,12 @@ pub fn enter(
             }
         }
         None => {
-            let attempt = crate::failed::resolve_attempt(store, what)
-                .wrap(|e| format!("{what}: not a job of any snapshot, and {e}"))?;
+            let attempt = crate::failed::resolve_attempt(store, what).wrap(|e| {
+                format!(
+                    "{what}: not a job of any snapshot, and {e}{}",
+                    crate::snapshot::did_you_mean(store, what, None)
+                )
+            })?;
             xin_sandbox::enter_failed(store, sup, &attempt, None).pass()?
         }
     };
