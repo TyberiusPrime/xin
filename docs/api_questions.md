@@ -987,3 +987,30 @@ Format per entry:
     D-131.
 - **Refs:** D-75, D-76, D-131; `xin-py/py/xin/_run.py` (`_send_profile`), `xin-py/src/lib.rs`
   (the allowed `lib-dynload` modules).
+
+## A node inside a literal's text
+
+- **Q:** Why can't a literal's t-string contain a node (`ssh_keys: "{get_aspera()}/share/…"`)?
+  Isn't a literal just a text file being written?
+- **A:** It is just a text file, and that's the reason. A literal runs nothing: its files are
+  written at evaluation and its identity is the hash of that text (OH). A node has no fixed path
+  to write: in a job it's mounted at its input's place in the sandbox, which is known only when a
+  job runs with it as an input. A literal has no inputs, so it would also have no edge to the
+  node (nothing would keep it in the store or mount it). Put the node's path in where it is
+  known, in the job's script:
+  - write a placeholder in the literal (`ssh_keys: "@ASPERA@/share/…"`) and substitute it in the
+    script: `sed "s|@ASPERA@|{aspera}|" {config} > config.yaml`; or
+  - pass the value on the tool's command line instead of the config file, if the tool allows it.
+- **Refs:** D-85; `xin-py/py/xin/_core.py` (`render_text`).
+
+## What `args=` is
+
+- **Q:** Why must `args=` be a t-string? Aren't args just passed to the script on its command line?
+- **A:** They are put on the command line, but as shell text: `args` is a t-string in shell
+  syntax that gets added after the command (`… /tmp/xin-script.sh {reads} out.txt`). It is not
+  a list of argv strings. Nodes in it become their paths (and inputs of the job). Plain values
+  are inserted as they are, without quoting, so the shell splits and globs them. Use it for a
+  script that's a file (`xin.ingest("scripts/x.sh")`), where nothing is substituted, or to keep
+  an inline script's text the same across many jobs (`$1` in the script, the value in `args`),
+  so a long one is stored once (D-128).
+- **Refs:** D-63 (`args=`); `xin-py/py/xin/_core.py` (`_fields`, the `args` check).

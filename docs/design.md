@@ -3943,6 +3943,30 @@ a pin should follow it without downloading again.
   shared store only and print the pinned line; a `--id` that writes a job into a file is out
   (D-23: xin doesn't edit the program).
 
+**D-133. `args=` is a list, one item per argument** (refines D-63). `args` was a t-string in
+shell syntax, appended to the command: the shell split and globbed it, so `args=t"*"` expanded
+to the job's files, `$(…)` ran, and a value with a space became two arguments. Nothing needs
+that: a script that wants to split or glob does it itself, where it can be seen. And `args` is
+how a script's text stays the same across jobs (D-128: what differs goes in as `{x:env}` or
+`args`), so it is used for plain values from the program, which are exactly what shouldn't be
+parsed.
+- **Form:** `args=[reads, "out.txt", t"--min={cutoff}"]`, a list (or tuple). Each item is one
+  argument:
+  - a `str`, `int` or `float`: its text, quoted for the shell (`shlex.quote`);
+  - a node, an output, a `.path()` or a one-file literal (D-85): its path, as in a script;
+  - a list or dict of nodes: one argument per path (`$in_<name>`, whose paths are restricted to
+    characters the shell leaves alone);
+  - a t-string: one argument made of its parts: text quoted, nodes as their paths, `{x:env}` as
+    the variable. A list of nodes in it is an error (one argument can't be several paths): give
+    the list as an item of its own.
+- **Inputs are named** after the node's job id (its last segment) for a bare item, after the
+  expression in a t-string, as in scripts.
+- **The graph doesn't change:** the arguments are rendered into the `script` text (and into
+  `meta.fork.args`, D-91) as before, only quoted.
+- **A t-string or a `str` as `args` is an error** that shows the list form. No shell-syntax
+  escape hatch: a script that wants `$HOME` or `*` writes them itself.
+- The group (D-53) comes from the items' shapes, as from the template's before.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
