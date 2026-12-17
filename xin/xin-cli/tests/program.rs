@@ -1784,8 +1784,8 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
     assert_eq!(
         heads,
         [
-            "job", "state", "exports", "ih", "recipe", "base", "inputs", "args", "env", "outputs",
-            "ran", "used", "script"
+            "job", "state", "declared", "exports", "ih", "recipe", "base", "inputs", "args", "env",
+            "outputs", "ran", "used", "script"
         ],
         "{out}"
     );
@@ -1796,6 +1796,7 @@ sh.build("copy", script=xin.ingest("copy.sh"), args=[reads, "out.txt"], env={"MO
             .to_owned()
     };
     assert_eq!(line("exports"), "exports  default");
+    assert_eq!(line("declared"), "declared xinfile.py:5");
     assert!(
         line("ih").starts_with("ih       ih_") && line("ih").len() == 9 + 67,
         "{out}"

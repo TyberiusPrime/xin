@@ -24,21 +24,28 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    // All of a short stderr, under its own heading.
+    // All of a short stderr, under its own heading; an empty stdout says so.
+    let short = &out[out.find("FAILED    short").expect(&out)..];
     assert!(
-        out.contains(
-            "stderr, complete:\n          │ cat: can't open 'nope': No such file or directory\n"
+        short.contains(
+            "stderr: all 1 line(s)\n          │ cat: can't open 'nope': No such file or directory\n          stdout: (empty)\n"
         ),
         "{out}"
     );
-    // The end of a long one, saying it is the end.
+    // The end of a long one, saying it is the end and how to see all of it.
     let long = &out[out.find("FAILED    long").expect(&out)..];
     assert!(
-        long.contains("stderr, last 10 lines:\n          │ 21\n"),
+        long.contains(
+            "stderr: last 10 of 30 lines; all: \"xin job log 'long' --stderr\"\n          │ 21\n"
+        ),
         "{out}"
     );
     assert!(long.contains("│ 30\n") && !long.contains("│ 20\n"), "{out}");
-    assert!(long.contains("logs: \"xin job log 'long'\""), "{out}");
+    // Each command on a line of its own, under the job id.
+    assert!(
+        long.contains("\n          script: \"xin job show 'long'\"\n          inspect: \"xin job enter 'long'\"\n"),
+        "{out}"
+    );
 }
 
 #[test]

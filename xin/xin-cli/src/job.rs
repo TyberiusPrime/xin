@@ -541,6 +541,8 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
     let runs = records(store, &ih)?;
     let kept = s(&j, "kept");
     let file = script.as_deref().and_then(|t| script_file(t, &recipe));
+    // Where the graph program declared it, innermost call first.
+    let declared = crate::snapshot::declared_stack(store, &snap, job);
 
     if how == ShowAs::Json {
         let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
@@ -554,6 +556,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
             put("why", Value::str(s(&j, "why")));
         }
         put("snapshot", Value::str(snap.to_string()));
+        put("declared", strs(&declared));
         put("exports", strs(&exports));
         put("ih", Value::id(ih));
         put("recipe", Value::str(abs_path(&store.recipe_path(&ih))));
@@ -668,6 +671,11 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
         },
         snap8(&snap)
     );
+    let mut col = Column::new();
+    for (i, at) in declared.iter().enumerate() {
+        let called = if i == 0 { "" } else { "called from " };
+        col.line("declared", &format!("{called}{at}"));
+    }
     if !exports.is_empty() {
         println!("exports  {}", exports.join(", "));
     }

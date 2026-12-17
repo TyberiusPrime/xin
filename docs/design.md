@@ -2402,7 +2402,7 @@ child's own errors and warnings (xin's, about the program) came the same way.
 - **A command in a hint** names job ids shell-quoted (`'a/b'`, a `'` inside as `'\''`), so it
   can be pasted as it is, also once ids may hold characters a shell treats specially. In a
   build's `FAILED` lines, each command is in double quotes as a whole:
-  `logs: "xin job log 'align/s1'"    script: "xin job show 'align/s1'"`. Hints in prose keep
+  `script: "xin job show 'align/s1'"`. Hints in prose keep
   their backticks: `` `xin job history 'align/s1'` ``.
 
 **D-79. A failed job says where its outputs are** (refines D-34, D-78).
@@ -2420,6 +2420,14 @@ child's own errors and warnings (xin's, about the program) came the same way.
 - **A build's `FAILED` line** names the attempt's directory on a line of its own, before the
   commands, as a path (relative to the current directory when it is inside it):
   `outputs: .xin/store/failed/a7a8fc30/1796913191-f46994aa/`.
+- **The `FAILED` block** (`Progress::failed`, laid out by `util::Block`): under the job id,
+  indented to its column, the error, then one `name: value` line each (a value's further
+  lines aligned under its first): `time-till-failure`, `declared` (the program's call stack,
+  innermost first, `called from …` below), `stderr` (its last 10 lines behind a gutter, with
+  how many there are and the command for all of them; or `(empty)`), `stdout` (how many lines
+  and the command; or `(empty)`), `outputs`, `script`, `inspect`. A line without a value is
+  left out; a job that never ran (no ih) has only the error. `xin job show` has the same
+  `declared` stack (`--json`: `declared`, a list).
 - **`xin job show`** of a failed job has a `failed` line with the same path, or says it is
   gone (`xin failed gc`), and how to enter it. Its `ran` line already says how the run ended.
 - **`xin job enter`** takes a job id, that path (or the store-relative `failed/<name>/<attempt>`,

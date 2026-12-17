@@ -464,12 +464,28 @@ pub fn view(
     Ok(())
 }
 
-/// Where the graph of snapshot `snap` declared `job` (see `Graph::declared`).
-pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
+/// The graph of snapshot `snap`, parsed again.
+fn graph_of(store: &Store, snap: &Id) -> Option<xin_graph::Graph> {
     let (m, _) = jobs(store, snap).ok()?;
     let graph = Id::parse_as(HashKind::Oh, s(&m, "graph")).ok()?;
     let text = fs::read_to_string(store.object_path(&graph)).ok()?;
-    xin_graph::parse(&text).ok()?.declared(job)
+    xin_graph::parse(&text).ok()
+}
+
+/// Where the graph of snapshot `snap` declared `job` (see `Graph::declared`).
+pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
+    graph_of(store, snap)?.declared(job)
+}
+
+/// Where the graph of snapshot `snap` declared `job`: its call stack, innermost call first
+/// (see `Graph::declared_stack`).
+pub fn declared_stack(store: &Store, snap: &Id, job: &str) -> Vec<String> {
+    graph_of(store, snap)
+        .and_then(|g| {
+            g.declared_stack(job)
+                .map(|s| s.into_iter().map(str::to_owned).collect())
+        })
+        .unwrap_or_default()
 }
 
 /// The view a snapshot's build targeted: its graph and targets, parsed again.

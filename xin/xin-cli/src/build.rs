@@ -18,7 +18,7 @@ use xin_store::{Id, Pass, Report, Store};
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
-use crate::util::{human, parse_memory, supervisor};
+use crate::util::{Block, human, parse_memory, supervisor};
 use crate::{Res, complete, err, interrupt, job, keys, log, snapshot, statusbar, style, watch};
 use xin_sandbox::cgroup::Supervisor;
 
@@ -830,75 +830,14 @@ impl Progress<'_> {
                 kept,
                 record,
                 wall,
-            } => {
-                // The job and where it was declared, then the error on lines of its own, under
-                // the job id (a command xin ran first, on one line), then where to look.
-                let why = why
-                    .trim_end()
-                    .lines()
-                    .map(|l| {
-                        if l.is_empty() {
-                            String::new()
-                        } else {
-                            format!("          {l}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                // D-78: each command in double quotes, the job id shell-quoted in it.
-                let q = xin_graph::shell_word(id);
-                let enter = if kept.is_some() {
-                    format!("    inspect: \"xin job enter {q}\"")
-                } else {
-                    String::new()
-                };
-                // D-79: where its outputs are.
-                let outputs = match kept {
-                    Some(rel) => format!("\n          outputs: {}", job::kept_dir(store, rel)),
-                    None => String::new(),
-                };
-                // Without an ih nothing ran (a nix node, an input that failed to resolve): no
-                // log or script to point to, the error above is all there is.
-                let hints = if ih.is_some() {
-                    format!(
-                        "\n          logs: \"xin job log {q}\"\n       script: \"xin job show {q}\"{enter}"
-                    )
-                } else {
-                    String::new()
-                };
-                let declared = self.declared(id);
-                // The end of its stderr, which usually says what went wrong.
-                let tail = match record
-                    .as_deref()
-                    .and_then(|r| log::stderr_tail(store, r, STDERR_TAIL))
-                {
-                    Some((lines, more)) => format!(
-                        "\n          stderr{}:\n{}",
-                        if more {
-                            format!(", last {} lines", lines.len())
-                        } else {
-                            ", complete".to_string()
-                        },
-                        lines
-                            .iter()
-                            .map(|l| format!("          │ {l}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ),
-                    None => String::new(),
-                };
-                let str_wall = if ih.is_some() {
-                    format!(
-                        "\n          time-till-failure: {}",
-                        crate::statusbar::duration(*wall)
-                    )
-                } else {
-                    String::new()
-                };
-                format!(
-                    "FAILED    {id}{str_wall}\n         {declared}\n{why}{tail}\n{outputs}{hints}\n"
-                )
-            }
+            } => self.failed(
+                id,
+                why,
+                ih.is_some(),
+                kept.as_deref(),
+                record.as_deref(),
+                *wall,
+            ),
             Status::Blocked { ih } => format!(
                 "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
                 short(ih)
@@ -914,6 +853,73 @@ impl Progress<'_> {
         })
     }
 
+    /// The `FAILED` block of a job: the error under the job id, how long it ran, where it was
+    /// declared, the end of its stderr, its stdout, then where to look further. `ran`: it has
+    /// an ih (without one nothing ran: a nix node, an input that failed to resolve, and the
+    /// error is all there is).
+    fn failed(
+        &self,
+        id: &str,
+        why: &str,
+        ran: bool,
+        kept: Option<&str>,
+        record: Option<&str>,
+        wall: std::time::Duration,
+    ) -> String {
+        // D-78: each command in double quotes, the job id shell-quoted in it.
+        let q = xin_graph::shell_word(id);
+        let mut b = Block::new(&format!("FAILED    {id}"));
+        b.indented(why.trim_end());
+        if ran {
+            b.field("time-till-failure", &statusbar::duration(wall));
+        }
+        let stack = self.current.borrow().declared_stack(id).map(|s| {
+            let (at, callers) = s.split_first().expect("a stack is not empty");
+            std::iter::once(at.to_string())
+                .chain(callers.iter().map(|c| format!("called from {c}")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        b.optional_field("declared", stack);
+        let tail = |which| record.and_then(|r| log::log_tail(self.store, r, which, STDERR_TAIL));
+        // The end of its stderr, which usually says what went wrong.
+        match tail("stderr") {
+            Some(t) if t.total == 0 => b.field("stderr", "(empty)"),
+            Some(t) if t.lines.len() < t.total => {
+                b.field(
+                    "stderr",
+                    &format!(
+                        "last {} of {} lines; all: \"xin job log {q} --stderr\"",
+                        t.lines.len(),
+                        t.total
+                    ),
+                );
+                b.indented(&quoted(&t.lines));
+            }
+            Some(t) => {
+                b.field("stderr", &format!("all {} line(s)", t.total));
+                b.indented(&quoted(&t.lines));
+            }
+            None if ran => b.field("logs", &format!("\"xin job log {q}\"")),
+            None => {}
+        }
+        match tail("stdout") {
+            Some(t) if t.total == 0 => b.field("stdout", "(empty)"),
+            Some(t) => b.field(
+                "stdout",
+                &format!("{} line(s): \"xin job log {q} --stdout\"", t.total),
+            ),
+            None => {}
+        }
+        // D-79: where its outputs are.
+        b.optional_field("outputs", kept.map(|rel| job::kept_dir(self.store, rel)));
+        if ran {
+            b.field("script", &format!("\"xin job show {q}\""));
+        }
+        b.optional_field("inspect", kept.map(|_| format!("\"xin job enter {q}\"")));
+        b.finish() + "\n"
+    }
+
     /// ` (<where>)`: where the graph program declared a job, innermost call first.
     fn declared(&self, id: &str) -> String {
         self.current
@@ -922,6 +928,15 @@ impl Progress<'_> {
             .map(|d| format!(" ({d})"))
             .unwrap_or_default()
     }
+}
+
+/// Log lines behind a gutter.
+fn quoted(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| format!("│ {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `; snapshot <id>`, or nothing for an IFD round.

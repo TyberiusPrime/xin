@@ -111,12 +111,16 @@ ingested  data/samples.tsv  8a4b51ab9065 (unchanged)
 nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy3zq-base (Pinned)
 cached    means  e29be97667bb
 cached    sizes  088e2facb9ee
-FAILED    report (xinfile.py:30)
+FAILED    report
           exit code 1
-          stderr:
+          time-till-failure: 0.1s
+          declared: xinfile.py:30
+          stderr: all 1 line(s)
           │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
+          stdout: (empty)
           outputs: .xin/store/failed/2fc9a945/1797101951-8d553695/
-          logs: "xin job log 'report'"    script: "xin job show 'report'"    inspect: "xin job enter 'report'"
+          script: "xin job show 'report'"
+          inspect: "xin job enter 'report'"
 --- graph done: ✘ 5 nodes (1 failed) in 0.4s; snapshot e45bccee
     xin-results-partial/: 0 of 1 entries; left out:
       report: failed

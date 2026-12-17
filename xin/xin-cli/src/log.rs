@@ -697,10 +697,17 @@ pub fn log(
     Ok(true)
 }
 
-/// The last lines of a run's stderr, for the `FAILED` line of a build: `(lines, more)`, where
-/// `more` says the log has lines before them. Reads at most the last 64 KiB. `None` without a
-/// record or an stderr log, or when it is empty.
-pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<String>, bool)> {
+/// The end of one of a run's logs, for the `FAILED` block of a build.
+pub(crate) struct Tail {
+    /// Its last lines (at most the `n` asked for), without blank ones at the end.
+    pub lines: Vec<String>,
+    /// How many lines the whole log has.
+    pub total: usize,
+}
+
+/// The last `n` lines of log `which` (`stdout`, `stderr`) of the run whose execution record is
+/// at `record`; `None` without a record or that log.
+pub(crate) fn log_tail(store: &Store, record: &str, which: &str, n: usize) -> Option<Tail> {
     use std::io::Read;
     const WINDOW: usize = 64 * 1024;
     const WIDTH: usize = 200;
@@ -712,7 +719,7 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
     let Some(Value::Object(logs)) = rec.get("logs") else {
         return None;
     };
-    let Some(Value::Str(id)) = logs.get("stderr") else {
+    let Some(Value::Str(id)) = logs.get(which) else {
         return None;
     };
     let f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
@@ -720,18 +727,24 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
     let mut buf = [0u8; WINDOW];
     let mut pos = 0;
     let mut total = 0;
+    let mut newlines = 0;
+    let mut last = b'\n';
     loop {
         let read_bytes = dec.read(&mut buf[pos..]).ok()?;
         if read_bytes == 0 {
             break;
         }
+        let got = &buf[pos..pos + read_bytes];
+        newlines += got.iter().filter(|&&b| b == b'\n').count();
+        last = got[read_bytes - 1];
         pos = (pos + read_bytes) % WINDOW;
         total += read_bytes;
     }
+    // A last line without a newline counts too.
+    let total_lines = newlines + usize::from(last != b'\n');
     let tail = if total <= WINDOW {
         &buf[..total]
     } else {
-        //buf.rotate_right(WINDOW -pos);
         buf.rotate_left(pos);
         &buf
     };
@@ -749,18 +762,17 @@ pub(crate) fn stderr_tail(store: &Store, record: &str, n: usize) -> Option<(Vec<
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
-    if lines.is_empty() {
-        return None;
-    }
-    let more = total > WINDOW || lines.len() > n;
-    let tail = lines[lines.len().saturating_sub(n)..]
+    let lines = lines[lines.len().saturating_sub(n)..]
         .iter()
         .map(|l| match l.char_indices().nth(WIDTH) {
             Some((i, _)) => format!("{}…", &l[..i]),
             None => (*l).to_owned(),
         })
         .collect();
-    Some((tail, more))
+    Some(Tail {
+        lines,
+        total: total_lines,
+    })
 }
 
 fn short(id: &Id) -> String {

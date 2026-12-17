@@ -23,16 +23,20 @@ Format per entry:
   which become content-addressed logs in the store (`l/<sh>/<hex>`), failed runs included.
   The execution record in `x/` points to them, and the snapshot records the failed job
   together with its IH.
-  - `xin build` prints `FAILED <job>: <why>` followed by
-    `outputs: .xin/store/failed/<ih-prefix>/<attempt>/` (D-79: the kept attempt, a real path; `xin job enter` takes it too), then `logs: "xin job log '<job>'"    script: "xin job show '<job>'"    inspect: "xin job enter '<job>'"` (quoted since D-78).
+  - `xin build` prints a `FAILED <job>` block: the error, how long it ran, where the program
+    declared the job, the end of its stderr and the command for all of it, the size of its
+    stdout and the command for it, then `outputs: .xin/store/failed/<ih-prefix>/<attempt>/`
+    (D-79: the kept attempt, a real path; `xin job enter` takes it too), `script: "xin job
+    show '<job>'"` and `inspect: "xin job enter '<job>'"`, each on its own line.
   - `xin job log <job>` lists the runs on stderr and prints the latest run's stdout, then its
     stderr, each under a header (see "no stdout in `xin job log env`" below). `--stdout` or
     `--stderr` prints just one, `--all` prints every run, `--list` only lists them.
     The argument may also be `<job>:<output>`, an OH or IH prefix, or a path in the result view.
   - The failed run's *outputs* (not the logs) are kept, writable, at
     `<store>/failed/<ih-prefix>/<ts>-<rand>/<output>`, with `stdout.log` and `stderr.log` beside them (D-79). `xin job enter` reopens the sandbox on them.
-  - The `FAILED` line itself shows the end of the run's stderr (up to 10 lines, under
-    `stderr:` or `stderr, last 10 lines:`), so the common case needs no second command.
+  - The `FAILED` block itself shows the end of the run's stderr (up to 10 lines, under
+    `stderr: all 3 line(s)` or `stderr: last 10 of 240 lines; all: "xin job log '<job>'
+    --stderr"`), so the common case needs no second command.
 - **Refs:** D-34 (failed builds), D-38 (snapshots record failed jobs), §7.2 Logs,
   §7.5 / `xin job log`; `xin-sandbox/src/exec.rs` (capture), `xin-cli/src/build.rs` (FAILED line).
 

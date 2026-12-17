@@ -9,12 +9,16 @@ A failed job is reported with where it was declared, the end of its stderr, and 
 commands to go further:
 
 ```text
-FAILED    report (xinfile.py:30)
+FAILED    report
           exit code 1
-          stderr:
+          time-till-failure: 0.1s
+          declared: xinfile.py:30
+          stderr: all 1 line(s)
           │ cat: ../../08/088e2facb9ee…/size.tsv: No such file or directory
+          stdout: (empty)
           outputs: .xin/store/failed/2fc9a945/1797101951-8d553695/
-          logs: "xin job log 'report'"    script: "xin job show 'report'"    inspect: "xin job enter 'report'"
+          script: "xin job show 'report'"
+          inspect: "xin job enter 'report'"
 ```
 
 Jobs that need its output are *skipped*; everything else is still built. The results that

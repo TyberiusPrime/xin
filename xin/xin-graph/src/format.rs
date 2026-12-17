@@ -431,6 +431,13 @@ impl Graph {
         }
     }
 
+    /// Where the graph program declared node `id`: the call stack, innermost call first
+    /// (`["lib.py:10", "xinfile.py:58"]`), if the graph says.
+    pub fn declared_stack(&self, id: &str) -> Option<Vec<&str>> {
+        let stack = self.locations.get(id).filter(|l| !l.is_empty())?;
+        Some(stack.iter().rev().map(String::as_str).collect())
+    }
+
     /// Where the graph program declared node `id`, for messages: `"lib.py:10, called from
     /// xinfile.py:58"` (innermost call first), if the graph says.
     pub fn declared(&self, id: &str) -> Option<String> {
@@ -2611,6 +2618,8 @@ mod tests {
         );
         assert_eq!(g.declared("b").as_deref(), Some("main.py:2"));
         assert_eq!(g.declared("c"), None);
+        assert_eq!(g.declared_stack("a"), Some(vec!["lib.py:3", "main.py:9"]));
+        assert_eq!(g.declared_stack("c"), None);
         errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));
         errors.push(err(r#"{"xin":2,"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"nodes":{} "#));
