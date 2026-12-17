@@ -237,13 +237,13 @@ pub fn job_entry(st: &Status) -> Value {
             ih,
             record,
             kept,
-            wall
+            wall,
         } => {
             m.push(("ih", ih.map_or(Value::Null, Value::id)));
             m.push(("why", Value::str(why)));
             m.push(("record", opt_str(record)));
             m.push(("kept", opt_str(kept)));
-            m.push(("wall", Value::str(format!("{:.2}s",wall.as_secs_f32()))));
+            m.push(("wall", Value::str(format!("{:.2}s", wall.as_secs_f32()))));
         }
         Status::Blocked { ih } => m.push(("ih", Value::id(*ih))),
         Status::Differs { ih, record, .. } => {

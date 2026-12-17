@@ -961,7 +961,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     ih,
                     record,
                     kept,
-                    wall
+                    wall,
                 },
                 v,
             )) if self.retried.contains(id) => Ok((

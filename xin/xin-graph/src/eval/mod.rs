@@ -412,7 +412,7 @@ fn failed_status(ih: Option<Id>, why: impl Into<String>) -> Status {
         ih,
         record: None,
         kept: None,
-        wall: Duration::from_secs(0)
+        wall: Duration::from_secs(0),
     }
 }
 
