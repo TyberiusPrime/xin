@@ -15,6 +15,26 @@ pub(crate) fn nix_cmd() -> Command {
     c
 }
 
+/// Nix's build log of `path` and where it came from (`daemon` when built here, else a binary
+/// cache's URL), as `nix log` finds it: binary caches are asked too (network). `None` when Nix
+/// has none, or isn't there.
+pub fn build_log(path: &str) -> Option<(Vec<u8>, String)> {
+    let out = nix_cmd()
+        .args(["log", path])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let from = err
+        .lines()
+        .find_map(|l| l.rsplit_once(" from '"))
+        .map(|(_, f)| f.trim_end_matches('\'').to_owned());
+    Some((out.stdout, from.unwrap_or_else(|| "Nix".to_owned())))
+}
+
 /// A command as one line of shell: quoted where needed, so it reads (and pastes) as one;
 /// an argument with newlines or other control characters as `$'…'`.
 pub(crate) fn describe(cmd: &Command) -> String {

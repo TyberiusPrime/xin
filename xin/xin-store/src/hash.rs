@@ -213,7 +213,9 @@ id_of_kind!(
     /// An `ih_` id.
     Ih,
     /// A `blob_` id.
-    Blob
+    Blob,
+    /// A `log_` id.
+    Log
 );
 
 #[cfg(test)]

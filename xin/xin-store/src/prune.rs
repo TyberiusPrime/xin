@@ -264,7 +264,15 @@ impl<'a> Plan<'a> {
                 .nix_import(&p)?
                 .ok_or_else(|| StoreError::NixNotImported(p.clone()))?;
             // An archived path takes what it was made from along (D-106).
-            archives.extend(sources.nix_archive(&p)?);
+            if let Some(a) = sources.nix_archive(&p)? {
+                // Its Nix build log comes along, from whichever store has it.
+                if let Some(log) = a.log
+                    && let Some(si) = srcs.iter().position(|s| s.log_path(&log).exists())
+                {
+                    records.insert((si, sharded("l", &log, ".zst")));
+                }
+                archives.push(a);
+            }
             nix.insert(p, rec);
         }
         // Each object from its store, after what it references; an object's Nix references

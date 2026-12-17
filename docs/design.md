@@ -3363,11 +3363,16 @@ as nothing roots them. `xin store nix archive` captures both.
      Nix paths already. Sources fetched *during* evaluation (`fetchTree` in an expression,
      import-from-derivation) are not seen (§9, "Flake issues").
   
+  5. **Build log.** Nix's build log of the path (`nix log`: the daemon's, or a binary
+     cache's), stored in `l/` like a job's. Nix drops it with the path, a cache whenever it
+     likes; `xin job log <nix node>` reads the archived one first. Archives made before
+     logs were kept get theirs on the next `xin store nix archive`.
+  
   Each archived path is recorded in `n/<sh>/<nix-basename>.archive.json`:
-  `{v, store_path, drv, sources: {"": …, "<input path>": …}, paths: [...], at_ms}`; `paths`
-  is everything of steps 1–4 (closed over Nix references by the import records). GC
-  (D-41) and pruned clones (D-100) follow it: a live Nix path keeps its archive. The sandbox
-  doesn't: a job still mounts only the runtime closure.
+  `{v, store_path, drv, sources: {"": …, "<input path>": …}, paths: [...], at_ms, log?}`;
+  `paths` is everything of steps 1–4 (closed over Nix references by the import records). GC
+  (D-41), history pruning (D-105) and pruned clones (D-100) follow it: a live Nix path keeps
+  its archive and its log. The sandbox doesn't: a job still mounts only the runtime closure.
 - **Command.** `xin store nix archive [JOB…]` archives the `nix` nodes of `xin.lock` (those
   used by the given jobs), `-n` lists what it would do. Archived paths are skipped, so running
   it again after a re-pin archives only what is new. It needs the host's Nix and, for what

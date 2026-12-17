@@ -125,6 +125,30 @@ $ xin lock update --all              # every pin
 
 The next build resolves again. Jobs whose tools came out the same don't run.
 
+## Keep the tools in the project's store
+
+By default xin keeps the tools in this machine's Nix store: it only stops Nix from deleting
+them. A store moved to another machine, or a clone given away, then still needs them from Nix.
+To make the project's store carry them itself:
+
+```console
+$ xin store nix archive -n          # what it would copy
+$ xin store nix archive             # every nix node of xin.lock
+$ xin store nix archive tools/base  # only the pins these jobs use
+```
+
+For each tool this copies into the xin store:
+
+- the tool and everything it needs at run time; jobs then use these copies, even after Nix
+  has deleted its own;
+- what it was made from: its derivations, the downloads its build started from, and the
+  flake's source with all its inputs (nixpkgs included), so it can be built again later;
+- Nix's build log, which `xin job log <nix node>` then shows from the store.
+
+Run it again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
+doesn't have any more, the network); using the copies doesn't. A
+[pruned clone](../publish/) warns when a tool is not archived.
+
 ## Try an expression without a project
 
 ```console

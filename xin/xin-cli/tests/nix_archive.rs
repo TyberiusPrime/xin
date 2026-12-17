@@ -25,6 +25,7 @@ const FLAKE: &str = r#"{
     };
   in {
     packages.${system}.default = sh "tool" ''
+      echo building the tool
       mkdir -p $out
       read d < ${download}
       echo "$d, $(cat ${./note.txt})" > $out/note
@@ -132,6 +133,19 @@ fn archive_copies_what_a_nix_node_was_made_from() {
         ["", "bb"]
     );
     assert!(rec.drv.as_ref().is_some_and(|d| d.name() == "tool.drv"));
+    // Nix's build log is kept with it, and `xin job log` shows it from there.
+    let log = rec.log.expect("the build log archived");
+    assert!(
+        String::from_utf8_lossy(&store.read_log_bytes(&log).unwrap()).contains("building the tool")
+    );
+    let o = xin(dir, &["job", "log", "tool"]);
+    assert!(
+        o.status.success()
+            && String::from_utf8_lossy(&o.stdout).contains("building the tool")
+            && String::from_utf8_lossy(&o.stderr).contains("from this store's archive"),
+        "{}",
+        text(&o)
+    );
     // Everything is copied, the tool included, and its root is gone: the copy is the authority.
     for p in rec.paths.iter().chain([&rec.path]) {
         let i = store
@@ -198,6 +212,10 @@ fn archive_copies_what_a_nix_node_was_made_from() {
     assert!(!text(&o).contains("only rooted"), "{}", text(&o));
     let clone = Store::open(&dir.join("copied"), None).unwrap();
     assert_eq!(clone.nix_archive(&tool).unwrap().as_ref(), Some(&rec));
+    assert!(
+        clone.read_log_bytes(&rec.log.unwrap()).is_some(),
+        "the build log"
+    );
     for p in rec.paths.iter().chain([&tool]) {
         assert!(clone.nix_available(p), "{p}: not in the clone");
     }

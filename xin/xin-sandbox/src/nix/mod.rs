@@ -23,8 +23,8 @@ use xin_store::{
 };
 
 use crate::exec::PLATFORM;
-pub use run::available;
 use run::nix_string;
+pub use run::{available, build_log};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NixError {

@@ -14,7 +14,7 @@ use serde_with::serde_as;
 
 use crate::canon::Value;
 use crate::codec::{from_slice, to_value};
-use crate::hash::{Id, Oh, SHARD_CHARS};
+use crate::hash::{Id, Log, Oh, SHARD_CHARS};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
 use crate::store::{Result, Store, StoreError};
@@ -220,9 +220,12 @@ pub struct NixArchive {
     pub paths: Vec<NixPath>,
     /// When (unix ms).
     pub at_ms: i64,
+    /// Nix's build log of `path`, in `l/`, if Nix had one (built here, or a binary cache's).
+    pub log: Option<Id>,
 }
 
-/// The record as written (`drv` is `null` when absent).
+/// The record as written (`drv` is `null` when absent; `log` left out).
+#[serde_as]
 #[derive(Serialize, Deserialize)]
 struct NixArchiveRec {
     #[serde(default)]
@@ -232,6 +235,9 @@ struct NixArchiveRec {
     sources: BTreeMap<String, NixPath>,
     paths: Vec<NixPath>,
     at_ms: i64,
+    #[serde_as(as = "Option<Log>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log: Option<Id>,
 }
 
 impl From<NixArchive> for NixArchiveRec {
@@ -243,6 +249,7 @@ impl From<NixArchive> for NixArchiveRec {
             sources: a.sources,
             paths: a.paths,
             at_ms: a.at_ms,
+            log: a.log,
         }
     }
 }
@@ -255,6 +262,7 @@ impl From<NixArchiveRec> for NixArchive {
             sources: r.sources,
             paths: r.paths,
             at_ms: r.at_ms,
+            log: r.log,
         }
     }
 }
@@ -317,6 +325,19 @@ impl Store {
 
     pub fn nix_archive(&self, p: &NixPath) -> Result<Option<NixArchive>> {
         self.nix_rec(self.nix_archive_path(p))
+    }
+
+    /// The Nix build logs the archive records of this store keep.
+    pub(crate) fn nix_archive_logs(&self) -> Result<BTreeSet<Id>> {
+        let mut out = BTreeSet::new();
+        for e in crate::keep::sharded_entries(self, "n")? {
+            if e.file_name().to_string_lossy().ends_with(".archive.json")
+                && let Some(a) = self.nix_rec::<NixArchive>(e.path())?
+            {
+                out.extend(a.log);
+            }
+        }
+        Ok(out)
     }
 
     /// Copy the Nix path of `rec` into this store as an object and record it as `copied`

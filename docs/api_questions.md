@@ -1030,6 +1030,8 @@ Format per entry:
   sources with all its inputs. xin's GC and pruned clones keep all of it; a pruned clone warns
   about paths that are still only rooted. `xin push` always sends Nix paths as copies, so a
   server's store is self-contained.
+  The archive also keeps Nix's build log, which `xin job log <nix node>` then reads from the
+  store.
   - **Not yet:** putting a copy back into a Nix store (planned via a NAR and
     `nix-store --import`), and restoring or checking an archive offline
     (a planned `xin store nix verify-archive`). Copies aren't deduplicated across paths: two

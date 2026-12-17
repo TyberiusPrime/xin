@@ -9,7 +9,9 @@ use std::path::Path;
 use std::process::Command;
 
 use serde::Deserialize;
-use xin_store::{LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value};
+use xin_store::{
+    Id, LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value,
+};
 
 use super::{ExprInput, ExprSpec, NixError, NixSpec, Select, parse_paths, parse_pin, run};
 
@@ -148,6 +150,17 @@ pub struct Archived {
 /// Archive the pinned paths of `node` that aren't archived yet (D-106). Returns one entry
 /// per path archived now.
 pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
+    // Archives made before their build logs were kept get them now.
+    for p in &node.paths {
+        if let Ok(Some(mut a)) = store.nix_archive(p)
+            && a.log.is_none()
+            && a.drv.is_some()
+            && let Some(log) = keep_log(store, p)?
+        {
+            a.log = Some(log);
+            store.put_nix_archive(&a).pass()?;
+        }
+    }
     let todo: Vec<&NixPath> = node
         .paths
         .iter()
@@ -311,6 +324,12 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         let mut paths: BTreeSet<NixPath> = mine;
         paths.extend(sources.values().cloned());
         paths.remove(p);
+        // Its build log: Nix keeps it only as long as it keeps the path (a cache's, as long
+        // as the cache does). A path no derivation makes was never built.
+        let log = match &drv {
+            Some(_) => keep_log(store, p)?,
+            None => None,
+        };
         store
             .put_nix_archive(&NixArchive {
                 path: p.clone(),
@@ -318,6 +337,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
                 sources: sources.clone(),
                 paths: paths.into_iter().collect(),
                 at_ms,
+                log,
             })
             .pass()?;
         store.remove_nix_root(p).pass()?;
@@ -337,6 +357,14 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
         first.copied_bytes = copied_bytes;
     }
     Ok(done)
+}
+
+/// Nix's build log of `p`, stored in `l/`, if Nix has one.
+fn keep_log(store: &Store, p: &NixPath) -> Result<Option<Id>> {
+    match run::build_log(p.as_str()) {
+        Some((text, _)) if !text.is_empty() => Ok(Some(store.put_log(&text).pass()?)),
+        _ => Ok(None),
+    }
 }
 
 /// Copy every path of `infos` into `store`, each after its references. Returns how many

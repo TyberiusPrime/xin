@@ -1374,6 +1374,14 @@ impl Store {
         Ok(rel)
     }
 
+    /// The bytes of a log in `l/`, if it is there.
+    pub fn read_log_bytes(&self, id: &Id) -> Option<Vec<u8>> {
+        let mut dec = zstd::Decoder::new(std::fs::File::open(self.log_path(id)).ok()?).ok()?;
+        let mut buf = Vec::new();
+        dec.read_to_end(&mut buf).ok()?;
+        Some(buf)
+    }
+
     ///read the log by it's l/ hash.
     pub fn read_log(&self, id: &Id) -> Option<String> {
         let dec = &mut zstd::Decoder::new(std::fs::File::open(self.log_path(id)).ok()?).ok()?;
@@ -1393,6 +1401,13 @@ impl Store {
         let placed = self.place(&self.log_path(&id), Content::File(path), true);
         let _ = fs::remove_file(path);
         placed.map(|_| id)
+    }
+
+    /// Store `data` as a log in `l/` (zstd compressed; the id hashes the uncompressed bytes).
+    pub fn put_log(&self, data: &[u8]) -> Result<Id> {
+        let id = Id::new(HashKind::Log, Digest(*blake3::hash(data).as_bytes()));
+        self.place(&self.log_path(&id), Content::Bytes(data), true)
+            .map(|_| id)
     }
 
     /// Write-once file (records, recipes, claims): staged in our lease, then linked into

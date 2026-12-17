@@ -273,6 +273,8 @@ impl Store {
                 }
             }
         }
+        // Archived Nix paths' build logs (D-106) stay with their archives.
+        kept_logs.extend(self.nix_archive_logs()?);
         let dead: Vec<Id> = known
             .iter()
             .filter(|ih| !live.contains(ih))

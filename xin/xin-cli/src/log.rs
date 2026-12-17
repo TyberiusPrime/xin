@@ -32,23 +32,18 @@ pub(crate) enum Target {
     },
 }
 
-/// Nix's build log of `path` and where it came from (`daemon`, a binary cache URL), if it has
-/// one. Asks Nix as `nix log` would, so binary caches are consulted too (network).
-fn nix_log(path: &str) -> Option<(Vec<u8>, String)> {
-    let out = std::process::Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command", "log", path])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+/// Nix's build log of `path` and where it came from: the store's archive of it (D-106), else
+/// Nix (built here, or a binary cache).
+fn nix_log(store: &Store, path: &str) -> Option<(Vec<u8>, String)> {
+    let archived = xin_store::NixPath::new(path)
+        .ok()
+        .and_then(|p| store.nix_archive(&p).ok().flatten())
+        .and_then(|a| a.log)
+        .and_then(|log| store.read_log_bytes(&log));
+    match archived {
+        Some(text) => Some((text, "this store's archive".to_owned())),
+        None => xin_sandbox::nix::build_log(path),
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    let from = err
-        .lines()
-        .find_map(|l| l.rsplit_once(" from '"))
-        .map(|(_, f)| f.trim_end_matches('\'').to_owned());
-    Some((out.stdout, from.unwrap_or_else(|| "Nix".to_owned())))
 }
 
 /// `job[:output]` (its latest appearance in the history, or in snapshot `snap`), a path in the
@@ -447,7 +442,7 @@ pub fn log(
     match target {
         // Nix built (or substituted) it: its log is Nix's build log, which Nix keeps itself.
         Target::Nix { job, path } => {
-            let Some((text, from)) = nix_log(&path) else {
+            let Some((text, from)) = nix_log(store, &path) else {
                 return Err(err!(
                     "{job} is a nix node: Nix provided {path}, and has no build log for it \
                      (substituted from a cache that keeps none, or its log was removed)"
