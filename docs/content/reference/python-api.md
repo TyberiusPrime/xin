@@ -311,6 +311,7 @@ def netbuild(
     trace: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
+    secrets: Secret | str | Sequence[Secret | str] | None = None,
 ) -> Node
 ```
 
@@ -329,6 +330,10 @@ new one. `oh` (`"oh_…"`) writes the expected output into the graph instead.
 `hosts`: the servers it downloads from (`"example.org"`, or a list), as a hint: it waits for
 their fetches and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows
 more. Changing it never runs it again.
+
+`secrets`: the secrets it reads (`xin.secret`), each a read-only file `/run/secrets/<name>`;
+those written into the script (`{token}`) need not be named here. Their names are part of
+the recipe, their values aren't.
 
 ### `xin.with_base` {#with_base}
 
@@ -676,6 +681,7 @@ def Builder.netbuild(
     trace: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
+    secrets: Secret | str | Sequence[Secret | str] | None = None,
 ) -> Node
 ```
 
@@ -904,6 +910,7 @@ def Node.set(
     trace: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
+    secrets: Secret | str | Sequence[Secret | str] | None = None,
 ) -> Node
 ```
 
@@ -1041,6 +1048,18 @@ def Remote.emit() -> dict[str, Any]
 
 
 
+### `xin.Secret` {#Secret}
+
+A secret, by name (D-97): a token or password a netbuild reads from the file
+`/run/secrets/<name>`. Only the name is in the graph; the value comes from your
+configuration when the job runs. Made by `xin.secret`.
+
+```python
+secret.path: str  # property
+```
+
+Where the job finds it: `/run/secrets/<name>`.
+
 ### `xin.Selection` {#Selection}
 
 The nodes a `tree[...]` pattern matches.
@@ -1087,6 +1106,7 @@ def Selection.set(
     trace: bool | None = None,
     oh: str | None = None,
     hosts: str | Sequence[str] | None = None,
+    secrets: Secret | str | Sequence[Secret | str] | None = None,
 ) -> None
 ```
 
@@ -1226,3 +1246,29 @@ HEAD and bookmarks always, and every snapshot one of these rules keeps:
 - `last_per_target`: the latest builds of each set of targets (`xin build qc`, `xin build`).
 `prune_pins=False`: `xin store prune` leaves `xin.lock` alone. Once per program; without
 it, `days=30` alone. `xin.retention(days=None, last=10)` keeps the last ten builds.
+
+### `xin.secret` {#secret}
+
+```python
+def secret(name: str) -> Secret
+```
+
+A secret a netbuild reads, by name: a token or a password that must not be in the
+program, the graph, the store or the logs (D-97).
+
+    token = xin.secret("globus")
+    xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")
+
+In a netbuild's script, `{token}` is the path of a read-only file holding the value,
+`/run/secrets/globus`, and the job gets the secret; a netbuild that doesn't write it into its
+script names it in `secrets=`. Only netbuilds take secrets: they are identified by their
+output, so a token that gives other data fails against the pin instead of passing unnoticed.
+
+The value comes from your configuration when the job runs, never before (a result found in
+a store needs none): `~/.config/xin/secrets.toml` names its source,
+
+    [globus]
+    command = ["pass", "show", "globus/token"]   # or env = "GLOBUS_TOKEN", file = "~/.globus-token"
+
+else the environment variable `XIN_SECRET_GLOBUS`. The job's logs show it as
+`[secret globus]`; an output that holds it fails the job.

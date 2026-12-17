@@ -43,6 +43,10 @@ pub struct SandboxSpec {
     pub interactive: bool,
     /// A netbuild (D-83): the host's network namespace.
     pub net: bool,
+    /// A netbuild's secrets (D-97): (name, file descriptor holding the value). bwrap copies
+    /// each into a read-only file `/run/secrets/<name>` on its own tmpfs root: never on disk.
+    /// The descriptors must reach bwrap (no close-on-exec in the child).
+    pub secrets: Vec<(String, i32)>,
     /// A fork host (D-91): the host directories its children bind from, each at
     /// `<root>/.host/<i>` (read-write if `true`).
     pub fork_host: Option<Vec<(PathBuf, bool)>>,
@@ -256,6 +260,15 @@ pub fn args(spec: &SandboxSpec) -> Vec<OsString> {
             ]);
         }
     }
+    for (name, fd) in &spec.secrets {
+        a.extend([
+            s("--perms"),
+            s("0400"),
+            s("--ro-bind-data"),
+            s(&fd.to_string()),
+            s(&format!("{}/{name}", crate::secrets::DIR)),
+        ]);
+    }
     // bwrap's own root is a tmpfs: make it read-only so nothing can be written to memory
     // except /dev/shm. The binds above stay as they are.
     a.extend([s("--remount-ro"), s("/")]);
@@ -303,6 +316,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
             net: false,
+            secrets: vec![],
             fork_host: None,
         }
     }
@@ -382,6 +396,21 @@ mod tests {
         }));
         assert!(a.contains("--unshare-all\n--die-with-parent"));
         assert!(a.contains("--share-net"));
+    }
+
+    #[test]
+    fn secrets_are_files_from_descriptors() {
+        let a = joined(&args(&SandboxSpec {
+            net: true,
+            secrets: vec![("globus".into(), 7), ("ena".into(), 8)],
+            ..spec()
+        }));
+        assert!(
+            a.contains(
+                "--perms 0400\n--ro-bind-data 7 /run/secrets/globus\n--perms 0400\n--ro-bind-data 8 /run/secrets/ena\n--remount-ro /"
+            ),
+            "{a}"
+        );
     }
 
     #[test]

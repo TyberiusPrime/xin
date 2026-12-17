@@ -12,6 +12,7 @@ pub mod fork;
 pub mod host;
 pub mod nix;
 pub mod place;
+pub mod secrets;
 pub mod trace;
 
 pub use cgroup::{CoresMethod, Limits, Supervisor, Usage};

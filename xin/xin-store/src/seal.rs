@@ -83,10 +83,12 @@ pub struct ScanSpec {
 }
 
 /// A forbidden byte string and what it is, for reporting ("sandbox root", "store root", …).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Forbidden {
     pub label: String,
     pub bytes: Vec<u8>,
+    /// A secret's value (D-97): no excerpt shows it, it shows as `[<label>]`.
+    pub secret: bool,
 }
 
 impl Forbidden {
@@ -94,8 +96,75 @@ impl Forbidden {
         Forbidden {
             label: label.into(),
             bytes: bytes.into(),
+            secret: false,
         }
     }
+
+    /// A secret's value: found like any forbidden string, but never shown.
+    pub fn secret(name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        Forbidden {
+            label: format!("secret {name}"),
+            bytes: bytes.into(),
+            secret: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Forbidden");
+        d.field("label", &self.label);
+        if self.secret {
+            d.field("bytes", &"<secret>");
+        } else {
+            d.field("bytes", &String::from_utf8_lossy(&self.bytes));
+        }
+        d.finish()
+    }
+}
+
+/// `window[lo..hi]`, lossily decoded, with every secret in it (and the part of one that runs
+/// over either end of `window`, from 2 bytes) shown as `[secret <name>]` (D-97).
+fn excerpt(window: &[u8], lo: usize, hi: usize, forbidden: &[Forbidden]) -> String {
+    // Covered ranges and their label, in window positions.
+    let mut covered: Vec<(usize, usize, &str)> = Vec::new();
+    for f in forbidden.iter().filter(|f| f.secret && !f.bytes.is_empty()) {
+        let n = f.bytes.len();
+        for pos in memchr::memmem::find_iter(window, &f.bytes) {
+            covered.push((pos, pos + n, &f.label));
+        }
+        // A value that began before the window, or goes on after it.
+        for k in (2..n).rev() {
+            if window.len() >= k && window.ends_with(&f.bytes[..k]) {
+                covered.push((window.len() - k, window.len(), &f.label));
+                break;
+            }
+        }
+        for k in (2..n).rev() {
+            if window.len() >= k && window.starts_with(&f.bytes[n - k..]) {
+                covered.push((0, k, &f.label));
+                break;
+            }
+        }
+    }
+    covered.retain(|&(a, b, _)| a < hi && b > lo);
+    covered.sort();
+    let mut out = Vec::new();
+    let mut i = lo;
+    for (a, b, label) in covered {
+        if b <= i {
+            continue;
+        }
+        if a > i {
+            out.extend_from_slice(&window[i..a]);
+        }
+        out.extend_from_slice(format!("[{label}]").as_bytes());
+        i = b;
+    }
+    if i < hi {
+        out.extend_from_slice(&window[i..hi]);
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// At most this many captures are recorded in detail; the rest are only counted.
@@ -324,7 +393,7 @@ impl<'a> Scanner<'a> {
                         path: rel.to_owned(),
                         offset: self.carry_offset + pos as u64,
                         pattern: f.label.clone(),
-                        excerpt: String::from_utf8_lossy(&window[lo..hi]).into_owned(),
+                        excerpt: excerpt(&window, lo, hi, &self.spec.forbidden),
                     });
                 }
             }
@@ -442,6 +511,39 @@ mod tests {
         );
         assert_eq!(c.offset, 2 + 64 + 2);
         assert!(c.excerpt.contains("/xin-NONCE/o"), "{}", c.excerpt);
+    }
+
+    #[test]
+    fn excerpts_never_show_a_secret() {
+        let spec = ScanSpec {
+            forbidden: vec![
+                Forbidden::new("sandbox root", b"/xin-NONCE".to_vec()),
+                Forbidden::secret("tok", b"hunter2hunter2".to_vec()),
+            ],
+            ..Default::default()
+        };
+        let mut res = ScanResult::default();
+        let mut sc = Scanner::new(&spec);
+        // A secret next to another capture, and one split over two pieces.
+        sc.feed(
+            b"token=hunter2hunter2 at /xin-NONCE/o, again hunter2hun",
+            Path::new("f"),
+            &mut res,
+        );
+        sc.feed(b"ter2 end", Path::new("f"), &mut res);
+        assert_eq!(res.captures_total, 3, "{:?}", res.captures);
+        for c in &res.captures {
+            assert!(!c.excerpt.contains("hunter"), "{c:?}");
+            assert!(!c.excerpt.contains("ter2"), "{c:?}");
+        }
+        let labels: Vec<&str> = res.captures.iter().map(|c| c.pattern.as_str()).collect();
+        assert!(labels.contains(&"secret tok") && labels.contains(&"sandbox root"));
+        assert!(
+            res.captures
+                .iter()
+                .any(|c| c.excerpt.contains("token=[secret tok] at /xin-NONCE"))
+        );
+        assert!(!format!("{spec:?}").contains("hunter"));
     }
 
     #[test]

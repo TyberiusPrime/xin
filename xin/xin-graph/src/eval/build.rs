@@ -164,6 +164,7 @@ pub(super) fn build_job(
         salt: b.salt.clone(),
         list_env: b.list_env,
         net: b.net,
+        secrets: b.secrets.clone(),
     }
 }
 

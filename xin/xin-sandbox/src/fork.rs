@@ -295,6 +295,7 @@ impl HostSpec {
                 salt: String::new(),
                 list_env: job.list_env,
                 net: false,
+                secrets: Default::default(),
             },
             cpus,
         }
@@ -397,6 +398,7 @@ mod tests {
             salt: String::new(),
             list_env: true,
             net: false,
+            secrets: Default::default(),
         }
     }
 

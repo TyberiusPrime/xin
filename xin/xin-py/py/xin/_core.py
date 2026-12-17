@@ -415,6 +415,58 @@ class Remote:
         return {"name": self.name, "url": self.url, "keys": list(self.keys)} | ({"ssh": self.ssh} if self.ssh else {})
 
 
+class Secret:
+    """A secret, by name (D-97): a token or password a netbuild reads from the file
+    `/run/secrets/<name>`. Only the name is in the graph; the value comes from your
+    configuration when the job runs. Made by `xin.secret`."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) or name.startswith("."):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise XinError(f"xin.secret({name!r}): a secret's name is letters, digits and ._- (not starting with '.')")
+        self.name = name
+
+    @property
+    def path(self) -> str:
+        """Where the job finds it: `/run/secrets/<name>`."""
+        return f"/run/secrets/{self.name}"
+
+    def __str__(self) -> str:
+        return self.path
+
+    def __repr__(self) -> str:
+        return f"xin.secret({self.name!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Secret) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash(("secret", self.name))
+
+
+def _secret_names(v: object, who: str) -> list[str]:
+    """`secrets=`: a secret, a name, or a list of them → their names."""
+    items = [v] if isinstance(v, (Secret, str)) else v
+    if not isinstance(items, (list, tuple, set, frozenset)):
+        raise XinError(f"{who}secrets: a secret (xin.secret(\"name\")), a name, or a list of them, not {type(v).__name__}")
+    names: list[str] = []
+    for x in items:  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(x, str):
+            x = Secret(x)
+        if not isinstance(x, Secret):
+            raise XinError(f"{who}secrets: {x!r} is not a secret (xin.secret(\"name\"))")
+        names.append(x.name)
+    return names
+
+
+def _secrets_in(*templates: object) -> set[str]:
+    """The secrets written into a script or its args (`{token}`)."""
+    return {
+        i.value.name for t in templates if isinstance(t, Template) for i in t.interpolations if isinstance(i.value, Secret)
+    }
+
+
 class Code:
     """Python code made importable by `use`.
 
@@ -704,6 +756,7 @@ class NetbuildFields(_JobFields, total=False):
 
     oh: str
     hosts: str | Sequence[str]
+    secrets: Secret | str | Sequence[Secret | str]
 
 
 class Fields(BuildFields, NetbuildFields, total=False):
@@ -1729,6 +1782,11 @@ def render(
         assert isinstance(item, Interpolation)
         v, spec = item.value, item.format_spec
         sub = None
+        if isinstance(v, Secret) and spec == "" and not item.conversion:
+            # D-97: its file; `build_node` adds it to the job's secrets.
+            parts.append(v.path)
+            shape.append(f"<secret:{v.name}>")
+            continue
         if isinstance(v, (list, tuple)) and v and any(isinstance(x, SubPath) for x in v) and all(isinstance(x, _XIN_VALUES) for x in v):  # pyright: ignore[reportUnknownVariableType]
             # A list of paths inside outputs (`[x.path("n.txt") for x in counts]`): each element
             # is an input of its own, and the paths are written one by one.
@@ -1861,6 +1919,8 @@ def convert_fields(fields: dict[str, Any], who: str = "") -> dict[str, Any]:
             out[k] = [str(x) for x in v]
         elif k == "env":
             out[k] = {str(a): str(b) for a, b in v.items()}
+        elif k == "secrets":
+            out[k] = _secret_names(v, who)
         else:
             out[k] = v
     return out
@@ -2058,6 +2118,17 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
         except XinError as e:
             raise XinError(f"{e}\n{where(stack, 'declared')}") from None
     conv = convert_fields(fields, f"{id}: ")
+    # D-97: the secrets given, and those written into the script.
+    secrets = set(conv.get("secrets", [])) | _secrets_in(fields.get("script"), fields.get("args"))
+    if secrets:
+        if kind != "netbuild":
+            raise XinError(
+                f"{id}: only a netbuild takes secrets ({', '.join(sorted(secrets))}): a build's output would depend "
+                f"on what its identity doesn't record\n{where(stack, 'declared')}"
+            )
+        conv["secrets"] = sorted(secrets)
+    else:
+        conv.pop("secrets", None)
     if isinstance(conv.get("path"), (str, Node, Output)):
         conv["path"] = [conv["path"]]  # one tool needs no list: `path=samtools`
     inputs: dict[str, Any] = dict(conv.get("inputs", {}))

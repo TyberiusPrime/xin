@@ -21,6 +21,7 @@ Recipes for one task each. They assume you know the basics from the
 - [Download data](download-data/)
 - [Use large data where it is](large-data/)
 - [Run a job that needs the network](network-jobs/)
+- [Use a token or password in a netbuild](secrets/)
 
 **Structuring a project**
 - [Write a reusable library](library/)

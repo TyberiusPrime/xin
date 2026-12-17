@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -30,6 +31,7 @@ use crate::cgroup::{CgroupError, CoresMethod, JobCgroup, Limits, Supervisor, Usa
 use crate::deadlock;
 use crate::fork::{Fork, HostSpec};
 use crate::host::{self, Event, Host, Phase};
+use crate::secrets::{self, Redactor, Secret, SecretError};
 use crate::trace::{self, Seen, TraceError, Tracer};
 
 pub const PLATFORM: &str = "x86_64-linux";
@@ -54,6 +56,8 @@ pub enum ExecError {
     Cgroup(#[from] Passed<CgroupError>),
     #[error(transparent)]
     Trace(#[from] Passed<TraceError>),
+    #[error(transparent)]
+    Secret(#[from] Passed<SecretError>),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
@@ -235,6 +239,9 @@ pub struct BuildJob {
     /// A netbuild (D-83): the job has network, and is identified by its output. Its
     /// recipe hash ([`BuildJob::recipe`], `kind: netbuild`) is the lock key, not the IH.
     pub net: bool,
+    /// The secrets a netbuild reads (D-97), by name: part of the recipe, their values not.
+    /// Each is the file `/run/secrets/<name>` in the sandbox.
+    pub secrets: BTreeSet<String>,
 }
 
 /// The identity record of a netbuild whose output is `oh` (D-83): its hash is the IH.
@@ -269,6 +276,10 @@ struct Recipe {
     /// Only when false, so recipes from before D-71 keep their hash.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     list_env: bool,
+    /// A netbuild's secrets (D-97), by name. Only when there are some, so that other recipes
+    /// keep their hash.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    secrets: BTreeSet<String>,
 }
 
 fn yes() -> bool {
@@ -304,6 +315,7 @@ impl BuildJob {
             outputs: self.outputs.clone(),
             salt: self.salt.clone(),
             list_env: self.list_env,
+            secrets: self.secrets.clone(),
         })
         .expect("a recipe is plain data")
     }
@@ -334,6 +346,7 @@ impl BuildJob {
             salt: r.salt,
             list_env: r.list_env,
             net,
+            secrets: r.secrets,
         })
     }
 
@@ -393,6 +406,16 @@ impl BuildJob {
             return Err(Report::new(ExecError::Invalid(
                 "a netbuild has one output, `out`".into(),
             )));
+        }
+        if !self.net && !self.secrets.is_empty() {
+            return Err(Report::new(ExecError::Invalid(
+                "only a netbuild takes secrets: a build's output would depend on what its identity doesn't record".into(),
+            )));
+        }
+        if let Some(n) = self.secrets.iter().find(|n| !secrets::valid_name(n)) {
+            return Err(Report::new(ExecError::Invalid(format!(
+                "invalid secret name {n:?} ([A-Za-z0-9._-]+, not starting with '.')"
+            ))));
         }
         Ok(())
     }
@@ -700,6 +723,7 @@ pub(crate) fn prepare(
         argv,
         interactive,
         net: job.net,
+        secrets: vec![],
         fork_host: None,
     };
     Ok(Prepared {
@@ -709,6 +733,107 @@ pub(crate) fn prepare(
         _scratch: scratch,
         _etc: etc,
     })
+}
+
+/// One memfd per secret, holding its value, read from the start (D-97). Close-on-exec.
+fn secret_memfds(values: &[Secret]) -> Result<Vec<std::os::fd::OwnedFd>> {
+    use std::io::{Seek, Write};
+    values
+        .iter()
+        .map(|s| {
+            let fd = rustix::fs::memfd_create("xin-secret", rustix::fs::MemfdFlags::CLOEXEC)
+                .map_err(|e| ExecError::Process {
+                    what: "memfd_create for a secret".into(),
+                    source: e.into(),
+                })?;
+            let mut f = std::fs::File::from(fd);
+            f.write_all(s.value())
+                .and_then(|()| f.rewind())
+                .map_err(io_ctx("writing a secret to its memfd"))?;
+            Ok(f.into())
+        })
+        .collect()
+}
+
+/// Hands the secrets' memfds to bwrap (D-97). They are close-on-exec, so that no other job's
+/// process inherits them; this clears the flag in bwrap's process only.
+fn pass_secrets(cmd: &mut Command, spec: &SandboxSpec) {
+    if spec.secrets.is_empty() {
+        return;
+    }
+    let fds: Vec<i32> = spec.secrets.iter().map(|(_, fd)| *fd).collect();
+    // SAFETY: fcntl(2) is async-signal-safe, and the closure allocates nothing.
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in &fds {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        })
+    };
+}
+
+/// Whether the file at `p` holds a secret's value, read in pieces (a failed download may be
+/// large).
+fn file_holds(p: &Path, values: &[Secret]) -> Result<bool> {
+    let keep = values.iter().map(|s| s.value().len()).max().unwrap_or(1) - 1;
+    let mut f = fs::File::open(p).pass()?;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut chunk).pass()?;
+        if n == 0 {
+            return Ok(false);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if values
+            .iter()
+            .any(|s| memchr::memmem::find(&buf, s.value()).is_some())
+        {
+            return Ok(true);
+        }
+        let cut = buf.len().saturating_sub(keep);
+        buf.drain(..cut);
+    }
+}
+
+/// Whether a file of the outputs holds a secret's value (D-97).
+fn holds_secret(stages: &[(String, Stage)], values: &[Secret]) -> Result<bool> {
+    fn walk(dir: &Path, values: &[Secret]) -> Result<bool> {
+        for e in fs::read_dir(dir).pass()? {
+            let e = e.pass()?;
+            let ty = e.file_type().pass()?;
+            let p = e.path();
+            let hit = if ty.is_dir() {
+                walk(&p, values)?
+            } else if ty.is_symlink() {
+                let t = fs::read_link(&p).pass()?;
+                let t = t.as_os_str().as_bytes();
+                values
+                    .iter()
+                    .any(|s| memchr::memmem::find(t, s.value()).is_some())
+            } else if ty.is_file() {
+                file_holds(&p, values)?
+            } else {
+                false
+            };
+            if hit {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    if values.is_empty() {
+        return Ok(false);
+    }
+    for (_, st) in stages {
+        if walk(&st.payload(), values)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Run one build job in the sandbox and commit its outputs to `store`.
@@ -784,7 +909,20 @@ pub fn run_build_into(
         .iter()
         .map(|(n, st)| (n.clone(), st.payload()))
         .collect();
-    let prep = prepare(store, job, &nonce, outputs, &hints.limits, argv, false)?;
+    let mut prep = prepare(store, job, &nonce, outputs, &hints.limits, argv, false)?;
+    // D-97: the values come from the user's sources only now that the job runs. bwrap reads
+    // each from a memfd into its tmpfs root.
+    let secret_values: Vec<Secret> = job
+        .secrets
+        .iter()
+        .map(|n| secrets::resolve(n).pass())
+        .collect::<Result<_>>()?;
+    let secret_fds = secret_memfds(&secret_values)?;
+    prep.spec.secrets = secret_values
+        .iter()
+        .zip(&secret_fds)
+        .map(|(s, fd)| (s.name.clone(), fd.as_raw_fd()))
+        .collect();
 
     let logs = dir_stage(store)?;
     let (stdout_p, stderr_p) = (logs.payload().join("stdout"), logs.payload().join("stderr"));
@@ -838,6 +976,7 @@ pub fn run_build_into(
             let hook = cg.pre_exec_hook().pass()?;
             // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
             unsafe { cmd.pre_exec(hook) };
+            pass_secrets(&mut cmd, &prep.spec);
             if hints.trace {
                 let t = Tracer::start().pass()?;
                 // SAFETY: prctl(2), seccomp(2), sendmsg(2) and close(2). It runs last: the calls
@@ -858,6 +997,11 @@ pub fn run_build_into(
         None => Value::Null,
     };
 
+    drop(secret_fds);
+    // D-97: no secret goes into the store with the logs.
+    let redactor = Redactor::new(&secret_values);
+    redactor.redact_file(&stdout_p).pass()?;
+    redactor.redact_file(&stderr_p).pass()?;
     let stdout = store.put_log_file(&stdout_p).pass()?;
     let stderr = store.put_log_file(&stderr_p).pass()?;
 
@@ -903,6 +1047,12 @@ pub fn run_build_into(
             ));
         }
         forbidden.extend(hints.forbidden.iter().cloned());
+        // D-97: a secret in an output fails the job; redacting would change the content.
+        forbidden.extend(
+            secret_values
+                .iter()
+                .map(|s| Forbidden::secret(&s.name, s.value().to_vec())),
+        );
         let scan = ScanSpec {
             candidates: prep.closure.iter().map(|oh| oh.digest).collect(),
             nix: prep
@@ -947,7 +1097,10 @@ pub fn run_build_into(
 
     // Keep what the failed job left behind, for `xin job enter`.
     let mut failed = None;
-    if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled) {
+    // Not one that holds a secret (D-97): it would stay on disk.
+    if failure.as_ref().is_some_and(|f| *f != Failure::Cancelled)
+        && !holds_secret(&out_stages, &secret_values)?
+    {
         let attempt = format!("{}-{}", unix_now(), random_hex(4));
         for (name, st) in out_stages {
             failed = Some(store.keep_failed(st, &recipe_ih, &attempt, &name).pass()?);
@@ -972,6 +1125,7 @@ pub fn run_build_into(
         captures: &captures,
         captures_total,
         accessed,
+        secrets: &job.secrets,
         fork: match (&hints.fork, &fork_outcome) {
             (Some(f), Some(o)) => Some(ForkRef {
                 host: HostSpec::of(job, &f.fork, hints.limits.cpus.len()).identity(),
@@ -1366,6 +1520,23 @@ fn enter(
     prep.spec
         .env
         .push(("PS1".into(), format!("[xin {label}] \\w $ ").into()));
+    // D-97: the secrets again, from their sources; one that can't be had is left out.
+    let mut values = Vec::new();
+    for n in &job.secrets {
+        match secrets::resolve(n) {
+            Ok(v) => values.push(v),
+            Err(e) => eprintln!(
+                "xin: {} is left out: {e}",
+                secrets::DIR.to_owned() + "/" + n
+            ),
+        }
+    }
+    let fds = secret_memfds(&values)?;
+    prep.spec.secrets = values
+        .iter()
+        .zip(&fds)
+        .map(|(s, fd)| (s.name.clone(), fd.as_raw_fd()))
+        .collect();
     let cg = sup.job(&nonce, &Limits::default()).pass()?;
     let mut cmd = Command::new("bwrap");
     let args = bwrap::args(&prep.spec);
@@ -1374,6 +1545,7 @@ fn enter(
     let hook = cg.pre_exec_hook().pass()?;
     // SAFETY: the hook only calls write(2) and sched_setaffinity(2).
     unsafe { cmd.pre_exec(hook) };
+    pass_secrets(&mut cmd, &prep.spec);
     let status = cmd.status().map_err(io_ctx("spawning bwrap"))?;
     cg.kill_and_wait(Duration::from_secs(10)).pass()?;
     Ok(status)
@@ -1394,6 +1566,8 @@ struct ExecInfo<'a> {
     captures: &'a [Capture],
     captures_total: u64,
     accessed: Value,
+    /// The secrets the run was given (D-97): names only.
+    secrets: &'a BTreeSet<String>,
     fork: Option<ForkRef<'a>>,
 }
 
@@ -1431,6 +1605,8 @@ struct ExecRecord<'a> {
     captures_total: i64,
     accessed: &'a Value,
     fork: &'a Option<ForkRef<'a>>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    secrets: &'a BTreeSet<String>,
 }
 
 #[derive(Serialize)]
@@ -1565,6 +1741,7 @@ fn exec_record(i: &ExecInfo) -> Value {
         captures_total: int(i.captures_total),
         accessed: &i.accessed,
         fork: &i.fork,
+        secrets: i.secrets,
     })
     .expect("a record is plain data")
 }
@@ -1830,6 +2007,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), "true".into()],
             interactive: false,
             net: false,
+            secrets: vec![],
             fork_host: None,
         };
         let about = BWRAP_MAX_ARGS / 3 - 50;
@@ -1879,12 +2057,16 @@ mod tests {
             salt: "x".into(),
             list_env: false,
             net: false,
+            secrets: BTreeSet::new(),
         };
         let v = Value::decode_canonical(&job.recipe().encode()).unwrap();
         assert_eq!(BuildJob::from_recipe(&v).unwrap(), job);
+        // No secrets: no `secrets` in the recipe, so older recipes keep their hash.
+        assert!(!job.recipe().encode().windows(7).any(|w| w == b"secrets"));
         let net = BuildJob {
             net: true,
             outputs: vec!["out".into()],
+            secrets: ["globus".to_string()].into(),
             ..job
         };
         let v = Value::decode_canonical(&net.recipe().encode()).unwrap();

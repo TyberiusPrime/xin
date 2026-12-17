@@ -87,6 +87,7 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJo
         salt: String::new(),
         list_env: true,
         net: false,
+        secrets: Default::default(),
     }
 }
 
@@ -1673,4 +1674,96 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
         })
     );
     assert_eq!(o.ih, exec::netbuild_ih(&other));
+}
+
+#[test]
+fn netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs() {
+    if !scoped("netbuild_secrets_are_files_kept_out_of_logs_records_and_outputs") {
+        return;
+    }
+    // D-97: the value comes from xin's environment here; only this test runs in this process.
+    // SAFETY: no other thread reads the environment yet.
+    unsafe { std::env::set_var("XIN_SECRET_TOK", "s3cr3t-value-42") };
+    let e = env();
+    let net = |script: &str| BuildJob {
+        net: true,
+        secrets: ["tok".to_string()].into(),
+        ..sh(&e, script, &[], &["out"])
+    };
+    // A read-only file, the only open descriptors are the usual ones, and the log has the name.
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &net("test \"$(cat /run/secrets/tok)\" = s3cr3t-value-42\n\
+             ! echo x 2>/dev/null > /run/secrets/tok\n\
+             echo \"token is $(cat /run/secrets/tok)\"\n\
+             echo 'Authorization: Basic dXNlcjpzM2NyM3QtdmFsdWUtNDI=' >&2\n\
+             ls /proc/self/fd > /tmp/fds; grep -vx '[0-3]' /tmp/fds >&2 && exit 9\n\
+             echo ok > done"),
+        &Hints::default(),
+    )
+    .unwrap();
+    built(&o);
+    assert_eq!(log(&e, &o.stdout), "token is [secret tok]\n");
+    // `Basic` of `user:<secret>`: the characters that also encode the user name or the
+    // padding stay.
+    assert_eq!(
+        log(&e, &o.stderr),
+        "Authorization: Basic dXNlcjp[secret tok]I=\n"
+    );
+    let rec = String::from_utf8(fs::read(e.store.root().join(&o.record)).unwrap()).unwrap();
+    assert!(rec.contains("\"secrets\": [\n    \"tok\"\n  ]"), "{rec}");
+    assert!(!rec.contains("s3cr3t"), "{rec}");
+
+    // In an output it fails the job, says which secret but not its value, and isn't kept.
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &net("cat /run/secrets/tok > leaked; echo done"),
+        &Hints::default(),
+    )
+    .unwrap();
+    match &o.status {
+        Status::Failed(Failure::Commit(m)) => {
+            assert!(m.contains("secret tok") && !m.contains("s3cr3t"), "{m}")
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(o.failed, None);
+    let rec = String::from_utf8(fs::read(e.store.root().join(&o.record)).unwrap()).unwrap();
+    assert!(
+        rec.contains("[secret tok]") && !rec.contains("s3cr3t"),
+        "{rec}"
+    );
+    // A failure that left no secret behind is kept as usual.
+    let o = run_build(
+        &e.store,
+        &e.sup,
+        &net("echo partial > p; exit 3"),
+        &Hints::default(),
+    )
+    .unwrap();
+    assert!(o.failed.is_some(), "{:?}", o.failed);
+
+    // A secret nobody set: the job doesn't run, and the error says where to set it.
+    let missing = BuildJob {
+        secrets: ["not-there".to_string()].into(),
+        ..net("true")
+    };
+    let err = run_build(&e.store, &e.sup, &missing, &Hints::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("secret \"not-there\" is not set") && err.contains("XIN_SECRET_NOT_THERE"),
+        "{err}"
+    );
+    // Only netbuilds take secrets.
+    let build = BuildJob {
+        net: false,
+        ..net("true")
+    };
+    let err = run_build(&e.store, &e.sup, &build, &Hints::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("only a netbuild takes secrets"), "{err}");
 }

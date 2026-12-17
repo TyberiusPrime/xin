@@ -242,6 +242,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | Field | | |
 |---|---|---|
 | `oh` | optional | the expected output, `oh_<64 hex>`: the pin in the graph instead of the lock |
+| `secrets` | optional | the secrets it reads, by name: `["globus"]` (`[A-Za-z0-9._-]`, not starting with `.`; not for a build). Each is the read-only file `/run/secrets/<name>` in the sandbox, its value from the user's configuration when the job runs. The names are part of the recipe, the values never (D-97) |
 
 ### `build`: a computation in the sandbox
 `drv`, all of it part of the node's identity (IH):

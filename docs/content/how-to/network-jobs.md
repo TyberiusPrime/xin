@@ -46,6 +46,11 @@ so the answer doesn't change because a server's did.
   something other than the pin, it fails; updating the lock accepts the new output.
 - To put the expected output into the graph, pass `oh="oh_…"` (from `xin lock list`).
 
+## Use a token or password
+
+A netbuild can read secrets that are in neither the program nor the graph: see
+[Use a token or password in a netbuild](../secrets/).
+
 ## Write netbuilds to be repeatable
 
 Pin what you can in the recipe: a date, a version, a commit. A netbuild whose answer changes

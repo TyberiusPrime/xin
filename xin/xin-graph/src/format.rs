@@ -267,6 +267,8 @@ pub struct BuildNode {
     /// A netbuild's `meta.hosts` (D-121): the servers it asks, which it counts against as a
     /// fetch does. Not hashed.
     pub hosts: BTreeSet<String>,
+    /// A netbuild's `drv.secrets` (D-97): their names are hashed, their values never seen.
+    pub secrets: BTreeSet<String>,
     /// `meta.fork` (D-91): the parts of a job with a prelude, so that it can run in a fork
     /// host. Not hashed; it renders to exactly the job's script (checked when parsed).
     pub fork: Option<Fork>,
@@ -333,6 +335,7 @@ impl BuildNode {
             self.list_env,
             self.net,
             self.expect,
+            &self.secrets,
         ) == (
             &other.base,
             &other.argv,
@@ -344,6 +347,7 @@ impl BuildNode {
             other.list_env,
             other.net,
             other.expect,
+            &other.secrets,
         )
     }
 }
@@ -833,6 +837,9 @@ struct BuildDrv {
     salt: String,
     #[serde(default = "yes")]
     list_env: bool,
+    /// Only a netbuild's: the secrets it reads, by name (D-97).
+    #[serde(default)]
+    secrets: Vec<String>,
 }
 
 /// The `meta` of the kinds that have no hints.
@@ -936,7 +943,8 @@ pub const KINDS: [&str; 7] = [
     "reference",
 ];
 
-/// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`,
+/// The fields of `kind`'s `drv` and `meta`; `None` for an unknown kind. A build has no `oh`
+/// or `secrets`,
 /// a netbuild no `outputs`, `fork` or `ephemeral`, a build no `hosts` (`parse_node` says why
 /// when it meets them).
 pub fn kind_fields(kind: &str) -> Option<KindFields> {
@@ -949,7 +957,7 @@ pub fn kind_fields(kind: &str) -> Option<KindFields> {
     };
     let (drv, meta) = match kind {
         "build" => (
-            without(fields_of::<BuildDrv>(), &["oh"]),
+            without(fields_of::<BuildDrv>(), &["oh", "secrets"]),
             without(fields_of::<BuildMeta>(), &["hosts"]),
         ),
         "netbuild" => (
@@ -1501,6 +1509,12 @@ fn parse_node(
             if d.oh.is_some() {
                 return invalid(at("oh"), "only for a netbuild");
             }
+            if !d.secrets.is_empty() {
+                return invalid(
+                    at("secrets"),
+                    "only for a netbuild: a build's output would depend on what its identity doesn't record",
+                );
+            }
             if !m.hosts.is_empty() {
                 return invalid(
                     format!("{id}.meta.hosts"),
@@ -1856,6 +1870,18 @@ fn parse_build(
         }
         hosts.insert(h);
     }
+    let mut secrets = BTreeSet::new();
+    for n in d.secrets {
+        if !xin_sandbox::secrets::valid_name(&n) {
+            return invalid(
+                at("secrets"),
+                format!("{n:?}: a secret's name is [A-Za-z0-9._-]+, not starting with '.'"),
+            );
+        }
+        if !secrets.insert(n.clone()) {
+            return invalid(at("secrets"), format!("{n:?} is named twice"));
+        }
+    }
     let fork = m
         .fork
         .map(|f| parse_fork(meta_at("fork"), f, &argv, &inputs, &env))
@@ -1877,6 +1903,7 @@ fn parse_build(
         net: false,
         expect: None,
         hosts,
+        secrets,
         fork,
     })
 }
@@ -2197,7 +2224,7 @@ mod tests {
         let errors: Vec<String> = errors.into_iter().map(|e| e.unwrap_err()).collect();
         insta::assert_snapshot!(errors.join("\n"), @r#"
         a//b: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
-        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
+        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         a.drv.inputs.i: invalid label "a/b" ([A-Za-z0-9._-]+)
         f.drv: needs exactly one of `url` and `git`
         t: `attr` and `expr` are mutually exclusive
@@ -2219,7 +2246,7 @@ mod tests {
         fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta 
         ingest: drv path | meta 
         literal: drv files executable | meta 
-        netbuild: drv script argv base inputs path oh env salt list_env | meta resources store group trace hosts
+        netbuild: drv script argv base inputs path oh env salt list_env secrets | meta resources store group trace hosts
         nix: drv flake attr expr inputs | meta 
         reference: drv path | meta 
         ");
@@ -2515,7 +2542,7 @@ mod tests {
             r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
         errors.push(err(twice));
         insta::assert_snapshot!(errors.join("\n"), @r#"
-        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
+        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.headers.User-Agent: set it with `user_agent`
@@ -2527,7 +2554,7 @@ mod tests {
         l.drv.files: "a" is a file, so "a/b" can't be below it
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
-        a.drv: unknown field `resources`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`
+        a.drv: unknown field `resources`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a: missing field `drv`
@@ -2880,6 +2907,39 @@ mod tests {
         n.meta.hosts: only for a netbuild: a build has no network
         n.meta.hosts: "https://example.org": expected a host name, lowercase, without scheme, port or path (example.org)
         n.meta.hosts: invalid type: string "example.org", expected a sequence
+        "#);
+    }
+
+    #[test]
+    fn netbuild_secrets_are_names() {
+        let g = |kind: &str, secrets: &str| {
+            format!(
+                r#"{{"xin":1,"nodes":{{"b":{{"kind":"ingest","drv":{{"path":"b"}}}},
+                "n":{{"kind":"{kind}","drv":{{"base":"b","script":"true","secrets":{secrets}}}}}}}}}"#
+            )
+        };
+        let Node::Build(b) = &parse(&g("netbuild", r#"["globus","ena.token"]"#))
+            .unwrap()
+            .nodes["n"]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            b.secrets,
+            BTreeSet::from(["ena.token".into(), "globus".into()])
+        );
+        let errors = [
+            g("build", r#"["globus"]"#),
+            g("netbuild", r#"["a/b"]"#),
+            g("netbuild", r#"["x","x"]"#),
+            g("netbuild", r#""globus""#),
+        ]
+        .map(|g| err(&g));
+        insta::assert_snapshot!(errors.join("\n"), @r#"
+        n.drv.secrets: only for a netbuild: a build's output would depend on what its identity doesn't record
+        n.drv.secrets: "a/b": a secret's name is [A-Za-z0-9._-]+, not starting with '.'
+        n.drv.secrets: "x" is named twice
+        n.drv.secrets: invalid type: string "globus", expected a sequence
         "#);
     }
 

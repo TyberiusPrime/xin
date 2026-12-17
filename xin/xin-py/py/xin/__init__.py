@@ -67,6 +67,7 @@ from ._core import (
     Read,
     Ref,
     Remote,
+    Secret,
     Selection,
     Store,
     SubPath,
@@ -103,6 +104,7 @@ __all__ = [
     "Read",
     "Ref",
     "Remote",
+    "Secret",
     "Selection",
     "Store",
     "SubPath",
@@ -132,6 +134,7 @@ __all__ = [
     "reference",
     "remote",
     "retention",
+    "secret",
     "store",
     "tree",
     "under",
@@ -492,6 +495,30 @@ def build(id: str, *, export: Export = False, **fields: Unpack[BuildFields]) -> 
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None)
 
 
+def secret(name: str) -> Secret:
+    """A secret a netbuild reads, by name: a token or a password that must not be in the
+    program, the graph, the store or the logs (D-97).
+
+        token = xin.secret("globus")
+        xin.netbuild("raw/run42", script=t"fetch --token-file {token} …")
+
+    In a netbuild's script, `{token}` is the path of a read-only file holding the value,
+    `/run/secrets/globus`, and the job gets the secret; a netbuild that doesn't write it into its
+    script names it in `secrets=`. Only netbuilds take secrets: they are identified by their
+    output, so a token that gives other data fails against the pin instead of passing unnoticed.
+
+    The value comes from your configuration when the job runs, never before (a result found in
+    a store needs none): `~/.config/xin/secrets.toml` names its source,
+
+        [globus]
+        command = ["pass", "show", "globus/token"]   # or env = "GLOBUS_TOKEN", file = "~/.globus-token"
+
+    else the environment variable `XIN_SECRET_GLOBUS`. The job's logs show it as
+    `[secret globus]`; an output that holds it fails the job.
+    """
+    return Secret(name)
+
+
 def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields]) -> Node:
     """A job with network: for what xin's fetchers can't download, such as other version control
     systems or a resolution that looks things up (`uv lock --exclude-newer <date>`).
@@ -508,6 +535,10 @@ def netbuild(id: str, *, export: Export = False, **fields: Unpack[NetbuildFields
     `hosts`: the servers it downloads from (`"example.org"`, or a list), as a hint: it waits for
     their fetches and netbuilds as a fetch does, one at a time unless `xin.configure_fetch` allows
     more. Changing it never runs it again.
+
+    `secrets`: the secrets it reads (`xin.secret`), each a read-only file `/run/secrets/<name>`;
+    those written into the script (`{token}`) need not be named here. Their names are part of
+    the recipe, their values aren't.
     """
     _core.check_kwargs("netbuild", fields, NetbuildFields.__optional_keys__)
     return _build(id, {k: v for k, v in fields.items() if v is not None}, export, None, kind="netbuild")

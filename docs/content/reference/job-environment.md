@@ -78,6 +78,8 @@ Memory is limited without swap; going over kills the whole job.
 - `/tmp` and `$TMPDIR` are a scratch directory on disk, in the store, deleted after the job.
   `/dev/shm` is the only place in memory.
 - No network (except a `netbuild`), its own process ids, no access to other processes.
+- A netbuild's secrets are read-only files in memory, `/run/secrets/<name>` (see
+  [Use a token or password in a netbuild](../../how-to/secrets/)).
 - A fresh `/proc`, a minimal `/dev`.
 
 ## What's recorded

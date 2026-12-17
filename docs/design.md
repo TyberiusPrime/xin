@@ -3047,7 +3047,8 @@ from the project as it is at that moment. Set up once in the shell's startup fil
   beyond that is the shell's (fish's pager, zsh's menu select, fzf-tab).
 
 **D-97. Secrets: opaque inputs, only for jobs identified by their output** (resolves Q-16;
-refines D-17, D-83; not implemented yet). A secret is an input xin knows by name and must
+refines D-17, D-83; implemented for netbuilds: `xin-sandbox/src/secrets.rs`, `run_build_into`,
+`Forbidden::secret`, `xin.secret`; not yet for fetches). A secret is an input xin knows by name and must
 never hold: a token for a data portal, an API key for a service a netbuild asks. Its content
 is not tracked, not hashed, not copied into the store.
 - **Only `fetch` and `netbuild` take secrets.** Both are identified by their output and
@@ -3080,6 +3081,28 @@ is not tracked, not hashed, not copied into the store.
   - remotes and pushes carry names only; a server that runs jobs needs its own sources.
 - **Proxies** stay as D-83 has them: xin's own proxy variables, host configuration, passed
   in and not recorded. A proxy that needs credentials is the host's to configure.
+- **As implemented** (netbuilds):
+  - The graph has `drv.secrets: [names]` (a netbuild's only); the recipe has `secrets` only
+    when there are some, so other recipes keep their hash. Names are `[A-Za-z0-9._-]{1,64}`,
+    not starting with `.`. In the xinfile, `xin.secret("globus")` written into a netbuild's
+    script (`{token}`) is its file's path and adds it; `secrets=` names others.
+  - Sources: `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), a table
+    per secret with exactly one of `env = "VAR"`, `file = "path"` (`~/` allowed) or
+    `command = ["argv", …]` (run with the terminal's stdin and stderr, for a passphrase). Else
+    the variable `XIN_SECRET_<NAME>` (upper case, `.`/`-` as `_`), for CI. A file's or a
+    command's value loses one trailing newline. Each value is resolved once per xin process.
+  - A value shorter than 6 bytes is refused: it would turn up in logs and outputs by chance.
+  - In the sandbox: a memfd per value (close-on-exec, cleared in bwrap's child only, so no
+    other job inherits it), copied by bwrap's `--ro-bind-data` into `/run/secrets/<name>`
+    (mode 0400) on its tmpfs root; the descriptor doesn't reach the job.
+  - Redacted forms in logs: the value, %-encoded (upper and lower case hex), and base64
+    (standard and URL-safe, at each of the three offsets, the characters that depend on the
+    value alone). Excerpts of captures show any secret, also one cut by the excerpt's ends, as
+    `[secret <name>]`.
+  - A failed attempt is kept unless one of its files holds a value (checked in pieces).
+  - `xin job enter` resolves the secrets again; one that can't be had is left out, with a
+    note.
+  - Not yet: secrets for fetches (a header from a secret, handed to curl through a file).
 
 **D-98. A library's exports where it is used: `under(export=)`, nested exports, `unexport`**
 (refines D-61, D-65, D-90; implemented in `xin-py/py/xin/_core.py`). Export names are global:
@@ -3897,9 +3920,9 @@ a pin should follow it without downloading again.
   - `xin fetch --job <id> --from <dir>` adopts an existing directory as a netbuild's output:
     R is evaluated, the directory ingested, and its OH pinned under R (`adopted`, as above).
   - **Pins that carry over to a new recipe.** A netbuild's IH is its OH, so two netbuilds with
-    the same output are one object: a `fetch_globus` given a `fetch_wget`'s pin as `oh=` is a
-    cache hit without network. This works now (xinkit's `fetch_globus` documents it). Two ways
-    to do it without copying hashes:
+    the same output are one object: a new netbuild given an old one's pin as `oh=` is a cache
+    hit without network (tried with two xinkit download helpers whose outputs have the same
+    layout). Two ways to do it without copying hashes:
     - `xin lock carry <old-job> <new-job>`: write the old job's pin under the new job's R
       (`adopted`, `carried_from: <old key>`). The program stays free of hashes.
     - When a netbuild's R has no pin but the lock has a pin for the same job id under another

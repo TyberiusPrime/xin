@@ -440,6 +440,78 @@ sh.build("two-tools", script=t"true", path=[tool, lock])
     );
 }
 
+/// Secrets (D-97): a name in the graph, a file in the script, only for netbuilds.
+#[test]
+fn netbuild_secrets() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("base")).unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+token = xin.secret("globus")
+sh.netbuild("in-script", script=t"curl -H @{token} https://example.org > x")
+sh.netbuild("named", script=t"true", secrets=[xin.secret("ena"), "globus"])
+sh.netbuild("both", script=t"cat {token}", secrets="ena")
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph: String = fs::read_to_string(dir.join("xin.json"))
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(
+        graph.contains(r#"curl-H@/run/secrets/globushttps"#),
+        "{graph}"
+    );
+    for (id, secrets) in [
+        ("in-script", r#"["globus"]"#),
+        ("named", r#"["ena","globus"]"#),
+        ("both", r#"["ena","globus"]"#),
+    ] {
+        let node = &graph[graph.find(&format!(r#""{id}":{{"#)).unwrap()..];
+        let node = &node[..node.find("}},").unwrap_or(node.len())];
+        assert!(
+            node.contains(&format!(r#""secrets":{secrets}"#)),
+            "{id}: {node}"
+        );
+    }
+
+    for (program, says) in [
+        (
+            "sh.build(\"b\", script=t\"cat {xin.secret('globus')}\")",
+            "b: only a netbuild takes secrets (globus)",
+        ),
+        (
+            "sh.netbuild(\"n\", script=t\"true\", secrets=[\"a/b\"])",
+            "xin.secret('a/b'): a secret's name is letters, digits and ._-",
+        ),
+        (
+            "sh.netbuild(\"n\", script=t\"true\", secrets=[1])",
+            "n: secrets: 1 is not a secret",
+        ),
+    ] {
+        fs::write(
+            dir.join("xinfile.py"),
+            format!("import xin\nsh = xin.with_base(xin.ingest(\"base\"))\n{program}\n"),
+        )
+        .unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(says),
+            "{says}: {}",
+            text(&o)
+        );
+    }
+}
+
 /// `node / "sub"` is `node.path("sub")`, and chains (D-123).
 #[test]
 fn slash_is_a_path() {
