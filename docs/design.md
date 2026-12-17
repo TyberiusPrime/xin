@@ -2425,13 +2425,13 @@ child's own errors and warnings (xin's, about the program) came the same way.
   under it (indented, `name: value` fields, log lines behind a gutter). On a terminal, a line
   too long for it wraps at a space with its continuation indented to where it belongs (the
   message's column, a field's value, the gutter); never between the outcome and the message;
-  a word longer than a line stays whole, and a line never breaks right after a `<-`. Piped
+  a word longer than a line stays whole, and a `<-` ends a line rather than starting one. Piped
   output is never wrapped.
 - **Where a job was declared is a trace,** innermost call first, a file named only where it
   changes (`xin_graph::format::trace_lines`): on one line
   `(trace: other.py:6 <- xinfile.py:120 <- :114 <- :110)` (a skipped job, messages); in a
   block or `xin job show`, a new line where the file changes:
-  `trace: other.py:6` / `<- xinfile.py:120 <- :114 <- :110`. `--json` keeps the whole stack
+  `trace: other.py:6 <-` / `xinfile.py:120 <- :114 <- :110`. `--json` keeps the whole stack
   (`declared`).
 - **The `FAILED` block** (`Progress::failed`, a `format::Block`): under the job id,
   indented to its column, the error, then one `name: value` line each (a value's further

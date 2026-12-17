@@ -2151,8 +2151,9 @@ pub fn parse_size(s: &str) -> Option<u64> {
 
 /// `90s`, `30m`, `2h`, `1d`.
 /// A call stack (`file:line` each, innermost call first) as a trace, one line per run of
-/// calls in the same file, a file named only where it changes:
-/// `["other.py:6", "<- xinfile.py:120 <- :114 <- :110"]`. Joined by spaces it is one line.
+/// calls in the same file, a file named only where it changes, each line but the last ending
+/// in the arrow to the next: `["other.py:6 <-", "xinfile.py:120 <- :114 <- :110"]`. Joined by
+/// spaces it is one line.
 pub fn trace_lines(stack: &[&str]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut file = None;
@@ -2160,7 +2161,10 @@ pub fn trace_lines(stack: &[&str]) -> Vec<String> {
         let (f, line) = at.rsplit_once(':').unwrap_or((at, ""));
         match lines.last_mut() {
             Some(last) if file == Some(f) => last.push_str(&format!(" <- :{line}")),
-            Some(_) => lines.push(format!("<- {at}")),
+            Some(last) => {
+                last.push_str(" <-");
+                lines.push((*at).to_owned());
+            }
             None => lines.push((*at).to_owned()),
         }
         file = Some(f);
@@ -2632,10 +2636,10 @@ mod tests {
                 "o.py:6", "x.py:120", "x.py:114", "x.py:110", "lib.py:3", "x.py:2"
             ]),
             [
-                "o.py:6",
-                "<- x.py:120 <- :114 <- :110",
-                "<- lib.py:3",
-                "<- x.py:2"
+                "o.py:6 <-",
+                "x.py:120 <- :114 <- :110 <-",
+                "lib.py:3 <-",
+                "x.py:2"
             ]
         );
         errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));
