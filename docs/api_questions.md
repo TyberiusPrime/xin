@@ -90,15 +90,15 @@ Format per entry:
   trying to tell me?
 - **A:** That `tools/base` is a **nix node**. "Resolved" is its state: Nix provided a store path,
   and xin ran nothing for it, so xin has no log. The old message just printed the state word.
-  It now says so, and asks Nix (`nix log <path>`) whether it has a build log and where from:
+  It now says so and shows Nix's build log itself (what `nix log <path>` prints):
   ```
-  xin: tools/perl is a nix node: Nix provided /nix/store/…-perl-5.40.0; xin ran nothing for it, so xin has no log.
-  Nix has its build log (from https://cache.nixos.org): nix log /nix/store/…-perl-5.40.0
+  tools/perl is a nix node: Nix provided /nix/store/…-perl-5.40.0; its build log, from https://cache.nixos.org:
+  …the log…
   ```
-  "from daemon" means it was built on this machine. Without a log anywhere, the second line
-  reads `Nix has no build log for it either`.
-  - The check asks Nix exactly as the user would, so binary caches are included: that can mean
-    a network request (about 0.3 s), but only on this error path.
+  The header goes to stderr (left out with `--stdout`/`--stderr`), the log to stdout. "from
+  daemon" means it was built on this machine. Without a log anywhere, it's an error saying so.
+  - It asks Nix exactly as the user would, so binary caches are included: that can mean a
+    network request (about 0.3 s).
   - **Ingest nodes** show where the content came from and when (follow-up question: "can we
     tell the user what was ingested, from where, at what time?"):
     ```

@@ -77,6 +77,11 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
                     None => notes.push(format!("{w}: no result in this store")),
                 },
                 Target::Hosts(_) => return Err(err!("{w} is a fork host: it has no outputs")),
+                Target::Nix { path, .. } => {
+                    return Err(err!(
+                        "{w} is a nix node: its output {path} is in Nix's store, not xin's"
+                    ));
+                }
             }
             continue;
         };

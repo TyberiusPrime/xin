@@ -14,6 +14,11 @@ use crate::log::{Target, find, utc};
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
         Target::Job(ih) => ih,
+        Target::Nix { .. } => {
+            return Err(err!(
+                "{what} is a nix node: Nix built it, not xin, so no run of it was traced"
+            ));
+        }
         Target::Hosts(_) => {
             return Err(err!(
                 "{what} is a fork host: it runs its jobs' prelude, which is not traced"

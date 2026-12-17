@@ -25,15 +25,19 @@ pub(crate) enum Target {
     },
     /// The fork hosts of an id (D-91): their identities.
     Hosts(Vec<Id>),
+    /// A nix node: the store path Nix provided (built or substituted by Nix, not by xin).
+    Nix {
+        job: String,
+        path: String,
+    },
 }
 
-/// Where `nix log` finds the build log of `path` (`daemon`, a binary cache URL), if anywhere.
-/// Asks Nix the same way the user would, so binary caches are consulted too (network).
-fn nix_log_source(path: &str) -> Option<String> {
+/// Nix's build log of `path` and where it came from (`daemon`, a binary cache URL), if it has
+/// one. Asks Nix as `nix log` would, so binary caches are consulted too (network).
+fn nix_log(path: &str) -> Option<(Vec<u8>, String)> {
     let out = std::process::Command::new("nix")
         .args(["--extra-experimental-features", "nix-command", "log", path])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
     if !out.status.success() {
@@ -44,7 +48,7 @@ fn nix_log_source(path: &str) -> Option<String> {
         .lines()
         .find_map(|l| l.rsplit_once(" from '"))
         .map(|(_, f)| f.trim_end_matches('\'').to_owned());
-    Some(from.unwrap_or_else(|| "Nix".to_owned()))
+    Some((out.stdout, from.unwrap_or_else(|| "Nix".to_owned())))
 }
 
 /// `job[:output]` (its latest appearance in the history, or in snapshot `snap`), a path in the
@@ -77,14 +81,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         // Nodes xin runs nothing for have no logs: say what they are instead.
         match get("state").as_deref() {
             Some("resolved") => {
-                let path = get("nix_path").unwrap_or_default();
-                let nix = match nix_log_source(&path) {
-                    Some(from) => format!("Nix has its build log (from {from}): nix log {path}"),
-                    None => "Nix has no build log for it either".to_owned(),
-                };
-                return Err(err!(
-                    "{job} is a nix node: Nix provided {path}; xin ran nothing for it, so xin has no log.\n{nix}"
-                ));
+                return Ok(Target::Nix {
+                    job: job.to_owned(),
+                    path: get("nix_path").unwrap_or_default(),
+                });
             }
             Some(state @ ("ingested" | "referenced")) => {
                 let oh = match j.get("outputs") {
@@ -445,6 +445,34 @@ pub fn log(
         find(store, results, what, snap)?
     };
     match target {
+        // Nix built (or substituted) it: its log is Nix's build log, which Nix keeps itself.
+        Target::Nix { job, path } => {
+            let Some((text, from)) = nix_log(&path) else {
+                return Err(err!(
+                    "{job} is a nix node: Nix provided {path}, and has no build log for it \
+                     (substituted from a cache that keeps none, or its log was removed)"
+                ));
+            };
+            if list_only {
+                writeln!(
+                    err,
+                    "{job} is a nix node: Nix provided {path}; Nix has its build log (from {from})"
+                )
+                .pass()?;
+            } else if !bare {
+                writeln!(
+                    err,
+                    "{job} is a nix node: Nix provided {path}; its build log, from {from}:"
+                )
+                .pass()?;
+            }
+            if !list_only {
+                let mut out = std::io::stdout().lock();
+                out.write_all(&text).pass()?;
+                out.flush().pass()?;
+            }
+            return Ok(true);
+        }
         Target::Ingested {
             oh,
             snap,
