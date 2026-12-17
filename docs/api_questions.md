@@ -1042,3 +1042,15 @@ Format per entry:
     nixpkgs revisions cost two copies of the source.
 - **Refs:** D-14, D-35, D-50, D-100, D-106; `xin-sandbox/src/nix/archive.rs`,
   `xin-store/src/nix.rs`, `xin-cli/tests/nix_archive.rs`.
+
+## What `lookup` in the status line means
+
+- **Q:** What is `lookup` in the status line?
+- **A:** Builds whose inputs are all done and that are now being checked for an existing
+  result, before xin decides whether they must run. The ready builds are looked up together, in
+  one wave: first in the project store, then in each attached store (a hit there is glued into
+  the project store), then on each remote. After the lookup each build is either done (found),
+  waiting for a download (`dl`, the remote had it), or queued to run. On local stores it's over
+  quickly. Slow remotes make it last longer.
+- **Refs:** D-42, D-47, D-50; `xin-graph/src/eval/lookup.rs` (`lookup_wave`),
+  `xin-graph/src/eval/engine.rs` (`look_up`).

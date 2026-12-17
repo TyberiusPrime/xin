@@ -4037,6 +4037,56 @@ between two lines, had no keys, and Ctrl-C killed it outright, its running jobs 
   xin exits 130, as `xin build` does. Their next check takes them first (D-93's order: least
   checked first).
 
+**D-136. The status line in groups, with marks instead of words** (proposed; refines D-107,
+D-122, D-135, D-77). D-107's line was one run of short words, `12/40 · 3 run · 2 queued · 1
+lookup · 22 blocked · 1 failed 0:42`, which grew by appending: the time hung on the last count
+without a separator, `failed` came after the live counts, `xinfile.py failed` near the end. The
+words looked self-explanatory and weren't (*lookup*, *dl*). And one time wasn't enough: how long
+the build has run, but also whether jobs still start (or the last one started long ago) and
+whether one runs for very long.
+- **Fixed groups in a fixed order**, a dim `│` between groups, `·` within one:
+  `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB`.
+  1. **Messages**, only when there are any: `round 2 of 3` (`xin check`), `x: finishing`
+     (yellow), the watcher's step (bold), `xinfile.py failed` (yellow), in that order. First,
+     because they change how the numbers read (nothing new starts; they are the old version's).
+  2. **Where the nodes ended up**: `✔` ok (green: everything with a status that didn't fail
+     and wasn't skipped, cache and store hits included), `✘` failed (red; dim at 0), `+N`
+     skipped (the colour of a `skipped` line; only when there are any), `∑` all nodes. All
+     three are always there, so they stay in place.
+  3. **What goes on now**, all four always there, in this order: `▸` running on this machine
+     (builds, ingests, `nix` nodes, which may download from substituters unseen), `↓` the
+     network (store and remote lookups, downloads, fetches waiting for their host or running,
+     netbuilds running), `⋯` waiting for CPUs or memory (netbuilds too, until they start),
+     `◌` waiting for inputs. Then `↯` (dim): jobs of a superseded version stopping, in `xin
+     watch`, when there are any.
+  4. **Times**: how long the current version has been built (D-53; in `xin watch` it starts
+     anew with each version), then the age of the newest and of the oldest running task,
+     `0:03–1:58`, or one time with one task, none with none. Tasks are what `▸` and `↓`'s
+     fetches and netbuilds count; a lookup or download isn't one. A job carried over from an
+     earlier version can be older than the total; that is right.
+  5. **CPU and memory**, as D-107; only while something runs (`↯` included).
+- **Marks, not words**: words looked as if they explained themselves; a mark says there is a
+  legend. Each is one column wide (no emoji-style glyphs, which terminals draw two wide).
+- **When it doesn't fit**, spinner, messages and the two count groups stay; if times and CPU
+  don't both fit after them, they take turns, three seconds each, without a cue. Still too
+  narrow: the messages are cut with `…`, then the line is cut at the edge.
+- **When nothing runs**, the end goes into the messages, the live group is left out when all of
+  it is zero (after `x` it isn't: what never started), the time is how long the version took
+  and when it ended, CPU and memory give way to a dim `watching` in `xin watch`:
+  `· ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching`, `· stopped (x) │ ✔14 ✘1 ∑40 │ ⋯2 ◌23 │
+  0:52`, `· watching for changes`. The line `xin build` prints when a version is done stays a
+  sentence (`✔ 40 nodes in 1m12s at 14:03`): it is read in the scrollback, without a legend.
+- **The keys explain the marks**: `?` adds a legend under the keys. Enter's report follows the
+  groups, in words: `✔ 25 ok, ✘ 1 failed, 3 skipped, of ∑ 40`, then `▸ 3 running · ↓ 5
+  network (1 looking up, 2 downloading, 2 fetching) · ⋯ 2 waiting for CPU/memory · ◌ 22
+  waiting for inputs`, then one line per running task, oldest first, with its mark (`1:58  ↓
+  fetch/zlib-src`).
+- **`Load` says it** (`xin-graph`): a `network` count (lookups, downloads, fetches queued or
+  running, netbuilds running) next to `running` (the rest of the tasks), `queued` without the
+  waiting fetches, and each running task marked local or network.
+- **Colours by role** (D-77): `style.rs` names them (`OK`, `FAILED`, `SKIPPED`, …), and the
+  status lines, the status bar and `xin check` use the names, so a role's colour is set once.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
