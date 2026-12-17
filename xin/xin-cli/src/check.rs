@@ -999,14 +999,14 @@ fn run(
     let mut parts = vec![format!("{same} same")];
     let differ_text = format!("{} differ", differs + known.len());
     parts.push(if differs + known.len() > 0 {
-        style::paint(style::Stream::Out, style::RED, &differ_text)
+        style::paint(style::Stream::Out, style::FAILED, &differ_text)
     } else {
         differ_text
     });
     if failed > 0 {
         parts.push(style::paint(
             style::Stream::Out,
-            style::RED,
+            style::FAILED,
             &format!("{failed} failed"),
         ));
     }
@@ -1361,7 +1361,7 @@ pub fn report(
             "\n{}",
             style::paint(
                 style::Stream::Out,
-                style::RED,
+                style::FAILED,
                 &format!("{}:", plural(differ, "job differs", "jobs differ"))
             )
         );

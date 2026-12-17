@@ -22,8 +22,8 @@ use super::lookup::{lookup_wave, pin_netbuilds};
 use super::run::{Run, supersede};
 use super::transfers::{After, Transfers, remake_failure};
 use super::{
-    Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Version,
-    Watch, failed_status,
+    Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
+    Version, Watch, failed_status,
 };
 use crate::format::{Cpus, Node};
 use crate::hosts::{Candidate, HostEvent, Hosts};
@@ -1075,13 +1075,25 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn report_load(&self, deciding: usize) {
         let Some(f) = self.cx.load else { return };
         let run = &self.run;
-        let running = run.tasks.len();
-        let mut jobs: Vec<(String, Instant)> = run
+        let graph = run.graph();
+        let is_fetch = |id: &String| matches!(graph.nodes.get(id), Some(Node::Fetch(_)));
+        let is_netbuild =
+            |id: &String| matches!(graph.nodes.get(id), Some(Node::Build(b)) if b.net);
+        let fetching = run.tasks.values().filter(|id| is_fetch(id)).count();
+        let netbuilding = run.tasks.values().filter(|id| is_netbuild(id)).count();
+        let running = run.tasks.len() - fetching - netbuilding;
+        let mut jobs: Vec<Task> = run
             .tasks
             .iter()
-            .filter_map(|(task, id)| Some((id.clone(), *self.task_started.get(task)?)))
+            .filter_map(|(task, id)| {
+                Some(Task {
+                    id: id.clone(),
+                    started: *self.task_started.get(task)?,
+                    network: is_fetch(id) || is_netbuild(id),
+                })
+            })
             .collect();
-        jobs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        jobs.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.id.cmp(&b.id)));
         f(&Load {
             total: run.order.len(),
             done: run.sched.statuses.len(),
@@ -1098,10 +1110,12 @@ impl<'a, 'f> Engine<'a, 'f> {
                 .filter(|s| matches!(s, Status::Skipped { .. }))
                 .count(),
             running,
-            queued: self.queue.len() + self.fetches.len(),
+            queued: self.queue.len(),
             deciding,
             downloading: self.transfers.waiting(),
-            stopping: self.in_flight.saturating_sub(running),
+            fetching: fetching + self.fetches.len(),
+            netbuilding,
+            stopping: self.in_flight.saturating_sub(run.tasks.len()),
             draining: self.draining(),
             jobs,
         });

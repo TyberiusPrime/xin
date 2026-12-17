@@ -1,6 +1,7 @@
-//! The status line of `xin build`, `xin watch` and `xin check` on a terminal (D-107, D-135): one row at the
-//! bottom that says what is going on now (jobs running, queued, being looked up, waiting for
-//! their inputs; what the watcher does; the CPUs and memory our scope uses), redrawn a few
+//! The status line of `xin build`, `xin watch` and `xin check` on a terminal (D-107, D-135,
+//! D-136): one row at the bottom that says what is going on now, in groups: messages (what the
+//! watcher does, `x`), where the nodes ended up, what they are doing (running, on the network,
+//! queued, waiting for inputs), the times, the CPUs and memory our scope uses. Redrawn a few
 //! times a second, while everything else scrolls above it.
 //!
 //! [`Status`] is what is known, shared by the evaluating thread, the watcher's thread and the
@@ -24,6 +25,8 @@ use crate::style;
 const BUSY: Duration = Duration::from_millis(200);
 /// …and while nothing does (the CPU and memory figures still change).
 const IDLE: Duration = Duration::from_secs(1);
+/// Seconds the times and the usage each show when they take turns (D-136).
+const TURN: u64 = 3;
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 #[derive(Default)]
@@ -188,8 +191,9 @@ impl Status {
         self.read(|st| st.load.as_ref().is_some_and(busy))
     }
 
-    /// What runs now, for a person who asked (Enter, D-107): a `---` line with the counts,
-    /// then each running job with how long it has run, longest first.
+    /// What runs now, for a person who asked (Enter, D-107): a `---` line, then the status
+    /// line's groups in words (D-136), then each running task with how long it has run,
+    /// longest first.
     pub fn running_report(&self) -> Vec<String> {
         self.read(|st| {
             let phase = st
@@ -197,11 +201,9 @@ impl Status {
                 .as_ref()
                 .map(|p| format!(" ({p})"))
                 .unwrap_or_default();
+            let now = crate::watch::now();
             let Some(l) = st.load.as_ref() else {
-                return vec![format!(
-                    "--- {} nothing is running yet{phase}",
-                    crate::watch::now()
-                )];
+                return vec![format!("--- {now} nothing is running yet{phase}")];
             };
             if !busy(l) {
                 let then = if st.watching {
@@ -210,141 +212,291 @@ impl Status {
                     ""
                 };
                 return vec![format!(
-                    "--- {} nothing is running: {}/{} done{then}{phase}",
-                    crate::watch::now(),
-                    l.done,
-                    l.total
+                    "--- {now} nothing is running: {}{then}{phase}",
+                    ended_words(l)
                 )];
             }
-            let mut also = vec![format!("{}/{} done", l.done, l.total)];
-            if l.draining {
-                also.push("starting nothing (x)".to_owned());
-            }
+            let x = if l.draining {
+                ", starting nothing new (x)"
+            } else {
+                ""
+            };
+            let mut network = Vec::new();
             for (n, what) in [
-                (l.queued, "waiting for CPUs/memory"),
                 (l.deciding, "looking up"),
                 (l.downloading, "downloading"),
-                (l.blocked(), "waiting for inputs"),
-                (l.failed, "failed"),
+                (l.fetching, "fetching"),
+                (l.netbuilding, "netbuilding"),
             ] {
                 if n > 0 {
-                    also.push(format!("{n} {what}"));
+                    network.push(format!("{n} {what}"));
                 }
             }
-            let mut out = vec![format!(
-                "--- {} running: {} job(s) ({}){phase}",
-                crate::watch::now(),
-                l.running,
-                also.join(", ")
-            )];
-            out.extend(
-                l.jobs
-                    .iter()
-                    .map(|(id, since)| format!("    {:>7}  {id}", clock(since.elapsed()))),
-            );
+            let network = if network.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", network.join(", "))
+            };
+            let mut out = vec![
+                format!("--- {now} running{x}{phase}"),
+                format!("    {}", ended_words(l)),
+                format!(
+                    "    ▸ {} running · ↓ {} network{network} · ⋯ {} waiting for CPU/memory · ◌ {} waiting for inputs",
+                    l.running,
+                    l.network(),
+                    l.queued,
+                    l.blocked()
+                ),
+            ];
+            out.extend(l.jobs.iter().map(|t| {
+                format!(
+                    "    {:>7}  {} {}",
+                    clock(t.started.elapsed()),
+                    if t.network { '↓' } else { '▸' },
+                    t.id
+                )
+            }));
             if l.stopping > 0 {
                 out.push(format!(
-                    "    and {} cancelled job(s) of an earlier version, stopping",
-                    l.stopping
+                    "    and {} of an earlier version, stopping",
+                    plural(l.stopping, "cancelled job", "cancelled jobs")
                 ));
             }
             out
         })
     }
 
-    /// The line, without colour, in parts: (text, colour). `spin` turns the spinner.
-    fn parts(&self, spin: usize, usage: Option<&str>) -> Vec<(String, Option<&'static str>)> {
+    /// The line in its groups (D-136); [`layout`] fits it to the terminal. `spin` turns the
+    /// spinner; `usage`: the CPU and memory figures, if known.
+    fn line(&self, spin: usize, usage: Option<&str>) -> Line {
         self.read(|st| {
-            let mut out: Vec<(String, Option<&'static str>)> = Vec::new();
             let running = st.load.as_ref().is_some_and(busy);
-            let active = running || st.phase.is_some();
-            out.push((
-                if active {
+            let mut line = Line {
+                spinner: if running || st.phase.is_some() {
                     SPINNER[spin % SPINNER.len()].to_string()
                 } else {
                     "·".to_owned()
                 },
-                Some(style::CYAN),
-            ));
+                ..Line::default()
+            };
             if let Some(p) = &st.phase {
-                out.push((format!(" {p}"), Some(style::BOLD)));
+                line.messages.push((p.clone(), Some(style::BOLD)));
             }
             match &st.load {
                 Some(l) if running => {
                     if l.draining {
-                        out.push((" x: finishing ·".to_owned(), Some(style::YELLOW)));
-                    }
-                    // Short words: the line has to fit a terminal. `docs/content/ui/status-line.md`
-                    // says what each means.
-                    let mut counts = vec![format!("{}/{}", l.done, l.total)];
-                    for (n, what) in [
-                        (l.running, "run"),
-                        (l.queued, "queued"),
-                        (l.deciding, "lookup"),
-                        (l.downloading, "dl"),
-                        (l.blocked(), "blocked"),
-                        (l.stopping, "stopping"),
-                    ] {
-                        if n > 0 || what == "run" {
-                            counts.push(format!("{n} {what}"));
-                        }
-                    }
-                    let elapsed = st
-                        .since
-                        .map(|s| format!(" {}", clock(s.elapsed())))
-                        .unwrap_or_default();
-                    out.push((format!(" {}{elapsed}", counts.join(" · ")), None));
-                    if l.failed > 0 {
-                        out.push((format!(" · {} failed", l.failed), Some(style::RED)));
+                        line.messages
+                            .push(("x: finishing".to_owned(), Some(style::WARN)));
                     }
                 }
-                Some(l) => {
-                    let failed = if l.failed > 0 {
-                        format!(", {} failed", l.failed)
-                    } else {
-                        String::new()
-                    };
-                    if !l.draining {
-                        let (mark, rest) = summary(
-                            l.total,
-                            l.failed,
-                            l.skipped,
-                            st.finished.as_ref().map(|(took, at)| (*took, at.as_str())),
-                        );
-                        out.push((format!(" {} done:", mark.0), mark.1));
-                        out.extend(rest);
-                    } else {
-                        out.push((
-                            format!(" stopped (x): {}/{} done{failed}", l.done, l.total),
-                            None,
-                        ));
-                    }
-                    if st.watching && st.phase.is_none() {
-                        out.push((" · watching".to_owned(), Some(style::DIM)));
-                    }
-                }
-                None if st.phase.is_none() && st.watching => {
-                    out.push((" watching for changes".to_owned(), Some(style::DIM)))
-                }
+                Some(l) if l.draining => line.messages.push(("stopped (x)".to_owned(), None)),
+                Some(l) => line.messages.push(if l.failed + l.skipped == 0 {
+                    ("✔ done".to_owned(), Some(style::BOLD_GREEN))
+                } else {
+                    ("✘ done".to_owned(), Some(style::FAILED))
+                }),
+                None if st.phase.is_none() && st.watching => line
+                    .messages
+                    .push(("watching for changes".to_owned(), Some(style::DIM))),
                 None => {}
             }
             if let Some(b) = &st.broken {
-                out.push((format!(" · {b}"), Some(style::YELLOW)));
+                line.messages.push((b.clone(), Some(style::WARN)));
             }
-            if let Some(u) = usage {
-                out.push((format!(" │ {u}"), Some(style::DIM)));
+            let Some(l) = &st.load else {
+                return line;
+            };
+            // Where the nodes ended up.
+            let mut ended = vec![
+                (
+                    format!("✔{}", l.done - l.failed - l.skipped),
+                    Some(style::OK),
+                ),
+                (" ".to_owned(), None),
+                (
+                    format!("✘{}", l.failed),
+                    Some(if l.failed > 0 {
+                        style::FAILED
+                    } else {
+                        style::DIM
+                    }),
+                ),
+            ];
+            if l.skipped > 0 {
+                ended.push((format!("+{}", l.skipped), Some(style::SKIPPED)));
             }
-            out
+            ended.push((format!(" ∑{}", l.total), None));
+            line.counts.push(ended);
+            // What goes on now: always while running, else only what is left.
+            let live = [l.running, l.network(), l.queued, l.blocked(), l.stopping];
+            if running || live.iter().any(|n| *n > 0) {
+                let mut g = vec![(
+                    format!(
+                        "▸{} ↓{} ⋯{} ◌{}",
+                        l.running,
+                        l.network(),
+                        l.queued,
+                        l.blocked()
+                    ),
+                    None,
+                )];
+                if l.stopping > 0 {
+                    g.push((format!(" ↯{}", l.stopping), Some(style::DIM)));
+                }
+                line.counts.push(g);
+            }
+            // Times: so far and the running tasks' ages; or how long it took, and when.
+            if running {
+                if let Some(s) = st.since {
+                    let mut t = clock(s.elapsed());
+                    match (l.jobs.last(), l.jobs.first()) {
+                        (Some(newest), Some(oldest)) if l.jobs.len() > 1 => {
+                            t += &format!(
+                                " · {}–{}",
+                                clock(newest.started.elapsed()),
+                                clock(oldest.started.elapsed())
+                            );
+                        }
+                        (Some(only), _) => t += &format!(" · {}", clock(only.started.elapsed())),
+                        _ => {}
+                    }
+                    line.times.push((t, None));
+                }
+                if let Some(u) = usage {
+                    line.usage.push((u.to_owned(), Some(style::DIM)));
+                }
+            } else {
+                if let Some((took, at)) = &st.finished {
+                    let at = if at.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" at {at}")
+                    };
+                    line.times.push((format!("{}{at}", clock(*took)), None));
+                }
+                if st.watching && st.phase.is_none() {
+                    line.usage.push(("watching".to_owned(), Some(style::DIM)));
+                }
+            }
+            line
         })
     }
+
+    /// The line as parts (text, colour), fitted to `width` columns as far as alternating and
+    /// shortening go (D-136); `turn`: which of times and usage shows when only one fits.
+    fn parts(&self, spin: usize, usage: Option<&str>, width: usize, turn: bool) -> Vec<Part> {
+        layout(&self.line(spin, usage), width, turn)
+    }
+}
+
+/// A piece of the line: text, and its colour.
+type Part = (String, Option<&'static str>);
+
+/// The status line in its groups (D-136), not yet fitted to the terminal.
+#[derive(Default)]
+struct Line {
+    spinner: String,
+    /// The phase, `x: finishing`, the end, a broken change: shortened first.
+    messages: Vec<Part>,
+    /// Where the nodes ended up; what goes on now. Always shown.
+    counts: Vec<Vec<Part>>,
+    /// How long so far, the running tasks' ages; and the CPU and memory (or `watching`):
+    /// they take turns when both don't fit.
+    times: Vec<Part>,
+    usage: Vec<Part>,
+}
+
+fn width(parts: &[Part]) -> usize {
+    parts.iter().map(|(t, _)| t.chars().count()).sum()
+}
+
+/// `line` as parts within `width` if it can be: both of times and usage, else one of them
+/// (`turn` says which), with the messages cut short if still needed. What is still too wide
+/// [`fit`] cuts.
+fn layout(line: &Line, width_: usize, turn: bool) -> Vec<Part> {
+    let assemble = |messages: &[Part], tails: &[&Vec<Part>]| {
+        let mut out: Vec<Part> = vec![(line.spinner.clone(), Some(style::CYAN))];
+        let mut groups: Vec<Vec<Part>> = Vec::new();
+        if !messages.is_empty() {
+            let mut g = Vec::new();
+            for (i, m) in messages.iter().enumerate() {
+                if i > 0 {
+                    g.push((" · ".to_owned(), None));
+                }
+                g.push(m.clone());
+            }
+            groups.push(g);
+        }
+        groups.extend(line.counts.iter().cloned());
+        groups.extend(tails.iter().filter(|t| !t.is_empty()).map(|t| (*t).clone()));
+        for (i, g) in groups.into_iter().enumerate() {
+            out.push(if i == 0 {
+                (" ".to_owned(), None)
+            } else {
+                (" │ ".to_owned(), Some(style::DIM))
+            });
+            out.extend(g);
+        }
+        out
+    };
+    let both = [&line.times, &line.usage];
+    let all = assemble(&line.messages, &both);
+    if width(&all) <= width_ {
+        return all;
+    }
+    let tails: Vec<&Vec<Part>> = if line.times.is_empty() || line.usage.is_empty() {
+        both.to_vec()
+    } else if turn {
+        vec![&line.usage]
+    } else {
+        vec![&line.times]
+    };
+    let one = assemble(&line.messages, &tails);
+    let over = width(&one).saturating_sub(width_);
+    if over == 0 {
+        return one;
+    }
+    // Shorten the messages, from their end, with `…` (at least that stays: there was more).
+    if line.messages.is_empty() {
+        return one;
+    }
+    let mut left = width(&line.messages).saturating_sub(over).max(1);
+    let mut messages = Vec::new();
+    for (text, sgr) in &line.messages {
+        let n = text.chars().count();
+        if n < left {
+            messages.push((text.clone(), *sgr));
+            left -= n;
+        } else {
+            let cut: String = text.chars().take(left - 1).collect();
+            messages.push((cut + "…", *sgr));
+            break;
+        }
+    }
+    assemble(&messages, &tails)
+}
+
+/// Where the nodes ended up, in words: `✔ 8 ok, ✘ 1 failed, 1 skipped, of ∑ 10`.
+fn ended_words(l: &Load) -> String {
+    let skipped = if l.skipped > 0 {
+        format!(", {} skipped", l.skipped)
+    } else {
+        String::new()
+    };
+    format!(
+        "✔ {} ok, ✘ {} failed{skipped}, of ∑ {}",
+        l.done - l.failed - l.skipped,
+        l.failed,
+        l.total
+    )
 }
 
 /// Something is running, queued or still to do (but for `x`, D-122: running only).
 fn busy(l: &Load) -> bool {
     if l.draining {
-        return l.running + l.stopping > 0;
+        return l.running + l.stopping > 0 || !l.jobs.is_empty();
     }
-    l.done < l.total || l.running + l.queued + l.deciding + l.downloading + l.stopping > 0
+    l.done < l.total || l.running + l.queued + l.network() + l.stopping > 0
 }
 
 /// A version's end, in parts (text, colour): the mark (`✔`, or `✘` when a node went wrong),
@@ -363,12 +515,12 @@ pub fn summary(
     let mark = if failed + skipped == 0 {
         ("✔", Some(style::BOLD_GREEN))
     } else {
-        ("✘", Some(style::RED))
+        ("✘", Some(style::FAILED))
     };
     let mut rest = vec![(format!(" {}", plural(total, "node", "nodes")), None)];
     let bad: Vec<(String, Option<&'static str>)> = [
-        (failed, "failed", style::RED),
-        (skipped, "skipped", style::YELLOW),
+        (failed, "failed", style::FAILED),
+        (skipped, "skipped", style::SKIPPED),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
@@ -447,6 +599,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
     let mut cpu_before: Option<(u64, Instant)> = None;
     let mut cpu_rate: Option<f64> = None;
     let mut seen = u64::MAX;
+    let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let Some((rows, cols)) = term_size() else {
             std::thread::sleep(IDLE);
@@ -473,10 +626,10 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
                 .unwrap_or_default();
             usage = Some(format!("{cpu}mem {}", crate::format::human(mem)));
         }
-        let text = fit(
-            &status.parts(spin, usage.as_deref()),
-            usize::from(cols).saturating_sub(1),
-        );
+        let cols = usize::from(cols).saturating_sub(1);
+        // Times and usage take turns, three seconds each, when only one fits (D-136).
+        let turn = started.elapsed().as_secs() / TURN % 2 == 1;
+        let text = fit(&status.parts(spin, usage.as_deref(), cols, turn), cols);
         {
             let mut o = out.lock();
             if rows_set != Some(rows) {
@@ -516,7 +669,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
 }
 
 /// The parts cut to `width` characters (the colour added after cutting).
-fn fit(parts: &[(String, Option<&'static str>)], width: usize) -> String {
+fn fit(parts: &[Part], width: usize) -> String {
     let mut left = width;
     let mut out = String::new();
     for (text, sgr) in parts {
@@ -561,9 +714,14 @@ pub fn release_terminal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xin_graph::Task;
+
+    fn text(parts: Vec<Part>) -> String {
+        parts.into_iter().map(|(t, _)| t).collect()
+    }
 
     fn line(s: &Status, usage: Option<&str>) -> String {
-        s.parts(0, usage).into_iter().map(|(t, _)| t).collect()
+        text(s.parts(0, usage, 1000, false))
     }
 
     #[test]
@@ -573,53 +731,67 @@ mod tests {
         s.phase(Some("running xinfile.py".into()));
         assert_eq!(line(&s, None), "⠋ running xinfile.py");
         s.phase(None);
+        s.version_started();
         let now = Instant::now();
         let jobs = vec![
-            ("a/slow".to_owned(), now - Duration::from_secs(62)),
-            ("b".to_owned(), now),
+            Task {
+                id: "a/slow".to_owned(),
+                started: now - Duration::from_secs(62),
+                network: false,
+            },
+            Task {
+                id: "f".to_owned(),
+                started: now,
+                network: true,
+            },
         ];
         let l = Load {
             total: 10,
             done: 3,
             failed: 1,
             skipped: 1,
-            running: 2,
+            running: 1,
             queued: 1,
-            deciding: 0,
+            deciding: 2,
             downloading: 0,
+            fetching: 1,
+            netbuilding: 0,
             stopping: 1,
             draining: false,
             jobs,
         };
         s.load(&l);
         let report = s.running_report();
-        assert!(report[0].ends_with(" running: 2 job(s) (3/10 done, 1 waiting for CPUs/memory, 4 waiting for inputs, 1 failed)"), "{report:?}");
+        assert!(report[0].ends_with(" running"), "{report:?}");
         assert_eq!(
             report[1..],
             [
-                "       1:02  a/slow",
-                "       0:00  b",
-                "    and 1 cancelled job(s) of an earlier version, stopping"
+                "    ✔ 1 ok, ✘ 1 failed, 1 skipped, of ∑ 10",
+                "    ▸ 1 running · ↓ 3 network (2 looking up, 1 fetching) · ⋯ 1 waiting for CPU/memory · ◌ 2 waiting for inputs",
+                "       1:02  ▸ a/slow",
+                "       0:00  ↓ f",
+                "    and 1 cancelled job of an earlier version, stopping"
             ]
         );
         assert!(s.busy());
         assert_eq!(
             line(&s, Some("cpu 1.5/8 mem 1.0G")),
-            "⠋ 3/10 · 2 run · 1 queued · 4 blocked · 1 stopping · 1 failed │ cpu 1.5/8 mem 1.0G"
+            "⠋ ✔1 ✘1+1 ∑10 │ ▸1 ↓3 ⋯1 ◌2 ↯1 │ 0:00 · 0:00–1:02 │ cpu 1.5/8 mem 1.0G"
         );
         s.load(&Load {
             done: 10,
             running: 0,
             queued: 0,
+            deciding: 0,
+            fetching: 0,
             stopping: 0,
             jobs: vec![],
             ..l.clone()
         });
         assert!(!s.busy());
-        assert!(
-            s.running_report()[0]
-                .ends_with(" nothing is running: 10/10 done; watching for changes")
-        );
+        assert!(s.running_report()[0].ends_with(
+            " nothing is running: ✔ 8 ok, ✘ 1 failed, 1 skipped, of ∑ 10; watching for changes"
+        ));
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
         s.settled(
             "a b",
@@ -651,41 +823,50 @@ mod tests {
         );
         s.version_started();
         assert!(s.failed_report()[0].ends_with(" nothing failed in this version so far"));
+        // Done: nothing live is left, so that group goes; `watching` where the usage was.
         assert_eq!(
-            line(&s, None),
-            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching"
+            line(&s, Some("cpu 0.1/8 mem 1.0G")),
+            "· ✘ done │ ✔8 ✘1+1 ∑10 │ watching"
         );
         // `x` (D-122): what runs finishes, what waits counts as nothing to do.
         s.load(&Load {
             done: 4,
             running: 1,
-            jobs: vec![("b".to_owned(), now)],
+            deciding: 0,
+            fetching: 0,
+            jobs: vec![l.jobs[0].clone()],
             draining: true,
             ..l.clone()
         });
         assert!(s.busy());
+        assert!(s.running_report()[0].ends_with(" running, starting nothing new (x)"));
         assert_eq!(
             line(&s, None),
-            "⠋ x: finishing · 4/10 · 1 run · 1 queued · 4 blocked · 1 stopping 0:00 · 1 failed"
+            "⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌4 ↯1 │ 0:00 · 1:02"
         );
         s.load(&Load {
             done: 4,
             running: 0,
             queued: 0,
+            deciding: 0,
+            fetching: 0,
             stopping: 0,
             jobs: vec![],
             draining: true,
             ..l.clone()
         });
         assert!(!s.busy());
+        // What never started stays in sight.
         assert_eq!(
             line(&s, None),
-            "· stopped (x): 4/10 done, 1 failed · watching"
+            "· stopped (x) │ ✔2 ✘1+1 ∑10 │ ▸0 ↓0 ⋯0 ◌6 │ watching"
         );
         s.load(&Load {
             done: 10,
             running: 0,
             queued: 0,
+            deciding: 0,
+            fetching: 0,
             stopping: 0,
             jobs: vec![],
             ..l.clone()
@@ -693,12 +874,13 @@ mod tests {
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(
             line(&s, None),
-            "· ✘ done: 10 nodes (1 failed, 1 skipped) · watching · xinfile.py failed"
+            "· ✘ done · xinfile.py failed │ ✔8 ✘1+1 ∑10 │ watching"
         );
         s.load(&Load {
             failed: 0,
             skipped: 0,
             total: 1,
+            done: 1,
             ..s.read(|st| st.load.clone()).unwrap()
         });
         s.broken(None);
@@ -706,7 +888,41 @@ mod tests {
         assert_eq!(at.len(), 8, "{at}");
         assert_eq!(
             line(&s, None),
-            format!("· ✔ done: 1 node in {} at {at} · watching", duration(took))
+            format!("· ✔ done │ ✔1 ✘0 ∑1 │ {} at {at} │ watching", clock(took))
+        );
+    }
+
+    /// Times and usage take turns when both don't fit; then the messages are cut short.
+    #[test]
+    fn fits_by_turns() {
+        let part = |t: &str| vec![(t.to_owned(), None)];
+        let line = Line {
+            spinner: "⠋".to_owned(),
+            messages: part("running xinfile.py"),
+            counts: vec![part("✔1 ✘0 ∑10"), part("▸2 ↓0 ⋯1 ◌4")],
+            times: part("0:42 · 0:03–1:58"),
+            usage: part("cpu 1.5/8 mem 1.0G"),
+        };
+        let at = |w, turn| text(layout(&line, w, turn));
+        let all = "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58 │ cpu 1.5/8 mem 1.0G";
+        assert_eq!(at(86, false), all);
+        assert_eq!(at(86, true), all);
+        assert_eq!(
+            at(70, false),
+            "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
+        );
+        assert_eq!(
+            at(70, true),
+            "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ cpu 1.5/8 mem 1.0G"
+        );
+        assert_eq!(
+            at(60, false),
+            "⠋ running xinf… │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
+        );
+        // Narrower than the rest: `…` stays, and `fit` cuts the line.
+        assert_eq!(
+            at(30, false),
+            "⠋ … │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
         );
     }
 

@@ -9,51 +9,94 @@ While `xin build`, `xin watch` or `xin check` runs on a terminal, the bottom row
 It is redrawn a few times a second, and everything else scrolls above it:
 
 ```text
-⠹ 12/40 · 3 run · 2 queued · 22 blocked · 1 failed 0:42 │ cpu 7.3/16 mem 3.1 GiB
+⠹ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB
 ```
 
 It is shown only when stdout is a terminal (and `TERM` isn't `dumb`). `--no-status` turns it
 off.
+
+The line is made of groups, always in the same order and separated by `│`:
+
+```text
+⠹ [messages] │ [where the nodes ended up] │ [what goes on now] │ [times] │ [CPU and memory]
+```
+
+The counts use marks, not words. `?` shows what each mark means, and Enter prints the same
+groups spelled out (see [Keys](#keys)).
 
 ## The spinner
 
 `⠹` turns while anything runs, or while `xin watch` is doing something (loading the program,
 checking what changed). `·` means nothing is going on.
 
-## The job counts
+## Messages
 
-These count the nodes of the version being built now. A count of zero is left out, except
-`run`. The words are short so that the line fits a terminal; Enter prints the long form
-(see [Keys](#keys)).
+These appear only when there is something to say, before the counts, because they change how
+the counts read:
+
+| Message | Meaning |
+|---|---|
+| `round 2 of 3` (bold) | `xin check --times`: the round being run. |
+| `change seen: checking what changed`, `running xinfile.py` (bold) | `xin watch`: what the watcher is doing. |
+| `x: finishing` (yellow) | After `x`: the running jobs finish, nothing new starts. |
+| `xinfile.py failed` (yellow) | `xin watch`: the latest change didn't load. The counts are still those of the previous version, whose jobs keep running. |
+| `✔ done`, `✘ done` | Everything has finished: green when nothing failed or was skipped. |
+| `stopped (x)` | After `x`, once the running jobs have ended. |
+
+## Where the nodes ended up: `✔25 ✘1+3 ∑40`
+
+These count the nodes of the version being built now.
 
 | Part | Meaning |
 |---|---|
-| `12/40` | Nodes finished (built, found in a store, or cached), of all the nodes in the graph. |
-| `3 run` | Jobs running now. |
-| `2 queued` | Jobs whose inputs are ready, waiting for their share of the CPUs and memory budget. |
-| `1 lookup` | Jobs whose inputs are ready, being looked up in the stores and remotes: is their result already there, or must they run? |
-| `1 dl` | Results being downloaded from a remote store. |
-| `22 blocked` | Jobs whose inputs aren't built yet. |
-| `1 stopping` | Jobs of an older version, which `xin watch` replaced after a change, being stopped. |
-| `1 failed` (red) | Jobs that failed. Press `f` for which. |
-| `0:42` | How long this build has run. |
+| `✔25` (green) | Nodes that finished well: built, found in a store, or cached. |
+| `✘1` (red; dim at 0) | Nodes that failed. Press `f` for which. |
+| `+3` (yellow) | Nodes skipped because an input failed. Only shown when there are any. |
+| `∑40` | All the nodes in the graph. |
 
-After `x` (see [Keys](#keys)), the line starts with `x: finishing` in yellow and the counts
-follow. Once the running jobs end it says `stopped (x): 14/40 done`.
+## What goes on now: `▸3 ↓5 ⋯2 ◌22`
 
-When everything has finished, the counts are replaced by a summary: `✔ done: 40 nodes in
-1m12s`, or `✘ done: 40 nodes (1 failed, 3 skipped) …`. `xin watch` adds `· watching`.
+All four are always shown while something runs, so they stay in the same place.
 
-## In `xin watch`
+| Part | Meaning |
+|---|---|
+| `▸3` | Running on this machine: builds, ingests, Nix evaluations. |
+| `↓5` | Busy with the network: being looked up in the stores and remotes (is the result already there?), being downloaded from a remote, fetches (running or waiting for their server), netbuilds running. Enter shows how many of each. |
+| `⋯2` | Ready, waiting for their share of the CPUs and memory budget. |
+| `◌22` | Waiting for their inputs to be built. |
+| `↯1` (dim) | `xin watch`: jobs of an older version, which a change replaced, being stopped. Only shown when there are any. |
 
-What the watcher is doing comes first, in bold: `change seen: checking what changed`,
-`running xinfile.py`. If the latest change made the program fail to load, `xinfile.py failed`
-appears in yellow. The previous version's jobs keep running until a version loads.
+## Times: `4:10 · 0:03–1:58`
+
+| Part | Meaning |
+|---|---|
+| `4:10` | How long this build has run. In `xin watch` it starts again with each version. |
+| `0:03–1:58` | How long the newest and the oldest running job have run. With one job running, one time. A growing first number says nothing new has started for a while; a large second one points to a job that runs for long. |
+
+A job that `xin watch` carried over from an older version can have run longer than the
+build.
+
+## When it doesn't fit
+
+The spinner, the messages and the two groups of counts stay. If the times and the CPU and
+memory figures don't both fit after them, they take turns, three seconds each. If it's still
+too narrow, the messages are cut short with `…`, and then the line is cut at the edge.
+
+## When nothing runs
+
+```text
+· ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03:12 │ watching
+· stopped (x) │ ✔14 ✘1 ∑40 │ ▸0 ↓0 ⋯0 ◌25 │ 0:52 at 14:03:12
+· watching for changes
+```
+
+The time is how long the version took, and when it ended. The group of what goes on now is
+left out when all of it is zero; after `x` it shows what never started. In `xin watch`,
+`watching` takes the place of the CPU and memory figures.
 
 ## In `xin check`
 
-The counts are those of the jobs being checked now, with the jobs they need. When each job is
-run more than once (`--times`), the round comes first, in bold: `round 2 of 3`. `f` lists the
+The counts are those of the jobs being checked now, with the jobs they need. `f` lists the
 jobs that failed and those whose run gave other outputs than their result (`differs from its
 result`). After `x` or Ctrl-C, the jobs not checked stay unchecked, and the next `xin check`
 takes them first.
@@ -85,10 +128,10 @@ key acts as soon as it's pressed.
 
 | Key | Does |
 |---|---|
-| Enter | Lists the jobs running now, each with how long it has run, longest first. |
+| Enter | Prints the status line's groups in words, then the jobs running now, each with how long it has run, longest first, and `▸` or `↓`. |
 | `f` | Lists this version's jobs that failed. |
 | `x` | Finishes the jobs running now and starts no new ones; then `xin build` and `xin check` end, `xin watch` waits for the next change. |
-| `?` or `h` | Shows these keys. |
+| `?` or `h` | Shows these keys, and what the status line's marks mean. |
 | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ctrl-C kills them. |
 
 Ctrl-Z and `fg` work as usual: the terminal gets its normal settings back while xin is

@@ -63,6 +63,17 @@ pub const BLUE: &str = "34";
 pub const DIM: &str = "2";
 pub const BOLD: &str = "1";
 
+// Colours by role (D-136): what a job's end, a count or a message means sets its colour, here
+// once. Use these, not the palette above, for anything that says how a job ended.
+/// Built, the same, ok.
+pub const OK: &str = GREEN;
+/// Failed, blocked, differs.
+pub const FAILED: &str = RED;
+/// Skipped because an input went wrong; unchecked.
+pub const SKIPPED: &str = YELLOW;
+/// Something to heed that isn't an error: a warning, `x: finishing`, a broken change.
+pub const WARN: &str = YELLOW;
+
 /// `text` in the colour `sgr`, if `stream` has colour.
 pub fn paint(stream: Stream, sgr: &str, text: &str) -> String {
     if on(stream) && !text.is_empty() {
@@ -152,17 +163,17 @@ pub fn quiet(text: &str) -> String {
 pub fn status(line: &str) -> String {
     let (word, rest) = line.split_at(line.find(' ').unwrap_or(line.len()));
     let sgr = match word {
-        "built" | "same" => GREEN,
-        "DIFFERS" => RED,
-        "unchecked" => YELLOW,
+        "built" | "same" => OK,
+        "DIFFERS" => FAILED,
+        "unchecked" => SKIPPED,
         "cached" => DIM,
-        "FAILED" | "BLOCKED" => RED,
-        "skipped" => YELLOW,
+        "FAILED" | "BLOCKED" => FAILED,
+        "skipped" => SKIPPED,
         "ingested" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,
         _ => return line.to_owned(),
     };
     let rest = match rest.find("CONFLICT") {
-        Some(i) => format!("{}{}", &rest[..i], paint(Stream::Out, RED, &rest[i..])),
+        Some(i) => format!("{}{}", &rest[..i], paint(Stream::Out, FAILED, &rest[i..])),
         None => rest.to_owned(),
     };
     format!("{}{rest}", paint(Stream::Out, sgr, word))
@@ -179,7 +190,7 @@ pub fn program_line(line: &str) -> String {
 pub fn message(level: xin_py::Level, text: &str) -> String {
     let (label, sgr) = match level {
         xin_py::Level::Error => ("error:", RED),
-        xin_py::Level::Warning => ("warning:", YELLOW),
+        xin_py::Level::Warning => ("warning:", WARN),
     };
     let mut lines = text.split('\n');
     let mut out = format!(
@@ -243,7 +254,7 @@ pub fn xin_error() -> String {
 
 /// `warning:` (stderr).
 pub fn warning() -> String {
-    paint(Stream::Err, YELLOW, "warning:")
+    paint(Stream::Err, WARN, "warning:")
 }
 
 #[cfg(test)]

@@ -1,0 +1,1451 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ I think the current timeer in the status bar (why is it not separated with a  
+  .) is since the start of the run, right?                                      
+
+  Listed 1 directory, ran 5 shell commands (ctrl+o to expand)
+
+● Mostly yes. It counts from when the current version's evaluation started:
+
+  - xin build / xin check: that's the start of the run. check.rs:844 calls
+    version_started() once, before anything runs.
+  - xin watch: it starts over for each new version. build.rs:509 calls
+    version_started() again every time a change produces a new version. It shows
+    the current version's time, not the time since xin watch was launched.
+
+  The docs (docs/content/reference/ui/status-line.md:39) call it "How long this
+  build has run."
+
+  Why there's no ·: the code joins the counts with " · " and then adds the time
+  after a plain space (statusbar.rs:292-296):
+
+  let elapsed = st.since.map(|s| format!(" {}", clock(s.elapsed())))...;
+  out.push((format!(" {}{elapsed}", counts.join(" · ")), None));
+
+  So you get 12/40 · 3 run · 2 queued · 22 blocked 0:42, and the time reads as
+  if it belonged to "blocked". The comments don't say why it was done this way,
+  so it looks like an oversight.
+
+  The docs example on line 12 is also out of date. It shows … · 1 failed 0:42,
+  but the code now puts "failed" after the time, as a separate red part: … 22 
+  blocked 0:42 · 1 failed.
+
+  Should I put the time after a · (… · 22 blocked · 0:42 · 1 failed) and fix the
+  docs example to match? It's a one-line change plus the test that checks the
+  line.
+
+✻ Cogitated for 17s · done 4:26 PM
+
+❯ hold your horses. There are actually three times the user might be interested 
+  in: total (as now), time since last stop start, and runtime of the longest    
+  running job... and now that we're no longer writing a novel there, we need to 
+  rethink the whole thing. That 'x failed' is after all the 'current status'    
+  is a bit of a symptom.                                                        
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Right, I'll leave the code alone. Here's how I see the current line and one
+  way to restructure it. I need your answers on a few points first.
+
+  What the line mixes today (statusbar.rs:256-338):
+
+  ⠹ round 2 of 3 x: finishing · 12/40 · 3 run · 2 queued · 22 blocked 0:42 · 1 
+  failed · xinfile.py failed │ cpu 7.3/16 mem 3.1 GiB
+
+  That's five kinds of information in one stream, each with its own separator:
+  1. Mode / phase: spinner, watch phase, round n of m, x: finishing
+  2. Progress: 12/40
+  3. Where the work is: run / queued / lookup / dl / blocked / stopping
+  4. Problems: failed, plus the watch broken note, which goes at the end even
+     though it matters more than the counts
+  5. Time, and after │, machine (cpu/mem)
+
+  The time and failed are just appended in whatever order the code builds them.
+  That's why "failed" ends up after the current status. The docs example
+  (status-line.md:12) still shows the older order.
+
+  A possible layout: fixed groups in a fixed order, · inside a group and a wider
+  gap between groups:
+
+  ⠹ 12/40  3 run · 2 queued · 22 blocked  ✘1  ⏱ 0:42 · 3:10 · ▲1:58 │ cpu 7.3/16
+  mem 3.1 GiB
+
+  Problems would go next to the progress so they stay visible when fit() cuts
+  the line from the right.
+
+  Questions before I propose anything concrete:
+
+  1. "Time since last stop start": which of these do you mean?
+     - (a) time since a job last started or finished, so a stall shows up as a
+       growing number
+     - (b) in xin watch, time since the current version started, while "total"
+       runs from launch. Today's timer is actually per version, not total.
+     - (c) something tied to x
+  2. Longest-running job: just the duration, or the job's name too? Enter
+     already prints names with their times (running_report).
+  3. Width: three times plus counts won't fit 80 columns. Should we drop parts
+     in a priority order (e.g. machine → stall timer → queue breakdown) instead
+     of fit() cutting from the right?
+  4. Finished state: should the "done" summary use the same group layout, or
+     stay a sentence?
+
+  If you'd rather go through it point by point, I can run /grill-me on the
+  layout.
+
+✻ Worked for 16s · done 4:31 PM
+
+❯ 1. time since the last-started stop started. 2. Just the duration. 3. We      
+  might consider alternating.                                                   
+                                                                                
+  yeah, grill me. I think we should start with 'terminal states' - jobs         
+  (sucessfully finished, green)/jobs failed (red if >0)/job total | the live    
+  stats, running, queed, blocked | times | cpu                                  
+
+● Skill(grill-me)
+  ⎿  Loaded skill
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Before the first question, here's what the code gives us to work with
+  (xin-graph/src/eval/mod.rs:253):
+
+  - done counts every node that has a status: built, found in a store, cached,
+    failed, and skipped.
+  - failed and skipped are both subsets of done.
+  - jobs lists the running jobs with their start times, longest-running first.
+    So both job times come for free: jobs[0] is the oldest and jobs.last() the
+    newest.
+
+  I'm reading your answer 1 as "the age of the most recently started job that's
+  still running". With nothing running it would be blank.
+
+  ---
+
+  Q1. What does the terminal-states group show, and what happens to skipped?
+
+  Your group is ok / failed / total. "Skipped because an input failed" is a
+  fourth terminal state, and it doesn't belong in ok or failed. Options:
+
+  - (a) Recommended: ok/failed/total, plus +N skipped in dim red, shown only
+    when N > 0. For example 28/1/40, or 25/1+3/40. Skips are a consequence of
+    failures, so they sit next to the failure count but don't inflate it.
+  - (b) Count skipped as failed: 25/4/40. Simpler, but "4 failed" then sends you
+    to f looking for 4 errors when there was 1.
+  - (c) Leave it out of the line and show ok + failed without the skips, so
+    ok+failed < total even once everything is finished. You'd see it only in the
+    final summary or with f.
+
+  A related question: should cache hits and store finds count as ok (green) too,
+  or should "actually built this time" be separate? I recommend folding them
+  into ok. The line is about progress, not provenance, and the final summary can
+  break it down.
+
+✻ Sautéed for 15s · done 4:36 PM
+
+❯ agree on +N for skipped, but same yellow that skipped as a status message     
+  gets (make sure the colors are centralized, but I think we already got htat). 
+  Yes, everything that's not failed/skipped is 'ok'                             
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Colors are partly centralized. style.rs:57-64 defines the palette, but which
+  meaning gets which color is decided separately in each place:
+
+  - style::status() (style.rs:152) maps skipped → YELLOW and FAILED → RED.
+  - statusbar.rs:298, :366, :370-371 and check.rs:1002/1009/1364 hard-code
+    style::RED / style::YELLOW themselves.
+
+  So I'd add role constants to style.rs (OK = GREEN, FAILED = RED, SKIPPED = 
+  YELLOW, …) and use them in status(), the status bar and check.rs. Changing
+  what "skipped" looks like would then be a one-line change.
+
+  Decided so far:
+  - Group 1: ok (green) / failed (red) / total. ok is everything except failed
+    and skipped, so cache hits and store finds count as ok.
+  - Skipped: +N after failed, in the skipped color, shown only when N > 0.
+
+  ---
+
+  Q2. What does group 1 look like exactly: zeros, and the line without color?
+
+  Without color (NO_COLOR, --color never, or piped into a log), 28/1/40 only
+  makes sense if you know the order. Options:
+
+  - (a) Recommended: always show all three numbers, so the positions never move,
+    and print failed dim when it's 0: 28/0/40 → 25/1+3/40. Documented as
+    ok/failed(+skipped)/total. Cheap, and the numbers stay in place while you
+    watch.
+  - (b) Put a mark on each number: ✔28 ✘1+3 /40. Readable without color, costs
+    2–3 columns.
+  - (c) Show failed only when it's > 0: 28/40 → 25/1+3/40. Shorter, but the
+    slots shift the moment something fails.
+
+  Related: should the groups be separated by │ (what cpu/mem uses now) or by two
+  spaces? I recommend a dim │ for every group boundary and · only inside a
+  group. Then the line reads 25/1+3/40 │ 3 run · 2 queued · 22 blocked │ … │ cpu
+  …, and the separator always tells you whether you're crossing a group.
+
+✻ Worked for 16s · done 4:38 PM
+
+❯ I like the mark. We can use ∑ for the total instead of the /. Dim failed when 
+  0. Agree on the separators. Not happy about th 'live section' yet.            
+
+● Recorded for group 1: ✔28 ✘0 ∑40, then ✔25 ✘1+3 ∑40. ✘0 is dim, ✘1 red, +3 in
+  the skipped color.
+
+  ---
+
+  Q3. The live section. These are the possible states today (Load):
+
+  ┌──────────┬──────────────────────────────────────┬───────────────────────┐
+  │  state   │               meaning                │       how often       │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ run      │ executing                            │ always                │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ queued   │ ready, waiting for CPU/memory        │ common                │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ lookup   │ ready, checking stores/remotes for   │ brief, can be many    │
+  │          │ an existing result                   │                       │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ dl       │ downloading a result from a remote   │ remotes only          │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ blocked  │ inputs not done yet                  │ common, often the     │
+  │          │                                      │ biggest number        │
+  ├──────────┼──────────────────────────────────────┼───────────────────────┤
+  │ stopping │ an old version's jobs being          │ rare                  │
+  │          │ cancelled (watch)                    │                       │
+  └──────────┴──────────────────────────────────────┴───────────────────────┘
+
+  I see three problems:
+  - The words don't match the marks we just chose for group 1.
+  - Different parts appear and disappear, so the section changes width.
+  - blocked is redundant: ∑ − ✔ − ✘ − skipped − (everything live). It's also
+    usually the biggest and least useful number.
+
+  My recommendation:
+
+  - Marks instead of words: ▸3 run, ⋯2 queued, ◌22 blocked.
+  - Fold lookup and dl into "queued", i.e. "ready but not running yet". Enter
+    (running_report) still gives the breakdown.
+  - Always show run, queued and blocked, even at 0. Since group 1's slots don't
+    move, the live ones shouldn't either. stopping would go only in xin watch
+    and only when > 0, in dim.
+
+  That gives:
+
+  ⠹ ✔25 ✘1+3 ∑40 │ ▸3 ⋯2 ◌6 │ 0:42 · …
+
+  Alternatives:
+  - (b) Drop blocked altogether, since it can be worked out from the other
+    numbers.
+  - (c) Keep the words but fix their order and always show them, for readability
+    over width.
+
+  What bothers you most about the live section: the words, how much it holds, or
+  the parts that come and go? And would you merge lookup/dl into queued?
+
+✻ Worked for 12s · done 4:41 PM
+
+❯ the words. at least symbols suggest 'you have to look these meanings up'.     
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● So symbols it is. Words look self-explanatory but aren't ("lookup"? "dl"?).
+  Symbols at least tell you up front that there's a legend.
+
+  One constraint from the code: fit() (statusbar.rs:519) treats every char as
+  one column. So every mark has to be single-width in a terminal. That excludes
+  emoji-style glyphs like ⏸ ⏱ ⌛, which many terminals draw two columns wide. ✔ 
+  ✘ ∑ are fine.
+
+  ---
+
+  Q4. Which states get their own symbol, which ones, and where's the legend?
+
+  I recommend three symbols, always shown, plus one rare one:
+
+  ┌────────────────────────────┬──────────────────────┬────────────────────┐
+  │            mark            │        state         │       covers       │
+  ├────────────────────────────┼──────────────────────┼────────────────────┤
+  │ ▸                          │ running              │ run                │
+  ├────────────────────────────┼──────────────────────┼────────────────────┤
+  │ ⋯                          │ ready, not running   │ queued + lookup +  │
+  │                            │ yet                  │ dl                 │
+  ├────────────────────────────┼──────────────────────┼────────────────────┤
+  │ ◌                          │ waiting for inputs   │ blocked            │
+  ├────────────────────────────┼──────────────────────┼────────────────────┤
+  │ ↯ (dim, watch only, > 0    │ old version stopping │ stopping           │
+  │ only)                      │                      │                    │
+  └────────────────────────────┴──────────────────────┴────────────────────┘
+
+  ⠹ ✔25 ✘1+3 ∑40 │ ▸3 ⋯2 ◌6 │ …
+
+  Legend: ? already prints the keys (keys.rs:132). It would also print one line
+  per mark: ▸ running  ⋯ ready, waiting for CPU/memory or a store  ◌ waiting for
+  inputs …, so the meanings are one keypress away and you don't need the docs.
+
+  Two things I need from you:
+  1. Merge lookup and dl into ⋯? Recommended: yes. Those states are brief, and
+     Enter still gives the breakdown. Or does a remote-heavy setup need its own
+     ↓ for downloads?
+  2. The glyphs. Do you want different ones for any of ▸ ⋯ ◌ ↯?
+
+✻ Cooked for 11s · done 4:43 PM
+
+※ recap: We're redesigning xin's status line and have settled the finished/failed/skipped/total group, so we're on the live section now. Next, I need your call on merging lookup and download into one "waiting" symbol, and whether the ▸ ⋯ ◌ ↯ glyphs work for you. (turn off recaps in /config)
+
+❯ What's lookup again                                                           
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● Bash(cat >> docs/api_questions.md <<'EOF'…)
+  ⎿  Updated xin/docs/api_questions.md +12
+      1042      nixpkgs revisions cost two copies of the source.
+      1043  - **Refs:** D-14, D-35, D-50, D-100, D-106; `xin-sandbox/src/
+            nix/archive.rs`,
+      1044    `xin-store/src/nix.rs`, `xin-cli/tests/nix_archive.rs`.
+      1045 +                                                             
+      1046 +## What `lookup` in the status line means                    
+      1047 +                                                             
+      1048 +- **Q:** What is `lookup` in the status line?                
+      1049 +- **A:** Builds whose inputs are all done and that are now be
+           +ing checked for an existing                                  
+      1050 +  result, before xin decides whether they must run. The ready
+           + builds are looked up together, in                           
+      1051 +  one wave: first in the project store, then in each attached
+           + store (a hit there is glued into                            
+      1052 +  the project store), then on each remote. After the lookup e
+           +ach build is either done (found),                            
+      1053 +  waiting for a download (`dl`, the remote had it), or queued
+           + to run. On local stores it's over                           
+      1054 +  quickly. Slow remotes make it last longer.                 
+      1055 +- **Refs:** D-42, D-47, D-50; `xin-graph/src/eval/lookup.rs` 
+           +(`lookup_wave`),                                             
+      1056 +  `xin-graph/src/eval/engine.rs` (`look_up`).                
+
+● lookup counts builds whose inputs are all done and which xin is now checking
+  for an existing result before deciding whether they need to run (look_up in
+  engine.rs, lookup_wave in eval/lookup.rs). All the ready builds are checked
+  together in one wave:
+
+  1. the project store,
+  2. then each attached store, for what's still missing (a hit there is linked
+     into the project store),
+  3. then each remote, for what's still missing.
+
+  Afterwards each build is either done (found), dl (a remote has it and it's
+  waiting to download), or queued (it has to run). With only local stores this
+  is usually over before the next redraw. It only shows up for long when remotes
+  are slow or down.
+
+  I added this to docs/api_questions.md.
+
+  ---
+
+  Back to Q4:
+
+  1. Merge lookup and dl into ⋯ ("ready, not running yet")? I still recommend
+     yes. Both states mean "the inputs are done and it's waiting on a store",
+     and Enter still gives the breakdown. The one argument for keeping them
+     apart: a slow or unreachable remote would show up as lookup or dl piling
+     up, and once merged you'd have to press Enter to see that.
+  2. Glyphs: are ▸ running, ⋯ ready, ◌ waiting for inputs, and ↯ stopping (old
+     version, watch only) OK?
+
+✻ Cooked for 16s · done 4:48 PM
+
+※ recap: We're redesigning xin's status line, going through it question by question with symbols in place of words. Next, you decide whether lookup and dl merge into one "ready" mark and whether the glyphs ▸ ⋯ ◌ ↯ are OK. (turn off recaps in /config)
+
+❯ yeah, no dl+lookup get their own symbol, ↓. That should probably count        
+  fetches & netbuild as well. otherwise glyphs are ok                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I checked how the engine counts these today (engine.rs:1075):
+
+  - A running fetch or netbuild is a task, so it's counted in running. Splitting
+    them out means looking up each task's node kind, which is cheap:
+    run.graph().nodes[&id].
+  - A fetch waiting for a slot on its host (self.fetches, the per-host limit in
+    hosts_free) is counted in queued.
+
+  So the live section would be:
+
+  ┌──────┬────────────────────────────────────────────────────────────┐
+  │ mark │                           counts                           │
+  ├──────┼────────────────────────────────────────────────────────────┤
+  │ ▸    │ running local work: builds, ingests, Nix evaluations       │
+  ├──────┼────────────────────────────────────────────────────────────┤
+  │ ⋯    │ waiting for CPU/memory                                     │
+  ├──────┼────────────────────────────────────────────────────────────┤
+  │ ↓    │ network: lookups, downloads, running fetches and netbuilds │
+  ├──────┼────────────────────────────────────────────────────────────┤
+  │ ◌    │ waiting for inputs                                         │
+  ├──────┼────────────────────────────────────────────────────────────┤
+  │ ↯    │ old version stopping (watch, only when > 0, dim)           │
+  └──────┴────────────────────────────────────────────────────────────┘
+
+  ---
+
+  Q5. Where do the edge cases go?
+
+  1. A fetch waiting for a host slot: ↓ or ⋯? I recommend ↓. It's waiting for
+     the network, not for CPUs, and if a host is slow, the pile-up should show
+     under ↓.
+  2. A netbuild waiting for CPU/memory: it hasn't touched the network yet. I
+     recommend ⋯: it counts as ↓ only while it runs.
+  3. nix nodes: evaluating or building them can download from substituters, but
+     xin can't see whether it's computing or downloading. I recommend ▸.
+  4. Order of the marks: I recommend ▸ ↓ ⋯ ◌, active first, then by how far each
+     state is from running. Example: ▸3 ↓5 ⋯2 ◌22.
+
+✻ Worked for 11s · done 4:55 PM
+※ recap: We're redesigning xin's status line, and the done-counts group and the live symbols are agreed. Next, decide where waiting fetches, waiting netbuilds and nix nodes go, and the order ▸ ↓ ⋯ ◌, then move on to the times. (turn off recaps in /config)
+
+❯ 1. goes into ↓ . 2. agreed. 3&4. agreed.                                      
+
+● Settled for the live section: ▸3 ↓5 ⋯2 ◌22, plus ↯ (dim, watch only, > 0
+  only). Fetches waiting for a host slot go in ↓, netbuilds waiting for
+  CPU/memory in ⋯, nix nodes in ▸.
+
+  ---
+
+  Q6. How should the times look?
+
+  There are three times: total, the age of the newest running job, and the age
+  of the oldest running job. Both job ages come from Load.jobs, which is sorted
+  oldest first. I'd show the two job ages as one range, since they're the bounds
+  of the running jobs' ages:
+
+  ⠹ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB
+
+  - Total: 4:10, no mark, same clock() format as now (m:ss, h:mm:ss from an hour
+    on).
+  - Job ages: 0:03–1:58, newest–oldest. With one job running it's just 1:58.
+    With none it's left out.
+
+  Two sub-questions:
+  1. Which jobs count: every running task, so running fetches and netbuilds (the
+     ↓ ones) too? Or only ▸? I recommend all tasks. That's what Load.jobs
+     already holds, and a fetch stuck for 10 minutes is exactly what the
+     oldest-job time should reveal. Lookups and downloads aren't tasks, so they
+     wouldn't count.
+  2. Is the range readable without a legend, or does it need a mark, like
+     ▸0:03–1:58? I recommend no mark. The range is distinctive, and ▸ would
+     wrongly suggest it covers only the ▸ jobs.
+
+✻ Cogitated for 9s · done 4:59 PM
+
+❯ 1. yes, 2. no mark.                                                           
+
+● Settled for the times: 4:10 · 0:03–1:58. All running tasks count, and there's
+  no mark.
+
+  ---
+
+  Q7. What does "total" mean in xin watch?
+
+  Right now the timer restarts with each version (build.rs:509, at every
+  change). In xin build and xin check there's only one version, so there's no
+  difference there. In watch there are two possible "totals":
+
+  - (a) Recommended: the current version only, as now. It answers "how long has
+    this build been going", and the done summary (✔ done: 40 nodes in 1m12s at 
+    14:03) already uses that duration. Time since launch says little in a watch
+    session that's been open all day.
+  - (b) Since xin watch was started.
+  - (c) Both. Costs another slot and isn't really useful.
+
+  A related edge case: when a change arrives, the old version's jobs keep
+  running (↯ stopping) or get carried over into the new version. With (a), a
+  carried-over job can be older than the total, e.g. total 0:05 but 0:03–2:40. I
+  think that's correct, since it really has been running for 2:40, but say so
+  if it would bother you.
+
+✻ Cooked for 5s · done 5:01 PM
+
+❯ (a), since the last build start. edge case is correct                         
+
+● Settled: the total covers the current version, from when its build started. A
+  carried-over job can be older than the total.
+
+  ---
+
+  Q8. Where do the status messages go?
+
+  Besides the four groups, the line has these short-lived messages:
+
+  ┌───────────────────────────────┬─────────────────────┬──────────────────┐
+  │            message            │        when         │       now        │
+  ├───────────────────────────────┼─────────────────────┼──────────────────┤
+  │ change seen: checking what    │ watch, while        │ bold, right      │
+  │ changed, running xinfile.py   │ loading             │ after the        │
+  │                               │                     │ spinner          │
+  ├───────────────────────────────┼─────────────────────┼──────────────────┤
+  │ xinfile.py failed (broken)    │ watch, the latest   │ yellow, near the │
+  │                               │ change didn't load  │  end             │
+  ├───────────────────────────────┼─────────────────────┼──────────────────┤
+  │ round 2 of 3                  │ check --times       │ bold, after the  │
+  │                               │                     │ spinner          │
+  ├───────────────────────────────┼─────────────────────┼──────────────────┤
+  │ x: finishing                  │ after x, until the  │ yellow, before   │
+  │                               │ running jobs end    │ the counts       │
+  └───────────────────────────────┴─────────────────────┴──────────────────┘
+
+  My recommendation is a message group at the front, after the spinner,
+  separated by │ like the others, and only there when it has something:
+
+  ⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯0 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 
+  mem 3.1 GiB
+  ⠹ running xinfile.py · xinfile.py failed │ ✔25 …
+
+  - Why the front: these messages change how to read the numbers ("nothing new
+    starts", "these numbers belong to the old version"). And they're
+    short-lived, so most of the time the counts start in the same column.
+  - Order inside the group: round, x, phase, broken.
+  - The alternative is the end, after the times, so the counts never move. But a
+    message that's cut off or rotated out isn't much use, which matters given
+    the width question still to come.
+
+  Front or end?
+
+✻ Baked for 8s · done 5:04 PM
+
+❯ front.                                                                        
+
+● Settled: messages go at the front, in the order round, x, phase, broken.
+
+  ---
+
+  Q9. What happens when the line doesn't fit?
+
+  The full line is around 75–90 columns:
+
+  ⠹ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB     
+  ≈ 77
+  ⠹ running xinfile.py │ ✔250 ✘1+3 ∑4000 │ ▸12 ↓5 ⋯20 ◌3700 │ 1:04:10 · 
+  0:03–51:58 │ cpu 15.3/16 mem 31.2 GiB   ≈ 107
+
+  Today fit() just cuts it off at the terminal's width. My proposal for
+  alternating:
+
+  - Fixed: spinner, messages, terminal states, live. That's the "where are we"
+    part, and it never moves.
+  - Alternating: if the rest doesn't fit, the tail slot switches between times
+    and cpu/mem every ~3 s. With room for both, both are shown and nothing
+    alternates.
+  - Still too narrow: the message group gets shortened with … (e.g. xinfile.py 
+    failed → xinfile…). Then, as a last resort, cut as now.
+  - Moving a terminal states / live group into the rotation would make it
+    alternate too. I'd rule that out: those numbers are what you're watching.
+
+  Questions:
+  1. Is the alternating set right (times ↔ cpu/mem), and is 3 s the right
+     period?
+  2. Should the slot show an extra cue that it alternates, e.g. a dim ↻? I
+     recommend no. The content itself makes clear what you're looking at.
+
+✻ Sautéed for 8s · done 5:07 PM
+
+❯ 1. yes, 2. no keep that out.                                                  
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The finished state is shared with other output. statusbar::summary() builds
+  both the status line's done state (statusbar.rs:308) and the line xin build
+  prints into the scrollback when a version is done (build.rs:599, e.g. ✔ 42 
+  nodes in 3.2s).
+
+  ---
+
+  Q10. What does the line show when nothing is running?
+
+  There are three cases today: done (✔ done: 40 nodes in 1m12s at 14:03),
+  stopped after x (stopped (x): 14/40 done, 1 failed), and watch with no version
+  yet (watching for changes). My recommendation is the same groups as while
+  running, with the end state in the message group:
+
+  · ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching
+  · ✘ done │ ✔36 ✘1+3 ∑40 │ 1:12 at 14:03
+  · stopped (x) │ ✔14 ✘1 ∑40 │ ⋯2 ◌23 │ 0:52
+  · watching for changes
+
+  - The live group is hidden when everything in it is 0. After x it isn't: what
+    never started stays visible.
+  - The time shows how long the version took, plus when it finished (at 14:03,
+    which watch needs for "is this the result of my last save?"). Format:
+    clock() (1:12) like while running, instead of the summary's 1m12s now.
+  - watching goes last, dim, where cpu/mem was. cpu/mem stays only while
+    something is running, including ↯ jobs that are stopping.
+  - The scrollback line from build.rs:599 stays a sentence (✔ 40 nodes in 1m12s 
+    at 14:03). It's a log entry that has to make sense without a legend, and
+    only the status line uses symbols. So the two would no longer share
+    summary().
+
+  Agree, or should the scrollback line use the new symbols too?
+
+✻ Churned for 12s · done 5:08 PM
+
+❯ agree.                                                                        
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Q11. How do Enter and ? fit the new symbols?
+
+  The symbols need a legend. Enter (running_report) is the long form of the
+  line, but its grouping is still the old one: --- 14:03 running: 3 job(s) 
+  (12/40 done, 2 waiting for CPUs/memory, 1 looking up, …), then one line per
+  job with its age.
+
+  My recommendation:
+
+  ? keeps the key list and adds a legend for the symbols:
+  --- keys
+      Enter   …
+  --- the status line
+      ✔ ok   ✘ failed (+ skipped)   ∑ all nodes
+      ▸ running   ↓ network   ⋯ waiting for CPU/memory   ◌ waiting for inputs   
+  ↯ old version stopping
+      4:10 · 0:03–1:58   this build so far · ages of the newest and oldest 
+  running job
+
+  Enter follows the same groups in words, one line per group, and spells out ↓:
+  --- 14:03 running
+      ✔ 25 ok, ✘ 1 failed, 3 skipped, of ∑ 40
+      ▸ 3 running · ↓ 5 network (1 looking up, 2 downloading, 2 fetching) · ⋯ 2 
+  waiting for CPU/memory · ◌ 22 waiting for inputs
+         1:58  ↓ fetch/zlib-src
+         0:40  ▸ build/foo
+         0:03  ▸ build/bar
+      and 1 cancelled job of an earlier version, stopping
+  - Each job line gets its ▸/↓ mark, so you can see which are network jobs.
+  - The words double as a legend: after a few presses of Enter you no longer
+    need ?.
+
+  Does that work, or should the legend sit only in the docs and in ??
+
+✻ Crunched for 9s · done 5:10 PM
+
+❯ perfect                                                                       
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● That covers every part of the line. Here's the full design:
+
+  Layout (groups separated by a dim │, · inside a group):
+  ⠹ [messages] │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 [↯1] │ 4:10 · 0:03–1:58 │ cpu 
+  7.3/16 mem 3.1 GiB
+
+  1. Messages (only when there are any, at the front): round, x: finishing,
+     watch phase, xinfile.py failed.
+  2. Terminal states:
+     - ✔ ok, in green: everything that isn't failed or skipped, cache and store
+       hits included.
+     - ✘ failed, in red, dim when it's 0.
+     - +N skipped, in the skipped color, only when N > 0.
+     - ∑ total.
+  3. Live (all shown even at 0, in this order):
+     - ▸ running locally: builds, ingests, nix.
+     - ↓ network: lookups, downloads, fetches (waiting for a host slot or
+       running), running netbuilds.
+     - ⋯ waiting for CPU/memory, including netbuilds that haven't started.
+     - ◌ waiting for inputs.
+     - ↯ old version stopping: dim, watch only, only when > 0.
+  4. Times: the total since the current version's build started, then the ages
+     of the newest and oldest running jobs (0:03–1:58), counting all tasks. No
+     marks. A carried-over job may be older than the total.
+  5. cpu/mem: unchanged.
+
+  When it doesn't fit: spinner, messages, terminal states and live stay put.
+  Times and cpu/mem take turns every 3 s, with no cue that they alternate. If
+  it's still too narrow, the messages get shortened with …, and as a last resort
+  the line is cut.
+
+  When nothing runs:
+  - Done: · ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching.
+  - The live group shows only when it isn't all zero, e.g. ⋯/◌ after x.
+  - cpu/mem only while something runs.
+  - The scrollback summary stays a sentence.
+
+  Keys: ? adds a legend for the symbols. Enter uses the same groups in words,
+  spells out what ↓ is made of, and marks each job line ▸ or ↓.
+
+  Colors: role constants (OK, FAILED, SKIPPED, …) in style.rs, used by
+  style::status(), the status bar and check.rs.
+
+  Next I'd:
+  1. record this in docs/design.md as D-136, which refines D-77 and the
+     status-line part of the watch decision;
+  2. implement it, starting with Load getting a network count and a per-job
+     network/local flag in xin-graph, then statusbar.rs / keys.rs / style.rs;
+  3. rewrite docs/content/reference/ui/status-line.md and update the tests.
+
+  Shall I go ahead?
+
+✻ Brewed for 11s · done 5:11 PM
+
+❯ write the design, commit, implement, as usual.                                
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● Update(xin/docs/design.md)
+  ⎿  Added 50 lines
+      4037    xin exits 130, as `xin build` does. Their next check takes
+            them first (D-93's order: least
+      4038    checked first).
+      4039 
+      4040 +**D-136. The status line in groups, with marks instead of wor
+           +ds** (proposed; refines D-107,                               
+      4041 +D-122, D-135, D-77). D-107's line was one run of short words,
+           + `12/40 · 3 run · 2 queued · 1                               
+      4042 +lookup · 22 blocked · 1 failed 0:42`, which grew by appending
+           +: the time hung on the last count                            
+      4043 +without a separator, `failed` came after the live counts, `xi
+           +nfile.py failed` near the end. The                           
+      4044 +words looked self-explanatory and weren't (*lookup*, *dl*). A
+           +nd one time wasn't enough: how long                          
+      4045 +the build has run, but also whether jobs still start (or the 
+           +last one started long ago) and                               
+      4046 +whether one runs for very long.                              
+      4047 +- **Fixed groups in a fixed order**, a dim `│` between groups
+           +, `·` within one:                                            
+      4048 +  `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03
+           +–1:58 │ cpu 7.3/16 mem 3.1 GiB`.                             
+      4049 +  1. **Messages**, only when there are any: `round 2 of 3` (`
+           +xin check`), `x: finishing`                                  
+      4050 +     (yellow), the watcher's step (bold), `xinfile.py failed`
+           + (yellow), in that order. First,                             
+      4051 +     because they change how the numbers read (nothing new st
+           +arts; they are the old version's).                           
+      4052 +  2. **Where the nodes ended up**: `✔` ok (green: everything 
+           +with a status that didn't fail                               
+      4053 +     and wasn't skipped, cache and store hits included), `✘` 
+           +failed (red; dim at 0), `+N`                                 
+      4054 +     skipped (the colour of a `skipped` line; only when there
+           + are any), `∑` all nodes. All                                
+      4055 +     three are always there, so they stay in place.          
+      4056 +  3. **What goes on now**, all four always there, in this ord
+           +er: `▸` running on this machine                              
+      4057 +     (builds, ingests, `nix` nodes, which may download from s
+           +ubstituters unseen), `↓` the                                 
+      4058 +     network (store and remote lookups, downloads, fetches wa
+           +iting for their host or running,                             
+      4059 +     netbuilds running), `⋯` waiting for CPUs or memory (netb
+           +uilds too, until they start),                                
+      4060 +     `◌` waiting for inputs. Then `↯` (dim): jobs of a supers
+           +eded version stopping, in `xin                               
+      4061 +     watch`, when there are any.                             
+      4062 +  4. **Times**: how long the current version has been built (
+           +D-53; in `xin watch` it starts                               
+      4063 +     anew with each version), then the age of the newest and 
+           +of the oldest running task,                                  
+      4064 +     `0:03–1:58`, or one time with one task, none with none. 
+           +Tasks are what `▸` and `↓`'s                                 
+      4065 +     fetches and netbuilds count; a lookup or download isn't 
+           +one. A job carried over from an                              
+      4066 +     earlier version can be older than the total; that is rig
+           +ht.                                                          
+      4067 +  5. **CPU and memory**, as D-107; only while something runs 
+           +(`↯` included).                                              
+      4068 +- **Marks, not words**: words looked as if they explained the
+           +mselves; a mark says there is a                              
+      4069 +  legend. Each is one column wide (no emoji-style glyphs, whi
+           +ch terminals draw two wide).                                 
+      4070 +- **When it doesn't fit**, spinner, messages and the two coun
+           +t groups stay; if times and CPU                              
+      4071 +  don't both fit after them, they take turns, three seconds e
+           +ach, without a cue. Still too                                
+      4072 +  narrow: the messages are cut with `…`, then the line is cut
+           + at the edge.                                                
+      4073 +- **When nothing runs**, the end goes into the messages, the 
+           +live group is left out when all of                           
+      4074 +  it is zero (after `x` it isn't: what never started), the ti
+           +me is how long the version took                              
+      4075 +  and when it ended, CPU and memory give way to a dim `watchi
+           +ng` in `xin watch`:                                          
+      4076 +  `· ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching`, `· stop
+           +ped (x) │ ✔14 ✘1 ∑40 │ ⋯2 ◌23 │                              
+      4077 +  0:52`, `· watching for changes`. The line `xin build` print
+           +s when a version is done stays a                             
+      4078 +  sentence (`✔ 40 nodes in 1m12s at 14:03`): it is read in th
+           +e scrollback, without a legend.                              
+      4079 +- **The keys explain the marks**: `?` adds a legend under the
+           + keys. Enter's report follows the                            
+      4080 +  groups, in words: `✔ 25 ok, ✘ 1 failed, 3 skipped, of ∑ 40`
+           +, then `▸ 3 running · ↓ 5                                    
+      4081 +  network (1 looking up, 2 downloading, 2 fetching) · ⋯ 2 wai
+           +ting for CPU/memory · ◌ 22                                   
+      4082 +  waiting for inputs`, then one line per running task, oldest
+           + first, with its mark (`1:58  ↓                              
+      4083 +  fetch/zlib-src`).                                          
+      4084 +- **`Load` says it** (`xin-graph`): a `network` count (lookup
+           +s, downloads, fetches queued or                              
+      4085 +  running, netbuilds running) next to `running` (the rest of 
+           +the tasks), `queued` without the                             
+      4086 +  waiting fetches, and each running task marked local or netw
+           +ork.                                                         
+      4087 +- **Colours by role** (D-77): `style.rs` names them (`OK`, `F
+           +AILED`, `SKIPPED`, …), and the                               
+      4088 +  status lines, the status bar and `xin check` use the names,
+           + so a role's colour is set once.                             
+      4089 +                                                             
+      4090  ## 9. Parked topics
+      4091  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+      4092 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The design is committed as D-136. Now I'm implementing it, starting with the
+  Load counts in xin-graph.
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Updating Load in xin-graph to split network work from local work.
+
+● Bash(python3 - <<'EOF'
+      p='eval/mod.rs'…)
+  ⎿  35:pub use build::describe_failure;
+     36:pub use check::{CHECKED_COLD, Check, CheckJob};
+  ⎿  Updated xin/xin/xin-graph/src/eval/mod.rs +24 -7
+      259      pub failed: usize,
+      260      /// …of them skipped because an input went wrong.
+      261      pub skipped: usize,
+      262 -    /// Builds, ingests, fetches and Nix evaluations running. 
+      262 +    /// Builds, ingests and Nix evaluations running: tasks tha
+          +t don't use the network.                                      
+      263      pub running: usize,
+      264 -    /// Waiting for CPUs or memory.                           
+      264 +    /// Waiting for CPUs or memory (netbuilds too, until they 
+          +start).                                                       
+      265      pub queued: usize,
+      266      /// Ready, being looked up in the stores: is there a resul
+           t already, or must it run?
+      267      pub deciding: usize,
+      268      /// Waiting for objects to be downloaded from a remote.
+      269      pub downloading: usize,
+      270 +    /// Fetches waiting for their server (D-121) or running.  
+      271 +    pub fetching: usize,                                      
+      272 +    /// Netbuilds running.                                    
+      273 +    pub netbuilding: usize,                                   
+      274      /// Running tasks of a superseded version that weren't car
+           ried over: cancelled, ending.
+      275      pub stopping: usize,
+      276      /// Nothing new starts ([`Context::drain`]): `running` job
+           s finish, the rest waits.
+      277      pub draining: bool,
+      274 -    /// The `running` jobs, and when each started (longest-run
+          -ning first).                                                  
+      275 -    pub jobs: Vec<(String, std::time::Instant)>,              
+      278 +    /// The running tasks (fetches and netbuilds too), longest
+          +-running first (D-136).                                       
+      279 +    pub jobs: Vec<Task>,                                      
+      280  }
+      281 
+      282 +/// A running task of [`Load::jobs`].                         
+      283 +#[derive(Clone, Debug, PartialEq, Eq)]                        
+      284 +pub struct Task {                                             
+      285 +    pub id: String,                                           
+      286 +    pub started: std::time::Instant,                          
+      287 +    /// A fetch or a netbuild: it waits on the network.       
+      288 +    pub network: bool,                                        
+      289 +}                                                             
+      290 +                                                              
+      291  impl Load {
+      292 +    /// Nodes busy with the network (D-136): looked up, downlo
+          +aded, fetched, netbuilt.                                      
+      293 +    pub fn network(&self) -> usize {                          
+      294 +        self.deciding + self.downloading + self.fetching + sel
+          +f.netbuilding                                                 
+     … +12 lines (ctrl+o to expand)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i 's/    Check, CheckJob, Context, EvalError, Evaluation, Load,
+      Status, evaluate, evaluate_with,/    Check, CheckJob, Context, EvalError,
+      Evaluation, Load,…)
+  ⎿  }
+
+     pub use eval::{
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/lib.rs +1 -1
+      18  }
+      19 
+      20  pub use eval::{
+      21 -    Check, CheckJob, Context, EvalError, Evaluation, Load, Stat
+         -us, evaluate, evaluate_with,                                   
+      21 +    Check, CheckJob, Context, EvalError, Evaluation, Load, Stat
+         +us, Task, evaluate, evaluate_with,                             
+      22  };
+      23  pub use format::{
+      24      BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Lea
+          f, Needs, Node, RefExpr, RemoteDecl,
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now the engine's report_load.
+● Bash(python3 - <<'EOF'
+      p='eval/engine.rs'…)
+  ⎿  7:use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDequ
+     e};
+     8:use std::sync::atomic::{AtomicBool, Ordering};
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/eval/engine.rs +23 -6
+      1075      fn report_load(&self, deciding: usize) {
+      1076          let Some(f) = self.cx.load else { return };
+      1077          let run = &self.run;
+      1078 -        let running = run.tasks.len();                       
+      1079 -        let mut jobs: Vec<(String, Instant)> = run           
+      1078 +        let graph = run.graph();                             
+      1079 +        let mut jobs: Vec<Task> = run                        
+      1080              .tasks
+      1081              .iter()
+      1082 -            .filter_map(|(task, id)| Some((id.clone(), *self.
+           -task_started.get(task)?)))                                   
+      1082 +            .filter_map(|(task, id)| {                       
+      1083 +                Some(Task {                                  
+      1084 +                    id: id.clone(),                          
+      1085 +                    started: *self.task_started.get(task)?,  
+      1086 +                    network: matches!(                       
+      1087 +                        graph.nodes.get(id),                 
+      1088 +                        Some(Node::Fetch(_)) | Some(Node::Bui
+           +ld(b)) if b.net                                              
+      1089 +                    ),                                       
+      1090 +                })                                           
+      1091 +            })                                               
+      1092              .collect();
+      1084 -        jobs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cm
+           -p(&b.0)));                                                   
+      1093 +        jobs.sort_by(|a, b| a.started.cmp(&b.started).then_wi
+           +th(|| a.id.cmp(&b.id)));                                     
+      1094 +        let fetching = jobs                                  
+      1095 +            .iter()                                          
+      1096 +            .filter(|t| matches!(graph.nodes.get(&t.id), Some
+           +(Node::Fetch(_))))                                           
+      1097 +            .count();                                        
+      1098 +        let netbuilding = jobs.iter().filter(|t| t.network).c
+           +ount() - fetching;                                           
+      1099 +        let running = run.tasks.len() - fetching - netbuildin
+           +g;                                                           
+      1100          f(&Load {
+      1101              total: run.order.len(),
+      1102              done: run.sched.statuses.len(),
+     ...
+      1113                  .filter(|s| matches!(s, Status::Skipped { ..
+            }))
+      1114                  .count(),
+      1115              running,
+      1101 -            queued: self.queue.len() + self.fetches.len(),   
+      1116 +            queued: self.queue.len(),                        
+      1117              deciding,
+      1118              downloading: self.transfers.waiting(),
+      1104 -            stopping: self.in_flight.saturating_sub(running),
+     … +6 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='eval/engine.rs'…)
+  ⎿  Updated xin/xin/xin-graph/src/eval/engine.rs +9 -11
+      22  use super::run::{Run, supersede};
+      23  use super::transfers::{After, Transfers, remake_failure};
+      24  use super::{
+      25 -    Carried, Context, EvalError, EvalResult, Evaluation, Hit, L
+         -oad, NodeResult, Status, Version,                              
+      25 +    Carried, Context, EvalError, EvalResult, Evaluation, Hit, L
+         +oad, NodeResult, Status, Task,                                 
+      26 +    Version,                                                   
+      27      Watch, failed_status,
+      28  };
+      29  use crate::format::{Cpus, Node};
+     ...
+      1077          let Some(f) = self.cx.load else { return };
+      1078          let run = &self.run;
+      1079          let graph = run.graph();
+      1080 +        let is_fetch = |id: &String| matches!(graph.nodes.get
+           +(id), Some(Node::Fetch(_)));                                 
+      1081 +        let is_netbuild =                                    
+      1082 +            |id: &String| matches!(graph.nodes.get(id), Some(
+           +Node::Build(b)) if b.net);                                   
+      1083 +        let fetching = run.tasks.values().filter(|id| is_fetc
+           +h(id)).count();                                              
+      1084 +        let netbuilding = run.tasks.values().filter(|id| is_n
+           +etbuild(id)).count();                                        
+      1085 +        let running = run.tasks.len() - fetching - netbuildin
+           +g;                                                           
+      1086          let mut jobs: Vec<Task> = run
+      1087              .tasks
+      1088              .iter()
+     ...
+      1090                  Some(Task {
+      1091                      id: id.clone(),
+      1092                      started: *self.task_started.get(task)?,
+      1086 -                    network: matches!(                       
+      1087 -                        graph.nodes.get(id),                 
+      1088 -                        Some(Node::Fetch(_)) | Some(Node::Bui
+           -ld(b)) if b.net                                              
+      1089 -                    ),                                       
+      1093 +                    network: is_fetch(id) || is_netbuild(id),
+      1094                  })
+      1095              })
+      1096              .collect();
+      1097          jobs.sort_by(|a, b| a.started.cmp(&b.started).then_wi
+            th(|| a.id.cmp(&b.id)));
+      1094 -        let fetching = jobs                                  
+      1095 -            .iter()                                          
+      1096 -            .filter(|t| matches!(graph.nodes.get(&t.id), Some
+           -(Node::Fetch(_))))                                           
+      1097 -            .count();                                        
+      1098 -        let netbuilding = jobs.iter().filter(|t| t.network).c
+           -ount() - fetching;                                           
+      1099 -        let running = run.tasks.len() - fetching - netbuildin
+           -g;                                                           
+      1098          f(&Load {
+     … +2 lines (ctrl+o to expand)
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='style.rs'…)
+  ⎿  statusbar.rs:275:                        out.push((" x: finishing ·".t
+     o_owned(), Some(style::YELLOW)));
+     statusbar.rs:298:                        out.push((format!(" · {} fail
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/style.rs +19 -8
+      63  pub const DIM: &str = "2";
+      64  pub const BOLD: &str = "1";
+      65 
+      66 +// Colours by role (D-136): what a job's end, a count or a mess
+         +age means sets its colour, here                                
+      67 +// once. Use these, not the palette above, for anything that sa
+         +ys how a job ended.                                            
+      68 +/// Built, the same, ok.                                       
+      69 +pub const OK: &str = GREEN;                                    
+      70 +/// Failed, blocked, differs.                                  
+      71 +pub const FAILED: &str = RED;                                  
+      72 +/// Skipped because an input went wrong; unchecked.            
+      73 +pub const SKIPPED: &str = YELLOW;                              
+      74 +/// Something to heed that isn't an error: a warning, `x: finis
+         +hing`, a broken change.                                        
+      75 +pub const WARN: &str = YELLOW;                                 
+      76 +                                                               
+      77  /// `text` in the colour `sgr`, if `stream` has colour.
+      78  pub fn paint(stream: Stream, sgr: &str, text: &str) -> String {
+      79      if on(stream) && !text.is_empty() {
+     ...
+      163  pub fn status(line: &str) -> String {
+      164      let (word, rest) = line.split_at(line.find(' ').unwrap_or(
+           line.len()));
+      165      let sgr = match word {
+      155 -        "built" | "same" => GREEN,                            
+      156 -        "DIFFERS" => RED,                                     
+      157 -        "unchecked" => YELLOW,                                
+      166 +        "built" | "same" => OK,                               
+      167 +        "DIFFERS" => FAILED,                                  
+      168 +        "unchecked" => SKIPPED,                               
+      169          "cached" => DIM,
+      159 -        "FAILED" | "BLOCKED" => RED,                          
+      160 -        "skipped" => YELLOW,                                  
+      170 +        "FAILED" | "BLOCKED" => FAILED,                       
+      171 +        "skipped" => SKIPPED,                                 
+      172          "ingested" | "referenced" | "fetched" | "nix" | "place
+           d" | "host" => BLUE,
+      173          _ => return line.to_owned(),
+      174      };
+      175      let rest = match rest.find("CONFLICT") {
+      165 -        Some(i) => format!("{}{}", &rest[..i], paint(Stream::O
+          -ut, RED, &rest[i..])),                                        
+      176 +        Some(i) => format!("{}{}", &rest[..i], paint(Stream::O
+          +ut, FAILED, &rest[i..])),                                     
+      177          None => rest.to_owned(),
+      178      };
+      179      format!("{}{rest}", paint(Stream::Out, sgr, word))
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/check.rs +3 -3
+       999      let mut parts = vec![format!("{same} same")];
+      1000      let differ_text = format!("{} differ", differs + known.le
+            n());
+      1001      parts.push(if differs + known.len() > 0 {
+      1002 -        style::paint(style::Stream::Out, style::RED, &differ_
+           -text)                                                        
+      1002 +        style::paint(style::Stream::Out, style::FAILED, &diff
+           +er_text)                                                     
+      1003      } else {
+      1004          differ_text
+      1005      });
+      1006      if failed > 0 {
+      1007          parts.push(style::paint(
+      1008              style::Stream::Out,
+      1009 -            style::RED,                                      
+      1009 +            style::FAILED,                                   
+      1010              &format!("{failed} failed"),
+      1011          ));
+      1012      }
+     ...
+      1361              "\n{}",
+      1362              style::paint(
+      1363                  style::Stream::Out,
+      1364 -                style::RED,                                  
+      1364 +                style::FAILED,                               
+      1365                  &format!("{}:", plural(differ, "job differs",
+             "jobs differ"))
+      1366              )
+      1367          );
+
+● Role colours are in place. Next I'm rewriting the status line drawing in
+  statusbar.rs, after reading its tests.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now writing the new report, line parts and layout.
+
+● Bash(cat > /tmp/claude/claude-1001/s/312092341858/scratchpad/new_mid.rs
+      <<'EOF'
+          /// What runs now, for a person who asked (Enter, D-107): a `---`
+      line, then the…)
+  ⎿  1 file changed (binary, mode only or too large to show)
+     xin/xin/xin-cli/src/statusbar.rs
+
+  Ran 4 shell commands · 1 failed (ctrl+o to expand)
+
+● Builds cleanly. Now the ? legend in keys.rs.
+
+● Bash(cd /project/xin/xin/xin-cli/src && python3 - <<'EOF'
+      p='keys.rs'…)
+  ⎿  135:        "    Enter   the jobs running now, and how long each has r
+     un",
+  ⎿  Updated xin/xin/xin-cli/src/keys.rs +6 -1
+      135          "    Enter   the jobs running now, and how long each h
+           as run",
+      136          "    f       the jobs of this version that went wrong"
+           ,
+      137          "    x       finish the jobs running now, start no new
+            ones",
+      138 -        "    ?       these keys",                             
+      138 +        "    ?       these keys, and what the status line's ma
+          +rks mean",                                                    
+      139          "    Ctrl-C  stop",
+      140 +        "--- the status line",                                
+      141 +        "    ✔ ok   ✘ failed (+ skipped)   ∑ all nodes",      
+      142 +        "    ▸ running   ↓ network: looking up, downloading, f
+          +etching, netbuilding",                                        
+      143 +        "    ⋯ waiting for CPU/memory   ◌ waiting for inputs  
+          + ↯ earlier version, stopping",                                
+      144 +        "    4:10 · 0:03–1:58   this build so far · ages of th
+          +e newest and oldest running job",                             
+      145      ]
+      146      .map(str::to_owned)
+      147      .to_vec()
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='statusbar.rs'…)
+  ⎿      Finished `test` profile [unoptimized + debuginfo] target(s) in 3.8
+     1s
+     ────────────
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +97 -29
+      307              };
+      308              // Where the nodes ended up.
+      309              let mut ended = vec![
+      310 -                (format!("✔{}", l.done - l.failed - l.skipped)
+          -, Some(style::OK)),                                           
+      310 +                (                                             
+      311 +                    format!("✔{}", l.done - l.failed - l.skipp
+          +ed),                                                          
+      312 +                    Some(style::OK),                          
+      313 +                ),                                            
+      314                  (" ".to_owned(), None),
+      315                  (
+      316                      format!("✘{}", l.failed),
+      314 -                    Some(if l.failed > 0 { style::FAILED } els
+          -e { style::DIM }),                                            
+      317 +                    Some(if l.failed > 0 {                    
+      318 +                        style::FAILED                         
+      319 +                    } else {                                  
+      320 +                        style::DIM                            
+      321 +                    }),                                       
+      322                  ),
+      323              ];
+      324              if l.skipped > 0 {
+     ...
+      455      if over == 0 {
+      456          return one;
+      457      }
+      451 -    // Shorten the messages, from their end, with `…`.        
+      452 -    let said: usize = width(&line.messages);                  
+      453 -    let keep = said.saturating_sub(over);                     
+      454 -    if keep < 2 {                                             
+      455 -        return assemble(&[], &tails);                         
+      458 +    // Shorten the messages, from their end, with `…` (at leas
+          +t that stays: there was more).                                
+      459 +    if line.messages.is_empty() {                             
+      460 +        return one;                                           
+      461      }
+      457 -    let mut left = keep;                                      
+      462 +    let mut left = width(&line.messages).saturating_sub(over).
+          +max(1);                                                       
+      463      let mut messages = Vec::new();
+      464      for (text, sgr) in &line.messages {
+      465          let n = text.chars().count();
+     ...
+      713  #[cfg(test)]
+      714  mod tests {
+      715      use super::*;
+     … +207 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-graph/src/eval/engine.rs +1 -2
+      23  use super::transfers::{After, Transfers, remake_failure};
+      24  use super::{
+      25      Carried, Context, EvalError, EvalResult, Evaluation, Hit, L
+          oad, NodeResult, Status, Task,
+      26 -    Version,                                                   
+      27 -    Watch, failed_status,                                      
+      26 +    Version, Watch, failed_status,                             
+      27  };
+      28  use crate::format::{Cpus, Node};
+      29  use crate::hosts::{Candidate, HostEvent, Hosts};
+
+● My expected value was wrong there (10 − 4 − 1 − 1 = 4). I'll fix the test.
+
+● Bash(sed -i 's/"⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌3 ↯1 │ 0:00 ·
+      1:02"/"⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌4 ↯1 │ 0:00 · 1:02"/'
+      xin-cli/src/statusbar.rs…)
+  ⎿       Summary [   0.004s] 4 tests run: 4 passed, 83 skipped
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +1 -1
+      841          assert!(s.running_report()[0].ends_with(" running, sta
+           rting nothing new (x)"));
+      842          assert_eq!(
+      843              line(&s, None),
+      844 -            "⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌3 ↯1 │ 0
+          -:00 · 1:02"                                                   
+      844 +            "⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌4 ↯1 │ 0
+          +:00 · 1:02"                                                   
+      845          );
+      846          s.load(&Load {
+      847              done: 4,
+
+● Status bar tests pass. Running clippy and the full test suite now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Clippy is clean and all 312 tests pass. Next: the user docs.
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Only status-line.md needs rewriting. Doing that now.
+
+● Bash(cd /project/xin/docs/content/reference/ui && python3 - <<'EOF'
+      p='status-line.md'…)
+  ⎿  27:## The spinner
+     32:## Messages
+     46:## Where the nodes ended up: `✔25 ✘1+3 ∑40`
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/content/reference/ui/status-line.md +69 -26
+        9  It is redrawn a few times a second, and everything else scroll
+           s above it:
+       10 
+       11  ```text
+       12 -⠹ 12/40 · 3 run · 2 queued · 22 blocked · 1 failed 0:42 │ cpu 
+          -7.3/16 mem 3.1 GiB                                            
+       12 +⠹ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 
+          +mem 3.1 GiB                                                   
+       13  ```
+       14 
+       15  It is shown only when stdout is a terminal (and `TERM` isn't `
+           dumb`). `--no-status` turns it
+       16  off.
+       17 
+       18 +The line is made of groups, always in the same order and separ
+          +ated by `│`:                                                  
+       19 +                                                              
+       20 +```text                                                       
+       21 +⠹ [messages] │ [where the nodes ended up] │ [what goes on now]
+          + │ [times] │ [CPU and memory]                                 
+       22 +```                                                           
+       23 +                                                              
+       24 +The counts use marks, not words. `?` shows what each mark mean
+          +s, and Enter prints the same                                  
+       25 +groups spelled out (see [Keys](#keys)).                       
+       26 +                                                              
+       27  ## The spinner
+       28 
+       29  `⠹` turns while anything runs, or while `xin watch` is doing s
+           omething (loading the program,
+       30  checking what changed). `·` means nothing is going on.
+       31 
+       23 -## The job counts                                             
+       32 +## Messages                                                   
+       33 
+       25 -These count the nodes of the version being built now. A count 
+          -of zero is left out, except                                   
+       26 -`run`. The words are short so that the line fits a terminal; E
+          -nter prints the long form                                     
+       27 -(see [Keys](#keys)).                                          
+       34 +These appear only when there is something to say, before the c
+          +ounts, because they change how                                
+       35 +the counts read:                                              
+       36 
+       37 +| Message | Meaning |                                         
+       38 +|---|---|                                                     
+       39 +| `round 2 of 3` (bold) | `xin check --times`: the round being
+          + run. |                                                       
+       40 +| `change seen: checking what changed`, `running xinfile.py` (
+          +bold) | `xin watch`: what the watcher is doing. |             
+       41 +| `x: finishing` (yellow) | After `x`: the running jobs finish
+          +, nothing new starts. |                                       
+       42 +| `xinfile.py failed` (yellow) | `xin watch`: the latest chang
+          +e didn't load. The counts are still those of the previous vers
+          +ion, whose jobs keep running. |                               
+       43 +| `✔ done`, `✘ done` | Everything has finished: green when not
+          +hing failed or was skipped. |                                 
+     … +90 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  4050:  1. **Messages**, only when there are any: the phase (`round 2 o
+     f 3` in `xin check`, the
+     4051-     watcher's step in `xin watch`; bold), `x: finishing` (yellow
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/docs/design.md +6 -4
+      4037    xin exits 130, as `xin build` does. Their next check takes
+            them first (D-93's order: least
+      4038    checked first).
+      4039 
+      4040 -**D-136. The status line in groups, with marks instead of wor
+           -ds** (proposed; refines D-107,                               
+      4041 -D-122, D-135, D-77). D-107's line was one run of short words,
+           - `12/40 · 3 run · 2 queued · 1                               
+      4040 +**D-136. The status line in groups, with marks instead of wor
+           +ds** (implemented: `Status::line`                            
+      4041 +and `layout` in `xin-cli/src/statusbar.rs`, `Load` and `Task`
+           + in `xin-graph/src/eval/mod.rs`;                             
+      4042 +refines D-107, D-122, D-135, D-77). D-107's line was one run 
+           +of short words, `12/40 · 3 run · 2 queued · 1                
+      4043  lookup · 22 blocked · 1 failed 0:42`, which grew by appending
+            : the time hung on the last count
+      4044  without a separator, `failed` came after the live counts, `xi
+            nfile.py failed` near the end. The
+      4045  words looked self-explanatory and weren't (*lookup*, *dl*). A
+            nd one time wasn't enough: how long
+     ...
+      4047  whether one runs for very long.
+      4048  - **Fixed groups in a fixed order**, a dim `│` between groups
+            , `·` within one:
+      4049    `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03
+            –1:58 │ cpu 7.3/16 mem 3.1 GiB`.
+      4049 -  1. **Messages**, only when there are any: `round 2 of 3` (`
+           -xin check`), `x: finishing`                                  
+      4050 -     (yellow), the watcher's step (bold), `xinfile.py failed`
+           - (yellow), in that order. First,                             
+      4050 +  1. **Messages**, only when there are any: the phase (`round
+           + 2 of 3` in `xin check`, the                                 
+      4051 +     watcher's step in `xin watch`; bold), `x: finishing` (ye
+           +llow), `xinfile.py failed`                                   
+      4052 +     (yellow), in that order. First,                         
+      4053       because they change how the numbers read (nothing new st
+            arts; they are the old version's).
+      4054    2. **Where the nodes ended up**: `✔` ok (green: everything
+            with a status that didn't fail
+      4055       and wasn't skipped, cache and store hits included), `✘`
+            failed (red; dim at 0), `+N`
+
+● Update(xin/docs/design.md)
+  ⎿  Added 2 lines, removed 2 lines
+      4049    `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03
+            –1:58 │ cpu 7.3/16 mem 3.1 GiB`.
+      4050    1. **Messages**, only when there are any: the phase (`round
+             2 of 3` in `xin check`, the
+      4051       watcher's step in `xin watch`; bold), `x: finishing` (ye
+            llow), `xinfile.py failed`
+      4052 -     (yellow), in that order. First,                         
+      4053 -     because they change how the numbers read (nothing new st
+           -arts; they are the old version's).                           
+      4052 +     (yellow), in that order. First, because they change how 
+           +the numbers read (nothing new                                
+      4053 +     starts; they are the old version's).                    
+      4054    2. **Where the nodes ended up**: `✔` ok (green: everything
+            with a status that didn't fail
+      4055       and wasn't skipped, cache and store hits included), `✘`
+            failed (red; dim at 0), `+N`
+      4056       skipped (the colour of a `skipped` line; only when there
+             are any), `∑` all nodes. All
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/statusbar.rs'…)
+  ⎿          FAIL [   0.539s] (296/312) xin-sandbox::build traced_execution
+     _records_what_was_used
+          Summary [   4.967s] 312 tests run: 311 passed, 1 failed, 2 skippe
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin/xin-cli/src/statusbar.rs +4 -3
+      1 -//! The status line of `xin build`, `xin watch` and `xin check` 
+        -on a terminal (D-107, D-135): one row at the                    
+      2 -//! bottom that says what is going on now (jobs running, queued,
+        - being looked up, waiting for                                   
+      3 -//! their inputs; what the watcher does; the CPUs and memory our
+        - scope uses), redrawn a few                                     
+      1 +//! The status line of `xin build`, `xin watch` and `xin check` 
+        +on a terminal (D-107, D-135,                                    
+      2 +//! D-136): one row at the bottom that says what is going on now
+        +, in groups: messages (what the                                 
+      3 +//! watcher does, `x`), where the nodes ended up, what they are 
+        +doing (running, on the network,                                 
+      4 +//! queued, waiting for inputs), the times, the CPUs and memory 
+        +our scope uses. Redrawn a few                                   
+      5  //! times a second, while everything else scrolls above it.
+      6  //!
+      7  //! [`Status`] is what is known, shared by the evaluating thread
+         , the watcher's thread and the
+
+● One sandbox test failed. It passed in the previous run, and xin-sandbox
+  doesn't touch any of the code I changed. I'll rerun it to check whether it's
+  flaky.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It's flaky: it passed all three reruns on its own. Committing (leaving your
+  unrelated differences-to-nix.md change out).
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new status line is implemented and committed in two commits: the design as
+  D-136, then the implementation. Clippy is clean and the tests pass. One
+  sandbox test (traced_execution_records_what_was_used) failed once in the full
+  run, then passed three reruns on its own. It's in xin-sandbox, which this
+  change doesn't touch, so it looks flaky. I haven't watched the line on a real
+  terminal yet; the tests check its text without colour.
+
+  ⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 ↯1 │ 4:10 · 0:03–1:58 │ cpu 
+  7.3/16 mem 3.1 GiB
+  · ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03:12 │ watching
+
+  - xin-graph: Load now counts network work separately from local work: lookups,
+    downloads, fetches (waiting for a host slot or running) and running
+    netbuilds. queued no longer includes fetches. jobs now holds a Task { id, 
+    started, network } for each running task.
+  - Status line (statusbar.rs): the line is assembled from fixed groups. When it
+    doesn't fit, times and cpu/mem take turns every 3 s. If it's still too
+    wide, the messages are shortened with …, then the line is cut at the edge.
+    Done and stopped states use the same groups. The printed summary at the end
+    of a version is still a sentence.
+  - Enter prints the same groups in words and breaks ↓ down into its parts. Each
+    job line gets a ▸ or ↓. ? now includes a legend for the marks.
+  - style.rs has role colours (OK, FAILED, SKIPPED, WARN), used by status(), the
+    status bar and check.rs.
+  - Docs: I rewrote docs/content/reference/ui/status-line.md.
+
+  One change from what we agreed: in xin check, "round 2 of 3" is the same
+  message slot as the watch step, so the order is round or watch step, then x: 
+  finishing, then broken. In practice it's the same order, and D-136 now says
+  so.
+
+  I left your uncommitted change to differences-to-nix.md out of both commits.
+
+✻ Cogitated for 5m 23s · done 5:17 PM
+
+※ recap: We redesigned xin's status line as fixed groups with marks and running-job times; the design (D-136), code, docs and tests are all committed. Next, try a real `xin build` on a terminal to see how it looks.

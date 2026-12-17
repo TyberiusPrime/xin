@@ -259,28 +259,45 @@ pub struct Load {
     pub failed: usize,
     /// …of them skipped because an input went wrong.
     pub skipped: usize,
-    /// Builds, ingests, fetches and Nix evaluations running.
+    /// Builds, ingests and Nix evaluations running: tasks that don't use the network.
     pub running: usize,
-    /// Waiting for CPUs or memory.
+    /// Waiting for CPUs or memory (netbuilds too, until they start).
     pub queued: usize,
     /// Ready, being looked up in the stores: is there a result already, or must it run?
     pub deciding: usize,
     /// Waiting for objects to be downloaded from a remote.
     pub downloading: usize,
+    /// Fetches waiting for their server (D-121) or running.
+    pub fetching: usize,
+    /// Netbuilds running.
+    pub netbuilding: usize,
     /// Running tasks of a superseded version that weren't carried over: cancelled, ending.
     pub stopping: usize,
     /// Nothing new starts ([`Context::drain`]): `running` jobs finish, the rest waits.
     pub draining: bool,
-    /// The `running` jobs, and when each started (longest-running first).
-    pub jobs: Vec<(String, std::time::Instant)>,
+    /// The running tasks (fetches and netbuilds too), longest-running first (D-136).
+    pub jobs: Vec<Task>,
+}
+
+/// A running task of [`Load::jobs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub id: String,
+    pub started: std::time::Instant,
+    /// A fetch or a netbuild: it waits on the network.
+    pub network: bool,
 }
 
 impl Load {
+    /// Nodes busy with the network (D-136): looked up, downloaded, fetched, netbuilt.
+    pub fn network(&self) -> usize {
+        self.deciding + self.downloading + self.fetching + self.netbuilding
+    }
+
     /// Nodes waiting for their inputs to be done.
     pub fn blocked(&self) -> usize {
-        self.total.saturating_sub(
-            self.done + self.running + self.queued + self.deciding + self.downloading,
-        )
+        self.total
+            .saturating_sub(self.done + self.running + self.queued + self.network())
     }
 }
 

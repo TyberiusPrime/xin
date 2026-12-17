@@ -135,8 +135,13 @@ fn help() -> Vec<String> {
         "    Enter   the jobs running now, and how long each has run",
         "    f       the jobs of this version that went wrong",
         "    x       finish the jobs running now, start no new ones",
-        "    ?       these keys",
+        "    ?       these keys, and what the status line's marks mean",
         "    Ctrl-C  stop",
+        "--- the status line",
+        "    ✔ ok   ✘ failed (+ skipped)   ∑ all nodes",
+        "    ▸ running   ↓ network: looking up, downloading, fetching, netbuilding",
+        "    ⋯ waiting for CPU/memory   ◌ waiting for inputs   ↯ earlier version, stopping",
+        "    4:10 · 0:03–1:58   this build so far · ages of the newest and oldest running job",
     ]
     .map(str::to_owned)
     .to_vec()

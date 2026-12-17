@@ -4037,8 +4037,9 @@ between two lines, had no keys, and Ctrl-C killed it outright, its running jobs 
   xin exits 130, as `xin build` does. Their next check takes them first (D-93's order: least
   checked first).
 
-**D-136. The status line in groups, with marks instead of words** (proposed; refines D-107,
-D-122, D-135, D-77). D-107's line was one run of short words, `12/40 · 3 run · 2 queued · 1
+**D-136. The status line in groups, with marks instead of words** (implemented: `Status::line`
+and `layout` in `xin-cli/src/statusbar.rs`, `Load` and `Task` in `xin-graph/src/eval/mod.rs`;
+refines D-107, D-122, D-135, D-77). D-107's line was one run of short words, `12/40 · 3 run · 2 queued · 1
 lookup · 22 blocked · 1 failed 0:42`, which grew by appending: the time hung on the last count
 without a separator, `failed` came after the live counts, `xinfile.py failed` near the end. The
 words looked self-explanatory and weren't (*lookup*, *dl*). And one time wasn't enough: how long
@@ -4046,9 +4047,10 @@ the build has run, but also whether jobs still start (or the last one started lo
 whether one runs for very long.
 - **Fixed groups in a fixed order**, a dim `│` between groups, `·` within one:
   `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB`.
-  1. **Messages**, only when there are any: `round 2 of 3` (`xin check`), `x: finishing`
-     (yellow), the watcher's step (bold), `xinfile.py failed` (yellow), in that order. First,
-     because they change how the numbers read (nothing new starts; they are the old version's).
+  1. **Messages**, only when there are any: the phase (`round 2 of 3` in `xin check`, the
+     watcher's step in `xin watch`; bold), `x: finishing` (yellow), `xinfile.py failed`
+     (yellow), in that order. First, because they change how the numbers read (nothing new
+     starts; they are the old version's).
   2. **Where the nodes ended up**: `✔` ok (green: everything with a status that didn't fail
      and wasn't skipped, cache and store hits included), `✘` failed (red; dim at 0), `+N`
      skipped (the colour of a `skipped` line; only when there are any), `∑` all nodes. All
