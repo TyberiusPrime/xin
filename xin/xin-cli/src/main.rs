@@ -13,7 +13,6 @@ mod job;
 mod keys;
 mod lock;
 mod log;
-mod nix;
 mod program;
 mod remote;
 mod snapshot;
@@ -132,10 +131,6 @@ enum Cmd {
     /// Inspect kept failed builds.
     #[command(subcommand)]
     Failed(failed::FailedCmd),
-    // D-35
-    /// Nix nodes.
-    #[command(subcommand)]
-    Nix(nix::NixCmd),
     // D-48
     /// Serve a store to other machines: signed lookups.
     ///
@@ -203,7 +198,6 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Lock(c) => lock::run(c),
         Cmd::Store(c) => store::run(&cx, c),
         Cmd::Failed(c) => failed::run(&cx, c),
-        Cmd::Nix(c) => nix::run(&cx, c),
         Cmd::Serve(a) => remote::serve(a),
         Cmd::Key(c) => remote::key(c),
         Cmd::Push(a) => remote::push(&cx, a),

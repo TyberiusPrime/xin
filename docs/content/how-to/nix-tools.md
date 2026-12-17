@@ -148,9 +148,3 @@ For each tool this copies into the xin store:
 Run it again after updating a pin: only what is new is copied. It needs Nix (and, for what Nix
 doesn't have any more, the network); using the copies doesn't. A
 [pruned clone](../publish/) warns when a tool is not archived.
-
-## Try an expression without a project
-
-```console
-$ xin nix resolve github:NixOS/nixpkgs/<commit> --expr 'pkgs: pkgs.python3.withPackages (ps: [ ps.pandas ])'
-```

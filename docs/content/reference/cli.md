@@ -55,8 +55,6 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
 - [`xin failed`](#xin-failed)
   - [`xin failed list`](#xin-failed-list)
   - [`xin failed gc`](#xin-failed-gc)
-- [`xin nix`](#xin-nix)
-  - [`xin nix resolve`](#xin-nix-resolve)
 - [`xin serve`](#xin-serve)
 - [`xin key`](#xin-key)
   - [`xin key generate`](#xin-key-generate)
@@ -81,7 +79,6 @@ Commands:
   lock      Inspect and update the lock file (TOFU pins)
   store     Stores: create, remove, collect garbage, clone, attach, upgrade
   failed    Inspect kept failed builds
-  nix       Nix nodes
   serve     Serve a store to other machines: signed lookups
   key       Signing keys
   push      Copy jobs' latest results into a remote's store over ssh
@@ -1636,70 +1633,6 @@ Options:
                        [default: auto] [possible values: auto, always, never]
       --no-status      No status line at the bottom of the terminal (`build`, `watch`)
   -h, --help           Print help
-```
-
-## xin nix {#xin-nix}
-
-```text
-Nix nodes
-
-Usage: xin nix [OPTIONS] <COMMAND>
-
-Commands:
-  resolve  Resolve a flake attribute or an expression to Nix store paths
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
-                       `build`) or in the current directory]
-      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-                       [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
-  -h, --help           Print help
-```
-
-### xin nix resolve {#xin-nix-resolve}
-
-```text
-Resolve a flake attribute or an expression to Nix store paths.
-
-Answers from the lock file if possible, otherwise evaluates, builds and pins. Imports the result
-into the store (rooted).
-
-Usage: xin nix resolve [OPTIONS] <FLAKE>
-
-Arguments:
-  <FLAKE>
-          Flake reference, e.g. `github:NixOS/nixpkgs/<rev>` or `path:./tools/x`
-
-Options:
-      --attr <ATTR>
-          Attribute of the flake (default: its default package)
-
-      --store <STORE>
-          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
-          current directory]
-
-      --color <COLOR>
-          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-          
-          [default: auto]
-          [possible values: auto, always, never]
-
-      --expr <EXPR>
-          A function applied to the flake's package set, e.g. `pkgs: pkgs.python3.withPackages (ps:
-          [ ps.pandas ])`
-
-      --lock <LOCK>
-          The lock file
-          
-          [default: xin.lock]
-
-      --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
-
-  -h, --help
-          Print help (see a summary with '-h')
 ```
 
 ## xin serve {#xin-serve}

@@ -3470,7 +3470,7 @@ nothing, the jobs it was meant for stayed as they were until something else chan
   again and changes only those keys: what someone else changed meanwhile stays. A key both
   changed: the newer pin wins (as when parallel tasks merge, D-83); a key someone else removed
   that this process only re-used, not pinned anew, stays removed. Writes are a rename, as before.
-  `xin lock update` (removes keys) and `xin nix resolve` (pins) save the same way.
+  `xin lock update` (removes keys) saves the same way.
 - **Tasks take part as before**: a task works on a copy of the lock; merging it back takes only
   the keys the task pinned or re-used, so a copy made before a key was removed doesn't bring it
   back.
@@ -3570,8 +3570,7 @@ used (D-100), and prune decides which snapshots stay.
   snapshot. A kept snapshot's result names its keys per job (`lock_per_job`); one from before
   that keeps the entries whose `used_by` names one of its jobs (as a pruned clone does); one
   without a result (killed) keeps every entry of the lock it started with (`config_before`).
-  An entry pinned since the oldest kept snapshot stays whatever used it (`xin nix resolve`, a
-  check).
+  An entry pinned since the oldest kept snapshot stays whatever used it (a check).
 - **Said and confirmed with the rest:** `pins:      12 in xin.lock, 3 would be removed (used only
   by pruned snapshots)`, with `-v` each one's kind and jobs. The lock is written as other
   writers do (D-108). It is committed, so the removal shows in its diff and can be undone
