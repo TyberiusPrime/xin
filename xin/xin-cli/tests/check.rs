@@ -283,6 +283,40 @@ fn a_check_keeps_to_its_budget_and_builds_nothing_new() {
 }
 
 #[test]
+fn a_later_round_leaves_the_inputs_it_needs_as_checked() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(
+        dir,
+        &[
+            ("a", &[("r", "r1")], "cat $in_r > f", ""),
+            ("b", &[("a", "a")], "cat $in_a/f > f", ""),
+        ],
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["check", "a"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // `a` needs one more run, `b` two: in round 2, `a` is only `b`'s input (a cache hit),
+    // and stays checked.
+    let o = xin(dir, &["check", "--times", "2", "b"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("--- round 2: 1 job again"), "{out}");
+    assert!(out.contains("2 same, 0 differ;"), "{out}");
+    assert!(!out.contains("unchecked"), "{out}");
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(dir)
+        .status()
+        .unwrap();
+}
+
+#[test]
 fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuilds() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;

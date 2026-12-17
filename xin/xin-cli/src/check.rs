@@ -859,10 +859,6 @@ fn run(
         }
         let host_line = crate::build::host_line;
         let deadline = a.budget.map(|d| Instant::now() + d);
-        let by_id: HashMap<&str, &Todo> = order
-            .iter()
-            .map(|&i| (todo[i].id.as_str(), &todo[i]))
-            .collect();
         let rounds = order.iter().map(|&i| todo[i].need).max().unwrap_or(0);
         for round in 1..=rounds {
             // Each round runs every job once that still needs a run; one that differed is done.
@@ -876,6 +872,9 @@ fn run(
             if this.is_empty() || stopped.is_some() {
                 break;
             }
+            // This round's jobs: a checked job that one of them needs is only its input now
+            // (a cache hit), and keeps its outcome.
+            let by_id: HashMap<&str, &Todo> = this.iter().map(|t| (t.id.as_str(), *t)).collect();
             if rounds > 1 {
                 status.phase(Some(format!("round {round} of {rounds}")));
             }
