@@ -866,7 +866,7 @@ impl Progress<'_> {
                         if more {
                             format!(", last {} lines", lines.len())
                         } else {
-                            String::new()
+                            ", complete".to_string()
                         },
                         lines
                             .iter()
@@ -876,7 +876,7 @@ impl Progress<'_> {
                     ),
                     None => String::new(),
                 };
-                format!("FAILED    {id}{declared}\n{why}{tail}{outputs}{hints}")
+                format!("FAILED    {id}\n         {declared}\n{why}{tail}\n{outputs}{hints}\n")
             }
             Status::Blocked { ih } => format!(
                 "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
