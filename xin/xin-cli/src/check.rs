@@ -789,10 +789,15 @@ fn run(
     } else {
         format!(" ({})", notes.join(", "))
     };
+    // `--budget`: none unless given.
+    let limit = match a.budget {
+        Some(d) => format!("time budget: {}", crate::format::duration(d)),
+        None => "no time limit".to_owned(),
+    };
     println!(
         "{}",
         style::header(&format!(
-            "--- checking {} of snapshot {}{notes}",
+            "--- checking {} of snapshot {}, {limit}{notes}",
             plural(order.len(), "job", "jobs"),
             snap8(&sc.snap)
         ))

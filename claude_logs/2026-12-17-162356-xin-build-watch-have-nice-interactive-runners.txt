@@ -1,0 +1,551 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ xin build & watch have nice interactive runners, with status bar etc. Xin     
+  check does not. Extend xin check to the same level                            
+
+  Read 1 file, listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Reading xin check's runner and comparing it with how build/watch wire up the
+  status bar.
+
+  Read 1 file (ctrl+o to expand)
+
+● Now how build wires the status bar, keys, interrupt and drain.
+
+  Ran 6 shell commands (ctrl+o to expand)
+
+● Plan's clear: give xin check the same status bar, keys (Enter/f/x/?), clean
+  Ctrl-C, then update docs. Writing it now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the code. First, a went_wrong hook in Status so f can list jobs that
+  differ:
+
+● Bash(cd /project/xin/xin/xin-cli/src && python3 - <<'EOF'
+      p='statusbar.rs'…)
+  ⎿  127:        "--- x: finishing the jobs running now, starting no new on
+     es; {then}"
+     136:        "    f       the jobs of this version that went wrong",
+  ⎿  Updated xin/xin-cli/src/interrupt.rs +1 -1
+      1 -//! Ctrl-C while `xin build` or `xin watch` runs (D-107): the fi
+        -rst asks for a clean stop (the                                  
+      1 +//! Ctrl-C while `xin build`, `xin watch` or `xin check` runs (D
+        +-107, D-135): the first asks for a clean stop (the              
+      2  //! running builds are cancelled, the snapshot records what happ
+         ened, unfinished jobs as
+      3  //! `interrupted`), a second one kills xin at once. SIGTERM like
+         wise; SIGHUP and SIGQUIT kill.
+      4  //! Whatever kills xin gives the terminal back first (the status
+          line's row, the keys' mode).
+  ⎿  Updated xin/xin-cli/src/keys.rs +4 -3
+       1 -//! Keys pressed while `xin build` or `xin watch` runs on a ter
+         -minal (D-107). The terminal is                                 
+       1 +//! Keys pressed while `xin build`, `xin watch` or `xin check` 
+         +runs on a terminal (D-107,                                     
+       2 +//! D-135). The terminal is                                    
+       3  //! put in non-canonical mode without echo (a key counts when p
+          ressed; Ctrl-C and Ctrl-Z still
+       4  //! signal), and given back as it was when xin ends, is stopped
+           or killed by a signal.
+       5  //!
+       6  //! - Enter: the jobs running now.
+       7  //! - `f`: the jobs of the current version that went wrong.
+       7 -//! - `x`: finish the jobs running now, start no new ones (D-12
+         -2); then `xin build` ends,                                     
+       8 -//!   `xin watch` waits for the next change.                   
+       8 +//! - `x`: finish the jobs running now, start no new ones (D-12
+         +2); then `xin build` and                                       
+       9 +//!   `xin check` end, `xin watch` waits for the next change.  
+      10  //! - `?`: the keys.
+      11 
+      12  use std::io::{IsTerminal, Write};
+  ⎿  Updated xin/xin-cli/src/main.rs +2 -2
+      47      /// Colour in the output: `auto` on a terminal, unless `NO_
+          COLOR` is set.
+      48      #[arg(long, global = true, value_enum, default_value_t = st
+          yle::When::Auto)]
+      49      color: style::When,
+      50 -    /// No status line at the bottom of the terminal (`build`, 
+         -`watch`).                                                      
+      50 +    /// No status line at the bottom of the terminal (`build`, 
+         +`watch`, `check`).                                             
+      51      #[arg(long, global = true)]
+      52      no_status: bool,
+      53      #[command(subcommand)]
+     ...
+      195          Cmd::Build(a) => build::build(&cx, a, show_status),
+      196          Cmd::Watch(a) => build::watch(&cx, a, show_status),
+      197          Cmd::Job(c) => job::run(&cx, c),
+      198 -        Cmd::Check(c) => check::cmd(&cx, *c),                 
+      198 +        Cmd::Check(c) => check::cmd(&cx, *c, show_status),    
+      199          Cmd::Snapshot(c) => snapshot::run(&cx, c),
+      200          Cmd::Lock(c) => lock::run(c),
+      201          Cmd::Store(c) => store::run(&cx, c),
+  ⎿  Updated xin/xin-cli/src/statusbar.rs +8 -2
+      1 -//! The status line of `xin build` and `xin watch` on a terminal
+        - (D-107): one row at the                                        
+      1 +//! The status line of `xin build`, `xin watch` and `xin check` 
+        +on a terminal (D-107, D-135): one row at the                    
+      2  //! bottom that says what is going on now (jobs running, queued,
+          being looked up, waiting for
+      3  //! their inputs; what the watcher does; the CPUs and memory our
+          scope uses), redrawn a few
+      4  //! times a second, while everything else scrolls above it.
+     ...
+      123              }
+      124              _ => return,
+      125          };
+      126 +        self.went_wrong(id, &why);                            
+      127 +    }                                                         
+      128 +                                                              
+      129 +    /// Job `id` went wrong in a way only the caller knows (`x
+          +in check`: it differs): `why`, for                            
+      130 +    /// `f`.                                                  
+      131 +    pub fn went_wrong(&self, id: &str, why: &str) {           
+      132          self.update(|st| {
+      127 -            st.failed.insert(id.to_owned(), why);             
+      133 +            st.failed.insert(id.to_owned(), why.to_owned());  
+      134          });
+      135      }
+      136 
+
+● Now check.rs: wire in the bar, keys, interrupt/drain, and handle a stopped
+  check.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Bash(timeout 600 nix develop -c bash -c 'cd xin && cargo fmt && cargo build -p
+      xin-cli 2>&1 | grep -E "^(warning|error)" -A10 | head -80' 2>&1 | tail
+      -80)
+  ⎿  warning: Git tree '/project/xin' is dirty
+     unpacking 'github:nix-systems/default/d36eeed142f88b5a636f2e3856a53c61
+     654cf29b?narHash=sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8%3D
+     … +34 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/check.rs +6 -5
+      935                          Some(t) => {
+      936                              let (o, line) = checked_line(id, t
+           , st, a.cold);
+      937                              // A run that gave other outputs: 
+           for `f`, with the job's failures.
+      938 -                            if matches!(                      
+      939 -                                (&o, st),                     
+      940 -                                (Outcome::Differs { .. }, Stat
+          -us::Built { .. })                                             
+      941 -                            ) {                               
+      938 +                            if matches!((&o, st), (Outcome::Di
+          +ffers { .. }, Status::Built { .. })) {                        
+      939                                  status.went_wrong(id, "differs
+            from its result");
+      940                              }
+      941                              outcomes.insert(id.to_owned(), o);
+     ...
+      951                  &mut |_, _| {},
+      952                  &mut |_, eval| {
+      953                      if eval.interrupted {
+      957 -                        stopped = Some(if eval.drained { "stop
+          -ped (x)" } else { "interrupted" });                           
+      954 +                        stopped = Some(if eval.drained {      
+      955 +                            "stopped (x)"                     
+      956 +                        } else {                              
+      957 +                            "interrupted"                     
+      958 +                        });                                   
+      959                      }
+      960                      Ok(())
+      961                  },
+  ⎿  (timeout 10m)
+
+● Formatted; no build errors shown. Running clippy and the tests:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Clippy is clean and all 310 tests pass. Next, a real run on a terminal. I'll
+  use script to give it a pty:
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● Add a sleep to the jobs so the bar has time to show, then build, check, and
+  press x mid-check:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bar, Enter, f and x all work. Now Ctrl-C mid-check, and the exit codes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ctrl-C stops cleanly (exit 130), and piped output stays plain. Now the docs:
+  design decision, the status-line page, and the generated CLI reference.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  $ xin check                     # every job of the latest build
+     $ xin check figures 'align/*'   # these, and what they need
+     $ xin check --times 3           # until each result was reproduced thr
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +14
+      4023    path (`$in_script`, `/tmp/xin-script.py`) is still expanded
+             by the base's shell.
+      4024  - Jobs with `args=` get a new IH once (the arguments moved fr
+            om the script into argv).
+      4025 
+      4026 +**D-135. `xin check` has the status line, keys and clean Ctrl
+           +-C of `xin build`** (implemented:                            
+      4027 +`run` in `xin-cli/src/check.rs`, `Status::went_wrong` in `xin
+           +-cli/src/statusbar.rs`; refines                              
+      4028 +D-93, D-107, D-122). A check runs the same jobs a build does,
+           + for as long, but said nothing                               
+      4029 +between two lines, had no keys, and Ctrl-C killed it outright
+           +, its running jobs with it.                                  
+      4030 +- **The status line and keys of D-107**, on a terminal (`--no
+           +-status` turns both off): the                                
+      4031 +  counts are those of the round being run; with more than one
+           + round (`--times`), `round 2 of 3`                           
+      4032 +  comes first, in bold. Enter lists what runs; `f` lists the 
+           +jobs that failed or differ (a                                
+      4033 +  re-run that gave other outputs: `differs from its result`),
+           + over all rounds.                                            
+      4034 +- **Ctrl-C stops cleanly, `x` finishes what runs** (D-122): t
+           +he jobs not checked then are                                 
+      4035 +  `unchecked` in the check's record (`the check was interrupt
+           +ed`, `… stopped (x)`), the                                   
+      4036 +  summary says `--- check interrupted:` or `--- check stopped
+           + (x):`, no further round starts, and                         
+      4037 +  xin exits 130, as `xin build` does. Their next check takes 
+           +them first (D-93's order: least                              
+      4038 +  checked first).                                            
+      4039 +                                                             
+      4040  ## 9. Parked topics
+      4041  Provenance export (W3C PROV / RO-Crate), cluster execution (S
+            LURM), remote execution.
+      4042 
+  ⎿  Updated docs/content/reference/ui/status-line.md +10 -2
+       5 
+       6  # The status line
+       7 
+       8 -While `xin build` or `xin watch` runs on a terminal, the bottom
+         - row says what is happening.                                   
+       8 +While `xin build`, `xin watch` or `xin check` runs on a termina
+         +l, the bottom row says what is happening.                      
+       9  It is redrawn a few times a second, and everything else scrolls
+           above it:
+      10 
+      11  ```text
+     ...
+      50  `running xinfile.py`. If the latest change made the program fai
+          l to load, `xinfile.py failed`
+      51  appears in yellow. The previous version's jobs keep running unt
+          il a version loads.
+      52 
+      53 +## In `xin check`                                              
+      54 +                                                               
+      55 +The counts are those of the jobs being checked now, with the jo
+         +bs they need. When each job is                                 
+      56 +run more than once (`--times`), the round comes first, in bold:
+         + `round 2 of 3`. `f` lists the                                 
+      57 +jobs that failed and those whose run gave other outputs than th
+         +eir result (`differs from its                                  
+      58 +result`). After `x` or Ctrl-C, the jobs not checked stay unchec
+         +ked, and the next `xin check`                                  
+      59 +takes them first.                                              
+      60 +                                                               
+      61  ## CPU and memory: `cpu 7.3/16 mem 3.1 GiB`
+      62 
+      63  These are measured, not reserved. They cover xin and every job
+          it runs, local jobs only:
+     ...
+      87  |---|---|
+      88  | Enter | Lists the jobs running now, each with how long it has
+           run, longest first. |
+      89  | `f` | Lists this version's jobs that failed. |
+      82 -| `x` | Finishes the jobs running now and starts no new ones. |
+      90 +| `x` | Finishes the jobs running now and starts no new ones; t
+         +hen `xin build` and `xin check` end, `xin watch` waits for the 
+         +next change. |                                                 
+      91  | `?` or `h` | Shows these keys. |
+      92  | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ct
+          rl-C kills them. |
+      93 
+  ⎿  Updated docs/content/reference/ui/_index.md +1 -1
+       9  What each part of xin's terminal output means: what is counted,
+           what is measured, and
+      10  where the numbers come from.
+      11 
+      12 -- [The status line](status-line/): the bottom row while `xin bu
+         -ild` and `xin watch` run, and                                  
+      12 +- [The status line](status-line/): the bottom row while `xin bu
+         +ild`, `xin watch` and `xin check` run, and                     
+      13    the keys that go with it.
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/how-to/check-reproducibility.md'…)
+  ⎿  docs/content/how-to/check-reproducibility.md:18:rest. On a terminal it
+      has [the status line and keys](../../reference/ui/status-line/) of
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/check-reproducibility.md +3 -1
+      15  ```
+      16 
+      17  It starts with the jobs reproduced least, and one of each group
+           of similar jobs before the
+      18 -rest. An interrupted check goes on where it stopped. To bound i
+         -t:                                                             
+      18 +rest. On a terminal it has [the status line and keys](../../ref
+         +erence/ui/status-line/) of                                     
+      19 +`xin build`: Enter shows what runs, `f` what failed or differs,
+         + `x` finishes what runs and                                    
+      20 +stops. An interrupted check (`x`, Ctrl-C) goes on where it stop
+         +ped. To bound it:                                              
+      21 
+      22  ```console
+      23  $ xin check --budget 2h         # start no job after two hours
+  ⎿  … +1 file changed
+     docs/content/reference/cli.md
+
+● The CLI reference changed by more than expected. Checking why:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That's just the global flag's help line repeated under each command, so it's
+  expected. Final look at the code diff, then commit:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The diff looks right. Pressing Ctrl-C or x between rounds is handled too: the
+  next round sees the flag at once and reports itself stopped. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin check now has the same interactive runner as xin build. I ran it on a
+  terminal against a copy of examples/01-pipeline with slowed-down jobs and saw
+  each part below work. cargo fmt, cargo clippy --all-targets (no warnings) and
+  cargo nextest run (310 passed) are clean, and it's committed with jj.
+
+  What you get in xin check on a terminal:
+  - The status line shows the same counts as in a build: done, running, waiting
+    for inputs, CPU and memory, and a spinner. With --times, the current round
+    comes first in bold, e.g. round 1 of 2.
+  - Keys: Enter lists the jobs running now, and ? shows the keys. f lists the
+    jobs that failed or whose re-run gave different outputs (differs from its 
+    result), across all rounds. x lets the running jobs finish, starts nothing
+    new, then ends.
+  - Ctrl-C now stops cleanly. Before, it killed the check outright, along with
+    its running jobs. Now it works as in build: the first Ctrl-C stops cleanly
+    and a second one kills. After Ctrl-C or x, the jobs that weren't checked are
+    recorded as unchecked with the reason. The summary says --- check 
+    interrupted: or --- check stopped (x): with a hint to run xin check again,
+    and xin exits with 130. The next check picks those jobs up first.
+  - --no-status turns off the status line and keys for check too. When output
+    isn't a terminal (e.g. piped), nothing changes.
+
+  Code: most of the change is in xin-cli/src/check.rs. I added a small
+  Status::went_wrong in statusbar.rs so f can list jobs that differ, and passed
+  show_status through from main.rs.
+
+  Docs: I recorded the decision as D-135 in design.md. I updated the status-line
+  reference page, the UI index and the check-reproducibility how-to, and
+  regenerated cli.md. The regenerated cli.md has about 100 changed lines, but
+  they're all the --no-status help text, which is repeated under every command.
+
+✻ Churned for 4m 23s · done 4:17 PM
+❯ um... do we have a default time budget set? , can we at least list it in '--- 
+  checking <n> jobs of snapshot <hash>', appending ', time budget: 123s', ',    
+  without time limit' or such                                                   
+
+● No: --budget has no default, so a check runs until every job is done. Adding
+  it to the header line:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● --budget is optional with no default, so without it a check runs until every
+  job is done. I'll format the budget the way xin shows other durations (2h00m,
+  1h30m, 0.5s):
+
+● Bash(python3 - <<'EOF'
+      p='check.rs'…)
+  ⎿  Updated xin/xin-cli/src/check.rs +6 -1
+      789      } else {
+      790          format!(" ({})", notes.join(", "))
+      791      };
+      792 +    // `--budget`: none unless given.                         
+      793 +    let limit = match a.budget {                              
+      794 +        Some(d) => format!("time budget: {}", crate::format::d
+          +uration(d)),                                                  
+      795 +        None => "no time limit".to_owned(),                   
+      796 +    };                                                        
+      797      println!(
+      798          "{}",
+      799          style::header(&format!(
+      795 -            "--- checking {} of snapshot {}{notes}",          
+      800 +            "--- checking {} of snapshot {}, {limit}{notes}", 
+      801              plural(order.len(), "job", "jobs"),
+      802              snap8(&sc.snap)
+      803          ))
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● No, there's no default time budget: --budget is optional, and without it a
+  check runs until every job has been checked.
+
+  The first line now says which applies:
+
+  --- checking 3 jobs of snapshot 695d97f7, time budget: 1h30m
+  --- checking 3 jobs of snapshot 695d97f7, time budget: 0.5s
+  --- checking 3 jobs of snapshot 695d97f7, no time limit
+
+  The budget uses the same duration format as xin's other output, so --budget 
+  90m shows as 1h30m. Any notes such as (3 jobs already reproduced) still follow
+  in brackets. Those three lines are from real runs. fmt, clippy and the
+  xin-cli tests are clean, and it's committed as a separate change.
+
+✻ Worked for 34s · done 4:20 PM
+
+❯ then explain this:                                                            
+  cargo run -- check --times 3                                                  
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.06s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin check --times 3  
+  --- checking 2 jobs of snapshot 4e6d37a7                                      
+  unchecked constant_node_fail: no result to compare with (state failed)        
+  same      constant_node  ecb3bf6baff9  0.0s                                   
+  same      test  a692d805432f  3.1s                                            
+  --- round 2: 1 job again                                                      
+  unchecked constant_node: the time budget (--budget) was used up               
+  same      test  a692d805432f  3.1s                                            
+  --- check done: 1 same, 0 differ, 2 unchecked; session 59b26a46e50b9045       
+
+● The wording comes from a bug. I'll confirm it in the code:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The CLI wrongly treated a finished job's cache hit in a later round as "not
+  run" because it matched against all jobs, not just the current round's; I'm
+  fixing that matching now. · summary
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● Writing a test that reproduces it first. Job a needs one more run, and b,
+  which uses a, needs two:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/check.rs'…)
+  ⎿          FAIL [   0.497s] (1/1) xin-cli::check a_later_round_leaves_the
+     _inputs_it_needs_as_checked
+         test a_later_round_leaves_the_inputs_it_needs_as_checked ... FAILE
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/check.rs +34
+      283  }
+      284 
+      285  #[test]
+      286 +fn a_later_round_leaves_the_inputs_it_needs_as_checked() {    
+      287 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      288 +        return;                                               
+      289 +    }                                                         
+      290 +    let tmp = tempfile::tempdir().unwrap();                   
+      291 +    let dir = tmp.path();                                     
+      292 +    project(                                                  
+      293 +        dir,                                                  
+      294 +        &[                                                    
+      295 +            ("a", &[("r", "r1")], "cat $in_r > f", ""),       
+      296 +            ("b", &[("a", "a")], "cat $in_a/f > f", ""),      
+      297 +        ],                                                    
+      298 +    );                                                        
+      299 +    let o = xin(dir, &["build"]);                             
+      300 +    assert!(o.status.success(), "{}", text(&o));              
+      301 +    let o = xin(dir, &["check", "a"]);                        
+      302 +    assert!(o.status.success(), "{}", text(&o));              
+      303 +                                                              
+      304 +    // `a` needs one more run, `b` two: in round 2, `a` is onl
+          +y `b`'s input (a cache hit),                                  
+      305 +    // and stays checked.                                     
+      306 +    let o = xin(dir, &["check", "--times", "2", "b"]);        
+      307 +    let out = text(&o);                                       
+      308 +    assert!(o.status.success(), "{out}");                     
+      309 +    assert!(out.contains("--- round 2: 1 job again"), "{out}")
+          +;                                                             
+      310 +    assert!(out.contains("2 same, 0 differ;"), "{out}");      
+      311 +    assert!(!out.contains("unchecked"), "{out}");             
+      312 +    Command::new("chmod")                                     
+      313 +        .args(["-R", "u+w"])                                  
+      314 +        .arg(dir)                                             
+      315 +        .status()                                             
+      316 +        .unwrap();                                            
+      317 +}                                                             
+      318 +                                                              
+      319 +#[test]                                                       
+      320  fn checks_cover_placed_jobs_and_on_request_fetches_and_netbuil
+           ds() {
+      321      if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+      322          return;
+
+● The test reproduces your output. The fix is to match settled jobs only against
+  the current round's jobs:
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/check.rs'…)
+  ⎿       Summary [   4.786s] 311 tests run: 311 passed, 2 skipped
+  ⎿  Updated xin/xin-cli/src/check.rs +3 -4
+      859          }
+      860          let host_line = crate::build::host_line;
+      861          let deadline = a.budget.map(|d| Instant::now() + d);
+      862 -        let by_id: HashMap<&str, &Todo> = order               
+      863 -            .iter()                                           
+      864 -            .map(|&i| (todo[i].id.as_str(), &todo[i]))        
+      865 -            .collect();                                       
+      862          let rounds = order.iter().map(|&i| todo[i].need).max()
+           .unwrap_or(0);
+      863          for round in 1..=rounds {
+      864              // Each round runs every job once that still needs
+            a run; one that differed is done.
+     ...
+      872              if this.is_empty() || stopped.is_some() {
+      873                  break;
+      874              }
+      875 +            // This round's jobs: a checked job that one of th
+          +em needs is only its input now                                
+      876 +            // (a cache hit), and keeps its outcome.          
+      877 +            let by_id: HashMap<&str, &Todo> = this.iter().map(
+          +|t| (t.id.as_str(), *t)).collect();                           
+      878              if rounds > 1 {
+      879                  status.phase(Some(format!("round {round} of {r
+           ounds}")));
+      880              }
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That "time budget used up" line was wrong: you didn't give --budget, and
+  there's no default. It was a bug, now fixed and committed.
+
+  What happened in your run:
+  - With --times 3, constant_node needed one more run and test needed two. In
+    round 1 both ran again and matched their earlier outputs (same).
+  - test uses constant_node, so in round 2 xin also needs constant_node. But it
+    only takes it from the store as test's input; it doesn't run it again.
+  - The CLI mistook that for one of the jobs being checked that never ran. In a
+    check, the only known reason for that was an expired --budget, so it printed
+    that message.
+  - Worse, it replaced constant_node's same from round 1 with unchecked. So the
+    summary should have said 2 same, 1 unchecked, not "1 same, 2 unchecked", and
+    the check's saved record had the same mistake.
+  - The run results xin stores per job weren't affected, so xin check report was
+    already correct.
+
+  Fix: in each round, xin now only treats that round's own jobs as being
+  checked. A job used just as an input keeps its outcome and prints no line. The
+  new test a_later_round_leaves_the_inputs_it_needs_as_checked in
+  xin-cli/tests/check.rs reproduced your output before the fix and passes now.
+  All 311 tests pass and clippy is clean.
+
+  The other two lines in your output are correct:
+  - constant_node_fail is unchecked because its last build failed, so there's no
+    result to compare with.
+  - Your first line has no no time limit, so the binary in ~/.cache/cargo/target
+    was built before that change. A cargo run from this checkout will rebuild
+    it with both changes.
+
+✻ Brewed for 49s · done 4:21 PM
