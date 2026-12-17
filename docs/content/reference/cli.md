@@ -89,7 +89,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
   -V, --version        Print version
 
@@ -129,7 +129,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -165,7 +165,7 @@ Options:
           `.xin/profile.pstats`
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -212,7 +212,7 @@ Options:
           now)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -q, --quiet
           Show only the jobs that did something or went wrong: no cache hits, no leaves that were
@@ -263,7 +263,7 @@ Options:
           now)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -289,7 +289,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -332,7 +332,7 @@ Options:
           Print it all as JSON: full ids, absolute paths, the latest run's record as stored
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -376,7 +376,7 @@ Options:
           Only list the runs (omit stdout / stderr)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --snap <SNAP>
           Look the job id up in this snapshot instead of the latest one that has it: `HEAD~n`, a
@@ -428,7 +428,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -466,7 +466,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -503,7 +503,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -544,7 +544,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --snap <SNAP>
           Check this build: `HEAD`, `HEAD~n`, a bookmark or a snapshot hash prefix [default: the
@@ -647,7 +647,7 @@ Options:
           - placed:    Jobs whose outputs are placed in another store, of any kind
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --exclude <KIND>
           Leave these kinds of job out (as for --include)
@@ -679,7 +679,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -704,7 +704,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -734,7 +734,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -773,7 +773,7 @@ Options:
           Print the graph
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -810,7 +810,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -849,7 +849,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -883,7 +883,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -924,7 +924,7 @@ Options:
           Move an existing bookmark to this snapshot (otherwise that is an error)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -948,7 +948,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -965,7 +965,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -985,7 +985,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1020,7 +1020,7 @@ Options:
           [default: xin.lock]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1055,7 +1055,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1071,7 +1071,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1093,7 +1093,7 @@ Options:
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
       --world          Objects readable by everyone, not just the group
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1109,7 +1109,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1126,7 +1126,8 @@ Options:
                                  (for `build`) or in the current directory]
       --color <COLOR>            Colour in the output: `auto` on a terminal, unless `NO_COLOR` is
                                  set [default: auto] [possible values: auto, always, never]
-      --no-status                No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status                No status line at the bottom of the terminal (`build`, `watch`,
+                                 `check`)
   -h, --help                     Print help
 ```
 
@@ -1156,7 +1157,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1199,7 +1200,7 @@ Options:
           [alias: --snapshot]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1238,7 +1239,7 @@ Options:
           program's `xin.retention`, else 30)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -v, --verbose
           List every kept snapshot
@@ -1293,7 +1294,7 @@ Options:
           gc`; default: the program's `xin.retention`, else 30)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --before <DATE>
           Instead: prune every snapshot made before this local date or time (`2026-11-30`,
@@ -1351,7 +1352,7 @@ Options:
           everything then. Their data must still be what the build read
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1374,7 +1375,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1403,7 +1404,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1436,7 +1437,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1458,7 +1459,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1494,7 +1495,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1522,7 +1523,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1554,7 +1555,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1577,7 +1578,7 @@ Options:
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
       --force          Remove even if other processes hold a lease on the store
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1598,7 +1599,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1614,7 +1615,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1631,7 +1632,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1664,7 +1665,7 @@ Options:
           The secret key to sign claims with (`xin key generate`)
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
       --threads <THREADS>
           Worker threads
@@ -1692,7 +1693,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1712,7 +1713,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1731,7 +1732,7 @@ Options:
                        `build`) or in the current directory]
       --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
                        [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
   -h, --help           Print help
 ```
 
@@ -1764,7 +1765,7 @@ Options:
           [possible values: auto, always, never]
 
       --no-status
-          No status line at the bottom of the terminal (`build`, `watch`)
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
 
   -h, --help
           Print help (see a summary with '-h')

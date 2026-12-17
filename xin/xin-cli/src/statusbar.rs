@@ -1,4 +1,4 @@
-//! The status line of `xin build` and `xin watch` on a terminal (D-107): one row at the
+//! The status line of `xin build`, `xin watch` and `xin check` on a terminal (D-107, D-135): one row at the
 //! bottom that says what is going on now (jobs running, queued, being looked up, waiting for
 //! their inputs; what the watcher does; the CPUs and memory our scope uses), redrawn a few
 //! times a second, while everything else scrolls above it.
@@ -123,8 +123,14 @@ impl Status {
             }
             _ => return,
         };
+        self.went_wrong(id, &why);
+    }
+
+    /// Job `id` went wrong in a way only the caller knows (`xin check`: it differs): `why`, for
+    /// `f`.
+    pub fn went_wrong(&self, id: &str, why: &str) {
         self.update(|st| {
-            st.failed.insert(id.to_owned(), why);
+            st.failed.insert(id.to_owned(), why.to_owned());
         });
     }
 

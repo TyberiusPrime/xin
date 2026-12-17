@@ -5,7 +5,7 @@ weight: 10
 
 # The status line
 
-While `xin build` or `xin watch` runs on a terminal, the bottom row says what is happening.
+While `xin build`, `xin watch` or `xin check` runs on a terminal, the bottom row says what is happening.
 It is redrawn a few times a second, and everything else scrolls above it:
 
 ```text
@@ -50,6 +50,14 @@ What the watcher is doing comes first, in bold: `change seen: checking what chan
 `running xinfile.py`. If the latest change made the program fail to load, `xinfile.py failed`
 appears in yellow. The previous version's jobs keep running until a version loads.
 
+## In `xin check`
+
+The counts are those of the jobs being checked now, with the jobs they need. When each job is
+run more than once (`--times`), the round comes first, in bold: `round 2 of 3`. `f` lists the
+jobs that failed and those whose run gave other outputs than their result (`differs from its
+result`). After `x` or Ctrl-C, the jobs not checked stay unchecked, and the next `xin check`
+takes them first.
+
 ## CPU and memory: `cpu 7.3/16 mem 3.1 GiB`
 
 These are measured, not reserved. They cover xin and every job it runs, local jobs only:
@@ -79,7 +87,7 @@ key acts as soon as it's pressed.
 |---|---|
 | Enter | Lists the jobs running now, each with how long it has run, longest first. |
 | `f` | Lists this version's jobs that failed. |
-| `x` | Finishes the jobs running now and starts no new ones. |
+| `x` | Finishes the jobs running now and starts no new ones; then `xin build` and `xin check` end, `xin watch` waits for the next change. |
 | `?` or `h` | Shows these keys. |
 | Ctrl-C | Stops: running jobs are stopped cleanly. A second Ctrl-C kills them. |
 

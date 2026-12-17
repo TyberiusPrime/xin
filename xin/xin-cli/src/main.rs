@@ -47,7 +47,7 @@ struct Cli {
     /// Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set.
     #[arg(long, global = true, value_enum, default_value_t = style::When::Auto)]
     color: style::When,
-    /// No status line at the bottom of the terminal (`build`, `watch`).
+    /// No status line at the bottom of the terminal (`build`, `watch`, `check`).
     #[arg(long, global = true)]
     no_status: bool,
     #[command(subcommand)]
@@ -195,7 +195,7 @@ fn run(cli: Cli) -> Res<ExitCode> {
         Cmd::Build(a) => build::build(&cx, a, show_status),
         Cmd::Watch(a) => build::watch(&cx, a, show_status),
         Cmd::Job(c) => job::run(&cx, c),
-        Cmd::Check(c) => check::cmd(&cx, *c),
+        Cmd::Check(c) => check::cmd(&cx, *c, show_status),
         Cmd::Snapshot(c) => snapshot::run(&cx, c),
         Cmd::Lock(c) => lock::run(c),
         Cmd::Store(c) => store::run(&cx, c),

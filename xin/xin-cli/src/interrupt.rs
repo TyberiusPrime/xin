@@ -1,4 +1,4 @@
-//! Ctrl-C while `xin build` or `xin watch` runs (D-107): the first asks for a clean stop (the
+//! Ctrl-C while `xin build`, `xin watch` or `xin check` runs (D-107, D-135): the first asks for a clean stop (the
 //! running builds are cancelled, the snapshot records what happened, unfinished jobs as
 //! `interrupted`), a second one kills xin at once. SIGTERM likewise; SIGHUP and SIGQUIT kill.
 //! Whatever kills xin gives the terminal back first (the status line's row, the keys' mode).

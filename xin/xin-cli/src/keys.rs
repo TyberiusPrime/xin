@@ -1,11 +1,12 @@
-//! Keys pressed while `xin build` or `xin watch` runs on a terminal (D-107). The terminal is
+//! Keys pressed while `xin build`, `xin watch` or `xin check` runs on a terminal (D-107,
+//! D-135). The terminal is
 //! put in non-canonical mode without echo (a key counts when pressed; Ctrl-C and Ctrl-Z still
 //! signal), and given back as it was when xin ends, is stopped or killed by a signal.
 //!
 //! - Enter: the jobs running now.
 //! - `f`: the jobs of the current version that went wrong.
-//! - `x`: finish the jobs running now, start no new ones (D-122); then `xin build` ends,
-//!   `xin watch` waits for the next change.
+//! - `x`: finish the jobs running now, start no new ones (D-122); then `xin build` and
+//!   `xin check` end, `xin watch` waits for the next change.
 //! - `?`: the keys.
 
 use std::io::{IsTerminal, Write};

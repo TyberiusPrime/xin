@@ -15,7 +15,9 @@ $ xin check --times 3           # until each result was reproduced three times
 ```
 
 It starts with the jobs reproduced least, and one of each group of similar jobs before the
-rest. An interrupted check goes on where it stopped. To bound it:
+rest. On a terminal it has [the status line and keys](../../reference/ui/status-line/) of
+`xin build`: Enter shows what runs, `f` what failed or differs, `x` finishes what runs and
+stops. An interrupted check (`x`, Ctrl-C) goes on where it stopped. To bound it:
 
 ```console
 $ xin check --budget 2h         # start no job after two hours

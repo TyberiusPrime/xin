@@ -22,9 +22,8 @@ use clap_complete::engine::ArgValueCompleter;
 use crate::context::{Ctx, project_of};
 use crate::format::{outs, plural, short, snap8, status};
 use crate::snapshot::{jobs, latest_job, parse_id, resolve_given};
-use crate::style;
 use crate::util::{parse_duration, parse_memory, supervisor};
-use crate::{Res, complete};
+use crate::{Res, complete, interrupt, keys, statusbar, style};
 
 #[derive(clap::Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -117,7 +116,7 @@ pub(crate) enum CheckCmd {
 }
 
 /// `xin check …`.
-pub(crate) fn cmd(cx: &Ctx, a: CheckArgs) -> Res<ExitCode> {
+pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
     match &a.cmd {
         Some(CheckCmd::Report {
             targets,
@@ -146,7 +145,7 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs) -> Res<ExitCode> {
             let sup = supervisor()?;
             let s = cx.open()?;
             let snap = resolve_given(&s, a.snap.as_deref())?;
-            run(&s, &cx.store_path, &sup, &a, snap.as_ref())
+            run(&s, &cx.store_path, &sup, &a, snap.as_ref(), show_status)
         }
     }
 }
@@ -586,6 +585,7 @@ fn run(
     sup: &xin_sandbox::Supervisor,
     a: &CheckArgs,
     snap: Option<&Id>,
+    show_status: bool,
 ) -> Res<ExitCode> {
     let root = project_of(store_path)
         .context("not a project store (<project>/.xin/store): a check runs a project's jobs")?;
@@ -822,8 +822,21 @@ fn run(
         );
     }
 
+    // Stopped by Ctrl-C or `x` (D-122) before every job was checked.
+    let mut stopped: Option<&str> = None;
     if !order.is_empty() {
         record(&outcomes, None)?;
+        // As `xin build` (D-107, D-135): Ctrl-C stops cleanly, the status line and its keys.
+        interrupt::install();
+        let status = statusbar::Status::new(false);
+        let bar = statusbar::Bar::start(
+            &status,
+            show_status,
+            Some(sup.scope().to_owned()),
+            budget.cpus.len(),
+        );
+        let keys = bar.as_ref().and_then(|_| keys::Keys::start(&status));
+        status.version_started();
         let attached = if sc.attached.is_empty() {
             sc.graph.open_stores(&root, store).pass()?
         } else {
@@ -855,8 +868,11 @@ fn run(
                     t.need >= round && matches!(outcomes[&t.id], Outcome::Pending | Outcome::Same)
                 })
                 .collect();
-            if this.is_empty() {
+            if this.is_empty() || stopped.is_some() {
                 break;
+            }
+            if rounds > 1 {
+                status.phase(Some(format!("round {round} of {rounds}")));
             }
             if round > 1 {
                 println!(
@@ -896,9 +912,9 @@ fn run(
                 remotes: &remotes,
                 hosts: Some(&host_line),
                 check: Some(&plan),
-                load: None,
-                interrupt: None,
-                drain: None,
+                load: Some(&|l| status.load(l)),
+                interrupt: Some(&interrupt::INTERRUPTED),
+                drain: Some(&interrupt::DRAIN),
             };
             let version = xin_graph::eval::Version {
                 graph: std::sync::Arc::new(sc.graph.clone()),
@@ -914,9 +930,14 @@ fn run(
                 budget.clone(),
                 None,
                 &mut |id, st| {
+                    status.settled(id, st);
                     let line = match by_id.get(id) {
                         Some(t) => {
                             let (o, line) = checked_line(id, t, st, a.cold);
+                            // A run that gave other outputs: for `f`, with the job's failures.
+                            if matches!((&o, st), (Outcome::Differs { .. }, Status::Built { .. })) {
+                                status.went_wrong(id, "differs from its result");
+                            }
                             outcomes.insert(id.to_owned(), o);
                             line
                         }
@@ -928,11 +949,35 @@ fn run(
                     println!("{}", style::status(&line));
                 },
                 &mut |_, _| {},
-                &mut |_, _| Ok(()),
+                &mut |_, eval| {
+                    if eval.interrupted {
+                        stopped = Some(if eval.drained {
+                            "stopped (x)"
+                        } else {
+                            "interrupted"
+                        });
+                    }
+                    Ok(())
+                },
             );
             if let Err(e) = result {
+                drop(keys);
+                drop(bar);
                 record(&outcomes, Some(jiff::Timestamp::now().as_millisecond()))?;
                 return Err(passed(e));
+            }
+        }
+        status.phase(None);
+        status.version_done();
+        drop(keys);
+        drop(bar);
+        // What a stop left: unchecked, and the next check goes on with it.
+        if let Some(how) = stopped {
+            let why = format!("the check was {how}");
+            for o in outcomes.values_mut() {
+                if matches!(o, Outcome::Pending) {
+                    *o = Outcome::Unchecked(why.clone());
+                }
             }
         }
         record(&outcomes, Some(jiff::Timestamp::now().as_millisecond()))?;
@@ -975,11 +1020,21 @@ fn run(
     } else {
         format!("; session {session}")
     };
+    let head = match stopped {
+        Some(how) => format!("--- check {how}:"),
+        None => "--- check done:".to_owned(),
+    };
     println!(
         "{} {}{session_note}",
-        style::header("--- check done:"),
+        style::header(&head),
         parts.join(", ")
     );
+    if stopped.is_some() {
+        println!(
+            "{}",
+            style::quiet("what wasn't checked is checked first next time: \"xin check\" again")
+        );
+    }
     // Builds that differ are conflicts; a netbuild or fetch keeps its pin (D-93).
     let differing = outcomes
         .iter()
@@ -1002,7 +1057,9 @@ fn run(
             "    a netbuild or fetch that differs keeps its pin: its source changed, or doesn't give the same twice; \"xin lock update <job>\" takes what it gives now"
         );
     }
-    Ok(if differs + known.len() + failed > 0 {
+    Ok(if stopped.is_some() {
+        ExitCode::from(130)
+    } else if differs + known.len() + failed > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

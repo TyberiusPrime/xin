@@ -4023,6 +4023,20 @@ per job by its arguments.
   path (`$in_script`, `/tmp/xin-script.py`) is still expanded by the base's shell.
 - Jobs with `args=` get a new IH once (the arguments moved from the script into argv).
 
+**D-135. `xin check` has the status line, keys and clean Ctrl-C of `xin build`** (implemented:
+`run` in `xin-cli/src/check.rs`, `Status::went_wrong` in `xin-cli/src/statusbar.rs`; refines
+D-93, D-107, D-122). A check runs the same jobs a build does, for as long, but said nothing
+between two lines, had no keys, and Ctrl-C killed it outright, its running jobs with it.
+- **The status line and keys of D-107**, on a terminal (`--no-status` turns both off): the
+  counts are those of the round being run; with more than one round (`--times`), `round 2 of 3`
+  comes first, in bold. Enter lists what runs; `f` lists the jobs that failed or differ (a
+  re-run that gave other outputs: `differs from its result`), over all rounds.
+- **Ctrl-C stops cleanly, `x` finishes what runs** (D-122): the jobs not checked then are
+  `unchecked` in the check's record (`the check was interrupted`, `… stopped (x)`), the
+  summary says `--- check interrupted:` or `--- check stopped (x):`, no further round starts, and
+  xin exits 130, as `xin build` does. Their next check takes them first (D-93's order: least
+  checked first).
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
