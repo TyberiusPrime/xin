@@ -66,7 +66,7 @@ fn the_log_of_every_version_of_a_job() {
         "{now}"
     );
     // With it: both versions' runs, oldest first, and the log of the literal last one.
-    let o = xin(dir, &["job", "log", "j", "--history", "--stdout"]);
+    let o = xin(dir, &["job", "log", "j", "--history", "--list"]);
     let err = String::from_utf8_lossy(&o.stderr).to_string();
     assert!(
         err.starts_with("j: 2 version(s) over the history\n"),
@@ -77,7 +77,10 @@ fn the_log_of_every_version_of_a_job() {
         runs.len() == 2 && runs[0].starts_with("run 1/2") && runs[1].contains("exit (1)"),
         "{err}"
     );
+    // One stream alone: just that log, no run list.
+    let o = xin(dir, &["job", "log", "j", "--history", "--stdout"]);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "second\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     // It takes a job id.
     let o = xin(dir, &["job", "log", "j:out", "--history"]);
     assert!(

@@ -1098,7 +1098,7 @@ are well-tested tools, and the fetchers stay declarative (no user code).
   error (it names the lock, if the pin came from there). `xin lock update <job>…` drops the pins those
   jobs used, `--all` every pin (one of the two is required), and the next build re-pins (a
   branch moves to its current commit).
-  `xin lock list` shows the pins. An unpinned fetch has no IH before its first download, so a failed
+  `xin lock list` shows the pins, `xin lock show <job>` those one job uses; a job id with no pins gets the ids that look like it. An unpinned fetch has no IH before its first download, so a failed
   first download leaves no exec record. Its error is reported in the build output.
 - Every download that knows its IH writes an exec record (`kind: fetch`, source, the stderr of
   the commands as a log), failed ones included, so `xin job log <job>` works for fetches too.

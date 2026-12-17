@@ -32,6 +32,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin snapshot bookmark`](#xin-snapshot-bookmark)
 - [`xin lock`](#xin-lock)
   - [`xin lock list`](#xin-lock-list)
+  - [`xin lock show`](#xin-lock-show)
   - [`xin lock update`](#xin-lock-update)
 - [`xin store`](#xin-store)
   - [`xin store receive`](#xin-store-receive)
@@ -345,7 +346,8 @@ Options:
 ```text
 The runs behind an object or job, and their logs.
 
-The run list and headers go to stderr, the log itself to stdout.
+The run list and headers go to stderr, the log itself to stdout. With `--stdout` or `--stderr`, only
+that log is shown.
 
 Usage: xin job log [OPTIONS] <WHAT>
 
@@ -357,7 +359,8 @@ Arguments:
 
 Options:
       --stdout
-          Show only stdout, without a header (default: stdout, then stderr, each under a header)
+          Show only stdout, without the run list or a header (default: the run list, then stdout and
+          stderr, each under a header)
 
       --store <STORE>
           The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
@@ -370,7 +373,7 @@ Options:
           [possible values: auto, always, never]
 
       --stderr
-          Show only stderr, without a header
+          Show only stderr, without the run list or a header
 
   -l, --list
           Only list the runs (omit stdout / stderr)
@@ -939,6 +942,7 @@ Usage: xin lock [OPTIONS] <COMMAND>
 
 Commands:
   list    List the pins
+  show    Show the pins used by a job
   update  Forget the pins used by these jobs (or `--all`), to refresh them
   help    Print this message or the help of the given subcommand(s)
 
@@ -957,6 +961,26 @@ Options:
 List the pins
 
 Usage: xin lock list [OPTIONS]
+
+Options:
+      --lock <LOCK>    [default: xin.lock]
+      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
+                       `build`) or in the current directory]
+      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+                       [default: auto] [possible values: auto, always, never]
+      --no-status      No status line at the bottom of the terminal (`build`, `watch`)
+  -h, --help           Print help
+```
+
+### xin lock show {#xin-lock-show}
+
+```text
+Show the pins used by a job
+
+Usage: xin lock show [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  The job id
 
 Options:
       --lock <LOCK>    [default: xin.lock]

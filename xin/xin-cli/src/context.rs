@@ -55,6 +55,12 @@ impl Ctx {
             )
         })?;
         let file = root.join("xin.json");
+        if !file.exists() {
+            return Err(err!(
+                "{}: no graph yet; `xin build` (or `xin eval`) writes it from the graph program",
+                file.display()
+            ));
+        }
         let text = fs::read_to_string(&file).pass()?;
         let graph = xin_graph::parse(&text).wrap(|e| format!("{}: {e}", file.display()))?;
         Ok(Project { root, graph })

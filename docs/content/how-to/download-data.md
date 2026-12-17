@@ -25,7 +25,7 @@ genome = xin.fetch("ref/genome", url="https://example.org/genome.fa.gz", sha256=
 ```
 
 Then the graph itself says what the data is, and nothing needs to be in the lock. To get a
-pin into the graph, copy it from `xin lock list`.
+pin into the graph, copy it from `xin lock show <job>`.
 
 ## A file with mirrors
 

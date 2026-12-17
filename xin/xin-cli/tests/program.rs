@@ -2540,6 +2540,7 @@ fn fork_host_lines_and_logs() {
     );
     let o = xin(dir, &["job", "log", "align/prelude", "--stderr"]);
     assert!(text(&o).contains("prelude ran"), "{}", text(&o));
+    let o = xin(dir, &["job", "log", "align/prelude", "--list"]);
     assert!(
         text(&o).contains("host, 1 cpu(s), prelude "),
         "{}",

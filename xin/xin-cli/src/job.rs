@@ -42,18 +42,19 @@ pub(crate) enum JobCmd {
     },
     /// The runs behind an object or job, and their logs.
     ///
-    /// The run list and headers go to stderr, the log itself to stdout.
+    /// The run list and headers go to stderr, the log itself to stdout. With `--stdout` or
+    /// `--stderr`, only that log is shown.
     Log {
         /// `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result
         /// view, e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`,
         /// `ih_…`, or bare hex).
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         what: String,
-        /// Show only stdout, without a header (default: stdout, then stderr, each under a
-        /// header).
+        /// Show only stdout, without the run list or a header (default: the run list, then
+        /// stdout and stderr, each under a header).
         #[arg(long, conflicts_with = "stderr")]
         stdout: bool,
-        /// Show only stderr, without a header.
+        /// Show only stderr, without the run list or a header.
         #[arg(long)]
         stderr: bool,
         /// Only list the runs (omit stdout / stderr).

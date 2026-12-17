@@ -19,7 +19,7 @@ use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
 use crate::util::{human, parse_memory, supervisor};
-use crate::{Res, complete, interrupt, job, keys, log, snapshot, statusbar, style, watch};
+use crate::{Res, complete, err, interrupt, job, keys, log, snapshot, statusbar, style, watch};
 use xin_sandbox::cgroup::Supervisor;
 
 /// How many lines of a failed run's stderr its FAILED line shows.
@@ -245,7 +245,17 @@ fn run(
     let file = match file {
         Some(f) => f.to_owned(),
         None if Path::new(xin_py::PROGRAM).exists() => PathBuf::from(xin_py::PROGRAM),
-        None => PathBuf::from("xin.json"),
+        None if Path::new("xin.json").exists() => PathBuf::from("xin.json"),
+        None => {
+            return Err(err!(
+                "no graph program (`{}`) or graph file (`xin.json`) here, in {}: \
+                 `xin init` writes an example program, `--file` names another",
+                xin_py::PROGRAM,
+                std::env::current_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_else(|_| ".".into())
+            ));
+        }
     };
     let program = file
         .extension()

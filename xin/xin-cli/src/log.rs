@@ -404,7 +404,8 @@ impl Run {
 }
 
 /// `streams`: which logs to print, in order (`stdout`, `stderr`). With both (or `all`), each
-/// gets a header on stderr, and an empty one is only named; one stream alone is printed bare.
+/// gets a header on stderr, and an empty one is only named; one stream alone is printed bare,
+/// without the run list (unless `all`).
 /// `history`: the runs of every version of job id `what` (each IH it had over the snapshots),
 /// not only of the one in the latest (or chosen) snapshot. `run`: show the log of this run (the
 /// `N` of `run N/M` in the list) instead of the latest one's.
@@ -423,6 +424,8 @@ pub fn log(
     let mut runs = Vec::new();
     let mut ingested = false;
     let mut err = std::io::stderr().lock();
+    // One stream of one run (`--stdout`, `--stderr`): just the log, no run list.
+    let bare = streams.len() == 1 && !list_only && !all;
     let target = if history {
         if let Some((job, _)) = what.split_once(':') {
             return Err(err!("--history takes a job id, not an output: {job}"));
@@ -434,7 +437,9 @@ pub fn log(
                 xin_graph::shell_word(what)
             ));
         }
-        writeln!(err, "{what}: {} version(s) over the history", ihs.len()).pass()?;
+        if !bare {
+            writeln!(err, "{what}: {} version(s) over the history", ihs.len()).pass()?;
+        }
         Target::Hosts(ihs)
     } else {
         find(store, results, what, snap)?
@@ -565,7 +570,7 @@ pub fn log(
         }
     }
     runs.sort_by_key(|r| r.int("start_ms"));
-    for (i, r) in runs.iter().enumerate() {
+    for (i, r) in runs.iter().enumerate().filter(|_| !bare) {
         let detail = r.str("detail");
         let mut status = if detail.is_empty() {
             r.str("status")
