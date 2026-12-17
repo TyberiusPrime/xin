@@ -2088,7 +2088,7 @@ fn jobs_with_a_prelude_share_a_host() {
         interpreter: "$in_py/bin/python3".into(),
         prelude: vec![Part::Text(prelude.into())],
         body: Part::Text(body.into()),
-        args: "$in_reads".into(),
+        args: true,
         inputs: vec!["index".into(), "py".into()],
         env: vec![],
     };
@@ -2105,9 +2105,10 @@ fn jobs_with_a_prelude_share_a_host() {
             nodes[format!("job{n}")] = serde_json::json!({
                 "kind": "build",
                 "drv": {"base": "base", "script": fork(b).script(true),
-                        "inputs": {"py": py.as_str(), "index": "index", "reads": format!("r{n}")}},
+                        "inputs": {"py": py.as_str(), "index": "index", "reads": format!("r{n}")},
+                        "args": [{"input": "reads"}]},
                 "meta": {"fork": {"host": "py/pre", "lang": "python", "interpreter": "$in_py/bin/python3",
-                    "prelude": [{"text": prelude}], "body": {"text": b}, "args": "$in_reads", "inputs": ["index", "py"]}},
+                    "prelude": [{"text": prelude}], "body": {"text": b}, "inputs": ["index", "py"]}},
             });
         }
         parse(&serde_json::json!({"xin": 1, "nodes": nodes}).to_string()).unwrap()

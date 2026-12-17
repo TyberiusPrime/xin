@@ -250,9 +250,9 @@ A job: a script run in the sandbox, with its inputs read-only and no network.
 The job runs in its first output's directory; awk's braces are written `{{ }}`.
 A plain string is used as written: nothing substituted, indentation kept (inputs then come
 in through `inputs=`, as `$in_<name>`). `script` may also be a file (a node: `xin.ingest("scripts/prep.sh")`), run as
-`/bin/sh -e -o pipefail <file> <args>`; nothing is substituted in it. `args` is a list, one
-item per argument (`[reads, "out.txt", t"--min={cutoff}"]`), appended to the command: text is
-quoted (no globbing or splitting), a node is its path, a list of nodes one argument per path. Scripts in other languages:
+`/bin/sh -e -o pipefail <file> "$@"`; nothing is substituted in it. `args` is a list, one
+item per argument (`[reads, "out.txt", t"--min={cutoff}"]`), the script's `"$@"`: text as it is
+(no shell splits, globs or expands it), a node its path, a list of nodes one argument per path. Scripts in other languages:
 `python.builder("bin/python3").build(…)` (`Builder`).
 A script longer than 1 KiB (as rendered) is kept once, as a literal node
 (`xin-scripts/<hash>`), and run as a file: jobs whose scripts are the same text share it.
@@ -651,7 +651,7 @@ A job whose script is in this builder's language, with its base; takes what `xin
 takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
 
 `script` is a t-string in the language, or a file (a node such as
-`xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> <args>`. In a t-string, a
+`xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> "$@"`. In a t-string, a
 node becomes an expression of the language for its path, read from
 `/etc/xin/inputs.json`: `open({table})` in Python, `readLines({table})` in R (which needs
 `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as

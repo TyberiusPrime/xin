@@ -17,8 +17,8 @@ pub mod trace;
 
 pub use cgroup::{CoresMethod, Limits, Supervisor, Usage};
 pub use exec::{
-    BuildJob, Failure, ForkHint, Hints, Input, Outcome, Ref, Status, enter_built, enter_failed,
-    ingest_busybox, run_build, run_build_into, stored_job,
+    Arg, ArgPart, BuildJob, Failure, ForkHint, Hints, Input, Outcome, Ref, Status, enter_built,
+    enter_failed, ingest_busybox, run_build, run_build_into, split_script, stored_job,
 };
 pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack, fetch, fetch_from, url_host};
 pub use nix::{

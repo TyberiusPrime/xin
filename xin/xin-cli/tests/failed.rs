@@ -26,7 +26,9 @@ fn a_failed_job_shows_the_end_of_its_stderr() {
     assert!(!o.status.success(), "{out}");
     // All of a short stderr, under its own heading.
     assert!(
-        out.contains("stderr:\n          │ cat: can't open 'nope': No such file or directory\n"),
+        out.contains(
+            "stderr, complete:\n          │ cat: can't open 'nope': No such file or directory\n"
+        ),
         "{out}"
     );
     // The end of a long one, saying it is the end.

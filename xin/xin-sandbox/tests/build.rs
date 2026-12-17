@@ -69,6 +69,19 @@ fn env() -> Env {
     }
 }
 
+/// A script's argv as the graph makes it, with arguments (D-134).
+fn with_args(script: &str, args: impl IntoIterator<Item = Vec<u8>>) -> Vec<Vec<u8>> {
+    exec::SCRIPT_PREFIX
+        .iter()
+        .map(|p| p.to_vec())
+        .chain([
+            script.as_bytes().to_vec(),
+            exec::SCRIPT_FILE.as_bytes().to_vec(),
+        ])
+        .chain(args)
+        .collect()
+}
+
 fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJob {
     BuildJob {
         base: e.base.into(),
@@ -1022,12 +1035,14 @@ fn prelude_runs_cold() {
                 "import sys\nseen = sys.argv[:]\nX = 41\n".into(),
             )],
             body: Part::Text(body.into()),
-            args: "a b".into(),
+            args: true,
             inputs: vec!["py".into()],
             env: vec![],
         };
         let mut job = sh(&e, &fork.script(true), &[], &["out"]);
         job.inputs.insert("py".into(), Input::one(py.clone()));
+        // D-134: the arguments follow the script's `$0`.
+        job.argv = with_args(&fork.script(true), [b"a".to_vec(), b"b".to_vec()]);
         job
     };
     let ok = job(
@@ -1112,7 +1127,7 @@ with open('seen.json', 'w') as f:
             interpreter: "$in_py/bin/python3".into(),
             prelude: vec![Part::Text(prelude.into())],
             body: Part::Text(body.into()),
-            args: "$in_reads x".into(),
+            args: true,
             inputs: vec!["index".into(), "py".into()],
             env: vec![],
         };
@@ -1123,6 +1138,15 @@ with open('seen.json', 'w') as f:
             &["out"],
         );
         job.inputs.insert("py".into(), Input::one(py.clone()));
+        let reads = Arg(vec![ArgPart::Input {
+            name: "reads".into(),
+            sub: None,
+        }]);
+        let args = reads
+            .resolve(&job.inputs)
+            .into_iter()
+            .chain([b"x".to_vec()]);
+        job.argv = with_args(&fork.script(true), args);
         (job, fork)
     };
     let hint = |fork: &Fork, host: Option<Arc<Host>>| Hints {
@@ -1190,7 +1214,7 @@ with open('seen.json', 'w') as f:
     // A failing body: its exit code and traceback, as cold.
     let (mut bad, mut badfork) = job(prelude, reads1);
     badfork.body = Part::Text("x = 1\nraise ValueError('boom')\n".into());
-    *bad.argv.last_mut().unwrap() = badfork.script(true).into_bytes();
+    bad.argv[exec::SCRIPT_PREFIX.len()] = badfork.script(true).into_bytes();
     let o = run_build(&e.store, &e.sup, &bad, &hint(&badfork, Some(host.clone()))).unwrap();
     assert_eq!(o.fork.as_deref(), Some("forked"));
     assert_eq!(o.status, Status::Failed(Failure::Exit(1)));
@@ -1205,7 +1229,7 @@ with open('seen.json', 'w') as f:
     let (mut stuck, mut stuckfork) = job(prelude, reads1);
     stuckfork.body =
         Part::Text("import threading\nl = threading.Lock()\nl.acquire()\nl.acquire()\n".into());
-    *stuck.argv.last_mut().unwrap() = stuckfork.script(true).into_bytes();
+    stuck.argv[exec::SCRIPT_PREFIX.len()] = stuckfork.script(true).into_bytes();
     let o = run_build(
         &e.store,
         &e.sup,

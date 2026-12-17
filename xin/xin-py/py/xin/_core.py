@@ -600,7 +600,7 @@ class Builder:
         takes. (A `with_base` builder runs shell scripts, or `argv`, exactly as `xin.build`.)
 
         `script` is a t-string in the language, or a file (a node such as
-        `xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> <args>`. In a t-string, a
+        `xin.ingest("scripts/qc.py")`), run as `<interpreter> <file> "$@"`. In a t-string, a
         node becomes an expression of the language for its path, read from
         `/etc/xin/inputs.json`: `open({table})` in Python, `readLines({table})` in R (which needs
         `jsonlite`); a list a list, a dict a label → path mapping. Other values are inserted as
@@ -1138,7 +1138,10 @@ class State:
                         f"{n.id}: {k} is set twice (rule 2; mark one `override=True`)\n"
                         f"{where(pstack, f'{k} = {vals[k]!r}')}\n{where(op.stack, f'{k} = {v!r}')}"
                     )
-        if n.kind in BUILDS and (isinstance(vals.get("script"), (Template, Plain, Node, Output, Code)) or "args" in vals):
+        if n.kind in BUILDS and (
+            isinstance(vals.get("script"), (Template, Plain, Node, Output, Code))
+            or ("args" in vals and not isinstance(vals["args"], RenderedArgs))
+        ):
             vals = rerender(n, vals, [op.stack for op in ops])
         if ops:
             self.check(n, vals, ops)
@@ -1877,16 +1880,6 @@ def render(
     return script, "\x00".join(shape)
 
 
-_SHELL_SAFE = re.compile(r"[A-Za-z0-9._+@%=,:/-]+")
-
-
-def _shell_quote(text: str) -> str:
-    """`text` as one shell word, taken literally."""
-    if _SHELL_SAFE.fullmatch(text):
-        return text
-    return "'" + text.replace("'", "'\"'\"'") + "'"
-
-
 _ARGS_FORM = 'args=[reads, "out.txt", t"--min={cutoff}"]'
 
 
@@ -1932,25 +1925,49 @@ def _arg_name(v: object) -> str:
     return "args"
 
 
-def render_args(args: list[Arg], inputs: dict[str, Any], env: dict[str, str], lists: bool) -> tuple[str, str]:
-    """`args=` (D-133) → the shell text appended to the command, and its shape. Each item is
-    one argument: text is quoted, a node is its path (`$in_<name>`, as in a script); a list or
-    dict of nodes is one argument per path."""
+class RenderedArgs(list[Any]):
+    """A build's `args` as the graph has them (D-134): what `render_args` made of `args=`, which a
+    `set(…)` doesn't render again."""
 
-    def one(i: Interpolation) -> tuple[str, str, bool]:
-        """One interpolation rendered: its text, its shape, whether it is text to quote."""
-        text, shape = render(Template(i), inputs, env, strip=False, lists=lists)
-        return text, shape, shape == "<text>"
 
-    words: list[str] = []
+_IN_SHAPE = re.compile(r"<in:([A-Za-z0-9_]+):(.*)>")
+
+
+def _arg_parts(i: Interpolation, inputs: dict[str, Any], env: dict[str, str]) -> tuple[list[Any], str]:
+    """One interpolation of `args` → its parts in the graph (D-134): text, or `{"input": name}`
+    (`"path"`: a path inside it); and its shape. Nothing is left for a shell to expand: a
+    variable (`{x:env}`) is its value, labels (`{x:labels}`) are their text."""
+    text, shape = render(Template(i), inputs, env, strip=False, lists=True)
+    parts: list[Any] = []
+    for sh in shape.split("\x00"):
+        if m := _IN_SHAPE.fullmatch(sh):
+            name, rest = m.group(1), m.group(2)
+            if rest == "labels":
+                parts.append(" ".join(inputs[name]))
+            elif rest.startswith("/") and rest != "/":
+                parts.append({"input": name, "path": rest[1:]})
+            else:
+                parts.append({"input": name})
+        elif sh.startswith("<env:"):
+            parts.append(env[sh[len("<env:") : -1]])
+        else:  # text, or a secret's file
+            parts.append(text)
+    return parts, shape
+
+
+def render_args(args: list[Arg], inputs: dict[str, Any], env: dict[str, str]) -> tuple[RenderedArgs, str]:
+    """`args=` (D-133) → the graph's `args` (D-134) and their shape. Each item is one argument:
+    text as it is, a node its path (one argument per path for a list or dict of nodes, or a
+    list of `.path()`s); a t-string one argument made of its parts."""
+    out = RenderedArgs()
     shapes: list[str] = []
     for n, item in enumerate(args):
         if isinstance(item, Template):
-            parts: list[str] = []
+            parts: list[Any] = []
             for p in item:
                 if isinstance(p, str):
                     if p:
-                        parts.append(_shell_quote(p))
+                        parts.append(p)
                     shapes.append(p)
                     continue
                 v = p.value
@@ -1959,19 +1976,30 @@ def render_args(args: list[Arg], inputs: dict[str, Any], env: dict[str, str], li
                         f"args[{n}]: {{{p.expression}}} is a list of nodes, which is several arguments, not part of "
                         f"one: give it as an item of its own (args=[{p.expression}, …])"
                     )
-                text, shape, quote = one(p)
-                parts.append(_shell_quote(text) if quote else text)
+                ps, shape = _arg_parts(p, inputs, env)
+                if sum(isinstance(x, dict) for x in ps) > 1:
+                    raise XinError(
+                        f"args[{n}]: {{{p.expression}}} is several paths, which are several arguments, not part of "
+                        f"one: give it as an item of its own (args=[{p.expression}, …])"
+                    )
+                parts += ps
                 shapes.append(shape)
-            words.append("".join(parts) or "''")
+            joined: list[Any] = []  # adjacent text as one part
+            for x in parts:
+                if isinstance(x, str) and joined and isinstance(joined[-1], str):
+                    joined[-1] += x
+                else:
+                    joined.append(x)
+            out.append(joined[0] if len(joined) == 1 else joined or "")
             continue
         if isinstance(item, (str, int, float)) and not isinstance(item, bool):
-            words.append(_shell_quote(str(item)))
+            out.append(str(item))
             shapes.append("<text>")
             continue
-        text, shape, _ = one(Interpolation(item, _arg_name(item)))
-        words.append(text)  # `$in_<name>`, as in a script
+        ps, shape = _arg_parts(Interpolation(item, _arg_name(item)), inputs, env)
+        out += ps  # each path an argument of its own
         shapes.append(shape)
-    return " ".join(words), "\x02".join(shapes)
+    return out, "\x02".join(shapes)
 
 
 class Plain:
@@ -2043,10 +2071,11 @@ def _script_literal(code: str, ext: str, stack: Stack) -> Node:
 
 def _script(
     conv: dict[str, Any], builder: Builder | None, inputs: dict[str, Any], env: dict[str, str], stack: Stack
-) -> tuple[str, str, dict[str, Any] | None] | None:
+) -> tuple[str, str, dict[str, Any] | None, RenderedArgs | None] | None:
     """The `script` text and shape of a build (D-63): a t-string in shell, or in the builder's
-    language, or a file; with `args`. And with a prelude, its `meta.fork` (D-91). A long script
-    is a literal node the job runs (D-128)."""
+    language, or a file; with `args`, which the graph has as a list (D-134) and the script
+    passes on as `"$@"`. And with a prelude, its `meta.fork` (D-91). A long script is a literal
+    node the job runs (D-128)."""
     script, args = conv.get("script"), conv.pop("args", None) or None
     lists = conv.get("list_env", True) is not False
     # A plain string is a template without values, rendered without de-indenting.
@@ -2060,12 +2089,12 @@ def _script(
     if builder is None and isinstance(script, Template) and args is None:
         code, shape = render(script, inputs, env, strip=strip, lists=lists)
         if len(code.encode()) <= SCRIPT_LITERAL:
-            return code, shape, None
+            return code, shape, None, None
         if not code.endswith("\n"):
             code += "\n"
         lit = Interpolation(_script_literal(code, "sh", stack), "script")
         text, _ = render(Template("exec /bin/sh -e -o pipefail ", lit), inputs, env, strip=False, lists=lists)
-        return text + "\n", shape, None
+        return text + "\n", shape, None, None
     if builder is not None and builder.preludes:
         return _fork_script(script, args, builder, inputs, env, lists)
     texts: list[str] = []
@@ -2107,11 +2136,12 @@ def _script(
                 sh("exec ", prog, f" /tmp/xin-script.{ext}")
         else:
             sh("exec ", prog, " ", Interpolation(script, "script"))
+    rendered = None
     if args:
-        text, shape = render_args(args, inputs, env, lists)
-        texts.append(" " + text)
+        rendered, shape = render_args(args, inputs, env)
+        texts.append(' "$@"')
         shapes.append(shape)
-    return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes), None
+    return "".join(texts).rstrip("\n") + "\n", "\x01".join(shapes), None, rendered
 
 
 def _fork_script(
@@ -2121,7 +2151,7 @@ def _fork_script(
     inputs: dict[str, Any],
     env: dict[str, str],
     lists: bool,
-) -> tuple[str, str, dict[str, Any]]:
+) -> tuple[str, str, dict[str, Any], RenderedArgs | None]:
     """A job with a prelude (D-91): the runner runs the prelude parts, then the body, in one
     interpreter. The script is rendered by xin's executor code from the parts, which go into
     `meta.fork` with the inputs and variables that are the prelude's (the rest are the body's)."""
@@ -2146,9 +2176,9 @@ def _fork_script(
     prelude = [part(p, "prelude") for p in builder.preludes]
     pre_inputs, pre_env = sorted(set(inputs) - seen_in), sorted(set(env) - seen_env)
     body = part(script, "script")
-    args_text = ""
+    rendered = None
     if args:
-        args_text, shape = render_args(args, inputs, env, lists)
+        rendered, shape = render_args(args, inputs, env)
         shapes.append(shape)
     fork = {
         "host": builder.host,
@@ -2156,11 +2186,10 @@ def _fork_script(
         "interpreter": interpreter,
         "prelude": [{k: v} for k, v in prelude],
         "body": {body[0]: body[1]},
-        "args": args_text,
         "inputs": pre_inputs,
         "env": pre_env,
     }
-    return _xin.fork_script(interpreter, prelude, body, args_text), "\x01".join(shapes), fork
+    return _xin.fork_script(interpreter, prelude, body, rendered is not None), "\x01".join(shapes), fork, rendered
 
 
 def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str, Any]:
@@ -2172,8 +2201,9 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
         raise XinError(f"{n.id}: args= can only be set together with script=\n{n.declared()}\n{changed}")
     inputs = {k: v for k, v in vals.get("inputs", {}).items() if k not in n.derived}
     env = {k: v for k, v in vals.get("env", {}).items() if k not in n.derived}
+    # The args rendered for the declared script go with it (D-134).
     conv = {"script": vals["script"], "args": vals.pop("args", None)}
-    if conv["args"] is None:
+    if conv["args"] is None or isinstance(conv["args"], RenderedArgs):
         del conv["args"]
     rendered = _script(conv, n.builder, inputs, env, stacks[-1] if stacks else n.stack)
     assert rendered is not None
@@ -2182,6 +2212,8 @@ def rerender(n: NodeDef, vals: dict[str, Any], stacks: list[Stack]) -> dict[str,
         vals.pop("fork", None)
     else:
         vals["fork"] = rendered[2]
+    if rendered[3] is not None:
+        vals["args"] = rendered[3]
     for k, v in (("inputs", inputs), ("env", env)):
         if v:
             vals[k] = v
@@ -2243,10 +2275,12 @@ def build_node(id: str, fields: dict[str, Any], stack: Stack, builder: Builder |
     # What the script (not `inputs=`, `env=` or `path=`) brought in: a `set(script=…)` replaces it.
     derived = (set(inputs) - set(conv.get("inputs", {}))) | (set(env) - set(conv.get("env", {})))
     if rendered is not None:
-        script, shape, fork = rendered
+        script, shape, fork, args = rendered
         conv["script"] = script
         if fork is not None:
             conv["fork"] = fork
+        if args is not None:
+            conv["args"] = args
         # The script text changes with plain values, so D-53's own automatic group would split
         # a parameterized job; the template's shape doesn't.
         # The id as declared, without the prefix: a library's jobs are alike under any prefix.

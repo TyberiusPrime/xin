@@ -1380,12 +1380,12 @@ fast.build("align/s1", script=t"print(idx, open({reads}).read())", args=[reads, 
         r#""env": [
             "p_4"
           ]"#,
-        r#""args": "$in_reads out.txt""#,
+        r#""args": [{"input": "reads"}, "out.txt"]"#,
         r#"{
             "file": "$in_prelude"
           }"#,
         "cat > /tmp/xin-prelude-1.py <<",
-        r#"exec $in_builder/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_prelude -- /tmp/xin-script.py $in_reads out.txt\n"#,
+        r#"exec $in_builder/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_prelude -- /tmp/xin-script.py \"$@\"\n"#,
     ] {
         let flat = |s: &str| s.split_whitespace().collect::<String>();
         assert!(flat(&graph).contains(&flat(want)), "{want}\n{graph}");
@@ -1650,8 +1650,9 @@ sh.build("short", script=t"echo short > out.txt", export=True)
     );
 }
 
-/// `args=` is a list, one argument per item (D-133): text is quoted for the shell, nodes are
-/// their paths, a list of nodes one argument per path, a t-string one argument.
+/// `args=` is a list, one argument per item (D-133), and so is the graph's `args` (D-134): text
+/// as it is, nodes as their inputs, a list of nodes one argument per path, a t-string one
+/// argument of parts. The script gets them as `"$@"`.
 #[test]
 fn args_are_one_word_each() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1671,8 +1672,71 @@ xin.build("x", base=reads, script=t"echo \"$@\" > out.txt",
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
-    let want = r#"exec /bin/sh -e -o pipefail /tmp/xin-script.sh 'a b' '*' '$HOME' 3 $in_reads $in_samples --min='it'\"'\"'s 5' --in=$in_reads ''\n"#;
-    assert!(graph.contains(want), "{want}\n{graph}");
+    let flat = |s: &str| s.split_whitespace().collect::<String>();
+    for want in [
+        r#"exec /bin/sh -e -o pipefail /tmp/xin-script.sh \"$@\"\n"#,
+        r#""args": ["a b", "*", "$HOME", "3", {"input": "reads"}, {"input": "samples"},
+            "--min=it's 5", ["--in=", {"input": "reads"}], ""]"#,
+    ] {
+        assert!(flat(&graph).contains(&flat(want)), "{want}\n{graph}");
+    }
+}
+
+/// The arguments reach the script as given (D-134): no shell splits, globs or expands them, for
+/// an inline script and for a script file alike.
+#[test]
+fn args_reach_the_script_as_given() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "echo", "cat"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::write(
+        dir.join("each.sh"),
+        "for a in \"$@\"; do echo \"[$a]\"; done > out.txt\n",
+    )
+    .unwrap();
+    fs::write(dir.join("reads"), "r\n").unwrap();
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+reads = xin.ingest("reads")
+args = ["a b", "*", "$HOME", "it's", reads, t"--in={reads}/x", ""]
+sh.build("inline", script=t'for a in "$@"; do echo "[$a]"; done > out.txt', args=args, export=True)
+sh.build("file", script=xin.ingest("each.sh"), args=args, export=True)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for job in ["inline", "file"] {
+        let got = fs::read_to_string(dir.join(format!("xin-results/{job}/out.txt"))).unwrap();
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(
+            lines[..4],
+            ["[a b]", "[*]", "[$HOME]", "[it's]"],
+            "{job}: {got}"
+        );
+        assert!(lines[4].starts_with("[../../"), "{job}: {got}");
+        assert!(
+            lines[5].starts_with("[--in=../../") && lines[5].ends_with("/x]"),
+            "{job}: {got}"
+        );
+        assert_eq!(lines[6..], ["[]"], "{job}: {got}");
+    }
 }
 
 /// `xin.use` of an ingest is served from the project, as `xin.use("lib/x.py")` is: no IFD round.
@@ -2249,7 +2313,7 @@ fn fork_host_lines_and_logs() {
             interpreter: "$in_py/bin/python3".into(),
             prelude: vec![xin_sandbox::fork::Part::Text(prelude.into())],
             body: xin_sandbox::fork::Part::Text(body.into()),
-            args: "$in_reads".into(),
+            args: true,
             inputs: vec!["py".into()],
             env: vec![],
         };
@@ -2274,7 +2338,6 @@ fn fork_host_lines_and_logs() {
                     Value::Array(vec![obj(vec![("text", Value::str(prelude))])]),
                 ),
                 ("body", obj(vec![("text", Value::str(body))])),
-                ("args", Value::str("$in_reads")),
                 ("inputs", Value::Array(vec![Value::str("py")])),
             ]);
             let drv = obj(vec![
@@ -2283,6 +2346,10 @@ fn fork_host_lines_and_logs() {
                 (
                     "inputs",
                     obj(vec![("py", Value::str(&python)), ("reads", Value::str(n))]),
+                ),
+                (
+                    "args",
+                    Value::Array(vec![obj(vec![("input", Value::str("reads"))])]),
                 ),
             ]);
             nodes.push((

@@ -267,11 +267,10 @@ pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
     crate::style::file_link(&abs, &format!("{}/", shown.display()))
 }
 
-/// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one.
+/// The script of a `/bin/sh -e -o pipefail -c <script>` command, if it is one (without its
+/// arguments, D-134).
 fn script_of(argv: &[Vec<u8>]) -> Option<String> {
-    let prefix = xin_graph::format::SCRIPT_PREFIX;
-    (argv.len() == prefix.len() + 1 && argv.iter().zip(prefix).all(|(a, p)| a == p))
-        .then(|| String::from_utf8_lossy(&argv[prefix.len()]).into_owned())
+    xin_sandbox::split_script(argv).map(|(s, _)| String::from_utf8_lossy(s).into_owned())
 }
 
 /// `xin job show <job>`: what the job is (its recipe, with inputs named by job) and what

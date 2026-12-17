@@ -12,8 +12,11 @@ What a `build` job sees when it runs. A `netbuild` sees the same, plus the netwo
 | Declared as | Runs |
 |---|---|
 | `script=` (shell) | `/bin/sh -e -o pipefail -c <script>` |
-| `script=` a file | `/bin/sh -e -o pipefail <file> <args>` |
-| a builder's `script=` | `<interpreter> <script file> <args>` |
+| `script=` a file | `/bin/sh -e -o pipefail <file> "$@"` |
+| a builder's `script=` | `<interpreter> <script file> "$@"` |
+
+`args=` are the script's arguments, `"$@"`: each item one argument, as it is (nothing splits,
+globs or expands them), a node as its path.
 | `argv=` | the list, as it is |
 
 The working directory is the first output's directory, empty at the start.

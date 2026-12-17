@@ -141,24 +141,28 @@ pub(super) fn build_job(
     values: &HashMap<String, BTreeMap<String, Ref>>,
 ) -> BuildJob {
     let resolve = |r: &RefExpr| resolve_ref(r, values);
+    let inputs: BTreeMap<String, Input> = b
+        .inputs
+        .iter()
+        .map(|(name, i)| {
+            let input = match i {
+                InputExpr::One(r) => Input::One(resolve(r)),
+                InputExpr::List(v) => Input::List(v.iter().map(resolve).collect()),
+                InputExpr::Labelled(m) => {
+                    Input::Labelled(m.iter().map(|(k, r)| (k.clone(), resolve(r))).collect())
+                }
+            };
+            (name.clone(), input)
+        })
+        .collect();
+    // D-134: the arguments, with the inputs' paths.
+    let mut argv = b.argv.clone();
+    argv.extend(b.args.iter().flat_map(|a| a.resolve(&inputs)));
     BuildJob {
         base: resolve(&b.base),
-        argv: b.argv.clone(),
+        argv,
         env: b.env.clone(),
-        inputs: b
-            .inputs
-            .iter()
-            .map(|(name, i)| {
-                let input = match i {
-                    InputExpr::One(r) => Input::One(resolve(r)),
-                    InputExpr::List(v) => Input::List(v.iter().map(resolve).collect()),
-                    InputExpr::Labelled(m) => {
-                        Input::Labelled(m.iter().map(|(k, r)| (k.clone(), resolve(r))).collect())
-                    }
-                };
-                (name.clone(), input)
-            })
-            .collect(),
+        inputs,
         path: b.path.clone(),
         outputs: b.outputs.clone(),
         salt: b.salt.clone(),

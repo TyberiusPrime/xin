@@ -1241,14 +1241,15 @@ mod _xin {
     }
 
     /// The script of a job with a prelude (D-91), from its parts: `(kind, value)` with kind
-    /// `text` (code) or `file` (a shell expression for its path). Rendered by the executor's
-    /// code, so that it can check what `meta.fork` says.
+    /// `text` (code) or `file` (a shell expression for its path); `args`: the body takes the
+    /// job's arguments (D-134). Rendered by the executor's code, so that it can check what
+    /// `meta.fork` says.
     #[pyfunction]
     fn fork_script(
         interpreter: String,
         prelude: Vec<(String, String)>,
         body: (String, String),
-        args: String,
+        args: bool,
     ) -> PyResult<String> {
         use xin_sandbox::fork::{Fork, Part};
         let part = |(k, v): (String, String)| match k.as_str() {

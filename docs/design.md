@@ -3962,11 +3962,36 @@ parsed.
     the list as an item of its own.
 - **Inputs are named** after the node's job id (its last segment) for a bare item, after the
   expression in a t-string, as in scripts.
-- **The graph doesn't change:** the arguments are rendered into the `script` text (and into
-  `meta.fork.args`, D-91) as before, only quoted.
+- ~~**The graph doesn't change:** the arguments are rendered into the `script` text (and into
+  `meta.fork.args`, D-91) as before, only quoted.~~ Superseded by D-134: the graph has the list.
 - **A t-string or a `str` as `args` is an error** that shows the list form. No shell-syntax
   escape hatch: a script that wants `$HOME` or `*` writes them itself.
 - The group (D-53) comes from the items' shapes, as from the template's before.
+
+**D-134. A build's arguments are a list in the graph and in the recipe** (implemented:
+`render_args` in `xin-py/py/xin/_core.py`, `parse_args` in `xin-graph/src/format.rs`,
+`Arg`/`split_script` in `xin-sandbox/src/exec.rs`; tests `args_are_one_word_each`,
+`args_reach_the_script_as_given`, `fork_host_runs_jobs_as_cold`; amends D-133 and D-91).
+D-133 made `args=` a list, but the program still rendered it into shell text appended to the
+script, so the list was gone by the graph: `xin job show` couldn't say what the arguments were,
+a fork host expanded them with a shell again (`meta.fork.args`), and the script text differed
+per job by its arguments.
+- **Graph:** a build's `drv.args` is a list, one item per argument: text as it is;
+  `{"input": <name>}` (and `"path"`: a path inside it), the paths of one of the job's inputs, one
+  argument per path; or a list of those parts, joined into one argument (its inputs one path
+  each). `meta.fork.args` is gone: a job with a prelude has `drv.args` like any other.
+- **Recipe:** the arguments are resolved into `argv` when the inputs are known, each input as
+  the path the job sees (`$in_<name>`'s): a script with arguments is `/bin/sh -e -o pipefail -c
+  <script> /etc/xin/script <arg>…`. `$0` is the file the executor runs the script from (D-71),
+  so `-c` and the file mean the same, and the script reads the arguments as `"$@"`. No new
+  field: the recipe's shape is the same, and a script without arguments keeps its argv (and
+  IH). A command (`argv=`) gets them appended.
+- **The program** writes the launcher line with `"$@"` (`exec $in_builder/bin/python3 $in_script
+  "$@"`), so it is the same text for all jobs of one definition. `{x:env}` in an argument is
+  its value, `{x:labels}` the labels' text: nothing is left for a shell to expand.
+- **A fork host** gets the arguments as a list and appends them to the body's path; only that
+  path (`$in_script`, `/tmp/xin-script.py`) is still expanded by the base's shell.
+- Jobs with `args=` get a new IH once (the arguments moved from the script into argv).
 
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.

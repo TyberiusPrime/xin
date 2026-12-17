@@ -46,7 +46,75 @@ const MAX_ARG_STRLEN: usize = 128 * 1024;
 /// bwrap refuses more arguments than this (`MAX_ARGS` in bubblewrap.c), from any source.
 const BWRAP_MAX_ARGS: usize = 9000;
 /// `/bin/sh -e -o pipefail -c <script>`: how a recipe runs a script (D-58).
-const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
+pub const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
+
+/// A script and its arguments, from a recipe's argv: `/bin/sh -e -o pipefail -c <script>`,
+/// or with arguments `… -c <script> /etc/xin/script <arg>…` (D-134: `$0` is the file the
+/// script runs from, the arguments are `"$@"`). `None`: a command, not a script.
+pub fn split_script(argv: &[Vec<u8>]) -> Option<(&[u8], &[Vec<u8>])> {
+    let n = SCRIPT_PREFIX.len();
+    if argv.len() <= n || !argv.iter().zip(SCRIPT_PREFIX).all(|(a, p)| a == p) {
+        return None;
+    }
+    match &argv[n + 1..] {
+        [] => Some((&argv[n], &[])),
+        [zero, args @ ..] if zero == SCRIPT_FILE.as_bytes() => Some((&argv[n], args)),
+        _ => None,
+    }
+}
+
+/// One part of a job's argument (D-134): text, or the path of an input (`sub`: a path inside
+/// it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArgPart {
+    Text(String),
+    Input { name: String, sub: Option<String> },
+}
+
+/// One item of a job's `args` (D-134): its parts, joined into one argument. An item that is
+/// one input is an argument per path of it (a list or labelled input has several).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arg(pub Vec<ArgPart>);
+
+impl Arg {
+    /// Its arguments, with `inputs`' paths as the job sees them (as `$in_<name>` has them).
+    /// The names are the job's inputs (checked where the graph is read); one that isn't is
+    /// left out.
+    pub fn resolve(&self, inputs: &BTreeMap<String, Input>) -> Vec<Vec<u8>> {
+        let paths = |name: &str, sub: &Option<String>| -> Vec<Vec<u8>> {
+            let Some(input) = inputs.get(name) else {
+                return vec![];
+            };
+            input
+                .refs()
+                .iter()
+                .map(|r| {
+                    let mut p = r.sandbox_path().into_vec();
+                    if let Some(s) = sub {
+                        p.push(b'/');
+                        p.extend_from_slice(s.as_bytes());
+                    }
+                    p
+                })
+                .collect()
+        };
+        match self.0.as_slice() {
+            [ArgPart::Input { name, sub }] => paths(name, sub),
+            parts => {
+                let mut one = Vec::new();
+                for p in parts {
+                    match p {
+                        ArgPart::Text(t) => one.extend_from_slice(t.as_bytes()),
+                        ArgPart::Input { name, sub } => {
+                            one.extend(paths(name, sub).into_iter().next().unwrap_or_default())
+                        }
+                    }
+                }
+                vec![one]
+            }
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
@@ -644,21 +712,20 @@ pub(crate) fn prepare(
     )
     .pass()?;
     // A script runs from a file, so its length doesn't count against the command line (D-71).
-    let argv = if argv.len() == SCRIPT_PREFIX.len() + 1
-        && argv
-            .iter()
-            .zip(SCRIPT_PREFIX)
-            .all(|(a, p)| a.as_bytes() == p)
-    {
-        fs::write(xin_etc.join("script"), argv[SCRIPT_PREFIX.len()].as_bytes()).pass()?;
-        let mut a: Vec<OsString> = SCRIPT_PREFIX[..4]
-            .iter()
-            .map(|p| OsString::from_vec(p.to_vec()))
-            .collect();
-        a.push(SCRIPT_FILE.into());
-        a
-    } else {
-        argv
+    // Its arguments follow (D-134).
+    let bytes: Vec<Vec<u8>> = argv.iter().map(|a| a.as_bytes().to_vec()).collect();
+    let argv = match split_script(&bytes) {
+        Some((script, args)) => {
+            fs::write(xin_etc.join("script"), script).pass()?;
+            SCRIPT_PREFIX[..4]
+                .iter()
+                .map(|p| p.to_vec())
+                .chain([SCRIPT_FILE.as_bytes().to_vec()])
+                .chain(args.iter().cloned())
+                .map(OsString::from_vec)
+                .collect()
+        }
+        None => argv,
     };
     fs::write(xin_etc.join("rerun"), shell_script(&job.argv)).pass()?;
     env.push(("XIN_INPUTS".into(), INPUTS_FILE.into()));
@@ -938,7 +1005,8 @@ pub fn run_build_into(
     let mut ran = None;
     if let (Some((f, _, _)), Some(h)) = (&fork, &host) {
         let (out, err) = (open_log(&stdout_p)?, open_log(&stderr_p)?);
-        match run_forked(h, &f.fork, &prep, &cg, [&out, &err], hints, start)? {
+        let args = split_script(&job.argv).map_or(&[][..], |(_, a)| a);
+        match run_forked(h, &f.fork, args, &prep, &cg, [&out, &err], hints, start)? {
             Ok(r) if matches!(r.1, Some(Failure::Deadlock(_))) => {
                 // A deadlock in a forked job may be the fork's doing: the host forks no more,
                 // and the job runs cold (D-82). If it deadlocks again, it is its own.
@@ -1255,9 +1323,11 @@ fn should_stop(
 /// Run a job in its fork host (D-91) and wait for it, as [`run_cold`] does. `Err(why)`: the
 /// host couldn't run it before any of its code ran (or went away while it ran): it runs
 /// cold instead.
+#[allow(clippy::too_many_arguments)]
 fn run_forked(
     host: &Host,
     fork: &Fork,
+    args: &[Vec<u8>],
     prep: &Prepared,
     cg: &JobCgroup,
     logs: [&std::fs::File; 2],
@@ -1273,7 +1343,8 @@ fn run_forked(
     let procs = cg.procs_fd().pass()?;
     let (_, events) = match host.submit(
         &prep.spec,
-        &host::body_words(fork),
+        &host::body_word(fork),
+        args,
         procs.as_fd(),
         cg.affinity(),
         [logs[0].as_fd(), logs[1].as_fd()],

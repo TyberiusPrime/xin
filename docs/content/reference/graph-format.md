@@ -250,6 +250,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | Field | | |
 |---|---|---|
 | `script` *or* `argv` | required | `script` runs as `/bin/sh -e -o pipefail -c <script>` (D-58); `argv` is the command as a list |
+| `args` | optional | the arguments, a list (D-134): `"text"` as it is; `{"input": <name>}` (with `"path": "x.txt"`, a path inside it): the paths of one of the job's inputs, an argument per path; or a list of those, joined into one argument. A `script` gets them as `"$@"` (`$0` is `/etc/xin/script`); an `argv` has them appended |
 | `base` | required | the base environment: provides `/bin/sh` and the tail of `PATH` (D-16). Every build names its own: there is no graph-wide default, so a library's jobs can't get another base than the one they were written for |
 | `inputs` | optional | name → reference, list of references, or labelled object of references |
 | `list_env` | optional | `false`: lists and labelled objects of inputs only in `$XIN_INPUTS`, not in `$in_<name>` (for lists too big for the environment, D-71). Part of the recipe |
@@ -268,7 +269,7 @@ looks things up. It is a `build` (same `drv` fields and `meta`), with two differ
 | `trace` | optional | `true`: record which input objects the job uses and which files it opens (D-57), shown by `xin job accessed <job>`. A job already built runs once more to get a trace |
 | `hosts` | optional | a netbuild's servers, `["example.org"]` (not for a build): it waits for them as a fetch does, one fetch or netbuild per server at a time unless the top-level `fetch.hosts` allows more (D-121) |
 | `ephemeral` | optional | `true` (not for a netbuild): no snapshot keeps the outputs in `xin store gc` unless the result view links them; once they are collected, a build counts the job as cached and runs it again only when a job that uses it has to run (D-115) |
-| `fork` | optional | the parts of a job with a prelude, so that it can run in a fork host (D-91): `{"host": <id>, "lang": "python", "interpreter": <shell path>, "prelude": [part, …], "body": part, "args": <shell text>, "inputs": [<the prelude's inputs>], "env": [<the prelude's variables>]}`, where a part is `{"text": <code>}` or `{"file": <shell path, e.g. "$in_lib">}`. Written by `builder.prelude(…)`. The script rendered from it must be byte-identical to `drv.script` (an error otherwise); the host id can't be a job's. Not for a netbuild. Whenever a host isn't used, the job runs cold, with the same meaning |
+| `fork` | optional | the parts of a job with a prelude, so that it can run in a fork host (D-91): `{"host": <id>, "lang": "python", "interpreter": <shell path>, "prelude": [part, …], "body": part, "inputs": [<the prelude's inputs>], "env": [<the prelude's variables>]}`, where a part is `{"text": <code>}` or `{"file": <shell path, e.g. "$in_lib">}`. Written by `builder.prelude(…)`. The script rendered from it (its body followed by `"$@"` when the job has `args`) must be byte-identical to `drv.script` (an error otherwise); the host id can't be a job's. Not for a netbuild. Whenever a host isn't used, the job runs cold, with the same meaning |
 
 **Resources and parallel builds (D-46).** Builds run in parallel within a budget: the CPUs
 xin may use and 90% of the memory available at the start (`xin build -j N --memory 16G`

@@ -319,13 +319,14 @@ impl Host {
         })
     }
 
-    /// Send a job: `spec` is its sandbox (made with this host's nonce), `argv` the shell
-    /// words of its body path and arguments. `None` if it can't run here (a path the host
-    /// doesn't bind, an environment that isn't text), with why.
+    /// Send a job: `spec` is its sandbox (made with this host's nonce), `body` the shell
+    /// word of its body's path, `args` its arguments (D-134). `None` if it can't run here (a
+    /// path the host doesn't bind, an environment or an argument that isn't text), with why.
     pub(crate) fn submit(
         &self,
         spec: &bwrap::SandboxSpec,
-        argv: &str,
+        body: &str,
+        args: &[Vec<u8>],
         cgroup: BorrowedFd,
         cpus: Option<&[usize]>,
         logs: [BorrowedFd; 2],
@@ -378,6 +379,18 @@ impl Host {
             };
             env.push(Value::Array(vec![Value::str(k), Value::str(v)]));
         }
+        let mut words = Vec::new();
+        for a in args {
+            match std::str::from_utf8(a) {
+                Ok(a) => words.push(Value::str(a)),
+                Err(_) => {
+                    return Ok(Err(format!(
+                        "the argument {} isn't text",
+                        String::from_utf8_lossy(a)
+                    )));
+                }
+            }
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let msg = Value::object([
             ("t", Value::str("job")),
@@ -386,7 +399,8 @@ impl Host {
             ("mounts", Value::Array(mounts)),
             ("cwd", Value::str(spec.cwd())),
             ("env", Value::Array(env)),
-            ("argv", Value::str(argv)),
+            ("body", Value::str(body)),
+            ("args", Value::Array(words)),
             (
                 "cpus",
                 cpus.map_or(Value::Null, |c| {
@@ -540,17 +554,11 @@ fn read_events(conn: &mut Conn, shared: &Shared, start: Instant) {
     }
 }
 
-/// The shell words of a job's body path and arguments, as the cold script's `exec` line has
-/// them after `--`.
-pub(crate) fn body_words(fork: &crate::fork::Fork) -> String {
-    let body = match &fork.body {
+/// The shell word of a job's body path, as the cold script's `exec` line has it after `--`.
+pub(crate) fn body_word(fork: &crate::fork::Fork) -> String {
+    match &fork.body {
         crate::fork::Part::Text(_) => "/tmp/xin-script.py".to_owned(),
         crate::fork::Part::File(f) => f.clone(),
-    };
-    if fork.args.trim().is_empty() {
-        body
-    } else {
-        format!("{body} {}", fork.args.trim())
     }
 }
 

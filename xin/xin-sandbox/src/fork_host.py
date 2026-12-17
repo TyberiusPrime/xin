@@ -273,13 +273,14 @@ def _child(msg, fds, sock):
     env = {k: v for k, v in msg["env"]}
     _os.environ.clear()
     _os.environ.update(env)
-    # The body and its arguments, expanded by the base's shell, as in a cold run.
+    # The body's path, expanded by the base's shell, as in a cold run; then the job's
+    # arguments, as they are (D-134).
     r, w = _os.pipe()
     pid = _os.fork()
     if pid == 0:
         _os.close(r)
         _os.dup2(w, 1)
-        _os.execve("/bin/sh", ["sh", "-c", 'for a in ' + msg["argv"] + '; do printf "%s\\0" "$a"; done'], env)
+        _os.execve("/bin/sh", ["sh", "-c", 'for a in ' + msg["body"] + '; do printf "%s\\0" "$a"; done'], env)
     _os.close(w)
     data = b""
     while chunk := _os.read(r, 65536):
@@ -287,5 +288,5 @@ def _child(msg, fds, sock):
     _os.close(r)
     _, status = _os.waitpid(pid, 0)
     if status != 0:
-        raise RuntimeError(f"expanding the arguments failed: {msg['argv']}")
-    return [a.decode() for a in data.split(b"\0")[:-1]]
+        raise RuntimeError(f"expanding the body's path failed: {msg['body']}")
+    return [a.decode() for a in data.split(b"\0")[:-1]] + list(msg["args"])

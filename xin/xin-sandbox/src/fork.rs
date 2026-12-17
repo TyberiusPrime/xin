@@ -37,8 +37,8 @@ pub struct Fork {
     pub interpreter: String,
     pub prelude: Vec<Part>,
     pub body: Part,
-    /// The body's arguments, shell text (`$in_reads out.txt`), maybe empty.
-    pub args: String,
+    /// The body takes the job's arguments (D-134): its `exec` line ends in `"$@"`.
+    pub args: bool,
     /// The inputs and environment variables that are the prelude's (the rest are the body's).
     pub inputs: Vec<String>,
     pub env: Vec<String>,
@@ -226,8 +226,8 @@ impl Fork {
                 }
                 Part::File(f) => argv.push(f.clone()),
             }
-            if !self.args.trim().is_empty() {
-                argv.push(self.args.trim().to_owned());
+            if self.args {
+                argv.push("\"$@\"".into());
             }
         }
         out.push_str(&format!("exec {} {}\n", self.interpreter, argv.join(" ")));
@@ -279,10 +279,12 @@ impl HostSpec {
             .filter(|(k, _)| fork.env.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let mut argv = job.argv.clone();
-        if let Some(script) = argv.last_mut() {
-            *script = fork.script(false).into_bytes();
-        }
+        // The job's script without the body, and without the job's arguments (D-134).
+        let argv = crate::exec::SCRIPT_PREFIX
+            .iter()
+            .map(|p| p.to_vec())
+            .chain([fork.script(false).into_bytes()])
+            .collect();
         HostSpec {
             id: fork.host.clone(),
             job: BuildJob {
@@ -341,7 +343,7 @@ mod tests {
                 Part::File("$in_lib".into()),
             ],
             body: Part::Text("print(json.dumps(1))".into()),
-            args: " $in_reads out.txt".into(),
+            args: true,
             inputs: vec!["lib".into(), "python".into()],
             env: vec![],
         }
@@ -354,7 +356,7 @@ mod tests {
         assert!(s.contains("cat > /tmp/xin-prelude-1.py <<'XIN_"), "{s}");
         assert!(s.contains("print(json.dumps(1))\nXIN_"), "{s}");
         assert!(
-            s.ends_with("exec $in_python/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_lib -- /tmp/xin-script.py $in_reads out.txt\n"),
+            s.ends_with("exec $in_python/bin/python3 /tmp/xin-run.py /tmp/xin-prelude-1.py $in_lib -- /tmp/xin-script.py \"$@\"\n"),
             "{s}"
         );
         let h = fork().script(false);
@@ -411,7 +413,7 @@ mod tests {
         let a = HostSpec::of(&job(&f, 4, "a"), &f, 2);
         let mut g = f.clone();
         g.body = Part::Text("print(2)".into());
-        g.args = "$in_reads other.txt".into();
+        g.args = false;
         let b = HostSpec::of(&job(&g, 5, "b"), &g, 2);
         assert_eq!(a.identity(), b.identity());
         assert_eq!(a.job.inputs.keys().collect::<Vec<_>>(), ["lib", "python"]);

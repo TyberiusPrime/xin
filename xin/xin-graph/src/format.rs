@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as J;
 use serde_path_to_error::Segment;
 use xin_sandbox::fork::{Fork, Part};
-use xin_sandbox::{FetchSpec, Select, Unpack};
+use xin_sandbox::{Arg, ArgPart, FetchSpec, Select, Unpack, split_script};
 use xin_store::{Digest, HashKind, Id, NixPath, Value};
 
 pub const FORMAT_VERSION: u64 = 1;
@@ -272,11 +272,14 @@ pub struct BuildNode {
     /// `meta.fork` (D-91): the parts of a job with a prelude, so that it can run in a fork
     /// host. Not hashed; it renders to exactly the job's script (checked when parsed).
     pub fork: Option<Fork>,
+    /// `drv.args` (D-134): the arguments after the script or command, resolved into the
+    /// recipe's argv when the inputs are known. With a `script`, `argv` already ends in `$0`.
+    pub args: Vec<Arg>,
 }
 
 /// How a `script` runs: `/bin/sh -e -o pipefail -c <script>` (D-58). It is the start of `argv`,
 /// so it is part of the recipe and its hash.
-pub const SCRIPT_PREFIX: [&[u8]; 5] = [b"/bin/sh", b"-e", b"-o", b"pipefail", b"-c"];
+pub const SCRIPT_PREFIX: [&[u8]; 5] = xin_sandbox::exec::SCRIPT_PREFIX;
 
 impl BuildNode {
     /// The job's group (D-53): `meta.group`, else `<parent>/*~<12 hex>` of its job id's
@@ -292,11 +295,9 @@ impl BuildNode {
             RefExpr::Nix(p) => Value::str(p.as_str()),
         };
         // A script is the definition; for a command, only the program.
-        let command = match self.argv.split_last() {
-            Some((script, rest)) if rest.iter().map(Vec::as_slice).eq(SCRIPT_PREFIX) => {
-                script.as_slice()
-            }
-            _ => self.argv.first().map_or(&[][..], Vec::as_slice),
+        let command = match split_script(&self.argv) {
+            Some((script, _)) => script,
+            None => self.argv.first().map_or(&[][..], Vec::as_slice),
         };
         let shape = Value::object([
             ("base", r(&self.base)),
@@ -336,6 +337,7 @@ impl BuildNode {
             self.net,
             self.expect,
             &self.secrets,
+            &self.args,
         ) == (
             &other.base,
             &other.argv,
@@ -348,6 +350,7 @@ impl BuildNode {
             other.net,
             other.expect,
             &other.secrets,
+            &other.args,
         )
     }
 }
@@ -822,6 +825,9 @@ enum InputRaw {
 struct BuildDrv {
     script: Option<String>,
     argv: Option<Vec<String>>,
+    /// The arguments after the script or command (D-134).
+    #[serde(default)]
+    args: Vec<ArgRaw>,
     base: String,
     #[serde(default)]
     inputs: BTreeMap<String, InputRaw>,
@@ -840,6 +846,32 @@ struct BuildDrv {
     /// Only a netbuild's: the secrets it reads, by name (D-97).
     #[serde(default)]
     secrets: Vec<String>,
+}
+
+/// One item of `drv.args` (D-134): text, an input's path(s), or parts joined into one argument.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected an argument: text, {\"input\": <name>} (with \"path\": a path inside it), or a list of those, joined"
+)]
+enum ArgRaw {
+    Text(String),
+    Input(ArgInputRaw),
+    Parts(Vec<ArgPartRaw>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "expected text or {\"input\": <name>}")]
+enum ArgPartRaw {
+    Text(String),
+    Input(ArgInputRaw),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArgInputRaw {
+    input: String,
+    path: Option<String>,
 }
 
 /// The `meta` of the kinds that have no hints.
@@ -873,8 +905,6 @@ struct ForkMeta {
     interpreter: String,
     prelude: Vec<PartRaw>,
     body: PartRaw,
-    #[serde(default)]
-    args: String,
     #[serde(default)]
     inputs: Vec<String>,
     #[serde(default)]
@@ -1783,12 +1813,15 @@ fn parse_build(
     let at = |k: &str| format!("{here}.{k}");
     let meta_at = |k: &str| format!("{id}.meta.{k}");
     let base = parse_ref(&at("base"), &d.base)?;
+    let with_args = !d.args.is_empty();
     let argv: Vec<Vec<u8>> = match (d.script, d.argv) {
         (Some(_), Some(_)) => return invalid(&here, "`script` and `argv` are mutually exclusive"),
+        // D-134: with arguments, `$0` is the file the script runs from, and they are `"$@"`.
         (Some(s), None) => SCRIPT_PREFIX
             .iter()
             .map(|a| a.to_vec())
             .chain([s.into_bytes()])
+            .chain(with_args.then(|| xin_sandbox::exec::SCRIPT_FILE.as_bytes().to_vec()))
             .collect(),
         (None, Some(a)) if !a.is_empty() => a.into_iter().map(String::into_bytes).collect(),
         _ => return invalid(&here, "needs `script` or a non-empty `argv`"),
@@ -1882,9 +1915,10 @@ fn parse_build(
             return invalid(at("secrets"), format!("{n:?} is named twice"));
         }
     }
+    let args = parse_args(&at("args"), d.args, &inputs)?;
     let fork = m
         .fork
-        .map(|f| parse_fork(meta_at("fork"), f, &argv, &inputs, &env))
+        .map(|f| parse_fork(meta_at("fork"), f, &argv, with_args, &inputs, &env))
         .transpose()?;
     Ok(BuildNode {
         base,
@@ -1905,7 +1939,67 @@ fn parse_build(
         hosts,
         secrets,
         fork,
+        args,
     })
+}
+
+/// `drv.args` (D-134): each names inputs of the job; an input in an argument of several parts
+/// is one path.
+fn parse_args(
+    at: &str,
+    raw: Vec<ArgRaw>,
+    inputs: &BTreeMap<String, InputExpr>,
+) -> Result<Vec<Arg>> {
+    let mut args = Vec::new();
+    for (i, a) in raw.into_iter().enumerate() {
+        let at = format!("{at}[{i}]");
+        let input = |r: ArgInputRaw| -> Result<ArgPart> {
+            if !inputs.contains_key(&r.input) {
+                return invalid(&at, format!("{:?} is not an input of the job", r.input));
+            }
+            if let Some(p) = &r.path
+                && (p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c == ".."))
+            {
+                return invalid(
+                    &at,
+                    format!("{p:?}: a path inside the input is relative, without `..`"),
+                );
+            }
+            Ok(ArgPart::Input {
+                name: r.input,
+                sub: r.path,
+            })
+        };
+        let parts = match a {
+            ArgRaw::Text(t) => vec![ArgPart::Text(t)],
+            ArgRaw::Input(r) => vec![input(r)?],
+            ArgRaw::Parts(ps) => {
+                let parts = ps
+                    .into_iter()
+                    .map(|p| match p {
+                        ArgPartRaw::Text(t) => Ok(ArgPart::Text(t)),
+                        ArgPartRaw::Input(r) => input(r),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for p in &parts {
+                    if let ArgPart::Input { name, .. } = p
+                        && !matches!(inputs[name], InputExpr::One(_))
+                        && parts.len() > 1
+                    {
+                        return invalid(
+                            &at,
+                            format!(
+                                "{name:?} has several paths, which are several arguments, not part of one"
+                            ),
+                        );
+                    }
+                }
+                parts
+            }
+        };
+        args.push(Arg(parts));
+    }
+    Ok(args)
 }
 
 /// `meta.fork` (D-91). It must describe the job's script exactly: a fork host runs the parts
@@ -1914,6 +2008,7 @@ fn parse_fork(
     at: String,
     f: ForkMeta,
     argv: &[Vec<u8>],
+    args: bool,
     inputs: &BTreeMap<String, InputExpr>,
     env: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Fork> {
@@ -1963,15 +2058,12 @@ fn parse_fork(
         interpreter: f.interpreter,
         prelude,
         body,
-        args: f.args,
+        args,
         inputs: fork_inputs,
         env: fork_env,
     };
-    let script = match argv.split_last() {
-        Some((script, rest)) if rest.iter().map(Vec::as_slice).eq(SCRIPT_PREFIX) => {
-            script.as_slice()
-        }
-        _ => return invalid(at, "a job with a prelude has a `script`"),
+    let Some((script, _)) = split_script(argv) else {
+        return invalid(at, "a job with a prelude has a `script`");
     };
     if fork.script(true).as_bytes() != script {
         return invalid(
@@ -2224,7 +2316,7 @@ mod tests {
         let errors: Vec<String> = errors.into_iter().map(|e| e.unwrap_err()).collect();
         insta::assert_snapshot!(errors.join("\n"), @r#"
         a//b: invalid job id (`/`-separated segments of [A-Za-z0-9._+-])
-        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `scirpt`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         a.drv.inputs.i: invalid label "a/b" ([A-Za-z0-9._-]+)
         f.drv: needs exactly one of `url` and `git`
         t: `attr` and `expr` are mutually exclusive
@@ -2242,11 +2334,11 @@ mod tests {
             })
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
-        build: drv script argv base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
+        build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
         fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta 
         ingest: drv path | meta 
         literal: drv files executable | meta 
-        netbuild: drv script argv base inputs path oh env salt list_env secrets | meta resources store group trace hosts
+        netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace hosts
         nix: drv flake attr expr inputs | meta 
         reference: drv path | meta 
         ");
@@ -2377,7 +2469,7 @@ mod tests {
             interpreter: "$in_py/bin/python3".into(),
             prelude: vec![Part::Text("X = 1\n".into())],
             body: Part::Text("print(X)\n".into()),
-            args: String::new(),
+            args: false,
             inputs: vec!["py".into()],
             env: vec![],
         };
@@ -2542,7 +2634,7 @@ mod tests {
             r#"{"xin":1,"stores":[{"name":"l","path":"/a"},{"name":"l","path":"/b"}],"nodes":{}}"#;
         errors.push(err(twice));
         insta::assert_snapshot!(errors.join("\n"), @r#"
-        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `inptus`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.url: expected a URL, or a non-empty list of URLs (mirrors, tried in order)
         f.drv.headers.User-Agent: set it with `user_agent`
@@ -2554,7 +2646,7 @@ mod tests {
         l.drv.files: "a" is a file, so "a/b" can't be below it
         l.drv.files.a: invalid type: integer `1`, expected a string
         l.drv.executable: "b" is not one of the files
-        a.drv: unknown field `resources`, expected one of `script`, `argv`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
+        a.drv: unknown field `resources`, expected one of `script`, `argv`, `args`, `base`, `inputs`, `path`, `outputs`, `oh`, `env`, `salt`, `list_env`, `secrets`
         a.meta: unknown field `salt`, expected one of `resources`, `store`, `group`, `trace`, `fork`, `ephemeral`, `hosts`
         a.drv.list_env: invalid type: string "no", expected a boolean
         a: missing field `drv`
