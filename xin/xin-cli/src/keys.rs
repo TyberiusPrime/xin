@@ -140,7 +140,7 @@ fn help() -> Vec<String> {
         "--- the status line",
         "    ✔ ok   ✘ failed (+ skipped)   ∑ all nodes",
         "    ▸ running   ↓ network: looking up, downloading, fetching, netbuilding",
-        "    ⋯ waiting for CPU/memory   ◌ waiting for inputs   ↯ earlier version, stopping",
+        "    ⋯ waiting for CPU/memory   ∘ waiting for inputs   ↯ earlier version, stopping",
         "    4:10 · 0:03–1:58   this build so far · ages of the newest and oldest running job",
     ]
     .map(str::to_owned)

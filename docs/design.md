@@ -4046,7 +4046,7 @@ words looked self-explanatory and weren't (*lookup*, *dl*). And one time wasn't 
 the build has run, but also whether jobs still start (or the last one started long ago) and
 whether one runs for very long.
 - **Fixed groups in a fixed order**, a dim `│` between groups, `·` within one:
-  `⠹ x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB`.
+  `x: finishing │ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ∘22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB`.
   1. **Messages**, only when there are any: the phase (`round 2 of 3` in `xin check`, the
      watcher's step in `xin watch`; bold), `x: finishing` (yellow), `xinfile.py failed`
      (yellow), in that order. First, because they change how the numbers read (nothing new
@@ -4059,7 +4059,7 @@ whether one runs for very long.
      (builds, ingests, `nix` nodes, which may download from substituters unseen), `↓` the
      network (store and remote lookups, downloads, fetches waiting for their host or running,
      netbuilds running), `⋯` waiting for CPUs or memory (netbuilds too, until they start),
-     `◌` waiting for inputs. Then `↯` (dim): jobs of a superseded version stopping, in `xin
+     `∘` waiting for inputs. Then `↯` (dim): jobs of a superseded version stopping, in `xin
      watch`, when there are any.
   4. **Times**: how long the current version has been built (D-53; in `xin watch` it starts
      anew with each version), then the age of the newest and of the oldest running task,
@@ -4069,23 +4069,28 @@ whether one runs for very long.
   5. **CPU and memory**, as D-107; only while something runs (`↯` included).
 - **Marks, not words**: words looked as if they explained themselves; a mark says there is a
   legend. Each is one column wide (no emoji-style glyphs, which terminals draw two wide).
-- **When it doesn't fit**, spinner, messages and the two count groups stay; if times and CPU
+- **When it doesn't fit**, messages and the two count groups stay; if times and CPU
   don't both fit after them, they take turns, three seconds each, without a cue. Still too
   narrow: the messages are cut with `…`, then the line is cut at the edge.
 - **When nothing runs**, the end goes into the messages, the live group is left out when all of
   it is zero (after `x` it isn't: what never started), the time is how long the version took
   and when it ended, CPU and memory give way to a dim `watching` in `xin watch`:
-  `· ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching`, `· stopped (x) │ ✔14 ✘1 ∑40 │ ⋯2 ◌23 │
-  0:52`, `· watching for changes`. The line `xin build` prints when a version is done stays a
+  `✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03 │ watching`, `stopped (x) │ ✔14 ✘1 ∑40 │ ⋯2 ∘23 │
+  0:52`, `watching for changes`. The line `xin build` prints when a version is done stays a
   sentence (`✔ 40 nodes in 1m12s at 14:03`): it is read in the scrollback, without a legend.
 - **The keys explain the marks**: `?` adds a legend under the keys. Enter's report follows the
   groups, in words: `✔ 25 ok, ✘ 1 failed, 3 skipped, of ∑ 40`, then `▸ 3 running · ↓ 5
-  network (1 looking up, 2 downloading, 2 fetching) · ⋯ 2 waiting for CPU/memory · ◌ 22
+  network (1 looking up, 2 downloading, 2 fetching) · ⋯ 2 waiting for CPU/memory · ∘ 22
   waiting for inputs`, then one line per running task, oldest first, with its mark (`1:58  ↓
   fetch/zlib-src`).
 - **`Load` says it** (`xin-graph`): a `network` count (lookups, downloads, fetches queued or
   running, netbuilds running) next to `running` (the rest of the tasks), `queued` without the
   waiting fetches, and each running task marked local or network.
+- **No spinner**: the line starts with its first group. A braille spinner turned while
+  anything ran (`·` when nothing did); it said little the clocks don't, and drew the eye.
+- **`∘` for waiting for inputs**, not `◌` (dotted circle): many fonts draw `◌` below the
+  middle of the line, next to `⋯`, which sits on it; `∘` (ring operator) sits on the same
+  axis as `⋯`.
 - **Colours by role** (D-77): `style.rs` names them (`OK`, `FAILED`, `SKIPPED`, …), and the
   status lines, the status bar and `xin check` use the names, so a role's colour is set once.
 

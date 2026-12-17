@@ -9,7 +9,7 @@ While `xin build`, `xin watch` or `xin check` runs on a terminal, the bottom row
 It is redrawn a few times a second, and everything else scrolls above it:
 
 ```text
-⠹ ✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ◌22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB
+✔25 ✘1+3 ∑40 │ ▸3 ↓5 ⋯2 ∘22 │ 4:10 · 0:03–1:58 │ cpu 7.3/16 mem 3.1 GiB
 ```
 
 It is shown only when stdout is a terminal (and `TERM` isn't `dumb`). `--no-status` turns it
@@ -18,16 +18,11 @@ off.
 The line is made of groups, always in the same order and separated by `│`:
 
 ```text
-⠹ [messages] │ [where the nodes ended up] │ [what goes on now] │ [times] │ [CPU and memory]
+[messages] │ [where the nodes ended up] │ [what goes on now] │ [times] │ [CPU and memory]
 ```
 
 The counts use marks, not words. `?` shows what each mark means, and Enter prints the same
 groups spelled out (see [Keys](#keys)).
-
-## The spinner
-
-`⠹` turns while anything runs, or while `xin watch` is doing something (loading the program,
-checking what changed). `·` means nothing is going on.
 
 ## Messages
 
@@ -54,7 +49,7 @@ These count the nodes of the version being built now.
 | `+3` (yellow) | Nodes skipped because an input failed. Only shown when there are any. |
 | `∑40` | All the nodes in the graph. |
 
-## What goes on now: `▸3 ↓5 ⋯2 ◌22`
+## What goes on now: `▸3 ↓5 ⋯2 ∘22`
 
 All four are always shown while something runs, so they stay in the same place.
 
@@ -63,7 +58,7 @@ All four are always shown while something runs, so they stay in the same place.
 | `▸3` | Running on this machine: builds, ingests, Nix evaluations. |
 | `↓5` | Busy with the network: being looked up in the stores and remotes (is the result already there?), being downloaded from a remote, fetches (running or waiting for their server), netbuilds running. Enter shows how many of each. |
 | `⋯2` | Ready, waiting for their share of the CPUs and memory budget. |
-| `◌22` | Waiting for their inputs to be built. |
+| `∘22` | Waiting for their inputs to be built. |
 | `↯1` (dim) | `xin watch`: jobs of an older version, which a change replaced, being stopped. Only shown when there are any. |
 
 ## Times: `4:10 · 0:03–1:58`
@@ -78,16 +73,16 @@ build.
 
 ## When it doesn't fit
 
-The spinner, the messages and the two groups of counts stay. If the times and the CPU and
+The messages and the two groups of counts stay. If the times and the CPU and
 memory figures don't both fit after them, they take turns, three seconds each. If it's still
 too narrow, the messages are cut short with `…`, and then the line is cut at the edge.
 
 ## When nothing runs
 
 ```text
-· ✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03:12 │ watching
-· stopped (x) │ ✔14 ✘1 ∑40 │ ▸0 ↓0 ⋯0 ◌25 │ 0:52 at 14:03:12
-· watching for changes
+✔ done │ ✔40 ✘0 ∑40 │ 1:12 at 14:03:12 │ watching
+stopped (x) │ ✔14 ✘1 ∑40 │ ▸0 ↓0 ⋯0 ∘25 │ 0:52 at 14:03:12
+watching for changes
 ```
 
 The time is how long the version took, and when it ended. The group of what goes on now is

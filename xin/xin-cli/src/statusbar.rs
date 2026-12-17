@@ -21,13 +21,12 @@ use xin_graph::Load;
 
 use crate::style;
 
-/// How often the line is redrawn while something runs (the spinner turns)…
+/// How often the line is redrawn while something runs (the clocks move)…
 const BUSY: Duration = Duration::from_millis(200);
 /// …and while nothing does (the CPU and memory figures still change).
 const IDLE: Duration = Duration::from_secs(1);
 /// Seconds the times and the usage each show when they take turns (D-136).
 const TURN: u64 = 3;
-const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 #[derive(Default)]
 struct State {
@@ -241,7 +240,7 @@ impl Status {
                 format!("--- {now} running{x}{phase}"),
                 format!("    {}", ended_words(l)),
                 format!(
-                    "    ▸ {} running · ↓ {} network{network} · ⋯ {} waiting for CPU/memory · ◌ {} waiting for inputs",
+                    "    ▸ {} running · ↓ {} network{network} · ⋯ {} waiting for CPU/memory · ∘ {} waiting for inputs",
                     l.running,
                     l.network(),
                     l.queued,
@@ -266,19 +265,12 @@ impl Status {
         })
     }
 
-    /// The line in its groups (D-136); [`layout`] fits it to the terminal. `spin` turns the
-    /// spinner; `usage`: the CPU and memory figures, if known.
-    fn line(&self, spin: usize, usage: Option<&str>) -> Line {
+    /// The line in its groups (D-136); [`layout`] fits it to the terminal. `usage`: the CPU
+    /// and memory figures, if known.
+    fn line(&self, usage: Option<&str>) -> Line {
         self.read(|st| {
             let running = st.load.as_ref().is_some_and(busy);
-            let mut line = Line {
-                spinner: if running || st.phase.is_some() {
-                    SPINNER[spin % SPINNER.len()].to_string()
-                } else {
-                    "·".to_owned()
-                },
-                ..Line::default()
-            };
+            let mut line = Line::default();
             if let Some(p) = &st.phase {
                 line.messages.push((p.clone(), Some(style::BOLD)));
             }
@@ -332,7 +324,7 @@ impl Status {
             if running || live.iter().any(|n| *n > 0) {
                 let mut g = vec![(
                     format!(
-                        "▸{} ↓{} ⋯{} ◌{}",
+                        "▸{} ↓{} ⋯{} ∘{}",
                         l.running,
                         l.network(),
                         l.queued,
@@ -384,8 +376,8 @@ impl Status {
 
     /// The line as parts (text, colour), fitted to `width` columns as far as alternating and
     /// shortening go (D-136); `turn`: which of times and usage shows when only one fits.
-    fn parts(&self, spin: usize, usage: Option<&str>, width: usize, turn: bool) -> Vec<Part> {
-        layout(&self.line(spin, usage), width, turn)
+    fn parts(&self, usage: Option<&str>, width: usize, turn: bool) -> Vec<Part> {
+        layout(&self.line(usage), width, turn)
     }
 }
 
@@ -395,7 +387,6 @@ type Part = (String, Option<&'static str>);
 /// The status line in its groups (D-136), not yet fitted to the terminal.
 #[derive(Default)]
 struct Line {
-    spinner: String,
     /// The phase, `x: finishing`, the end, a broken change: shortened first.
     messages: Vec<Part>,
     /// Where the nodes ended up; what goes on now. Always shown.
@@ -415,7 +406,7 @@ fn width(parts: &[Part]) -> usize {
 /// [`fit`] cuts.
 fn layout(line: &Line, width_: usize, turn: bool) -> Vec<Part> {
     let assemble = |messages: &[Part], tails: &[&Vec<Part>]| {
-        let mut out: Vec<Part> = vec![(line.spinner.clone(), Some(style::CYAN))];
+        let mut out: Vec<Part> = Vec::new();
         let mut groups: Vec<Vec<Part>> = Vec::new();
         if !messages.is_empty() {
             let mut g = Vec::new();
@@ -430,11 +421,9 @@ fn layout(line: &Line, width_: usize, turn: bool) -> Vec<Part> {
         groups.extend(line.counts.iter().cloned());
         groups.extend(tails.iter().filter(|t| !t.is_empty()).map(|t| (*t).clone()));
         for (i, g) in groups.into_iter().enumerate() {
-            out.push(if i == 0 {
-                (" ".to_owned(), None)
-            } else {
-                (" │ ".to_owned(), Some(style::DIM))
-            });
+            if i > 0 {
+                out.push((" │ ".to_owned(), Some(style::DIM)));
+            }
             out.extend(g);
         }
         out
@@ -595,7 +584,6 @@ impl Drop for Bar {
 fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: usize) {
     let out = std::io::stdout();
     let mut rows_set: Option<u16> = None;
-    let mut spin = 0usize;
     let mut cpu_before: Option<(u64, Instant)> = None;
     let mut cpu_rate: Option<f64> = None;
     let mut seen = u64::MAX;
@@ -629,7 +617,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         let cols = usize::from(cols).saturating_sub(1);
         // Times and usage take turns, three seconds each, when only one fits (D-136).
         let turn = started.elapsed().as_secs() / TURN % 2 == 1;
-        let text = fit(&status.parts(spin, usage.as_deref(), cols, turn), cols);
+        let text = fit(&status.parts(usage.as_deref(), cols, turn), cols);
         {
             let mut o = out.lock();
             if rows_set != Some(rows) {
@@ -640,7 +628,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
             let _ = o.write_all(style::bar_draw(rows, &text).as_bytes());
             let _ = o.flush();
         }
-        // Wait for a change, or the next turn of the spinner.
+        // Wait for a change, or the next redraw.
         let (m, cv) = &*status.inner;
         let st = m.lock().unwrap_or_else(|e| e.into_inner());
         let active = st.phase.is_some() || st.load.as_ref().is_some_and(busy);
@@ -655,9 +643,6 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
         };
         seen = st.changes;
         drop(st);
-        if active {
-            spin += 1;
-        }
         // At most a few redraws a second, however busy the build is.
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -721,15 +706,15 @@ mod tests {
     }
 
     fn line(s: &Status, usage: Option<&str>) -> String {
-        text(s.parts(0, usage, 1000, false))
+        text(s.parts(usage, 1000, false))
     }
 
     #[test]
     fn says_what_runs() {
         let s = Status::new(true);
-        assert_eq!(line(&s, None), "· watching for changes");
+        assert_eq!(line(&s, None), "watching for changes");
         s.phase(Some("running xinfile.py".into()));
-        assert_eq!(line(&s, None), "⠋ running xinfile.py");
+        assert_eq!(line(&s, None), "running xinfile.py");
         s.phase(None);
         s.version_started();
         let now = Instant::now();
@@ -767,7 +752,7 @@ mod tests {
             report[1..],
             [
                 "    ✔ 1 ok, ✘ 1 failed, 1 skipped, of ∑ 10",
-                "    ▸ 1 running · ↓ 3 network (2 looking up, 1 fetching) · ⋯ 1 waiting for CPU/memory · ◌ 2 waiting for inputs",
+                "    ▸ 1 running · ↓ 3 network (2 looking up, 1 fetching) · ⋯ 1 waiting for CPU/memory · ∘ 2 waiting for inputs",
                 "       1:02  ▸ a/slow",
                 "       0:00  ↓ f",
                 "    and 1 cancelled job of an earlier version, stopping"
@@ -776,7 +761,7 @@ mod tests {
         assert!(s.busy());
         assert_eq!(
             line(&s, Some("cpu 1.5/8 mem 1.0G")),
-            "⠋ ✔1 ✘1+1 ∑10 │ ▸1 ↓3 ⋯1 ◌2 ↯1 │ 0:00 · 0:00–1:02 │ cpu 1.5/8 mem 1.0G"
+            "✔1 ✘1+1 ∑10 │ ▸1 ↓3 ⋯1 ∘2 ↯1 │ 0:00 · 0:00–1:02 │ cpu 1.5/8 mem 1.0G"
         );
         s.load(&Load {
             done: 10,
@@ -826,7 +811,7 @@ mod tests {
         // Done: nothing live is left, so that group goes; `watching` where the usage was.
         assert_eq!(
             line(&s, Some("cpu 0.1/8 mem 1.0G")),
-            "· ✘ done │ ✔8 ✘1+1 ∑10 │ watching"
+            "✘ done │ ✔8 ✘1+1 ∑10 │ watching"
         );
         // `x` (D-122): what runs finishes, what waits counts as nothing to do.
         s.load(&Load {
@@ -842,7 +827,7 @@ mod tests {
         assert!(s.running_report()[0].ends_with(" running, starting nothing new (x)"));
         assert_eq!(
             line(&s, None),
-            "⠋ x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ◌4 ↯1 │ 0:00 · 1:02"
+            "x: finishing │ ✔2 ✘1+1 ∑10 │ ▸1 ↓0 ⋯1 ∘4 ↯1 │ 0:00 · 1:02"
         );
         s.load(&Load {
             done: 4,
@@ -859,7 +844,7 @@ mod tests {
         // What never started stays in sight.
         assert_eq!(
             line(&s, None),
-            "· stopped (x) │ ✔2 ✘1+1 ∑10 │ ▸0 ↓0 ⋯0 ◌6 │ watching"
+            "stopped (x) │ ✔2 ✘1+1 ∑10 │ ▸0 ↓0 ⋯0 ∘6 │ watching"
         );
         s.load(&Load {
             done: 10,
@@ -874,7 +859,7 @@ mod tests {
         s.broken(Some("xinfile.py failed".into()));
         assert_eq!(
             line(&s, None),
-            "· ✘ done · xinfile.py failed │ ✔8 ✘1+1 ∑10 │ watching"
+            "✘ done · xinfile.py failed │ ✔8 ✘1+1 ∑10 │ watching"
         );
         s.load(&Load {
             failed: 0,
@@ -888,7 +873,7 @@ mod tests {
         assert_eq!(at.len(), 8, "{at}");
         assert_eq!(
             line(&s, None),
-            format!("· ✔ done │ ✔1 ✘0 ∑1 │ {} at {at} │ watching", clock(took))
+            format!("✔ done │ ✔1 ✘0 ∑1 │ {} at {at} │ watching", clock(took))
         );
     }
 
@@ -897,32 +882,32 @@ mod tests {
     fn fits_by_turns() {
         let part = |t: &str| vec![(t.to_owned(), None)];
         let line = Line {
-            spinner: "⠋".to_owned(),
             messages: part("running xinfile.py"),
-            counts: vec![part("✔1 ✘0 ∑10"), part("▸2 ↓0 ⋯1 ◌4")],
+            counts: vec![part("✔1 ✘0 ∑10"), part("▸2 ↓0 ⋯1 ∘4")],
             times: part("0:42 · 0:03–1:58"),
             usage: part("cpu 1.5/8 mem 1.0G"),
         };
         let at = |w, turn| text(layout(&line, w, turn));
-        let all = "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58 │ cpu 1.5/8 mem 1.0G";
-        assert_eq!(at(86, false), all);
-        assert_eq!(at(86, true), all);
+        let all =
+            "running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ∘4 │ 0:42 · 0:03–1:58 │ cpu 1.5/8 mem 1.0G";
+        assert_eq!(at(84, false), all);
+        assert_eq!(at(84, true), all);
         assert_eq!(
-            at(70, false),
-            "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
+            at(68, false),
+            "running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ∘4 │ 0:42 · 0:03–1:58"
         );
         assert_eq!(
-            at(70, true),
-            "⠋ running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ cpu 1.5/8 mem 1.0G"
+            at(68, true),
+            "running xinfile.py │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ∘4 │ cpu 1.5/8 mem 1.0G"
         );
         assert_eq!(
-            at(60, false),
-            "⠋ running xinf… │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
+            at(58, false),
+            "running xinf… │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ∘4 │ 0:42 · 0:03–1:58"
         );
         // Narrower than the rest: `…` stays, and `fit` cuts the line.
         assert_eq!(
             at(30, false),
-            "⠋ … │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ◌4 │ 0:42 · 0:03–1:58"
+            "… │ ✔1 ✘0 ∑10 │ ▸2 ↓0 ⋯1 ∘4 │ 0:42 · 0:03–1:58"
         );
     }
 
@@ -949,11 +934,11 @@ mod tests {
     #[test]
     fn cut_to_width() {
         let parts = vec![
-            ("⠋ abc".to_owned(), None),
+            ("abc".to_owned(), None),
             ("defgh".to_owned(), Some(style::DIM)),
         ];
-        assert_eq!(fit(&parts, 7), "⠋ abcde");
-        assert_eq!(fit(&parts, 100), "⠋ abcdefgh");
+        assert_eq!(fit(&parts, 5), "abcde");
+        assert_eq!(fit(&parts, 100), "abcdefgh");
         assert_eq!(clock(Duration::from_secs(75)), "1:15");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
