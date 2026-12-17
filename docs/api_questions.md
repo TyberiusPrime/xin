@@ -1015,3 +1015,24 @@ Format per entry:
     substituted, or to keep an inline script's text the same across many jobs (`"$1"` in the
     script, the value in `args`), so that a long one is stored once (D-128).
 - **Refs:** D-63, D-133; `xin-py/py/xin/_core.py` (`render_args`, `_check_args`).
+
+## Keeping a `nix` node's paths in the xin store
+
+- **Q:** Can xin keep what a `nix` node provided in its own store, rather than relying on
+  `/nix/store`?
+- **A:** Yes, but only on request. By default a Nix path is **rooted**: xin adds a Nix GC root
+  under `.xin/store/roots/nix/` and nothing is copied, so the store depends on the host's
+  `/nix/store`. `xin store nix archive [JOB…]` (`-n`: only list what it would do) turns the
+  `nix` nodes of `xin.lock` into **copied** imports: each path of the runtime closure becomes an
+  ordinary xin object, checked against Nix's NAR hash. Jobs then mount it at its
+  `/nix/store/…` path without asking Nix, even after Nix collected it. It also keeps what the
+  path was made from: the derivations, the upstream downloads (FOD outputs) and the flake's
+  sources with all its inputs. xin's GC and pruned clones keep all of it; a pruned clone warns
+  about paths that are still only rooted. `xin push` always sends Nix paths as copies, so a
+  server's store is self-contained.
+  - **Not yet:** putting a copy back into a Nix store (planned via a NAR and
+    `nix-store --import`), and restoring or checking an archive offline
+    (a planned `xin store nix verify-archive`). Copies aren't deduplicated across paths: two
+    nixpkgs revisions cost two copies of the source.
+- **Refs:** D-14, D-35, D-50, D-100, D-106; `xin-sandbox/src/nix/archive.rs`,
+  `xin-store/src/nix.rs`, `xin-cli/tests/nix_archive.rs`.
