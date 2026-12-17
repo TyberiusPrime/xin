@@ -43,6 +43,13 @@ pub(crate) enum LockCmd {
 
 /// `xin lock …`.
 pub(crate) fn run(cmd: LockCmd) -> Res<ExitCode> {
+    let (LockCmd::List { lock } | LockCmd::Show { lock, .. } | LockCmd::Update { lock, .. }) = &cmd;
+    if !lock.exists() {
+        return Err(err!(
+            "{}: no lock file here; a build writes it when it pins a download or a Nix flake",
+            lock.display()
+        ));
+    }
     match cmd {
         LockCmd::List { lock } => {
             let l = LockFile::load(&lock).pass()?;
@@ -64,15 +71,25 @@ pub(crate) fn run(cmd: LockCmd) -> Res<ExitCode> {
         LockCmd::Update { jobs, all, lock } => {
             let mut l = LockFile::load(&lock).pass()?;
             let mut n = if all { l.unpin_all() } else { 0 };
+            let mut missing = 0;
             for j in &jobs {
                 let k = l.unpin_job(j);
                 if k == 0 {
                     eprintln!("xin: {}", not_found(&l, j));
+                    missing += 1;
                 }
                 n += k;
             }
-            l.save().pass()?;
-            println!("removed {n} pin(s); the next build pins again");
+            if n > 0 {
+                l.save().pass()?;
+                println!("removed {n} pin(s); the next build pins again");
+            }
+            if n == 0 && missing == 0 {
+                println!("no pins to remove");
+            }
+            if missing > 0 {
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -104,7 +121,10 @@ fn not_found(l: &LockFile, job: &str) -> String {
     if near.is_empty() {
         format!("no pin is used by {job}")
     } else {
-        format!("no pin is used by {job}; did you mean {}?", near.join(", "))
+        format!(
+            "no pin is used by {job}\n  did you mean: {}?",
+            near.join(", ")
+        )
     }
 }
 

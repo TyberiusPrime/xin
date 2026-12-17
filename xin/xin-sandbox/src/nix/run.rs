@@ -102,19 +102,24 @@ pub(crate) fn json(cmd: &mut Command) -> Result<Value> {
 
 /// The locked URL and source NAR hash of a flake. `--no-update-lock-file`: a flake
 /// whose `flake.lock` is missing entries or out of date is an error, not silently
-/// re-locked (that would make the result depend on upstream state).
-pub(crate) fn flake_metadata(dir: Option<&Path>, flake: &str) -> Result<(String, String)> {
+/// re-locked (that would make the result depend on upstream state). `refresh`: ignore Nix's
+/// download cache, which otherwise answers for a branch or tag (`github:o/r`) with what it
+/// fetched within the last `tarball-ttl`, however much upstream moved since: pinning means
+/// "what it is now".
+pub(crate) fn flake_metadata(
+    dir: Option<&Path>,
+    flake: &str,
+    refresh: bool,
+) -> Result<(String, String)> {
     let mut cmd = nix_cmd();
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    cmd.args([
-        "flake",
-        "metadata",
-        "--json",
-        "--no-update-lock-file",
-        flake,
-    ]);
+    cmd.args(["flake", "metadata", "--json", "--no-update-lock-file"]);
+    if refresh {
+        cmd.arg("--refresh");
+    }
+    cmd.arg(flake);
     let v = match json(&mut cmd) {
         Err(e) if matches!(e.current_context(), NixError::Failed { stderr, .. } if needs_relock(stderr)) =>
         {

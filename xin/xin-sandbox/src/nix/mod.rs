@@ -384,7 +384,10 @@ pub fn resolve(
             ..p
         },
         _ => {
-            let (url, nar_hash) = run::flake_metadata(spec.dir.as_deref(), &spec.flake)?;
+            // Pinning a remote flake asks upstream, not Nix's cache of recent downloads; a
+            // local one is read where it is.
+            let (url, nar_hash) =
+                run::flake_metadata(spec.dir.as_deref(), &spec.flake, !spec.is_local())?;
             match pinned {
                 Some(p) if p.source_nar_hash == nar_hash => Resolved {
                     how: How::Unchanged,

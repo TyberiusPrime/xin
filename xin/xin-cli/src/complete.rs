@@ -87,7 +87,17 @@ pub fn jobs(current: &OsStr) -> Vec<CompletionCandidate> {
 
 /// Like paths: below what is typed, one level at a time. Ids deeper down are offered as their
 /// next directory (`align/`, with how many jobs are in it), so a large graph lists a screenful.
+/// When no id starts with what is typed, the ids that contain it anywhere (ignoring case),
+/// whole: `bwa` finds `tools/bwa`.
 fn by_level(current: &str, ids: BTreeMap<String, String>) -> Vec<CompletionCandidate> {
+    if !current.is_empty() && !ids.keys().any(|v| v.starts_with(current)) {
+        let lower = current.to_lowercase();
+        return ids
+            .iter()
+            .filter(|(v, _)| v.to_lowercase().contains(&lower))
+            .map(|(id, help)| candidate(id, help))
+            .collect();
+    }
     let mut dirs: BTreeMap<String, usize> = BTreeMap::new();
     let mut out = Vec::new();
     for (id, help) in ids.iter().filter(|(v, _)| v.starts_with(current)) {
@@ -167,4 +177,28 @@ pub fn remotes(current: &OsStr) -> Vec<CompletionCandidate> {
         .filter(|n| !n.is_empty() && n.starts_with(&*current))
         .map(|n| candidate(&n, "remote"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(current: &str, ids: &[&str]) -> Vec<String> {
+        let ids = ids.iter().map(|i| (i.to_string(), String::new())).collect();
+        by_level(current, ids)
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn prefix_by_level_else_substring() {
+        let ids = ["align/a", "align/b", "tools/bwa", "tools/samtools", "qc"];
+        assert_eq!(values("", &ids), ["qc", "align/", "tools/"]);
+        assert_eq!(values("tools/", &ids), ["tools/bwa", "tools/samtools"]);
+        assert_eq!(values("bwa", &ids), ["tools/bwa"]);
+        assert_eq!(values("SAM", &ids), ["tools/samtools"]);
+        assert_eq!(values("tools", &ids), ["tools/"]);
+        assert!(values("zzz", &ids).is_empty());
+    }
 }

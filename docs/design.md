@@ -836,6 +836,9 @@ recorded per path in `n/<sh>/<nix-basename>.json` (`<sh>`: the first two charact
   `{locked, source_nar_hash, paths}`: the locked flake URL, the NAR hash of the flake's source
   (which covers its `flake.lock`) and the resulting store paths.
   - **Remote refs** are answered from the pin, without evaluation, until the entry is updated.
+    Pinning one asks upstream (`nix flake metadata --refresh`): without it Nix answers a branch
+    or tag from its download cache for `tarball-ttl`, so `xin lock update` followed by a build
+    could pin the same old commit again.
   - **Local flakes** (`path:`, `git+file:`, a plain path) are re-checked on every resolve: their
     source hash is cheap to compute (`nix flake metadata`). A changed hash, from editing the flake or its
     `flake.lock`, means re-evaluation and a new pin. That is a local edit and not upstream drift, so it is not an error.
@@ -3036,7 +3039,9 @@ from the project as it is at that moment. Set up once in the shell's startup fil
   `failed`, `not built yet` for a node of `xin.json` without one), an export, a directory's
   job count, a snapshot's hash and time. fish and zsh show them; bash shows values only.
 - **One level at a time, like paths:** below what is typed, ids deeper down are offered as their
-  next directory (`align/`, "12 jobs"), so a large graph lists a screenful.
+  next directory (`align/`, "12 jobs"), so a large graph lists a screenful. When no id starts
+  with what is typed, the ids containing it anywhere (ignoring case) are offered whole
+  (`bwa` → `tools/bwa`), as fish users expect.
 - **Where from:** a completer sees only the word being completed, so it reads the project in
   the current directory (`xin.json`, `.xin/store`), as commands without `--store` do, and the
   latest build (not a `--snap` given earlier on the line). It opens the store without a lease,
