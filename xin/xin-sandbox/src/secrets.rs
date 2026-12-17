@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use fs_err as fs;
 
-use xin_store::{Pass, Passed, Report};
+use xin_store::{Pass, Passed, Report, io_kind};
 
 /// Where a netbuild finds its secrets.
 pub const DIR: &str = "/run/secrets";
@@ -166,12 +166,50 @@ pub fn resolve(name: &str) -> Result<Secret> {
 }
 
 fn read_config(path: &Path) -> Result<BTreeMap<String, Source>> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(e).pass(),
+    let text = match read_private(path) {
+        Ok(t) => String::from_utf8(t).map_err(|_| {
+            Report::new(SecretError::Config {
+                path: path.to_owned(),
+                why: "not UTF-8".into(),
+            })
+        })?,
+        Err(e) if io_kind(&e) == Some(io::ErrorKind::NotFound) => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
     };
     parse_config(path, &text)
+}
+
+/// A file only its owner may read: yours, mode 0600 or 0400. The secrets configuration and
+/// the files it names hold values, or say where to get them.
+fn read_private(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut f = fs::File::open(path).pass()?;
+    // The open file's own: it can't be swapped between the check and the read.
+    let meta = f.metadata().pass()?;
+    let bad = |why: String| {
+        Report::new(SecretError::Config {
+            path: path.to_owned(),
+            why,
+        })
+    };
+    // SAFETY: geteuid(2) can't fail.
+    let me = unsafe { libc::geteuid() };
+    if meta.uid() != me {
+        return Err(bad(format!(
+            "owned by uid {}, not by you (uid {me}): a file of secrets must be yours",
+            meta.uid()
+        )));
+    }
+    let mode = meta.mode() & 0o7777;
+    if mode != 0o600 && mode != 0o400 {
+        return Err(bad(format!(
+            "mode {mode:04o}: others may read or change it; run `chmod 600 {}`",
+            path.display()
+        )));
+    }
+    let mut out = Vec::new();
+    f.read_to_end(&mut out).pass()?;
+    Ok(out)
 }
 
 fn parse_config(path: &Path, text: &str) -> Result<BTreeMap<String, Source>> {
@@ -272,7 +310,7 @@ fn from_source(name: &str, s: &Source) -> Result<Vec<u8>> {
         Source::Env(var) => std::env::var_os(var)
             .map(|v| v.into_encoded_bytes())
             .ok_or_else(|| fail(format!("the environment variable {var} is not set"))),
-        Source::File(p) => Ok(chomp(fs::read(p).pass()?)),
+        Source::File(p) => Ok(chomp(read_private(p)?)),
         Source::Command(argv) => {
             // stdin and stderr stay the terminal's: the command may ask for a passphrase.
             let out = Command::new(&argv[0])
@@ -472,6 +510,48 @@ mod tests {
                 "{text:?}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn files_of_secrets_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("secrets.toml");
+        fs::write(&p, "[a]\nenv = \"A\"\n").unwrap();
+        for (mode, ok) in [
+            (0o600, true),
+            (0o400, true),
+            (0o640, false),
+            (0o644, false),
+            (0o700, false),
+        ] {
+            fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            let r = read_config(&p);
+            assert_eq!(r.is_ok(), ok, "{mode:o}: {r:?}");
+            if !ok {
+                let e = r.unwrap_err().to_string();
+                assert!(
+                    e.contains(&format!("mode {mode:04o}")) && e.contains("chmod 600"),
+                    "{e}"
+                );
+            }
+        }
+        // A file source too.
+        let f = dir.path().join("token");
+        fs::write(&f, "hunter22\n").unwrap();
+        fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let e = from_source("a", &Source::File(f.clone()))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("mode 0644"), "{e}");
+        fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(from_source("a", &Source::File(f)).unwrap(), b"hunter22");
+        // No configuration at all is fine.
+        assert!(
+            read_config(&dir.path().join("none.toml"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -3089,7 +3089,10 @@ is not tracked, not hashed, not copied into the store.
   - Sources: `$XDG_CONFIG_HOME/xin/secrets.toml` (else `~/.config/xin/secrets.toml`), a table
     per secret with exactly one of `env = "VAR"`, `file = "path"` (`~/` allowed) or
     `command = ["argv", …]` (run with the terminal's stdin and stderr, for a passphrase). Else
-    the variable `XIN_SECRET_<NAME>` (upper case, `.`/`-` as `_`), for CI. A file's or a
+    the variable `XIN_SECRET_<NAME>` (upper case, `.`/`-` as `_`), for CI. `secrets.toml` and
+    `file` sources must be the user's own, mode 0600 or 0400 (checked on the open file); xin
+    refuses others with the `chmod` that fixes them. The location is the user's, not the
+    program's: a project can't point xin at another file. A file's or a
     command's value loses one trailing newline. Each value is resolved once per xin process.
   - A value shorter than 6 bytes is refused: it would turn up in logs and outputs by chance.
   - In the sandbox: a memfd per value (close-on-exec, cleared in bwrap's child only, so no

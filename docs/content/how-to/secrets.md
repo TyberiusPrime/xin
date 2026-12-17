@@ -44,7 +44,9 @@ env = "ENA_TOKEN"                            # an environment variable of xin's
 file = "~/.config/globus/client-secret"      # a file
 ```
 
-A file's or a command's value loses one trailing newline. Without an entry, xin reads the
+`secrets.toml` and the files it names must be yours and readable by you alone (`chmod 600`,
+or 400): xin refuses others, and says how to fix them. A file's or a command's value loses one
+trailing newline. Without an entry, xin reads the
 environment variable `XIN_SECRET_<NAME>` (`XIN_SECRET_PORTAL`; `.` and `-` become `_`), handy
 in CI. A secret that is set nowhere fails the job, and the message says where to set it.
 
