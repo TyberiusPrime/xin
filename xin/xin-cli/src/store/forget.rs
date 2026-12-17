@@ -2,6 +2,7 @@
 //! them again.
 
 use crate::err;
+use crate::format::short;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,12 +12,9 @@ use xin_graph::Node;
 use xin_store::{HashKind, Id, Pass, Store, Value};
 
 use crate::Res;
+use crate::format::snap8;
 use crate::log::{Target, find};
-use crate::snapshot::{jobs, parse_id, snap8};
-
-fn short(oh: &Id) -> String {
-    oh.digest.to_hex()[..12].to_owned()
-}
+use crate::snapshot::{jobs, parse_id};
 
 /// Each of `what`: an export (its jobs), a glob over job ids (`'align/*'`, `qc/**`): build jobs
 /// only, in snapshot `snap` (default: the latest build). Otherwise what `xin job log` takes: a
@@ -135,9 +133,15 @@ pub fn forget(store: &Store, what: &[String], given: Option<&Id>, dry_run: bool)
                 String::new()
             };
             println!(
-                "kept      {w}  {}: other objects that stay refer to it ({}{more})",
-                short(oh),
-                names.join(", ")
+                "{}",
+                crate::format::status(
+                    "kept",
+                    &format!(
+                        "{w}  {}: other objects that stay refer to it ({}{more})",
+                        short(oh),
+                        names.join(", ")
+                    )
+                )
             );
         }
     }

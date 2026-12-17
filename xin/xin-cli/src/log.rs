@@ -1,6 +1,7 @@
 //! `xin job log`: find the runs behind an object or a job and show their logs (D-37).
 
 use crate::err;
+use crate::format::{secs, short, utc};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -62,7 +63,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
                 }
                 return Err(err!(
                     "{job} is not a job of snapshot {} (see `xin job history {}`)",
-                    crate::snapshot::snap8(snap),
+                    crate::format::snap8(snap),
                     xin_graph::shell_word(job)
                 ));
             }
@@ -126,7 +127,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
         let declared = crate::snapshot::declared(store, &snap, job)
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
-        let snap = crate::snapshot::snap8(&snap);
+        let snap = crate::format::snap8(&snap);
         // A failure before any run (a nix node, a graph error): its error is all there is.
         let because = match get("why") {
             Some(why) if state == "failed" => format!(
@@ -269,10 +270,6 @@ fn used(rec: &BTreeMap<String, Value>, k: &str) -> Option<u64> {
     }
 }
 
-fn secs(us: u64) -> String {
-    format!("{:.1}s", us as f64 / 1e6)
-}
-
 /// A run's CPU time and peak memory, for the run list: fixed width, blank without a measurement
 /// (copies, fork hosts, records from before D-32).
 fn usage_short(rec: &BTreeMap<String, Value>) -> String {
@@ -282,7 +279,11 @@ fn usage_short(rec: &BTreeMap<String, Value>) -> String {
         used(rec, "memory_peak_bytes"),
     ) {
         (Some(u), Some(s), Some(m)) => {
-            format!("cpu {:>8}  peak {:>10}", secs(u + s), crate::util::human(m))
+            format!(
+                "cpu {:>8}  peak {:>10}",
+                secs(u + s),
+                crate::format::human(m)
+            )
         }
         _ => " ".repeat(4 + 8 + 7 + 10),
     }
@@ -307,17 +308,17 @@ pub(crate) fn usage_parts(rec: &BTreeMap<String, Value>) -> Option<Vec<(&'static
             _ => None,
         };
         let of = requested
-            .map(|q| format!(" of {} reserved", crate::util::human(q)))
+            .map(|q| format!(" of {} reserved", crate::format::human(q)))
             .unwrap_or_default();
-        parts.push(("memory", format!("{} peak{of}", crate::util::human(m))));
+        parts.push(("memory", format!("{} peak{of}", crate::format::human(m))));
     }
     if let (Some(r), Some(w)) = (used(rec, "read_bytes"), used(rec, "write_bytes")) {
         parts.push((
             "io",
             format!(
                 "read {}, wrote {}",
-                crate::util::human(r),
-                crate::util::human(w)
+                crate::format::human(r),
+                crate::format::human(w)
             ),
         ));
     }
@@ -494,7 +495,7 @@ pub fn log(
                 err,
                 "  checked   by the build started {} UTC ({}{new})",
                 utc(time_ms),
-                crate::snapshot::snap8(&snap)
+                crate::format::snap8(&snap)
             )
             .pass()?;
             return Ok(true);
@@ -532,7 +533,7 @@ pub fn log(
                 err,
                 "  ingested  by the build started {} UTC ({}{new})",
                 utc(time_ms),
-                crate::snapshot::snap8(&snap)
+                crate::format::snap8(&snap)
             )
             .pass()?;
             return Ok(true);
@@ -774,9 +775,3 @@ pub(crate) fn log_tail(store: &Store, record: &str, which: &str, n: usize) -> Op
         total: total_lines,
     })
 }
-
-fn short(id: &Id) -> String {
-    id.digest.to_hex()[..12].to_owned()
-}
-
-pub(crate) use xin_store::history::utc;

@@ -20,7 +20,8 @@ use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
 
 use crate::context::{Ctx, project_of};
-use crate::snapshot::{jobs, latest_job, parse_id, resolve_given, snap8};
+use crate::format::{outs, plural, short, snap8, status};
+use crate::snapshot::{jobs, latest_job, parse_id, resolve_given};
 use crate::style;
 use crate::util::{parse_duration, parse_memory, supervisor};
 use crate::{Res, complete};
@@ -148,25 +149,6 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs) -> Res<ExitCode> {
             run(&s, &cx.store_path, &sup, &a, snap.as_ref())
         }
     }
-}
-
-fn short(oh: &Id) -> String {
-    oh.digest.to_hex()[..12].to_owned()
-}
-
-fn outs(o: &BTreeMap<String, Id>) -> String {
-    match o.iter().collect::<Vec<_>>()[..] {
-        [(name, oh)] if name == "out" => short(oh),
-        ref all => all
-            .iter()
-            .map(|(n, oh)| format!("{n}={}", short(oh)))
-            .collect::<Vec<_>>()
-            .join(" "),
-    }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// What the store knows about one result's reproducibility: its runs (execution records).
@@ -818,14 +800,20 @@ fn run(
     for id in &known {
         println!(
             "{}",
-            style::status(&format!(
-                "DIFFERS   {id}  known: an earlier run differs    files: \"xin check diff {}\"",
-                xin_graph::shell_word(id)
+            style::status(&status(
+                "DIFFERS",
+                &format!(
+                    "{id}  known: an earlier run differs    files: \"xin check diff {}\"",
+                    xin_graph::shell_word(id)
+                )
             ))
         );
     }
     for (id, why) in &not_checkable {
-        println!("{}", style::status(&format!("unchecked {id}: {why}")));
+        println!(
+            "{}",
+            style::status(&status("unchecked", &format!("{id}: {why}")))
+        );
     }
     if a.cold && !order.iter().any(|&i| todo[i].fork) && !order.is_empty() {
         println!(
@@ -1055,10 +1043,13 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             ..
         } => (
             Outcome::Same,
-            format!(
-                "same      {id}  {}  {:.1}s{cores}{how}",
-                outs(outputs),
-                wall.as_secs_f64()
+            status(
+                "same",
+                &format!(
+                    "{id}  {}  {:.1}s{cores}{how}",
+                    outs(outputs),
+                    wall.as_secs_f64()
+                ),
             ),
         ),
         Status::Built {
@@ -1070,10 +1061,13 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                 before: ids(canonical),
                 now: ids(outputs),
             },
-            format!(
-                "DIFFERS   {id}  before {}, now {}{cores}{how}\n          files: \"xin check diff {q}\"    logs: \"xin job log {q} --all\"",
-                outs(canonical),
-                outs(outputs)
+            status(
+                "DIFFERS",
+                &format!(
+                    "{id}  before {}, now {}{cores}{how}\nfiles: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
+                    outs(canonical),
+                    outs(outputs)
+                ),
             ),
         ),
         Status::Differs { before, now, .. } => {
@@ -1091,11 +1085,14 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                     before: strs(before),
                     now: strs(now),
                 },
-                format!(
-                    "DIFFERS   {id}  the network gave other content: pinned {}, now {}{cores}\n          \
-                     files: \"xin check diff {q}\"    logs: \"xin job log {q} --all\"",
-                    text(before),
-                    text(now)
+                status(
+                    "DIFFERS",
+                    &format!(
+                        "{id}  the network gave other content: pinned {}, now {}{cores}\n\
+                     files: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
+                        text(before),
+                        text(now)
+                    ),
                 ),
             )
         }
@@ -1103,8 +1100,11 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             let why = why.trim_end().lines().next().unwrap_or("").to_owned();
             (
                 Outcome::Failed(why.clone()),
-                format!(
-                    "FAILED    {id}: {why}\n          a failed run says nothing about reproducibility    logs: \"xin job log {q}\""
+                status(
+                    "FAILED",
+                    &format!(
+                        "{id}: {why}\na failed run says nothing about reproducibility\nlogs: \"xin job log {q}\""
+                    ),
                 ),
             )
         }
@@ -1112,14 +1112,14 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
             let why = "the time budget (--budget) was used up".to_owned();
             (
                 Outcome::Unchecked(why.clone()),
-                format!("unchecked {id}: {why}"),
+                status("unchecked", &format!("{id}: {why}")),
             )
         }
         Status::Cached { from: Some(s), .. } => {
             let why = format!("its result is in store {s}");
             (
                 Outcome::Unchecked(why.clone()),
-                format!("unchecked {id}: {why}"),
+                status("unchecked", &format!("{id}: {why}")),
             )
         }
         Status::Blocked { .. } => {
@@ -1129,18 +1129,18 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                     before: ids(&t.ev.outputs),
                     now: Value::Null,
                 },
-                format!("DIFFERS   {id}  known: {why}"),
+                status("DIFFERS", &format!("{id}  known: {why}")),
             )
         }
         Status::Skipped { because } => (
             Outcome::Skipped(because.clone()),
-            format!("skipped   {id}: {because}"),
+            status("skipped", &format!("{id}: {because}")),
         ),
         other => {
             let why = format!("not run ({})", other.state());
             (
                 Outcome::Unchecked(why.clone()),
-                format!("unchecked {id}: {why}"),
+                status("unchecked", &format!("{id}: {why}")),
             )
         }
     }
@@ -1173,21 +1173,24 @@ fn needed_line(id: &str, st: &Status) -> Option<String> {
                 ClaimOutcome::Conflict { .. } => "  CONFLICT: differs from its result".to_owned(),
                 _ => "  (its outputs were gone)".to_owned(),
             };
-            Some(format!(
-                "built     {id}  {}  {:.1}s{c}",
-                outs(outputs),
-                wall.as_secs_f64()
+            Some(status(
+                "built",
+                &format!("{id}  {}  {:.1}s{c}", outs(outputs), wall.as_secs_f64()),
             ))
         }
-        Status::Failed { why, .. } => Some(format!(
-            "FAILED    {id}: {}",
-            why.trim_end().lines().next().unwrap_or("")
+        Status::Failed { why, .. } => Some(status(
+            "FAILED",
+            &format!("{id}: {}", why.trim_end().lines().next().unwrap_or("")),
         )),
-        Status::Blocked { .. } => Some(format!("BLOCKED   {id}: an earlier run of it differs")),
-        Status::Differs { .. } => Some(format!(
-            "DIFFERS   {id}: the network gave other content than its pin"
+        Status::Blocked { .. } => Some(status(
+            "BLOCKED",
+            &format!("{id}: an earlier run of it differs"),
         )),
-        Status::Skipped { because } => Some(format!("skipped   {id}: {because}")),
+        Status::Differs { .. } => Some(status(
+            "DIFFERS",
+            &format!("{id}: the network gave other content than its pin"),
+        )),
+        Status::Skipped { because } => Some(status("skipped", &format!("{id}: {because}"))),
         _ => None,
     }
 }
@@ -1241,7 +1244,7 @@ pub fn report(
     }
     let when = sc
         .time_ms
-        .map(|t| format!(", built {} UTC", crate::log::utc(t)))
+        .map(|t| format!(", built {} UTC", crate::format::utc(t)))
         .unwrap_or_default();
     println!(
         "snapshot {}{when}: {}",
@@ -1329,7 +1332,7 @@ pub fn report(
             return Ok(ExitCode::SUCCESS);
         };
         let start = match m.get("start_ms") {
-            Some(Value::Int(t)) => crate::log::utc(*t),
+            Some(Value::Int(t)) => crate::format::utc(*t),
             _ => "?".into(),
         };
         let jobs = match m.get("jobs") {

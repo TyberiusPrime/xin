@@ -8,7 +8,7 @@ use clap_complete::engine::ArgValueCompleter;
 use std::path::PathBuf;
 use xin_store::{LockEntry, LockFile, Pass, Value};
 
-use crate::{Res, complete, err, log};
+use crate::{Res, complete, err};
 
 #[derive(Subcommand)]
 pub(crate) enum LockCmd {
@@ -105,7 +105,7 @@ fn print_entry(e: &LockEntry) {
         } else {
             used.join(", ")
         },
-        log::utc(e.first_pinned * 1000)
+        crate::format::utc(e.first_pinned * 1000)
     );
     let entry = Value::object([("spec", e.spec.clone()), ("pin", e.pin.clone())]);
     print!("{}", String::from_utf8_lossy(&entry.pretty()));

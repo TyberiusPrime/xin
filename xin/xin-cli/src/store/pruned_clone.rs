@@ -10,8 +10,9 @@ use xin_store::{HashKind, Id, Pass, Store, Value};
 
 use crate::Res;
 use crate::context::project_of;
-use crate::snapshot::{jobs, snap8};
-use crate::util::human;
+use crate::format::human;
+use crate::format::snap8;
+use crate::snapshot::jobs;
 
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
 /// build builds) needs in snapshot `given` (default: the latest build).

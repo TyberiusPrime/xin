@@ -8,8 +8,7 @@ use xin_store::{Id, Pass, Store, Value};
 
 use crate::Res;
 use crate::context::Ctx;
-use crate::log;
-use crate::util::human;
+use crate::format::human;
 
 /// `xin store gc`'s options.
 #[derive(clap::Args)]
@@ -106,7 +105,7 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
             };
             println!(
                 "  {} UTC  {}  {} ({what})",
-                log::utc(*t),
+                crate::format::utc(*t),
                 &snap.to_string()[..17],
                 keep_words(why, &retention)
             );
@@ -142,7 +141,7 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
                 &d.oh.to_string()[..15],
                 human(d.bytes),
                 String::from_utf8_lossy(&path),
-                log::utc(first * 1000),
+                crate::format::utc(first * 1000),
                 if d.sources.len() > 1 {
                     format!(", +{} more source(s)", d.sources.len() - 1)
                 } else {
@@ -188,7 +187,7 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
                     "  {}  {} object(s), updated {} UTC by uid {} on {}: {}",
                     x.root.project,
                     x.root.objects.len(),
-                    log::utc(x.root.updated * 1000),
+                    crate::format::utc(x.root.updated * 1000),
                     x.root.uid,
                     x.root.host,
                     String::from_utf8_lossy(&x.root.path)

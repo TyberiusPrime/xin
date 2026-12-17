@@ -9,7 +9,8 @@ use xin_sandbox::{Input, Ref};
 use xin_store::{HashKind, Id, Pass, Producer, Store, Value};
 
 use crate::Res;
-use crate::log::{Target, find, utc};
+use crate::format::{short, utc};
+use crate::log::{Target, find};
 
 pub fn accessed(store: &Store, results: &Path, what: &str, show_paths: bool) -> Res<bool> {
     let ih = match find(store, results, what, None)? {
@@ -214,8 +215,4 @@ fn int(v: Option<&Value>) -> i64 {
         Some(Value::Int(i)) => *i,
         _ => 0,
     }
-}
-
-fn short(id: &Id) -> String {
-    id.digest.to_hex()[..12].to_owned()
 }

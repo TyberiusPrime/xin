@@ -8,9 +8,9 @@ use fs_err as fs;
 use xin_graph::locations as loc;
 use xin_store::Pass;
 
+use crate::Res;
 use crate::context::{Ctx, Project};
-use crate::util::human;
-use crate::{Res, snapshot};
+use crate::format::{human, status};
 
 #[derive(Subcommand)]
 pub(crate) enum LocationsCmd {
@@ -90,28 +90,42 @@ pub(super) fn run(cx: &Ctx, cmd: LocationsCmd) -> Res<ExitCode> {
             for (job, st) in &done.placed {
                 if let xin_graph::Status::Placed { from, into, .. } = st {
                     println!(
-                        "placed    {job}  {} -> {}",
-                        store_label(from),
-                        store_label(into)
+                        "{}",
+                        status(
+                            "placed",
+                            &format!("{job}  {} -> {}", store_label(from), store_label(into))
+                        )
                     );
                 }
             }
             for (job, why) in &done.skipped {
-                eprintln!("skipped   {job}: {why}");
+                eprintln!("{}", status("skipped", &format!("{job}: {why}")));
             }
             if done.unglued_local > 0 {
                 println!(
-                    "removed   {} local cop(ies) of results placed elsewhere",
-                    done.unglued_local
+                    "{}",
+                    status(
+                        "removed",
+                        &format!(
+                            "{} local cop(ies) of results placed elsewhere",
+                            done.unglued_local
+                        )
+                    )
                 );
             }
             for (name, r) in &done.removed {
                 match r {
                     Ok(r) => println!(
-                        "removed   {} object(s) ({}) from {}; still in use there: kept",
-                        r.deleted.len(),
-                        human(r.freed_bytes()),
-                        store_label(name)
+                        "{}",
+                        status(
+                            "removed",
+                            &format!(
+                                "{} object(s) ({}) from {}; still in use there: kept",
+                                r.deleted.len(),
+                                human(r.freed_bytes()),
+                                store_label(name)
+                            )
+                        )
                     ),
                     Err(e) => eprintln!("xin: can't remove from {}: {e}", store_label(name)),
                 }
@@ -141,7 +155,7 @@ pub(super) fn run(cx: &Ctx, cmd: LocationsCmd) -> Res<ExitCode> {
                     &eval,
                 )
                 .pass()?;
-                println!("snapshot {}", snapshot::snap8(&snap));
+                println!("snapshot {}", crate::format::snap8(&snap));
             } else if done.skipped.is_empty() {
                 println!("nothing to do: every job is where the graph wants it");
             }

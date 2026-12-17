@@ -2420,7 +2420,15 @@ child's own errors and warnings (xin's, about the program) came the same way.
 - **A build's `FAILED` line** names the attempt's directory on a line of its own, before the
   commands, as a path (relative to the current directory when it is inside it):
   `outputs: .xin/store/failed/a7a8fc30/1796913191-f46994aa/`.
-- **The `FAILED` block** (`Progress::failed`, laid out by `util::Block`): under the job id,
+- **Status lines and blocks go through `xin-cli/src/format.rs`:** `status(outcome, message)`
+  pads the outcome to the message's column (10, at least one space), and `Block` adds lines
+  under it (indented, `name: value` fields, log lines behind a gutter). On a terminal, a line
+  too long for it wraps at a space with its continuation indented to where it belongs (the
+  message's column, a field's value, the gutter); never between the outcome and the message;
+  a word longer than a line stays whole. Piped output is never wrapped. A call stack names a
+  file only where it changes: `xinfile.py:115, called from :112, :109, lib.py:3`
+  (`xin_graph::format::brief_stack`; `--json` keeps it whole).
+- **The `FAILED` block** (`Progress::failed`, a `format::Block`): under the job id,
   indented to its column, the error, then one `name: value` line each (a value's further
   lines aligned under its first): `time-till-failure`, `declared` (the program's call stack,
   innermost first, `called from …` below), `stderr` (its last 10 lines behind a gutter, with

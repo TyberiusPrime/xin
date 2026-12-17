@@ -9,7 +9,7 @@ use xin_store::{LockFile, Pass};
 
 use crate::context::{Ctx, LOCK};
 use crate::error::Context;
-use crate::util::human;
+use crate::format::human;
 use crate::{Res, err};
 
 #[derive(Subcommand)]

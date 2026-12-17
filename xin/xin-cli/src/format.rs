@@ -1,0 +1,303 @@
+//! How xin's output reads: status lines (`<outcome><padding><message>`, D-78) and the blocks
+//! under them, wrapped to the terminal with the continuation indented; and the small
+//! formatters the commands share (hash prefixes, sizes, durations, times, counts).
+
+use std::collections::BTreeMap;
+use std::os::fd::AsRawFd;
+use std::time::Duration;
+
+use xin_store::Id;
+
+pub(crate) use xin_store::history::utc;
+
+/// The width of the outcome's column (`FAILED    `): the message, and every line under it,
+/// starts here.
+pub(crate) const INDENT: usize = 10;
+
+/// A status line: `<outcome>`, padded to [`INDENT`] (at least one space), then `message`.
+/// Its further lines, and a wrapped one, are indented to the message.
+pub(crate) fn status(outcome: &str, message: &str) -> String {
+    Block::new(outcome, message).finish()
+}
+
+/// A status line and a report under it: every line indented to the message's column, and
+/// `name: value` fields whose value's further lines line up under its first. On a terminal,
+/// a line too long for it wraps at a space, its continuation indented the same way.
+pub(crate) struct Block {
+    text: String,
+    width: Option<usize>,
+}
+
+impl Block {
+    pub(crate) fn new(outcome: &str, message: &str) -> Block {
+        Block::with_width(outcome, message, terminal_width())
+    }
+
+    /// [`Block::new`] for a terminal `width` wide (`None`: no wrapping).
+    pub(crate) fn with_width(outcome: &str, message: &str, width: Option<usize>) -> Block {
+        let mut b = Block {
+            text: String::new(),
+            width,
+        };
+        let pad = (INDENT - 1).max(outcome.chars().count());
+        let (first, rest) = message.split_once('\n').unwrap_or((message, ""));
+        b.push(&format!("{outcome:<pad$} {first}"), INDENT);
+        b.indented(rest);
+        b
+    }
+
+    /// Text, each line indented (blank lines stay empty).
+    pub(crate) fn indented(&mut self, text: &str) {
+        self.lines(INDENT, text);
+    }
+
+    /// `name: value`, the value's further lines aligned under its first.
+    pub(crate) fn field(&mut self, name: &str, value: &str) {
+        let (first, rest) = value.split_once('\n').unwrap_or((value, ""));
+        let at = INDENT + name.chars().count() + 2;
+        self.push(&format!("{}{name}: {first}", " ".repeat(INDENT)), at);
+        self.lines(at, rest);
+    }
+
+    /// [`Block::field`], if there is a value.
+    pub(crate) fn optional_field(&mut self, name: &str, value: Option<impl AsRef<str>>) {
+        if let Some(v) = value {
+            self.field(name, v.as_ref());
+        }
+    }
+
+    /// Lines of a log, behind a gutter (a wrapped one keeps it).
+    pub(crate) fn quoted(&mut self, lines: &[String]) {
+        for l in lines {
+            let line = format!("{}│ {l}", " ".repeat(INDENT));
+            for (i, part) in wrap(&line, INDENT + 2, self.width).into_iter().enumerate() {
+                self.newline();
+                match i {
+                    0 => self.text.push_str(&part),
+                    _ => {
+                        self.text.push_str(&" ".repeat(INDENT));
+                        self.text.push_str("│ ");
+                        self.text.push_str(&part[INDENT + 2..]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn lines(&mut self, indent: usize, text: &str) {
+        for l in text.lines() {
+            match l.is_empty() {
+                true => self.newline(),
+                false => self.push(&format!("{}{l}", " ".repeat(indent)), indent),
+            }
+        }
+    }
+
+    /// One line, wrapped, its continuation at `hang`.
+    fn push(&mut self, line: &str, hang: usize) {
+        for part in wrap(line, hang, self.width) {
+            self.newline();
+            self.text.push_str(&part);
+        }
+    }
+
+    /// Start a line (the status line starts the block).
+    fn newline(&mut self) {
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+    }
+
+    pub(crate) fn finish(self) -> String {
+        self.text
+    }
+}
+
+/// `line` in pieces at most `width` characters wide, broken at spaces; every piece after the
+/// first is indented to `hang`. A word longer than a line stays whole. Without a width, the
+/// line as it is.
+pub(crate) fn wrap(line: &str, hang: usize, width: Option<usize>) -> Vec<String> {
+    let Some(width) = width.filter(|w| *w > hang + 10) else {
+        return vec![line.to_owned()];
+    };
+    let mut out = Vec::new();
+    let mut rest = line.to_owned();
+    let mut indent = 0;
+    loop {
+        let chars: Vec<(usize, char)> = rest.char_indices().collect();
+        if indent + chars.len() <= width {
+            out.push(format!("{}{rest}", " ".repeat(indent)));
+            return out;
+        }
+        // The last space that leaves a piece within the width, past the indentation.
+        let limit = width - indent;
+        // Not inside the indentation, nor (on the first line) between the outcome and the
+        // message: a break there would leave the outcome alone on its line.
+        let start = match out.is_empty() {
+            true => hang.min(chars.len()),
+            false => chars.iter().position(|(_, c)| *c != ' ').unwrap_or(0),
+        };
+        let cut = chars[..=limit.min(chars.len() - 1)]
+            .iter()
+            .rposition(|(_, c)| *c == ' ')
+            .filter(|i| *i > start)
+            // No room: break at the first space after it, the long word whole.
+            .or_else(|| {
+                chars
+                    .iter()
+                    .skip(limit.max(start + 1))
+                    .position(|(_, c)| *c == ' ')
+                    .map(|i| i + limit.max(start + 1))
+            });
+        let Some(cut) = cut else {
+            out.push(format!("{}{rest}", " ".repeat(indent)));
+            return out;
+        };
+        let at = chars[cut].0;
+        out.push(format!("{}{}", " ".repeat(indent), rest[..at].trim_end()));
+        rest = rest[at..].trim_start().to_owned();
+        indent = hang;
+        if rest.is_empty() {
+            return out;
+        }
+    }
+}
+
+/// The width of the terminal stdout is, if it is one.
+fn terminal_width() -> Option<usize> {
+    // SAFETY: TIOCGWINSZ fills a winsize; the fd is stdout's.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::ioctl(std::io::stdout().as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
+    (r == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
+}
+
+/// A hash as the output shows it: its first 12 hex digits.
+pub(crate) fn short(id: &Id) -> String {
+    id.digest.to_hex()[..12].to_owned()
+}
+
+/// A snapshot as `xin snapshot list` shows it: 8 hex digits, which every command accepts.
+pub(crate) fn snap8(snap: &Id) -> String {
+    snap.digest.to_hex()[..8].to_owned()
+}
+
+/// A job's outputs: the hash for a single `out`, else `name=hash` each.
+pub(crate) fn outs(o: &BTreeMap<String, Id>) -> String {
+    match o.iter().collect::<Vec<_>>()[..] {
+        [(name, oh)] if name == "out" => short(oh),
+        ref all => all
+            .iter()
+            .map(|(n, oh)| format!("{n}={}", short(oh)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// `1 node`, `2 nodes`.
+pub(crate) fn plural(n: usize, one: &str, more: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { more })
+}
+
+/// A size: `512 B`, `1.5 KiB`, `3.2 GiB`.
+pub(crate) fn human(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < units.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", units[u])
+    }
+}
+
+/// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`.
+pub(crate) fn duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{:.1}s", d.as_secs_f64()),
+        60..3600 => format!("{}m{:02}s", s / 60, s % 60),
+        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// An elapsed time as a clock shows it: `m:ss`, or `h:mm:ss`.
+pub(crate) fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Microseconds as seconds: `1.5s`.
+pub(crate) fn secs(us: u64) -> String {
+    format!("{:.1}s", us as f64 / 1e6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_lines() {
+        assert_eq!(status("built", "a  0.1s"), "built     a  0.1s");
+        assert_eq!(status("referenced", "a"), "referenced a");
+        assert_eq!(status("FAILED", "a\nwhy"), "FAILED    a\n          why");
+    }
+
+    #[test]
+    fn blocks() {
+        let mut b = Block::with_width("FAILED", "j", None);
+        b.indented("exit code 2\n\nmore");
+        b.field("declared", "a.py:1\ncalled from :2");
+        b.optional_field("outputs", None::<&str>);
+        b.optional_field("script", Some("x"));
+        b.quoted(&["log".to_owned()]);
+        assert_eq!(
+            b.finish(),
+            "FAILED    j\n          exit code 2\n\n          more\n          declared: a.py:1\n                    called from :2\n          script: x\n          │ log"
+        );
+    }
+
+    #[test]
+    fn wrapping() {
+        let line = "skipped   test (x.py:115, called from :112, :109): its input failed";
+        assert_eq!(
+            wrap(line, INDENT, Some(40)),
+            [
+                "skipped   test (x.py:115, called from",
+                "          :112, :109): its input failed"
+            ]
+        );
+        assert_eq!(wrap(line, INDENT, None), [line]);
+        assert_eq!(wrap("short", INDENT, Some(40)), ["short"]);
+        // A word longer than the line stays whole.
+        let long = format!("FAILED    {} after", "x".repeat(50));
+        assert_eq!(
+            wrap(&long, INDENT, Some(40)),
+            [
+                format!("FAILED    {}", "x".repeat(50)),
+                "          after".to_owned()
+            ]
+        );
+        let mut b = Block::with_width("FAILED", "j", Some(30));
+        b.field("stderr", "one two three four five six seven");
+        b.quoted(&["aaaa bbbb cccc dddd eeee ffff".to_owned()]);
+        assert_eq!(
+            b.finish(),
+            "FAILED    j\n          stderr: one two\n                  three four\n                  five six\n                  seven\n          │ aaaa bbbb cccc\n          │ dddd eeee ffff"
+        );
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(Duration::from_secs(125)), "2m05s");
+        assert_eq!(duration(Duration::from_secs(7_380)), "2h03m");
+        assert_eq!(clock(Duration::from_secs(3_725)), "1:02:05");
+    }
+}

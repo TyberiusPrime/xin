@@ -365,7 +365,7 @@ impl<'a> FileWatch<'a> {
             "{}",
             crate::style::header(&format!(
                 "--- {what}new version, snapshot {}",
-                crate::snapshot::snap8(&snapshot)
+                crate::format::snap8(&snapshot)
             ))
         );
         self.text = text;

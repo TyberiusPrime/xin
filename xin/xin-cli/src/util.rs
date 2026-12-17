@@ -46,21 +46,6 @@ pub(crate) fn confirm(question: &str) -> Res<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
-pub(crate) fn human(bytes: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u + 1 < units.len() {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", units[u])
-    }
-}
-
 /// A duration on the command line: the graph's (`90s`, `90m`, `2h`, `1d`), or milliseconds
 /// (`500ms`), which the graph doesn't take.
 pub(crate) fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
@@ -76,56 +61,6 @@ pub(crate) fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
     .ok_or_else(|| format!("not a duration: {s} (e.g. 90m, 2h, 500ms)"))
 }
 
-/// A report under a status line (`FAILED    <job>`): every line indented to the job id's
-/// column, and `name: value` fields whose value's further lines line up under its first.
-pub(crate) struct Block {
-    text: String,
-}
-
-impl Block {
-    /// The width of a status word's column (`FAILED    `).
-    const INDENT: usize = 10;
-
-    pub(crate) fn new(head: &str) -> Block {
-        Block {
-            text: head.to_owned(),
-        }
-    }
-
-    /// Text, each line indented (blank lines stay empty).
-    pub(crate) fn indented(&mut self, text: &str) {
-        self.lines(Self::INDENT, text);
-    }
-
-    /// `name: value`, the value's further lines aligned under its first.
-    pub(crate) fn field(&mut self, name: &str, value: &str) {
-        let (first, rest) = value.split_once('\n').unwrap_or((value, ""));
-        self.indented(&format!("{name}: {first}"));
-        self.lines(Self::INDENT + name.chars().count() + 2, rest);
-    }
-
-    /// [`Block::field`], if there is a value.
-    pub(crate) fn optional_field(&mut self, name: &str, value: Option<impl AsRef<str>>) {
-        if let Some(v) = value {
-            self.field(name, v.as_ref());
-        }
-    }
-
-    fn lines(&mut self, indent: usize, text: &str) {
-        for l in text.lines() {
-            self.text.push('\n');
-            if !l.is_empty() {
-                self.text.push_str(&" ".repeat(indent));
-                self.text.push_str(l);
-            }
-        }
-    }
-
-    pub(crate) fn finish(self) -> String {
-        self.text
-    }
-}
-
 pub(crate) fn parse_memory(s: &str) -> Result<u64, String> {
     xin_graph::format::parse_size(s).ok_or_else(|| format!("not a size: {s} (e.g. 512M, 16G)"))
 }
@@ -133,19 +68,6 @@ pub(crate) fn parse_memory(s: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn blocks() {
-        let mut b = Block::new("FAILED    j");
-        b.indented("exit code 2\n\nmore");
-        b.field("declared", "a.py:1\ncalled from b.py:2");
-        b.optional_field("outputs", None::<&str>);
-        b.optional_field("script", Some("x"));
-        assert_eq!(
-            b.finish(),
-            "FAILED    j\n          exit code 2\n\n          more\n          declared: a.py:1\n                    called from b.py:2\n          script: x"
-        );
-    }
 
     #[test]
     fn durations_on_the_command_line() {

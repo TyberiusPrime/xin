@@ -19,7 +19,7 @@ use xin_store::{InitOptions, Pass, Store, Value};
 
 use crate::context::{Ctx, Project};
 use crate::util::confirm;
-use crate::{Res, complete, err, log, snapshot};
+use crate::{Res, complete, err, snapshot};
 use gc::GcArgs;
 use prune::PruneArgs;
 
@@ -263,7 +263,7 @@ fn roots(cx: &Ctx, stale_days: i64) -> Res<()> {
             "{}  {:>6} object(s)  updated {} UTC{}  uid {} on {}  {}",
             r.project,
             r.objects.len(),
-            log::utc(r.updated * 1000),
+            crate::format::utc(r.updated * 1000),
             if stale { " (STALE)" } else { "" },
             r.uid,
             r.host,

@@ -9,7 +9,7 @@ use xin_store::{Pass, Store};
 
 use crate::context::Ctx;
 use crate::error::{Context, Wrap};
-use crate::util::human;
+use crate::format::human;
 use crate::{Res, complete, err};
 
 /// `xin serve`'s arguments.

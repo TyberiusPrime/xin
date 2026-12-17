@@ -1,8 +1,8 @@
 //! `xin build`, `xin watch` (D-36, D-53, D-60, D-61), `xin eval` and `xin init` (D-74): run the
 //! graph program, evaluate its graph, and say what each job did.
 
+use crate::format::{Block, human, outs, short, status};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use xin_store::{Id, Pass, Report, Store};
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
 use crate::program::{Loaded, load, run_program};
-use crate::util::{Block, human, parse_memory, supervisor};
+use crate::util::{parse_memory, supervisor};
 use crate::{Res, complete, err, interrupt, job, keys, log, snapshot, statusbar, style, watch};
 use xin_sandbox::cgroup::Supervisor;
 
@@ -671,7 +671,7 @@ impl Progress<'_> {
                 lines.len() - SHOWN,
                 snap.map_or_else(String::new, |s| format!(
                     " (xin snapshot show {})",
-                    snapshot::snap8(s)
+                    crate::format::snap8(s)
                 ))
             );
         }
@@ -684,30 +684,39 @@ impl Progress<'_> {
     fn line(&self, id: &str, st: &Status) -> Option<String> {
         let store = self.store;
         Some(match st {
-            Status::Ingested { oh, how } => format!(
-                "ingested  {id}  {}{}",
-                short(oh),
-                match how {
-                    xin_store::Ingested::Cached => " (unchanged)".to_owned(),
-                    xin_store::Ingested::Copied => String::new(),
-                    xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
-                }
+            Status::Ingested { oh, how } => status(
+                "ingested",
+                &format!(
+                    "{id}  {}{}",
+                    short(oh),
+                    match how {
+                        xin_store::Ingested::Cached => " (unchanged)".to_owned(),
+                        xin_store::Ingested::Copied => String::new(),
+                        xin_store::Ingested::Glued { from } => format!(" (from store {from})"),
+                    }
+                ),
             ),
-            Status::Written { oh, new } => format!(
-                "written   {id}  {}{}",
-                short(oh),
-                if *new { "" } else { " (unchanged)" }
+            Status::Written { oh, new } => status(
+                "written",
+                &format!(
+                    "{id}  {}{}",
+                    short(oh),
+                    if *new { "" } else { " (unchanged)" }
+                ),
             ),
-            Status::Referenced { oh, how } => format!(
-                "referenced {id}  {}{}",
-                short(oh),
-                match how {
-                    xin_store::Referenced::Unchanged => " (unchanged)",
-                    xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
-                    xin_store::Referenced::Pinned => " (pinned in xin.lock)",
-                }
+            Status::Referenced { oh, how } => status(
+                "referenced",
+                &format!(
+                    "{id}  {}{}",
+                    short(oh),
+                    match how {
+                        xin_store::Referenced::Unchanged => " (unchanged)",
+                        xin_store::Referenced::Rehashed => " (re-read changed files; same content)",
+                        xin_store::Referenced::Pinned => " (pinned in xin.lock)",
+                    }
+                ),
             ),
-            Status::Resolved { path, how } => format!("nix       {id}  {path} ({how:?})"),
+            Status::Resolved { path, how } => status("nix", &format!("{id}  {path} ({how:?})")),
             Status::Fetched {
                 oh, how, pin, from, ..
             } => {
@@ -732,47 +741,57 @@ impl Progress<'_> {
                             |r| format!("what {r} names now"),
                         );
                         format!(
-                            "\n          git without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
+                            "\ngit without a commit: pinned to {}, {what}; \"xin lock update {}\" takes the newest",
                             &pin[..pin.len().min(12)],
                             xin_graph::shell_word(id)
                         )
                     }
                     _ => String::new(),
                 };
-                format!(
-                    "fetched   {id}  {}  ({how}; {}){frozen}",
-                    short(oh),
-                    &pin[..pin.len().min(12)]
+                status(
+                    "fetched",
+                    &format!(
+                        "{id}  {}  ({how}; {}){frozen}",
+                        short(oh),
+                        &pin[..pin.len().min(12)]
+                    ),
                 )
             }
-            Status::Placed { into, .. } => {
-                format!(
-                    "placed    {id}  (into store {})",
+            Status::Placed { into, .. } => status(
+                "placed",
+                &format!(
+                    "{id}  (into store {})",
                     crate::store::locations::store_label(into)
-                )
-            }
+                ),
+            ),
             Status::Cached {
                 from: None,
                 outputs,
                 ..
-            } => format!("cached    {id}  {}", outs(outputs)),
+            } => status("cached", &format!("{id}  {}", outs(outputs))),
             Status::Cached {
                 from: Some(s),
                 outputs,
                 ..
             } if self.remotes.contains(s) => {
                 let here = outputs.values().all(|oh| store.available(oh));
-                format!(
-                    "cached    {id}  {}  (on remote {s}{})",
-                    outs(outputs),
-                    if here { ", downloaded" } else { "" }
+                status(
+                    "cached",
+                    &format!(
+                        "{id}  {}  (on remote {s}{})",
+                        outs(outputs),
+                        if here { ", downloaded" } else { "" }
+                    ),
                 )
             }
             Status::Cached {
                 from: Some(s),
                 outputs,
                 ..
-            } => format!("cached    {id}  {}  (from store {s})", outs(outputs)),
+            } => status(
+                "cached",
+                &format!("{id}  {}  (from store {s})", outs(outputs)),
+            ),
             Status::Built {
                 wall,
                 claim,
@@ -818,10 +837,13 @@ impl Progress<'_> {
                     }
                     _ => String::new(),
                 };
-                format!(
-                    "built     {id}  {}  {:.1}s{into}{same}{conflict}",
-                    outs(outputs),
-                    wall.as_secs_f64()
+                status(
+                    "built",
+                    &format!(
+                        "{id}  {}  {:.1}s{into}{same}{conflict}",
+                        outs(outputs),
+                        wall.as_secs_f64()
+                    ),
                 )
             }
             Status::Failed {
@@ -838,17 +860,21 @@ impl Progress<'_> {
                 record.as_deref(),
                 *wall,
             ),
-            Status::Blocked { ih } => format!(
-                "BLOCKED   {id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
-                short(ih)
+            Status::Blocked { ih } => status(
+                "BLOCKED",
+                &format!(
+                    "{id}: conflicting realisations for ih {} (builds of the same inputs gave different outputs)",
+                    short(ih)
+                ),
             ),
             Status::Skipped { because } => {
-                format!("skipped   {id}{}: {because}", self.declared(id))
+                status("skipped", &format!("{id}{}: {because}", self.declared(id)))
             }
             // Only a check (`xin check`) runs a pinned netbuild or fetch again to compare.
-            Status::Differs { .. } => {
-                format!("DIFFERS   {id}: the network gave other content than its pin")
-            }
+            Status::Differs { .. } => status(
+                "DIFFERS",
+                &format!("{id}: the network gave other content than its pin"),
+            ),
             Status::Superseded { .. } => return None,
         })
     }
@@ -868,12 +894,13 @@ impl Progress<'_> {
     ) -> String {
         // D-78: each command in double quotes, the job id shell-quoted in it.
         let q = xin_graph::shell_word(id);
-        let mut b = Block::new(&format!("FAILED    {id}"));
+        let mut b = Block::new("FAILED", id);
         b.indented(why.trim_end());
         if ran {
-            b.field("time-till-failure", &statusbar::duration(wall));
+            b.field("time-till-failure", &crate::format::duration(wall));
         }
         let stack = self.current.borrow().declared_stack(id).map(|s| {
+            let s = xin_graph::format::brief_stack(&s);
             let (at, callers) = s.split_first().expect("a stack is not empty");
             std::iter::once(at.to_string())
                 .chain(callers.iter().map(|c| format!("called from {c}")))
@@ -894,11 +921,11 @@ impl Progress<'_> {
                         t.total
                     ),
                 );
-                b.indented(&quoted(&t.lines));
+                b.quoted(&t.lines);
             }
             Some(t) => {
                 b.field("stderr", &format!("all {} line(s)", t.total));
-                b.indented(&quoted(&t.lines));
+                b.quoted(&t.lines);
             }
             None if ran => b.field("logs", &format!("\"xin job log {q}\"")),
             None => {}
@@ -930,19 +957,10 @@ impl Progress<'_> {
     }
 }
 
-/// Log lines behind a gutter.
-fn quoted(lines: &[String]) -> String {
-    lines
-        .iter()
-        .map(|l| format!("│ {l}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// `; snapshot <id>`, or nothing for an IFD round.
 fn snap_suffix(snap: Option<&Id>) -> String {
     snap.map_or_else(String::new, |s| {
-        format!("; snapshot {}", snapshot::snap8(s))
+        format!("; snapshot {}", crate::format::snap8(s))
     })
 }
 
@@ -964,7 +982,7 @@ fn superseded(snap: Option<&Id>, eval: &Evaluation) {
             "--- {} superseded ({kept} unfinished job(s) carried over{cancelled})",
             snap.map_or_else(
                 || "version".to_owned(),
-                |s| format!("snapshot {}", snapshot::snap8(s))
+                |s| format!("snapshot {}", crate::format::snap8(s))
             )
         ))
     );
@@ -1001,22 +1019,6 @@ fn view_summary(v: &xin_graph::results::ViewOutcome) {
     }
 }
 
-fn short(id: &Id) -> String {
-    id.digest.to_hex()[..12].to_owned()
-}
-
-/// A job's outputs: the hash for a single `out`, else `name=hash` each.
-fn outs(o: &BTreeMap<String, Id>) -> String {
-    match o.iter().collect::<Vec<_>>()[..] {
-        [(name, oh)] if name == "out" => short(oh),
-        ref all => all
-            .iter()
-            .map(|(n, oh)| format!("{n}={}", short(oh)))
-            .collect::<Vec<_>>()
-            .join(" "),
-    }
-}
-
 /// A job state `xin build -q` leaves out (D-78): a cache hit, or a leaf that was already
 /// there (unchanged, pinned, in the store).
 fn unremarkable(st: &xin_graph::Status) -> bool {
@@ -1044,20 +1046,17 @@ pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
         String::new()
     };
     let line = match &e.what {
-        xin_graph::hosts::HostWhat::Started(after) => format!(
-            "host      {}{cpus}  started in {:.1}s",
-            e.id,
-            after.as_secs_f64()
+        xin_graph::hosts::HostWhat::Started(after) => status(
+            "host",
+            &format!("{}{cpus}  started in {:.1}s", e.id, after.as_secs_f64()),
         ),
         xin_graph::hosts::HostWhat::Unusable { why, stderr } => {
-            let log = stderr
-                .lines()
-                .map(|l| format!("\n          {l}"))
-                .collect::<String>();
-            format!(
-                "host      {}{cpus}  NOT USED: {why}; its jobs run cold{log}",
-                e.id
-            )
+            let mut b = Block::new(
+                "host",
+                &format!("{}{cpus}  NOT USED: {why}; its jobs run cold", e.id),
+            );
+            b.indented(stderr);
+            b.finish()
         }
     };
     println!("{}", style::status(&line));

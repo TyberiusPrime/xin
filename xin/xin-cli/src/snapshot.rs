@@ -2,6 +2,7 @@
 
 use crate::err;
 use crate::error::{Context, Wrap};
+use crate::format::snap8;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,7 +13,7 @@ use fs_err as fs;
 use xin_store::{HashKind, HistoryEntry, Id, Pass, Store, Value};
 
 use crate::context::Ctx;
-use crate::log::utc;
+use crate::format::utc;
 use crate::{Res, complete};
 
 type Jobs = BTreeMap<String, BTreeMap<String, Value>>;
@@ -865,11 +866,6 @@ fn inputs(jobs: &Jobs) -> BTreeMap<String, Value> {
 /// Is stdout a terminal? If not, tables are tab-separated and notes go to stderr.
 pub fn tty() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdout())
-}
-
-/// A snapshot as `xin snapshot list` shows it: 8 hex digits, which every command accepts.
-pub fn snap8(snap: &Id) -> String {
-    snap.digest.to_hex()[..8].to_owned()
 }
 
 /// Print rows under a header, columns padded to their widest cell (the last one isn't).

@@ -7,6 +7,7 @@
 //! drawing thread; it exists without a terminal too (the watcher asks it whether jobs run).
 //! [`Bar`] draws it, on a terminal only.
 
+use crate::format::{clock, duration, plural};
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -385,31 +386,6 @@ pub fn summary(
     (mark, rest)
 }
 
-/// `1 node`, `2 nodes`.
-pub fn plural(n: usize, one: &str, more: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { more })
-}
-
-/// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`.
-pub fn duration(d: Duration) -> String {
-    let s = d.as_secs();
-    match s {
-        0..60 => format!("{:.1}s", d.as_secs_f64()),
-        60..3600 => format!("{}m{:02}s", s / 60, s % 60),
-        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
-    }
-}
-
-/// `m:ss`, or `h:mm:ss`.
-fn clock(d: Duration) -> String {
-    let s = d.as_secs();
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
 /// The status line on the terminal, while it lives. Dropping it removes the line.
 pub struct Bar {
     stop: Arc<AtomicBool>,
@@ -489,7 +465,7 @@ fn draw_loop(status: &Status, stop: &AtomicBool, scope: Option<PathBuf>, cpus: u
             let cpu = cpu_rate
                 .map(|r| format!("cpu {r:.1}/{cpus} "))
                 .unwrap_or_default();
-            usage = Some(format!("{cpu}mem {}", crate::util::human(mem)));
+            usage = Some(format!("{cpu}mem {}", crate::format::human(mem)));
         }
         let text = fit(
             &status.parts(spin, usage.as_deref()),

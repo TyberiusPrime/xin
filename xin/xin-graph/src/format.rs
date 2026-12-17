@@ -439,20 +439,14 @@ impl Graph {
     }
 
     /// Where the graph program declared node `id`, for messages: `"lib.py:10, called from
-    /// xinfile.py:58"` (innermost call first), if the graph says.
+    /// xinfile.py:58, :40"` (innermost call first, a file named again only when it changes;
+    /// see [`brief_stack`]), if the graph says.
     pub fn declared(&self, id: &str) -> Option<String> {
-        let (at, callers) = self.locations.get(id)?.split_last()?;
+        let stack = brief_stack(&self.declared_stack(id)?);
+        let (at, callers) = stack.split_first()?;
         Some(match callers {
             [] => at.clone(),
-            _ => format!(
-                "{at}, called from {}",
-                callers
-                    .iter()
-                    .rev()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            _ => format!("{at}, called from {}", callers.join(", ")),
         })
     }
 
@@ -2161,6 +2155,25 @@ pub fn parse_size(s: &str) -> Option<u64> {
 }
 
 /// `90s`, `30m`, `2h`, `1d`.
+/// A call stack (`file:line` each) with each file named only where it changes from the entry
+/// before: `["xinfile.py:115", ":112", "lib.py:3", ":9"]`.
+pub fn brief_stack(stack: &[&str]) -> Vec<String> {
+    let file = |at: &str| at.rsplit_once(':').map_or(at, |(f, _)| f).to_owned();
+    stack
+        .iter()
+        .enumerate()
+        .map(|(i, at)| {
+            match (
+                i.checked_sub(1).map(|p| file(stack[p])),
+                at.rsplit_once(':'),
+            ) {
+                (Some(prev), Some((f, line))) if prev == f => format!(":{line}"),
+                _ => (*at).to_owned(),
+            }
+        })
+        .collect()
+}
+
 pub fn parse_duration(s: &str) -> Option<Duration> {
     let (n, u) = split_unit(s)?;
     let mult = match u {
@@ -2620,6 +2633,10 @@ mod tests {
         assert_eq!(g.declared("c"), None);
         assert_eq!(g.declared_stack("a"), Some(vec!["lib.py:3", "main.py:9"]));
         assert_eq!(g.declared_stack("c"), None);
+        assert_eq!(
+            brief_stack(&["x.py:115", "x.py:112", "lib.py:3", "lib.py:9", "x.py:2"]),
+            ["x.py:115", ":112", "lib.py:3", ":9", "x.py:2"]
+        );
         errors.push(err(&wrap(r#""../x":{"kind":"ingest","drv":{"path":"x"}}"#)));
         errors.push(err(r#"{"xin":2,"nodes":{}}"#));
         errors.push(err(r#"{"xin":1,"nodes":{} "#));

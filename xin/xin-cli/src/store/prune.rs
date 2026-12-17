@@ -10,8 +10,9 @@ use xin_store::{Id, LockFile, Pass, Store};
 
 use super::gc::{declared_retention, keep_words, retention_with};
 use crate::context::Ctx;
-use crate::util::{confirm, human};
-use crate::{Res, err, log};
+use crate::format::human;
+use crate::util::confirm;
+use crate::{Res, err};
 
 /// `xin store prune`'s options.
 #[derive(clap::Args)]
@@ -109,7 +110,11 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
     let r = s.prune_history(&opts).pass()?;
     let would = "would be ";
     let span = match (r.pruned.first(), r.pruned.last()) {
-        (Some((a, _)), Some((b, _))) => format!(" ({} to {} UTC)", log::utc(*a), log::utc(*b)),
+        (Some((a, _)), Some((b, _))) => format!(
+            " ({} to {} UTC)",
+            crate::format::utc(*a),
+            crate::format::utc(*b)
+        ),
         _ => String::new(),
     };
     println!(
@@ -124,7 +129,7 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
             let why: Vec<xin_store::Keep> = r.kept[&e.snap].iter().copied().collect();
             println!(
                 "  {} UTC  {}  {}",
-                log::utc(e.time_ms),
+                crate::format::utc(e.time_ms),
                 &e.snap.to_string()[..17],
                 keep_words(&why, &retention)
             );

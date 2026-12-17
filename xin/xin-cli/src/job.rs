@@ -14,7 +14,8 @@ use xin_sandbox::{BuildJob, Input, Ref};
 use xin_store::{HashKind, Id, Pass, Store, Value};
 
 use crate::context::Ctx;
-use crate::snapshot::{jobs, latest_job, parse_id, resolve_given, snap8};
+use crate::format::snap8;
+use crate::snapshot::{jobs, latest_job, parse_id, resolve_given};
 use crate::util::supervisor;
 use crate::{Res, accessed, complete, log, snapshot};
 
@@ -482,7 +483,7 @@ fn ran_text(r: &Entry) -> String {
     };
     format!(
         "{} UTC, {:.1}s, {}{detail}",
-        crate::log::utc(int("start_ms")),
+        crate::format::utc(int("start_ms")),
         int("wall_ms") as f64 / 1000.0,
         s(r, "status"),
     )
@@ -672,7 +673,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
         snap8(&snap)
     );
     let mut col = Column::new();
-    for (i, at) in declared.iter().enumerate() {
+    let brief =
+        xin_graph::format::brief_stack(&declared.iter().map(String::as_str).collect::<Vec<_>>());
+    for (i, at) in brief.iter().enumerate() {
         let called = if i == 0 { "" } else { "called from " };
         col.line("declared", &format!("{called}{at}"));
     }
