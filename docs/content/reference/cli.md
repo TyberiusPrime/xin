@@ -1351,11 +1351,16 @@ Options:
           Copy the data of references into the new store, as ingested inputs: the store holds
           everything then. Their data must still be what the build read
 
-      --minimal
-          Leave out the outputs of build jobs: their records, results and manifests come along,
-          their data doesn't. `xin build` in the clone runs them again and compares each with its
-          result, so the clone checks that they reproduce. Inputs, fetches and netbuilds come along
-          as always. Refused if a job's runs gave different outputs
+      --leave-out <LEAVE_OUT>
+          Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches` (repeatable
+          or comma-separated). Their records, results and manifests come along, their data doesn't:
+          `xin build` or `xin check` in the clone makes them again and compares. Refused if a job's
+          runs gave different outputs
+
+          Possible values:
+          - builds:    Build jobs
+          - netbuilds: Netbuilds: made again, compared with their pin
+          - fetches:   Fetches: downloaded again, compared with their pin
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

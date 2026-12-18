@@ -7,8 +7,9 @@
 //! references (D-62) stay references. Not copied: other snapshots, bookmarks, clones,
 //! checks, failed attempts, other attempts' records, project roots, caches.
 //!
-//! A minimal clone leaves out the outputs of build jobs: their manifests, claims and
-//! records come along, so a build in the clone runs them again and compares (D-144).
+//! A clone can leave out the outputs of jobs of some kinds (builds, netbuilds, fetches): their
+//! manifests, claims and records come along, so a build or check in the clone makes them again
+//! and compares (D-144).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -54,7 +55,7 @@ pub struct Pruned {
     /// Nix GC root links made (Nix must be told of them: they are new paths).
     pub nix_roots: usize,
     pub exec_records: usize,
-    /// Build outputs left out (`minimal`): their manifests only. And their bytes.
+    /// Job outputs left out (`leave_out`): their manifests only. And their bytes.
     pub left_out: usize,
     pub left_out_bytes: u64,
 }
@@ -87,9 +88,9 @@ impl Store {
     /// used. On failure, `dest` is removed again.
     /// `targets`: what the clone is for (as `xin build` takes them), recorded as its
     /// snapshot's targets, so that its view (`xin snapshot link`) is what was cloned.
-    /// With `minimal`, the outputs of build jobs are left out (D-144): only their manifests
-    /// come along, unless a kept object needs them. Refused if any of the jobs has a
-    /// conflict: the clone's build would stop there.
+    /// `leave_out`: recipe kinds (`build`, `netbuild`, `fetch`) whose jobs' outputs are left
+    /// out (D-144): only their manifests come along, unless a kept object needs them. Refused
+    /// if any of those jobs has a conflict: the clone's build would stop there.
     #[allow(clippy::too_many_arguments)]
     pub fn pruned_clone(
         &self,
@@ -99,9 +100,9 @@ impl Store {
         jobs: &BTreeSet<String>,
         others: &[&Store],
         ingest_references: bool,
-        minimal: bool,
+        leave_out: &BTreeSet<&str>,
     ) -> Result<Pruned> {
-        let mut plan = Plan::make(self, snap, jobs, others, minimal)?;
+        let mut plan = Plan::make(self, snap, jobs, others, leave_out)?;
         plan.ingest_references = ingest_references;
         plan.record.insert(
             "targets".into(),
@@ -141,7 +142,7 @@ struct Plan<'a> {
     ihs: BTreeSet<Ih>,
     /// Objects in copy order (what one needs comes first), each with its store.
     objects: Vec<(Oh, usize)>,
-    /// Objects of which only the manifest is copied (a minimal clone), each with its store.
+    /// Objects of which only the manifest is copied (`leave_out`), each with its store.
     left_out: Vec<(Oh, usize)>,
     nix: BTreeMap<NixPath, NixImport>,
     /// How archived Nix paths were made (D-106): their paths are in `nix`.
@@ -158,7 +159,7 @@ impl<'a> Plan<'a> {
         snap: &Snap,
         wanted: &BTreeSet<String>,
         others: &[&'a Store],
-        minimal: bool,
+        leave_out: &BTreeSet<&str>,
     ) -> Result<Plan<'a>> {
         let srcs: Vec<&Store> = std::iter::once(from)
             .chain(others.iter().copied())
@@ -200,12 +201,12 @@ impl<'a> Plan<'a> {
         // The snapshot's own objects: graph, source files. The locks are cut down below.
         let own = snapshot_objects(m, false);
         roots.objects.extend(own.iter().copied());
-        // A minimal clone: the outputs of build jobs may be left out; every other job's
-        // outputs and the snapshot's own objects stay.
+        // The outputs of jobs of the kinds left out may be left out; every other job's outputs
+        // and the snapshot's own objects stay.
         let mut rebuildable: BTreeSet<Oh> = BTreeSet::new();
         let mut stays: BTreeSet<Oh> = own.into_iter().collect();
         let mut conflicted = Vec::new();
-        let mut build_ihs: BTreeSet<Ih> = BTreeSet::new();
+        let mut left_ihs: BTreeSet<Ih> = BTreeSet::new();
 
         let mut records = BTreeSet::new();
         let mut pruned = Pruned {
@@ -253,21 +254,18 @@ impl<'a> Plan<'a> {
             if let Some(recipe) = &recipe {
                 roots.add(recipe);
             }
-            if minimal {
+            let kind = recipe
+                .as_ref()
+                .and_then(obj)
+                .and_then(|r| str_of(r, "kind"));
+            if kind.is_some_and(|k| leave_out.contains(k)) {
+                left_ihs.insert(*ih);
                 if s.root().join(sharded("r", ih, ".conflict")).exists() {
                     conflicted.extend(
                         kept.iter()
                             .filter(|(_, j)| obj(j).and_then(job_ih) == Some(*ih))
                             .map(|(id, _)| id.clone()),
                     );
-                }
-                if recipe
-                    .as_ref()
-                    .and_then(obj)
-                    .and_then(|r| str_of(r, "kind"))
-                    == Some("build")
-                {
-                    build_ihs.insert(*ih);
                 }
             }
             // The attempt that made the claim: its record and logs.
@@ -296,8 +294,8 @@ impl<'a> Plan<'a> {
         }
         if !conflicted.is_empty() {
             return Err(Report::new(StoreError::Invalid(format!(
-                "a minimal clone can't hold a job whose runs gave different outputs: its build would stop there. \
-                 Make them deterministic, or clone without --minimal: {}",
+                "can't leave out the outputs of a job whose runs gave different outputs: a build of the clone would stop there. \
+                 Make them deterministic, or keep their outputs: {}",
                 conflicted.join(", ")
             ))));
         }
@@ -317,7 +315,7 @@ impl<'a> Plan<'a> {
             for oh in &outputs {
                 made_by.entry(*oh).or_insert_with(|| id.clone());
             }
-            if job_ih(j).is_some_and(|ih| build_ihs.contains(&ih)) {
+            if job_ih(j).is_some_and(|ih| left_ihs.contains(&ih)) {
                 rebuildable.extend(outputs);
             } else {
                 stays.extend(outputs);
@@ -371,7 +369,7 @@ impl<'a> Plan<'a> {
         let order = crate::walk::post_order(deps.keys().copied(), |oh| {
             Ok::<_, StoreError>(deps[oh].iter().copied())
         })?;
-        // Left out: build outputs no other job's output, nor anything copied, refers to.
+        // Left out: those outputs no other job's output, nor anything copied, refers to.
         let copied = crate::walk::post_order(
             deps.keys()
                 .copied()
@@ -381,7 +379,8 @@ impl<'a> Plan<'a> {
         let copied: BTreeSet<Oh> = copied.into_iter().collect();
         let (order, left_out): (Vec<Oh>, Vec<Oh>) =
             order.into_iter().partition(|oh| copied.contains(oh));
-        // To copy, but only its manifest is here: a minimal clone's, not built again yet.
+        // To copy, but only its manifest is here: left out of the clone this store is, and not
+        // made again yet.
         let absent: Vec<String> = order
             .iter()
             .filter(|oh| sources.find(oh).is_none())
@@ -391,8 +390,8 @@ impl<'a> Plan<'a> {
             .collect();
         if !absent.is_empty() {
             return Err(Report::new(StoreError::Invalid(format!(
-                "not in this store, only described (a minimal clone?): the outputs of {}. \
-                 `xin build` makes them again; or clone with --minimal",
+                "not in this store, only described (a clone that left them out?): the outputs of {}. \
+                 `xin build` makes them again; or leave them out of this clone too (--leave-out)",
                 absent.join(", ")
             ))));
         }

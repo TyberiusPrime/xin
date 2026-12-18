@@ -302,17 +302,19 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     );
 }
 
-/// Make the minimal clone of `targets` the project's store (the full one goes to `full/`),
-/// and start without a result view.
-fn minimal_clone(dir: &Path, targets: &[&str]) -> String {
-    let mut args = vec!["store", "pruned-clone", "--minimal", "minimal"];
+/// Make a clone of `targets` that leaves out the outputs of `kinds` the project's store (the
+/// full one goes to `full/`), and start without a result view.
+fn clone_without(dir: &Path, kinds: &str, targets: &[&str]) -> String {
+    let mut args = vec!["store", "pruned-clone", "--leave-out", kinds, "kit"];
     args.extend(targets);
     let o = xin(dir, &args);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     fs::rename(dir.join(".xin/store"), dir.join("full")).unwrap();
-    fs::rename(dir.join("minimal"), dir.join(".xin/store")).unwrap();
-    fs::remove_dir_all(dir.join("results")).unwrap();
+    fs::rename(dir.join("kit"), dir.join(".xin/store")).unwrap();
+    if dir.join("results").exists() {
+        fs::remove_dir_all(dir.join("results")).unwrap();
+    }
     out
 }
 
@@ -336,7 +338,7 @@ fn manifest_of(dir: &Path, object: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_build_in_a_minimal_clone_reproduces_its_results() {
+fn a_build_in_a_clone_without_build_outputs_reproduces_them() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
     }
@@ -351,7 +353,7 @@ fn a_build_in_a_minimal_clone_reproduces_its_results() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let out = minimal_clone(dir, &["c"]);
+    let out = clone_without(dir, "builds", &["c"]);
     assert!(out.contains("2 job output(s) left out"), "{out}");
 
     // The job outputs are manifests only; the inputs are there.
@@ -379,14 +381,24 @@ fn a_build_in_a_minimal_clone_reproduces_its_results() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(manifest_of(dir, &output_of(dir, "c")).exists());
 
-    // It clones as a minimal clone again, not as a full one: the data isn't here.
-    let o = xin(dir, &["store", "pruned-clone", "--minimal", "again", "c"]);
+    // It clones leaving them out again, not as a full clone: the data isn't here.
+    let o = xin(
+        dir,
+        &[
+            "store",
+            "pruned-clone",
+            "--leave-out",
+            "builds",
+            "again",
+            "c",
+        ],
+    );
     assert!(o.status.success(), "{}", text(&o));
     let o = xin(dir, &["store", "pruned-clone", "full-again", "c"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(
-        out.contains("only described (a minimal clone?): the outputs of a, c"),
+        out.contains("only described (a clone that left them out?): the outputs of a, c"),
         "{out}"
     );
     assert!(!dir.join("full-again").exists());
@@ -438,7 +450,7 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    minimal_clone(dir, &["after"]);
+    clone_without(dir, "builds", &["after"]);
 
     // `rand` gives other bytes: a conflict. `after` must not run on them: they aren't
     // `rand`'s result, and a view of them would look like one.
@@ -460,13 +472,14 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("BLOCKED   rand"), "{out}");
 
-    // A minimal clone of a conflict would stop there: refused. A full one is not.
+    // A clone that leaves out a conflicted job's outputs would stop there: refused.
     let o = xin(
         dir,
         &[
             "store",
             "pruned-clone",
-            "--minimal",
+            "--leave-out",
+            "builds",
             "again",
             "--snap",
             "HEAD~2",
@@ -480,4 +493,48 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
         "{out}"
     );
     assert!(!dir.join("again").exists());
+}
+
+#[test]
+fn a_clone_without_downloads_downloads_them_again_and_compares() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    let served = dir.join("served");
+    fs::write(&served, "data").unwrap();
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap().replace(
+        r#""nodes": {"#,
+        &format!(
+            r#""nodes": {{"src": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}}, "use": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "src"}}, "script": "cat $in_r $in_r > f"}}}},"#,
+            served.display()
+        ),
+    );
+    fs::write(dir.join("xin.json"), graph).unwrap();
+    let o = xin(dir, &["build", "use"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = clone_without(dir, "builds,fetches", &["use"]);
+    assert!(out.contains("2 job output(s) left out"), "{out}");
+    assert!(!output_of(dir, "use").exists());
+
+    // The source serves other content: the download isn't its pin, nothing is built.
+    fs::write(&served, "other").unwrap();
+    let o = xin(dir, &["build", "use"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(!out.contains("built     use"), "{out}");
+
+    // It serves the pinned content again: downloaded, then built and compared.
+    fs::write(&served, "data").unwrap();
+    let o = xin(dir, &["build", "use"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("fetched   src"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("built     use ") && l.ends_with("(same output as before)")),
+        "{out}"
+    );
 }

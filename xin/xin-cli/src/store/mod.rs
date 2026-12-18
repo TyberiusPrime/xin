@@ -112,12 +112,12 @@ pub(crate) enum StoreCmd {
         /// everything then. Their data must still be what the build read.
         #[arg(long)]
         ingest_references: bool,
-        /// Leave out the outputs of build jobs: their records, results and manifests come
-        /// along, their data doesn't. `xin build` in the clone runs them again and compares
-        /// each with its result, so the clone checks that they reproduce. Inputs, fetches and
-        /// netbuilds come along as always. Refused if a job's runs gave different outputs.
-        #[arg(long)]
-        minimal: bool,
+        /// Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches`
+        /// (repeatable or comma-separated). Their records, results and manifests come along,
+        /// their data doesn't: `xin build` or `xin check` in the clone makes them again and
+        /// compares. Refused if a job's runs gave different outputs.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        leave_out: Vec<pruned_clone::LeaveOut>,
     },
     /// Where jobs' results are, compared with where the graph wants them (`meta.store`).
     #[command(subcommand)]
@@ -182,7 +182,7 @@ pub(crate) fn run(cx: &Ctx, cmd: StoreCmd) -> Res<ExitCode> {
             targets,
             snap,
             ingest_references,
-            minimal,
+            leave_out,
         } => {
             let s = cx.open()?;
             let snap = snapshot::resolve_given(&s, snap.as_deref())?;
@@ -193,7 +193,7 @@ pub(crate) fn run(cx: &Ctx, cmd: StoreCmd) -> Res<ExitCode> {
                 &targets,
                 snap.as_ref(),
                 ingest_references,
-                minimal,
+                &leave_out,
             )?;
         }
         StoreCmd::Locations(cmd) => return locations::run(cx, cmd),

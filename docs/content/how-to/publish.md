@@ -47,10 +47,10 @@ The data must still be what the build read; if it changed, build again first.
 ## A clone to check your results with
 
 A pruned clone hands over the results. To let someone check that they reproduce, hand over the
-claims instead:
+claims instead, and leave the outputs out:
 
 ```console
-$ xin store pruned-clone --minimal ../check-store figures
+$ xin store pruned-clone --leave-out builds ../check-store figures
 ```
 
 It leaves out the outputs of build jobs and keeps everything else: the input data, the
@@ -60,5 +60,9 @@ every job again and compares each output with the result: `same output as before
 `CONFLICT`, where the build stops. Afterwards `xin check report` lists every job it ran as
 reproduced, and the store holds everything, like a full clone.
 
-A job whose runs already gave different outputs can't be in a minimal clone: make it
-deterministic first. Referenced data is a reference here too; `--ingest-references` puts it in.
+`--leave-out builds,fetches` leaves the downloads out too (`netbuilds` likewise): the build
+downloads them again and checks each against its pin, so it also tells whether the sources
+still serve what you used.
+
+A job whose runs already gave different outputs can't be left out: make it deterministic
+first. Referenced data is a reference here too; `--ingest-references` puts it in.

@@ -14,6 +14,28 @@ use crate::format::human;
 use crate::format::snap8;
 use crate::snapshot::jobs;
 
+/// Kinds of job whose outputs a clone can leave out (D-144); named as `xin check` names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+pub enum LeaveOut {
+    /// Build jobs
+    Builds,
+    /// Netbuilds: made again, compared with their pin
+    Netbuilds,
+    /// Fetches: downloaded again, compared with their pin
+    Fetches,
+}
+
+impl LeaveOut {
+    /// The kind in their recipes.
+    fn recipe_kind(self) -> &'static str {
+        match self {
+            LeaveOut::Builds => "build",
+            LeaveOut::Netbuilds => "netbuild",
+            LeaveOut::Fetches => "fetch",
+        }
+    }
+}
+
 /// Clone into `dest` what building `targets` (as `xin build` takes them; none: what a plain
 /// build builds) needs in snapshot `given` (default: the latest build).
 pub fn pruned_clone(
@@ -23,8 +45,9 @@ pub fn pruned_clone(
     targets: &[String],
     given: Option<&Snap>,
     ingest_references: bool,
-    minimal: bool,
+    leave_out: &[LeaveOut],
 ) -> Res<()> {
+    let leave_out: BTreeSet<&str> = leave_out.iter().map(|k| k.recipe_kind()).collect();
     let snap = match given {
         Some(s) => *s,
         None => store
@@ -66,7 +89,7 @@ pub fn pruned_clone(
             &needed,
             &others,
             ingest_references,
-            minimal,
+            &leave_out,
         )
         .pass()?;
     if p.nix_roots > 0 {
@@ -109,7 +132,7 @@ pub fn pruned_clone(
         },
         p.exec_records
     );
-    if minimal {
+    if !leave_out.is_empty() {
         println!(
             "  {} job output(s) left out, {}: `xin build` there makes them again and compares",
             p.left_out,

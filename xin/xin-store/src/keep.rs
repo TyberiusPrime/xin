@@ -228,7 +228,7 @@ impl<'a> Sources<'a> {
             .or_else(|| s.iter().position(|s| s.available(oh)))
     }
 
-    /// The first store with `oh`'s manifest but maybe not the object: one a minimal clone
+    /// The first store with `oh`'s manifest but maybe not the object: one a pruned clone
     /// left out (D-144). A pruned clone follows its references all the same.
     pub fn described(&self, oh: &Oh) -> Option<usize> {
         self.stores

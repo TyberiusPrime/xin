@@ -4383,30 +4383,42 @@ object, and listing it under a warning taught users to ignore the warning.
   still unchanged at their source`); the warning lists only those whose source changed or is
   gone.
 
-**D-144. A minimal pruned clone: what checking a build needs, without the build's outputs**
-(implemented: `minimal` in `Store::pruned_clone`, `xin-store/src/prune.rs`; `Sources::described`
-in `xin-store/src/keep.rs`; `xin store pruned-clone --minimal`; the tests in
-`xin-cli/tests/prune.rs`; refines D-100, uses D-1). A full pruned clone hands over the results; a
-minimal one hands over the claims, so that someone else can check them. `xin build` in it
-reproduces the results (or stops where they don't), with no special mode: a claim whose outputs
-aren't in `o/` is not a hit, the job runs, and its outputs are claimed against the existing claim
-(D-93's "forgotten inputs are built again, which compares them too").
-- **Left out:** the outputs of the kept jobs whose recipe is a `build` (placed ones included). Their
-  manifest (with `.tree`) and `p/` entries are copied, so `xin check diff` can name the files that
-  differ, and the claim, recipe, execution record and logs as in any pruned clone.
-- **Kept:** everything that can't be made again by running a recipe: ingested data, references
-  (as references unless `--ingest-references`), fetch and netbuild outputs, `literal` outputs, Nix
-  imports and archives, and the snapshot's own objects (graph, lock, sources). An object that is
-  also one of these (an ingest with a job output's bytes) is kept, as is anything a kept object
-  references, so the clone still holds every object its objects reference.
-- **Refused with a conflict:** if any kept job's IH has a conflict marker, the clone's build would
-  stop at it; the jobs must be made deterministic first. A full clone still takes conflicts along.
+**D-144. A pruned clone can leave out job outputs: what checking a build needs, without the
+build's outputs** (implemented: `leave_out` in `Store::pruned_clone`, `xin-store/src/prune.rs`;
+`Sources::described` in `xin-store/src/keep.rs`; `xin store pruned-clone --leave-out <kinds>`;
+the tests in `xin-cli/tests/prune.rs`; refines D-100, uses D-1). A full pruned clone hands over
+the results; one that leaves out outputs hands over the claims, so that someone else can check
+them. `xin build` in it reproduces the results (or stops where they don't), with no special
+mode: a claim whose outputs aren't in `o/` is not a hit, the job runs, and its outputs are
+claimed against the existing claim (D-93's "forgotten inputs are built again, which compares
+them too"); a pinned fetch whose object is gone is downloaded again and checked against its pin.
+- **`--leave-out <kinds>`**, named as `xin check --include` names them, one question each:
+  `builds` (do the jobs reproduce? the reviewer needs CPU), `netbuilds` and `fetches` (do the
+  downloads still give their pins? the reviewer needs the network and the sources still up).
+  No shorthand for several kinds: each is a different question, so it is spelled out.
+- **Left out:** the outputs of the kept jobs whose recipe kind is one of those (`build`, placed
+  ones included; `netbuild`; `fetch`). Their manifest (with `.tree`) and `p/` entries are copied,
+  so `xin check diff` can name the files that differ, and the claim, recipe, execution record and
+  logs as in any pruned clone.
+- **Kept:** everything else: ingested data, references (as references unless
+  `--ingest-references`), `literal` outputs, Nix imports and archives, the snapshot's own objects
+  (graph, lock, sources), the lock's pins, and the outputs of kinds not left out. An object that
+  is also one of these (an ingest with a job output's bytes) is kept, as is anything a kept
+  object references, so the clone still holds every object its objects reference.
+- **Refused with a conflict:** if a job whose outputs are left out has a conflict marker, the
+  clone's build would stop at it; the job must be made deterministic first. A full clone still
+  takes conflicts along.
 - **The store's rule is relaxed by one case:** a manifest without its object, which was already
   read as "absent" (`has_object` wants both) and which committing the object again repairs. A
   pruned clone's closure walk follows such an object's references from its manifest; a full
-  clone of a minimal clone is refused (by job: "not in this store, only described"), a minimal
-  one of it works. GC leaves the manifests alone.
+  clone of such a store is refused (by job: "not in this store, only described"), one that
+  leaves the same outputs out works. GC leaves the manifests alone.
 - **The evidence comes along:** the claim's execution record is the author's run; the
   reviewer's build adds one, so `xin check report` counts every job it ran as reproduced.
+- **Next: the data itself** (`ingests`, `references`). They have no recipe and no pin, only
+  their OH in the snapshot; a reviewer who brings other data gets new IHs downstream, which a
+  build builds fresh, unclaimed and unreported. So leaving them out goes with `xin check
+  --include ingests,references`: read the sources again and compare their OHs with the
+  snapshot's, as a fetch is downloaded again (a check skips jobs whose recipe changed).
 - **Not done:** `xin job show` lists a left-out output's path without saying it is absent, and
   `xin snapshot link` says "only on a remote?" for it.
