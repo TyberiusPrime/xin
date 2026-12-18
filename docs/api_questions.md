@@ -1054,3 +1054,24 @@ Format per entry:
   quickly. Slow remotes make it last longer.
 - **Refs:** D-42, D-47, D-50; `xin-graph/src/eval/lookup.rs` (`lookup_wave`),
   `xin-graph/src/eval/engine.rs` (`look_up`).
+
+## Are partial downloads garbage-collected?
+
+- **Q:** `xin.fetch` keeps partial downloads around. Do we GC those?
+- **A:** Yes. The downloads that survive a stopped process are store objects pulled from a
+  remote. They sit in `cache/partial/<oh>`, each with a `.lock` file. `xin store gc` removes
+  every partial that no running process holds and reports the count (`partial:`). `xin store
+  locations makeitso --remove` also runs a GC, but that one removes only the objects it names
+  and leaves partials alone. Nothing else removes them: no age limit, and no
+  cleanup when the store is opened. One that is never resumed stays until the next GC.
+  A URL `fetch` node doesn't resume. It downloads into a stage in the process's `tmp/`
+  directory, which is removed when the stage is dropped or the process ends. If the process
+  dies, the next process to open the store removes that directory.
+  Why a URL fetch doesn't resume: the remote path controls both ends. The object's key and
+  the hash of every file are known before the download starts, so each resumed byte can be
+  checked. A URL fetch has at most one sha256 for the whole file, and none before it is pinned.
+  curl `-C -` sends a plain `Range` with no `If-Range`, so if the file changed on the server, the
+  two halves get joined without any warning. D-39 lists resumable URL downloads under "not yet".
+  Decided (2026-12-18): we won't add resuming for URL fetches.
+- **Refs:** D-39, D-51; `xin-sandbox/src/fetch.rs` (`download`), `xin-store/src/store.rs` (`Store::partial`, `clear_partials`, `recover`),
+  `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`.

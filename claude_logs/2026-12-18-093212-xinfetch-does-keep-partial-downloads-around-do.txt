@@ -1,0 +1,209 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ xin.fetch does keep partial downloads around. Do we GC those?                 
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● Still checking how xin.fetch itself stores partial URL downloads. The
+  store-level partials are GC'd, but URL fetches might use a different path.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Yes. Let me log it in the API questions file as usual.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat >> docs/api_questions.md <<'EOF'…)
+  ⎿  Updated docs/api_questions.md +14
+      1054    quickly. Slow remotes make it last longer.
+      1055  - **Refs:** D-42, D-47, D-50; `xin-graph/src/eval/lookup.rs`
+            (`lookup_wave`),
+      1056    `xin-graph/src/eval/engine.rs` (`look_up`).
+      1057 +                                                             
+      1058 +## Are partial downloads garbage-collected?                  
+      1059 +                                                             
+      1060 +- **Q:** `xin.fetch` keeps partial downloads around. Do we GC
+           + those?                                                      
+      1061 +- **A:** Yes. The downloads that survive a stopped process ar
+           +e store objects pulled from a                                
+      1062 +  remote. They sit in `cache/partial/<oh>`, each with a `.loc
+           +k` file. `xin store gc` removes                              
+      1063 +  every partial that no running process holds and reports the
+           + count (`partial:`). It skips                                
+      1064 +  this when the GC is limited with `--only`. Nothing else rem
+           +oves them: no age limit, and no                              
+      1065 +  cleanup when the store is opened. One that is never resumed
+           + stays until the next GC.                                    
+      1066 +  A URL `fetch` node doesn't resume. It downloads into a stag
+           +e in the process's `tmp/`                                    
+      1067 +  directory, which is removed when the stage is dropped or th
+           +e process ends. If the process                               
+      1068 +  dies, the next process to open the store removes that direc
+           +tory.                                                        
+      1069 +- **Refs:** D-51; `xin-store/src/store.rs` (`Store::partial`,
+           + `clear_partials`, `recover`),                               
+      1070 +  `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`. 
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Not a CLI flag. I'll fix the log entry.
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/api_questions.md'…)
+  ⎿  ## Are partial downloads garbage-collected?
+
+     - **Q:** `xin.fetch` keeps partial downloads around. Do we GC those?
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated docs/api_questions.md +3 -2
+      1060  - **Q:** `xin.fetch` keeps partial downloads around. Do we GC
+             those?
+      1061  - **A:** Yes. The downloads that survive a stopped process ar
+            e store objects pulled from a
+      1062    remote. They sit in `cache/partial/<oh>`, each with a `.loc
+            k` file. `xin store gc` removes
+      1063 -  every partial that no running process holds and reports the
+           - count (`partial:`). It skips                                
+      1064 -  this when the GC is limited with `--only`. Nothing else rem
+           -oves them: no age limit, and no                              
+      1063 +  every partial that no running process holds and reports the
+           + count (`partial:`). `xin store                              
+      1064 +  locations makeitso --remove` also runs a GC, but that one r
+           +emoves only the objects it names                             
+      1065 +  and leaves partials alone. Nothing else removes them: no ag
+           +e limit, and no                                              
+      1066    cleanup when the store is opened. One that is never resumed
+             stays until the next GC.
+      1067    A URL `fetch` node doesn't resume. It downloads into a stag
+            e in the process's `tmp/`
+      1068    directory, which is removed when the stage is dropped or th
+            e process ends. If the process
+
+● Yes, xin store gc deletes them. One correction first: the downloads that
+  survive a stopped process aren't from xin.fetch. They're store objects being
+  pulled from a remote.
+
+  - Remote object downloads: these are unpacked into cache/partial/<oh>, with a
+    .lock file next to each that a running download holds. Store::clear_partials
+    (xin-store/src/store.rs:534) deletes every partial whose lock is free.
+    Plain xin store gc calls it and reports the count as partial:
+    (xin-store/src/gc.rs:295). The GC that xin store locations makeitso --remove
+    runs is limited to named objects, so it leaves partials alone.
+  - Nothing else deletes them. There's no age limit, and opening the store
+    doesn't clean them up. A partial that is never resumed stays until the next
+    full GC.
+  - xin.fetch URL downloads: these never resume. Each download goes into a
+    staging folder in the process's own tmp/ directory. That folder is deleted
+    when the download finishes or fails, or when the process ends. If the
+    process is killed, the next xin process to open the store deletes it.
+
+  If the stale partials are a problem, two options would fit the current design:
+  age-based expiry, or clearing old partials when the store is opened. I
+  haven't built either.
+
+  I logged this as a new entry at the end of docs/api_questions.md. I haven't
+  committed it.
+
+✻ Brewed for 40s · done 9:25 AM
+
+❯ no, the GC treatment is fine - but why don't xin.fetch jobs go through the    
+  same handling?                                                                
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/api_questions.md'…)
+  ⎿  Updated docs/api_questions.md +6 -1
+      1067    A URL `fetch` node doesn't resume. It downloads into a stag
+            e in the process's `tmp/`
+      1068    directory, which is removed when the stage is dropped or th
+            e process ends. If the process
+      1069    dies, the next process to open the store removes that direc
+            tory.
+      1070 -- **Refs:** D-51; `xin-store/src/store.rs` (`Store::partial`,
+           - `clear_partials`, `recover`),                               
+      1070 +  Why a URL fetch doesn't resume: the remote path controls bo
+           +th ends. The object's key and                                
+      1071 +  the hash of every file are known before the download starts
+           +, so each resumed byte can be                                
+      1072 +  checked. A URL fetch has at most one sha256 for the whole f
+           +ile, and none before it is pinned.                           
+      1073 +  curl `-C -` sends a plain `Range` with no `If-Range`, so if
+           + the file changed on the server, the                         
+      1074 +  two halves get joined without any warning. D-39 lists resum
+           +able URL downloads under "not yet".                          
+      1075 +- **Refs:** D-39, D-51; `xin-sandbox/src/fetch.rs` (`download
+           +`), `xin-store/src/store.rs` (`Store::partial`, `clear_partia
+           +ls`, `recover`),                                             
+      1076    `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`.
+
+● Nobody built it yet. D-39 lists resumable URL downloads under "not yet". The
+  resume logic (D-51) was written for remote downloads, and those rely on things
+  a plain URL can't give.
+
+  Why the remote path can resume safely
+  - The object's identity (oh) and the hash of every file in it are known before
+    the first byte arrives. The partial is filed under cache/partial/<oh>. On
+    the next attempt, everything already on disk is hashed again in order, so a
+    resumed byte can't be wrong.
+  - xin runs both ends, so a request to continue from an offset means the same
+    content.
+
+  What a URL fetch has instead (download in xin-sandbox/src/fetch.rs)
+  - At most one sha256 for the whole file, and none at all on the first,
+    unpinned download. There's no stable name to file the partial under, and the
+    first part can't be checked on its own.
+  - curl --retry 3 --output <stage>/download with no -C -. Even with -C -, curl
+    sends a plain Range header without an If-Range check. If the file changed on
+    the server between attempts, curl joins the old first part to the new rest
+    without any warning.
+  - The file goes into a staging folder that is deleted when the download ends,
+    so nothing survives.
+
+  What adding it would take. This is my proposal, not built:
+  - Pinned fetches (sha256 known, explicit or from xin.lock) can resume safely.
+    Name the partial after the pinned sha256, use the same lock and GC as remote
+    partials, and run curl -C -. If the finished file's hash doesn't match,
+    delete it and download once more from the start. That costs at most one
+    extra full download and can never store bad data. It also works across
+    mirrors, since they must serve the same bytes.
+  - Unpinned first downloads shouldn't resume, or only with an If-Range header
+    using the ETag saved by the first attempt. Joining two versions of a file
+    there would get pinned as the real thing, which is worse than downloading
+    again.
+  - Git fetches stay as they are: git's protocol can't resume.
+  - Store::partial is keyed by an object Id today, so it would need a second
+    kind of key. The resume step goes before unpacking, so only the raw file
+    needs keeping.
+
+  I added this to the entry in docs/api_questions.md. Should I write up the
+  pinned-only version as a D-n proposal, or go ahead and build it?
+
+✻ Worked for 28s · done 9:28 AM
+
+❯ no, we're not doing taht.                                                     
+
+● Bash(python3 - <<'EOF'
+      p='docs/api_questions.md'…)
+  ⎿  Updated docs/api_questions.md +1
+      1072    checked. A URL fetch has at most one sha256 for the whole f
+            ile, and none before it is pinned.
+      1073    curl `-C -` sends a plain `Range` with no `If-Range`, so if
+             the file changed on the server, the
+      1074    two halves get joined without any warning. D-39 lists resum
+            able URL downloads under "not yet".
+      1075 +  Decided (2026-12-18): we won't add resuming for URL fetches
+           +.                                                            
+      1076  - **Refs:** D-39, D-51; `xin-sandbox/src/fetch.rs` (`download
+            `), `xin-store/src/store.rs` (`Store::partial`, `clear_partia
+            ls`, `recover`),
+      1077    `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`.
+
+● OK, we won't add it. URL fetches will keep downloading from the start each
+  time. I added a line to the entry in docs/api_questions.md saying we decided
+  against resuming URL fetches. The edit isn't committed.
+
+✻ Brewed for 3s · done 9:31 AM
