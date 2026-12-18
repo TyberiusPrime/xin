@@ -27,7 +27,8 @@ pub(crate) enum JobCmd {
     /// what it used, and its script. Objects are shown as paths into the store. `xin job log
     /// <job> --list` lists all runs.
     Show {
-        /// A job id.
+        /// A job id, or a path into the store (in `results/` or any other result view): the
+        /// job that has it as an output.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
@@ -128,6 +129,13 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             json,
         } => {
             let s = cx.open()?;
+            let job = match log::job_of_path(&s, results, &job)? {
+                Some((id, output)) => {
+                    eprintln!("{job}: output {output} of job {id}");
+                    id
+                }
+                None => job,
+            };
             let snap = resolve_given(&s, snap.as_deref())?;
             let how = match (script, json) {
                 (true, _) => ShowAs::Script,

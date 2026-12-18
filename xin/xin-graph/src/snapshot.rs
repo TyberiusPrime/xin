@@ -4,7 +4,7 @@
 //! version is done (or superseded), its result: what happened to every evaluated job, and
 //! the lock after.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,8 +12,8 @@ use std::process::{Command, Stdio};
 use fs_err as fs;
 
 use xin_store::{
-    ClaimOutcome, HistoryEntry, Ingested, Oh, Referenced, Report, Snap, Store, StoreError, Value,
-    passed,
+    ClaimOutcome, HistoryEntry, Ingested, Lock, Oh, Referenced, Report, Snap, Store, StoreError,
+    Value, passed,
 };
 
 use crate::eval::{Evaluation, Status};
@@ -94,6 +94,15 @@ pub fn begin(
     Ok((id, entry))
 }
 
+/// What the build for the graph program's reads (D-139) settled while the program ran: the
+/// snapshot of the graph the program then wrote records it too (D-126). Only final statuses.
+#[derive(Clone, Debug, Default)]
+pub struct Reads {
+    pub nodes: BTreeMap<String, Status>,
+    /// The lock keys each of its jobs used (D-100).
+    pub lock_used: BTreeMap<String, BTreeSet<Lock>>,
+}
+
 /// The version of `snap` is done (or superseded): record what happened to its jobs.
 pub fn finish(
     store: &Store,
@@ -101,38 +110,53 @@ pub fn finish(
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
 ) -> Result<(), Report<StoreError>> {
-    finish_with_view(store, snap, lock_after, eval, None)
+    finish_with_view(store, snap, lock_after, eval, None, None)
 }
 
-/// [`finish`], also recording the result view (D-60): where it went and what it left out.
+/// [`finish`], also recording the result view (D-60): where it went and what it left out, and
+/// the jobs built for the program's reads (D-139). A job in both is recorded as the build for
+/// reads settled it: that is where it ran; the build then found it cached.
 pub fn finish_with_view(
     store: &Store,
     snap: &Snap,
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
     view: Option<&ViewOutcome>,
+    reads: Option<&Reads>,
 ) -> Result<(), Report<StoreError>> {
-    let jobs: BTreeMap<String, Value> = eval
-        .nodes
-        .iter()
-        .map(|(id, st)| {
-            let mut e = job_entry(st);
-            // Not done when the build was interrupted (Ctrl-C): not superseded by a version.
-            if let (Value::Object(m), true, Status::Superseded { .. }) =
-                (&mut e, eval.interrupted, st)
-            {
-                m.insert("state".into(), Value::str("interrupted"));
-            }
-            // The lock entries it used (D-100).
-            if let (Value::Object(m), Some(keys)) = (&mut e, eval.lock_used.get(id)) {
-                m.insert(
-                    "lock".into(),
-                    Value::Array(keys.iter().map(|k| Value::id(*k)).collect()),
-                );
-            }
-            (id.clone(), e)
-        })
-        .collect();
+    let empty = Reads::default();
+    let reads = reads.unwrap_or(&empty);
+    let mut jobs: BTreeMap<String, Value> = BTreeMap::new();
+    for (id, st) in &eval.nodes {
+        if reads.nodes.contains_key(id) {
+            continue;
+        }
+        let mut e = job_entry(st);
+        // Not done when the build was interrupted (Ctrl-C): not superseded by a version.
+        if let (Value::Object(m), true, Status::Superseded { .. }) = (&mut e, eval.interrupted, st)
+        {
+            m.insert("state".into(), Value::str("interrupted"));
+        }
+        jobs.insert(id.clone(), e);
+    }
+    for (id, st) in &reads.nodes {
+        jobs.insert(id.clone(), job_entry(st));
+    }
+    // The lock entries each used (D-100), in either build.
+    for (id, e) in &mut jobs {
+        let keys: BTreeSet<Lock> = [eval.lock_used.get(id), reads.lock_used.get(id)]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        if let (Value::Object(m), false) = (e, keys.is_empty()) {
+            m.insert(
+                "lock".into(),
+                Value::Array(keys.iter().map(|k| Value::id(*k)).collect()),
+            );
+        }
+    }
     let mut result = vec![
         ("v", Value::Int(1)),
         // Jobs name the lock entries they used: a job without `lock` used none.

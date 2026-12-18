@@ -3,16 +3,18 @@
 
 use crate::format::{Block, human, outs, short, status};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
 use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
+use xin_graph::snapshot::Reads;
 use xin_graph::{Evaluation, Graph, Status};
 use xin_store::{Pass, Report, Snap, Store};
 
@@ -151,9 +153,49 @@ pub(crate) struct Rounds<'a> {
     store: &'a Store,
     root: PathBuf,
     budget: xin_graph::Budget,
+    /// What the build for the current run's reads settled (D-139), for the snapshot of the
+    /// graph that run writes (D-126).
+    reads: Mutex<Reads>,
+    /// …handed to that snapshot, until its version is done.
+    reads_of: Mutex<BTreeMap<Snap, Reads>>,
 }
 
-impl Rounds<'_> {
+impl<'a> Rounds<'a> {
+    pub(crate) fn new(
+        sup: &'a Supervisor,
+        store: &'a Store,
+        root: PathBuf,
+        budget: xin_graph::Budget,
+    ) -> Self {
+        Rounds {
+            sup,
+            store,
+            root,
+            budget,
+            reads: Mutex::default(),
+            reads_of: Mutex::default(),
+        }
+    }
+
+    /// The graph the program wrote has snapshot `snap`: what its reads' build settled is
+    /// recorded there when the version is done.
+    pub(crate) fn hand_reads_to(&self, snap: &Snap) {
+        let reads = std::mem::take(&mut *guard(&self.reads));
+        guard(&self.reads_of).insert(*snap, reads);
+    }
+
+    /// A new run of the program: what the last one's reads built goes to no snapshot.
+    pub(crate) fn forget_reads(&self) {
+        *guard(&self.reads) = Reads::default();
+    }
+
+    /// What the build for reads settled, for the snapshot `snap`: only jobs of its graph.
+    fn reads_for(&self, snap: &Snap, graph: &Graph) -> Option<Reads> {
+        let mut reads = guard(&self.reads_of).remove(snap)?;
+        reads.nodes.retain(|id, _| graph.nodes.contains_key(id));
+        Some(reads)
+    }
+
     /// Build the export `export` of the graph file `graph` into its view, quietly (D-78).
     /// `stop` stops it. `Err` is a message for the program.
     pub(crate) fn build(
@@ -164,7 +206,7 @@ impl Rounds<'_> {
     ) -> Result<(), String> {
         let text = fs::read_to_string(graph).map_err(|e| e.to_string())?;
         let g = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", graph.display()))?;
-        let failed = self.evaluate(g, export, stop, None, &|_, _| {})?;
+        let failed = self.evaluate(g, export, stop, None, &|_, _| {}, false)?;
         if stop.load(Ordering::SeqCst) {
             return Err("stopped".into());
         }
@@ -225,7 +267,7 @@ impl Rounds<'_> {
                     }
                     let g = parse_version(&text)?;
                     w.stores = stores_of(&g);
-                    self.evaluate(g, xin_py::IFD_EXPORT, halt, Some(&mut w), &tell)?;
+                    self.evaluate(g, xin_py::IFD_EXPORT, halt, Some(&mut w), &tell, true)?;
                     if let Some(e) = w.error.take() {
                         return Err(e);
                     }
@@ -240,7 +282,7 @@ impl Rounds<'_> {
 
     /// Evaluate `export` of `g`, quietly, with new versions from `watch`; `tell` hears of each
     /// job as it settles (also those a version carried over). Returns how many nodes of the
-    /// last version failed.
+    /// last version failed. `reads`: keep what settles for the snapshot (the build for reads).
     fn evaluate(
         &self,
         g: Graph,
@@ -248,7 +290,13 @@ impl Rounds<'_> {
         stop: &AtomicBool,
         watch: Option<&mut dyn xin_graph::eval::Watch>,
         tell: &dyn Fn(&str, &Status),
+        reads: bool,
     ) -> Result<usize, String> {
+        let keep = |id: &str, st: &Status| {
+            if reads && !matches!(st, Status::Superseded { .. }) {
+                guard(&self.reads).nodes.insert(id.to_owned(), st.clone());
+            }
+        };
         let targets = [export.to_owned()];
         let (store, root) = (self.store, self.root.as_path());
         let attached = g
@@ -290,6 +338,7 @@ impl Rounds<'_> {
             live: RefCell::new(None),
             current: RefCell::new(first.graph.clone()),
             before: RefCell::new(snapshot::Before::new(store)),
+            rounds: None,
         };
         let r = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -298,15 +347,25 @@ impl Rounds<'_> {
             watch,
             &mut |id, st| {
                 report.settled(id, st);
+                keep(id, st);
                 tell(id, st);
             },
             &mut |version, carried| {
                 report.started(version, carried);
                 for (id, st) in carried {
+                    keep(id, st);
                     tell(id, st);
                 }
             },
-            &mut |version, eval| report.done(version, eval),
+            &mut |version, eval| {
+                if reads {
+                    let mut r = guard(&self.reads);
+                    for (id, keys) in &eval.lock_used {
+                        r.lock_used.entry(id.clone()).or_default().extend(keys);
+                    }
+                }
+                report.done(version, eval)
+            },
         );
         refresh_roots(store, &attached, root, &report.current.borrow());
         r.map_err(|e| e.to_string())?;
@@ -458,12 +517,7 @@ fn run(
     // Before the program: the pins its builds for reads make are this snapshot's changes.
     let lock_path = root.join(LOCK);
     let lock_before = fs::read(&lock_path).ok();
-    let rounds = Rounds {
-        sup: &sup,
-        store: &store,
-        root: root.clone(),
-        budget: budget.clone(),
-    };
+    let rounds = Rounds::new(&sup, &store, root.clone(), budget.clone());
     let loaded = match load(
         program.as_deref(),
         &file,
@@ -479,6 +533,7 @@ fn run(
             watch_header();
             header_shown = true;
             match watch::until_loaded(e.watch, &status, &mut || {
+                rounds.forget_reads();
                 load(
                     program.as_deref(),
                     &file,
@@ -542,6 +597,7 @@ fn run(
         },
     )
     .pass()?;
+    rounds.hand_reads_to(&snap);
     let mut watcher = match watching {
         true => {
             let program = program
@@ -587,6 +643,7 @@ fn run(
         live: RefCell::new(None),
         current: RefCell::new(first.graph.clone()),
         before: RefCell::new(snapshot::Before::new(&store)),
+        rounds: Some(&rounds),
     };
     let result = xin_graph::eval::evaluate_versions(
         &ecx,
@@ -635,6 +692,8 @@ struct Progress<'a> {
     current: RefCell<Arc<Graph>>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
     before: RefCell<snapshot::Before<'a>>,
+    /// The program's builds: what its reads built goes into each version's snapshot (D-126).
+    rounds: Option<&'a Rounds<'a>>,
 }
 
 impl Progress<'_> {
@@ -682,9 +741,21 @@ impl Progress<'_> {
         let lock_after = fs::read(self.root.join(LOCK)).ok();
         let store = self.store;
         self.drained.set(eval.drained);
+        let reads = match (&snap, self.rounds) {
+            (Some(snap), Some(r)) => r.reads_for(snap, &version.graph),
+            _ => None,
+        };
         if eval.interrupted || eval.superseded {
             if let Some(snap) = &snap {
-                xin_graph::snapshot::finish(store, snap, lock_after.as_deref(), &eval).pass()?;
+                xin_graph::snapshot::finish_with_view(
+                    store,
+                    snap,
+                    lock_after.as_deref(),
+                    &eval,
+                    None,
+                    reads.as_ref(),
+                )
+                .pass()?;
             }
             if eval.interrupted {
                 self.interrupted(snap.as_ref(), &eval);
@@ -710,6 +781,7 @@ impl Progress<'_> {
                 lock_after.as_deref(),
                 &eval,
                 view.as_ref(),
+                reads.as_ref(),
             )
             .pass()?;
         }
@@ -1209,6 +1281,11 @@ pub(crate) fn host_line(e: &xin_graph::hosts::HostEvent) {
         }
     };
     println!("{}", style::status(&line));
+}
+
+/// A lock that a panic elsewhere doesn't poison for us: what it guards stays usable.
+fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

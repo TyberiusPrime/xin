@@ -1815,6 +1815,111 @@ async def main() -> None:
         panic!("a snapshot is an object")
     };
     assert_eq!(m.get("config_before"), Some(&xin_store::Value::Null));
+    // The snapshot records the job built for the read as that build left it (D-126): the
+    // build then found it cached.
+    assert_eq!(
+        job_state(&store, &history[0].snap, "f").as_deref(),
+        Some("fetched"),
+        "{out}"
+    );
+}
+
+/// The state a snapshot's result records for `job`.
+fn job_state(store: &xin_store::Store, snap: &xin_store::Snap, job: &str) -> Option<String> {
+    let Some(xin_store::Value::Object(r)) = store.snapshot_result(snap).unwrap() else {
+        panic!("no result for the snapshot")
+    };
+    let Some(xin_store::Value::Object(jobs)) = r.get("jobs") else {
+        panic!("a result has jobs")
+    };
+    match jobs.get(job)? {
+        xin_store::Value::Object(j) => match j.get("state") {
+            Some(xin_store::Value::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// D-126: a job built only for a read, which no target needs, is in the snapshot too; one a
+/// target needs as well is recorded as the build for reads left it (built), not as the build
+/// then found it (cached).
+#[test]
+fn jobs_built_for_reads_alone_are_in_the_snapshot() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let served = tmp.path().join("served.txt");
+    fs::write(&served, "hello").unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    busybox_base(&dir);
+    fs::write(
+        dir.join("xinfile.py"),
+        format!(
+            r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+f = xin.fetch("f", url="file://{}")
+b = sh.build("b", script="echo b > out.txt", export=True)
+
+
+async def main() -> None:
+    await xin.read_text(b, "out.txt")
+    xin.literal("note", await xin.read_text(f), export=True)
+"#,
+            served.display()
+        ),
+    )
+    .unwrap();
+    let o = xin(&dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let store = xin_store::Store::open(&dir.join(".xin/store"), None).unwrap();
+    let history = store.history().unwrap();
+    assert_eq!(history.len(), 1, "{out}");
+    let snap = &history[0].snap;
+    assert_eq!(
+        job_state(&store, snap, "f").as_deref(),
+        Some("fetched"),
+        "{out}"
+    );
+    assert_eq!(
+        job_state(&store, snap, "note").as_deref(),
+        Some("written"),
+        "{out}"
+    );
+    // Its pin is the snapshot's too (D-100).
+    let Some(xin_store::Value::Object(r)) = store.snapshot_result(snap).unwrap() else {
+        panic!("no result")
+    };
+    let Some(xin_store::Value::Object(jobs)) = r.get("jobs") else {
+        panic!("no jobs")
+    };
+    let Some(xin_store::Value::Object(f)) = jobs.get("f") else {
+        panic!("no f")
+    };
+    assert!(
+        matches!(f.get("lock"), Some(xin_store::Value::Array(a)) if !a.is_empty()),
+        "{f:?}"
+    );
+    // And the commands that look jobs up find it, by id or by its output's path.
+    let o = xin(&dir, &["job", "history", "f"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let Some(xin_store::Value::Object(outs)) = f.get("outputs") else {
+        panic!("no outputs")
+    };
+    let Some(xin_store::Value::Str(oh)) = outs.get("out") else {
+        panic!("no out")
+    };
+    let path = store.object_path(&xin_store::Oh::parse(oh).unwrap());
+    let o = xin(&dir, &["job", "history", path.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("output out of job f"),
+        "{out}"
+    );
 }
 
 /// A project with a busybox base (`sh`, `sleep`, `echo`, `false`) in `base/`.

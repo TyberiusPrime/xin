@@ -306,7 +306,8 @@ Usage: xin job show [OPTIONS] <JOB>
 
 Arguments:
   <JOB>
-          A job id
+          A job id, or a path into the store (in `results/` or any other result view): the job that
+          has it as an output
 
 Options:
       --snap <SNAP>

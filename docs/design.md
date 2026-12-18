@@ -3839,7 +3839,8 @@ before its own, in `xin snapshot list`, `xin job history` and `HEAD~n`.
   each round with it and their supervisor: `evaluate_versions` on the round's graph, the
   export `xin-ifd`, quiet (D-78), into its view (D-112). The editors' build (D-102) too.
 - **No snapshot for a round.** The final graph holds every job a round built (a round's graph
-  is the graph so far), so the build's snapshot records them. Their execution records name no
+  is the graph so far), and the build's snapshot records them (D-145: also those its target
+  doesn't need). Their execution records name no
   snapshot. The snapshot's lock before is read before the program runs, so the pins its rounds
   made show as its changes.
 - **GC:** what a round made stays protected by the build's temp roots until the process ends
@@ -4438,3 +4439,24 @@ them too"); a pinned fetch whose object is gone is downloaded again and checked 
     out the base too, if it is one: the reviewer's project has it.
 - **Not done:** `xin job show` lists a left-out output's path without saying it is absent, and
   `xin snapshot link` says "only on a remote?" for it.
+
+**D-145. A snapshot records the jobs built for the program's reads** (implemented: `Reads` and
+`finish_with_view` in `xin-graph/src/snapshot.rs`, `Rounds::hand_reads_to` in
+`xin-cli/src/build.rs`; the tests `rounds_write_no_snapshot`,
+`jobs_built_for_reads_alone_are_in_the_snapshot`; refines D-126, D-139). D-126 said the build's
+snapshot records every job a round built, as the final graph holds them all. But a snapshot
+records what its evaluation visited, which is the target export and what it needs: a job built
+only for a read (a lock or the sources behind `await env(…)`, an export nothing uses) was in the
+graph, its outputs in the store, and in no snapshot. `xin job show`, `xin job history` and
+`xin snapshot diff` didn't know it, and GC kept it only until the process ended.
+- **The build for reads keeps what it settles** (final statuses, not superseded ones) and the
+  lock keys its jobs used. The graph the run then writes gets them with its snapshot, and
+  its result records them next to the build's jobs, only those of its graph.
+- **A job in both is recorded as the build for reads settled it:** that is where it ran (built,
+  pinned); the build then found it cached. Its lock keys are the union of both.
+- **Every run of the program starts afresh** (`xin watch`, and `xin build` waiting for a broken
+  program): what an earlier run's reads built goes to no snapshot.
+- **No snapshot, no record:** a program that fails or is stopped (Ctrl-C while it runs) writes
+  no graph and so no snapshot, as before; its jobs' runs are in `x/`. Ctrl-C once the program is
+  done stops the build, whose snapshot records them as above.
+- `xin job show` takes a path into the store too, as `xin job history` does.

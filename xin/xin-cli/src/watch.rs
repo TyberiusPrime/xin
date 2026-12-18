@@ -326,7 +326,12 @@ impl<'a> FileWatch<'a> {
                 ephemeral: &graph.ephemeral_jobs(),
             },
         ) {
-            Ok((snap, _)) => snap,
+            Ok((snap, _)) => {
+                if let Some(r) = self.rounds {
+                    r.hand_reads_to(&snap);
+                }
+                snap
+            }
             Err(e) => {
                 eprintln!("xin: can't write a snapshot: {e}");
                 return None;
@@ -436,6 +441,10 @@ impl FileWatch<'_> {
                 for (f, fp) in &mut p.made_from {
                     *fp = xin_py::fingerprint(f);
                 }
+            }
+            // What an earlier run's reads built belongs to no snapshot of this run.
+            if let Some(r) = self.rounds {
+                r.forget_reads();
             }
             let stopper = Arc::new(Stopper::default());
             let (r, loaded, why) = std::thread::scope(|scope| {
