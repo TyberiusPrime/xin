@@ -4221,3 +4221,47 @@ export; views that no build writes again (`xin-results@<name>/`) stayed broken.
   (`-live` views have none), and would remove links that resolve but whose source can't be
   re-resolved (an in-project reference's stub still names the old path until the next build).
 
+
+**D-139. Reads are answered as their jobs finish, not by rounds** (proposed; refines D-67,
+D-74, D-110, D-126). An IFD round answered all the reads asked before the program waited, once
+all of them were built: chains gathered side by side moved in lockstep, each step as slow as the
+slowest chain's, and a program took the sum over its rounds of each round's slowest job. Now
+each read is answered when its own job is done, and the program goes on with it while the rest
+build.
+- **One IFD build for the whole run of the program.** When the program waits (no task can go
+  on), it sends the reads it asked since it last waited (as before: one message, so the builds
+  they need are known together). xin adds them to a build that runs while the program does:
+  each message is a new version of its graph (D-53): the graph so far (the union of what the
+  messages sent: a node read and what it needs can't change, D-67) with the export `xin-ifd`
+  of every output asked so far. What runs keeps running; what is done stays done.
+- **The program asks for answers.** Sending reads gets no reply; when the program waits it asks
+  (`wait`), and xin replies with every answer it has, at once if it has one, else when the
+  next job is done. So the pipe stays one request, one reply, as the program sees it: an answer
+  never arrives while it waits for code or a `use`. A read of an ingest or a reference needs no
+  build and is answered at the next `wait`; so is one of a job already done.
+- **A failed job fails the program, at once.** The first job of the IFD build that fails (or
+  can't be built: a dependency failed, a pin differs) answers its reads with the failure, and
+  stops the build: running jobs are cancelled (as by Ctrl-C) and every other read, waiting or
+  asked later, is answered with "stopped: <job> failed". The program ends at the next await, with
+  the read's line; it doesn't wait for the rest. Which failure it sees first depends on timing.
+- **`xin.use(node)`** waits for its job in the same build: what runs meanwhile goes on, and
+  answers that come are kept for the next `wait`.
+- **The end of the program ends the build:** jobs still running for reads never awaited are
+  cancelled. A stop (Ctrl-C, a save under `xin watch`, D-110) stops it too.
+- **Stores and remotes** are opened for the build's first version. A later version naming other
+  stores or remotes starts a build of its own once the current one is done (rare: stores are
+  declared before reads).
+- **`xin eval`** (no supervisor, D-126): each message is built by a child `xin build` of the
+  export so far, one after the other, and its reads answered when it ends: the old rounds, with
+  the same protocol.
+- **Reporting:** `--- IFD: building <jobs>` when reads ask for jobs not asked before, the
+  build's failures as before (quiet, D-78), and at the end how long the program waited for
+  answers, of its time. There are no round numbers.
+- **Answers point into the store:** a job's outputs as its status names them (store objects,
+  Nix paths), not the view, which a later version rewrites. `.xin/views/xin-ifd/` is still
+  written when a version is done (D-112).
+- Long jobs behind reads are the user's choice: under `xin watch` a save restarts the program
+  and its build (D-110), as before.
+- Not: sending each read the moment it is asked. The program's own time is short next to the
+  builds; sending when it waits keeps one graph check per batch, and the reads of one step go
+  together.
