@@ -679,12 +679,15 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
         _core.USED_NODES[loc] = job if out == "out" else f"{job}:{out}"  # its frames are the user's
         nm = name or job.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
         if kind is None:
-            raise XinError(f"xin.use: {job}:{out} is neither a .py file nor a directory\n{where(stack, 'used')}")
+            raise XinError(f"xin.use: nothing to import from {job}:{out}: it has nothing at {loc}\n{where(stack, 'used')}")
         if kind == "dir" and os.path.join(loc, "__init__.py") not in _code.SOURCES:
             if os.path.join(loc, f"{nm}.py") in _code.SOURCES:
                 loc = os.path.join(loc, f"{nm}.py")
             else:
-                raise XinError(f"xin.use: {job}:{out} has neither __init__.py nor {nm}.py\n{where(stack, 'used')}")
+                raise XinError(
+                    f"xin.use: nothing to import from {job}:{out}: it is a directory ({loc}) with neither "
+                    f"__init__.py nor {nm}.py in it (name= picks another module name)\n{where(stack, 'used')}"
+                )
         code = Code(nm, Output(job, out))
     if not nm.isidentifier():
         raise XinError(f"xin.use: {nm!r} is not a module name; pass name=\n{where(stack, 'used')}")

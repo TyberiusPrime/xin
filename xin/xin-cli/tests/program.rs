@@ -1915,6 +1915,24 @@ fn use_of_an_ingest_needs_no_round() {
     );
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     assert!(graph.contains(r#""lib/helper.py""#), "{graph}");
+
+    // A path that isn't there: said so, with where it pointed.
+    fs::write(
+        dir.join("xinfile.py"),
+        "import xin\nxin.use(xin.ingest(\"kit\", \"lib/../../kit/\"))\n",
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let gone = dir.parent().unwrap().join("kit");
+    assert!(
+        out.contains(&format!(
+            "xin.use: nothing to import from kit: it is xin.ingest(\"lib/../../kit/\"), and {} doesn't exist",
+            gone.display()
+        )) && out.contains("xinfile.py:2"),
+        "{out}"
+    );
 }
 
 /// `xin.store(name, local=True)`: the name stands for the project store, so jobs that name it

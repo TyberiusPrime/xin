@@ -373,12 +373,12 @@ impl Parent<'_> {
     /// Where an ingest or reference node's data is: read where it is, no build needed. Its
     /// content is the file at its path now, which is what the build then ingests (or checks
     /// against the pin). `None` for other nodes.
-    fn leaf(&self, graph: &Value, job: &str) -> Option<PathBuf> {
+    fn leaf<'g>(&self, graph: &'g Value, job: &str) -> Option<(&'g str, &'g str, PathBuf)> {
         let node = get(get(graph, "nodes")?, job)?;
         match get(node, "kind") {
             Some(Value::Str(k)) if k == "ingest" || k == "reference" => {
                 match get(get(node, "drv")?, "path") {
-                    Some(Value::Str(p)) => Some(self.root.join(p)),
+                    Some(Value::Str(p)) => Some((k, p, self.root.join(p))),
                     _ => None,
                 }
             }
@@ -437,7 +437,7 @@ impl Parent<'_> {
             );
             let listing = matches!(get(r, "ls"), Some(Value::Bool(true)));
             let base = match (self.leaf(graph, job), &built) {
-                (Some(src), _) => src,
+                (Some((_, _, src)), _) => src,
                 (None, Err(why)) => {
                     answers.push(err(format!("building {job} for xin.read failed: {why}")));
                     continue;
@@ -523,7 +523,14 @@ impl Parent<'_> {
         self.sources(field(msg, "graph")?);
         // An ingest or reference is the project's file: served from there, as `xin.use("lib/x.py")`
         // is, without an IFD round (its content is what the build then ingests).
-        if let Some(p) = self.leaf(field(msg, "graph")?, job) {
+        if let Some((kind, path, p)) = self.leaf(field(msg, "graph")?, job) {
+            if fs::symlink_metadata(&p).is_err() {
+                return Ok(err(format!(
+                    "xin.use: nothing to import from {job}: it is xin.{kind}({path:?}), and {} \
+                     doesn't exist",
+                    lexical(&p).display()
+                )));
+            }
             let p = fs::canonicalize(&p).unwrap_or(p);
             return Ok(match code_at(&p) {
                 Ok((Value::Object(mut reply), files)) => {
@@ -578,6 +585,23 @@ impl Parent<'_> {
         fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
         self.host.ifd(self.rounds, &jobs, &file)
     }
+}
+
+/// `p` with `.` and `..` taken out, without asking the filesystem: what a path given as
+/// `../../kit` means, to say where it pointed when nothing is there.
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The code at `p`: `{"file": text}`, `{"package": {relative path: text}}` (its `.py` files,
