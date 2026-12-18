@@ -1075,3 +1075,19 @@ Format per entry:
   Decided (2026-12-18): we won't add resuming for URL fetches.
 - **Refs:** D-39, D-51; `xin-sandbox/src/fetch.rs` (`download`), `xin-store/src/store.rs` (`Store::partial`, `clear_partials`, `recover`),
   `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`.
+
+## When does an IFD round start?
+
+- **Q:** Does async collect all futures and hand them off at the first `await`, or only when no
+  coroutine can continue?
+- **A:** Only when no coroutine can continue. A read is queued as soon as it's made
+  (`start_read` appends to the pending list) and schedules `_check` on the event loop. The first
+  `await` only suspends its coroutine. `_check` reschedules itself while the loop's ready queue
+  is non-empty, so it flushes only when every task is blocked: all pending reads go to xin in one
+  request, which is one round. A round is counted only if some read needs a build, fetch or nix
+  node (ingest and reference reads need none), even when that node is cached. `xin.use` is a
+  synchronous round of its own. Under `xin build`/`xin watch`, rounds are evaluated in xin's own
+  process (no child process, no snapshot); only `xin eval` still runs each round as a child
+  `xin build`.
+- **Refs:** D-74, D-126; `xin-py/py/xin/_core.py` (`start_read`, `_check`), `xin-py/src/lib.rs`
+  (`Parent::read`, `build`), `xin-cli/src/program.rs` (`build_export`).
