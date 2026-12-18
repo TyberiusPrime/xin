@@ -4465,4 +4465,9 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   done stops the build, whose snapshot records them as above.
 - `xin job show` takes a path into the store too, as `xin job history` does. A path to one of
   a snapshot's own objects (its graph, `xin.lock` before or after, a file the program was made
-  from) says which, instead of "no job has it as an output".
+  from) is no error: `job show`, `job history` and `job log` say what it is in `job show`'s
+  columns (`object`, `oh`, `is`, `see`: the `xin snapshot show` that prints it).
+- **`xin job show` of a leaf** (fetched, written, ingested, referenced, resolved; a failed
+  fetch) shows what it has instead of failing for want of a script: state, trace, exports, ih
+  and recipe if any, `from` (a fetch's URL, an ingest's path), `nix` (a Nix path), outputs and
+  its latest run. `--script` still says it has none.

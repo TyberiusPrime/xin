@@ -219,14 +219,18 @@ pub(crate) fn path_object(results: &Path, what: &str) -> Option<Oh> {
         })
 }
 
+/// What a path into the store given for a job id is.
+pub(crate) enum PathIs {
+    /// Output `output` of job `job` (its latest appearance).
+    Output { job: String, output: String },
+    /// One of a snapshot's own objects, not a job's output.
+    Snapshot(SnapshotPart),
+}
+
 /// For commands that take a job id: when `what` is not a job of the history (nor a glob) but a
-/// path into the store, the id of the job whose output it is (its latest appearance), and which
-/// output. `None` when `what` is to be taken as a job id.
-pub(crate) fn job_of_path(
-    store: &Store,
-    results: &Path,
-    what: &str,
-) -> Res<Option<(String, String)>> {
+/// path into the store, what it is: the output of a job (its latest appearance), or one of a
+/// snapshot's own objects. `None` when `what` is to be taken as a job id.
+pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Option<PathIs>> {
     if xin_graph::glob::is_glob(what) || crate::snapshot::latest_job(store, what)?.is_some() {
         return Ok(None);
     }
@@ -249,16 +253,16 @@ pub(crate) fn job_of_path(
                 if let Value::Str(s) = v
                     && crate::snapshot::parse_id::<Oh>(s) == Some(oh)
                 {
-                    return Ok(Some((id.clone(), name.clone())));
+                    return Ok(Some(PathIs::Output {
+                        job: id.clone(),
+                        output: name.clone(),
+                    }));
                 }
             }
         }
     }
-    if let Some(part) = snapshot_part(store, &oh)? {
-        return Err(err!(
-            "{what} is object oh_{}: {part}, not a job's output",
-            short(&oh)
-        ));
+    if let Some(part) = SnapshotPart::find(store, &oh)? {
+        return Ok(Some(PathIs::Snapshot(part)));
     }
     Err(err!(
         "{what} is object oh_{}, but no job in the history has it as an output",
@@ -266,40 +270,122 @@ pub(crate) fn job_of_path(
     ))
 }
 
-/// What a snapshot keeps `oh` as, if it isn't a job's output: its graph, `xin.lock` before or
-/// after its build, or a file the program was made from. The latest snapshot that has it.
-fn snapshot_part(store: &Store, oh: &Oh) -> Res<Option<String>> {
-    let is = |v: Option<&Value>| matches!(v, Some(Value::Str(s)) if crate::snapshot::parse_id::<Oh>(s) == Some(*oh));
-    let mut seen = std::collections::BTreeSet::new();
-    for e in store.history().pass()?.iter().rev() {
-        if !seen.insert(e.snap) {
-            continue;
+/// One of a snapshot's own objects: its graph, `xin.lock` before or after its build, or a file
+/// the graph program was made from.
+pub(crate) struct SnapshotPart {
+    pub oh: Oh,
+    pub snap: Snap,
+    pub kind: Part,
+}
+
+pub(crate) enum Part {
+    Graph,
+    LockBefore,
+    LockAfter,
+    /// The file's path, as the snapshot records it.
+    Source(String),
+}
+
+impl SnapshotPart {
+    /// What `oh` is to the latest snapshot that keeps it, if one does.
+    pub(crate) fn find(store: &Store, oh: &Oh) -> Res<Option<SnapshotPart>> {
+        let is = |v: Option<&Value>| matches!(v, Some(Value::Str(s)) if crate::snapshot::parse_id::<Oh>(s) == Some(*oh));
+        let mut seen = std::collections::BTreeSet::new();
+        for e in store.history().pass()?.iter().rev() {
+            if !seen.insert(e.snap) {
+                continue;
+            }
+            let Ok(Value::Object(m)) = store.snapshot(&e.snap) else {
+                continue;
+            };
+            let kind = if is(m.get("graph")) {
+                Part::Graph
+            } else if is(m.get("config_before")) {
+                Part::LockBefore
+            } else if is(m.get("config_after")) {
+                Part::LockAfter
+            } else if let Some(Value::Object(sources)) = m.get("sources")
+                && let Some((path, _)) = sources.iter().find(|(_, v)| is(Some(v)))
+            {
+                Part::Source(path.clone())
+            } else {
+                continue;
+            };
+            return Ok(Some(SnapshotPart {
+                oh: *oh,
+                snap: e.snap,
+                kind,
+            }));
         }
-        let Ok(Value::Object(m)) = store.snapshot(&e.snap) else {
-            continue;
-        };
-        let snap = crate::format::snap8(&e.snap);
-        if is(m.get("graph")) {
-            return Ok(Some(format!(
-                "the graph of snapshot {snap} (`xin snapshot show {snap} --graph`)"
-            )));
-        }
-        if is(m.get("config_before")) {
-            return Ok(Some(format!("xin.lock as snapshot {snap}'s build began")));
-        }
-        if is(m.get("config_after")) {
-            return Ok(Some(format!("xin.lock as snapshot {snap}'s build ended")));
-        }
-        if let Some(Value::Object(sources)) = m.get("sources")
-            && let Some((path, _)) = sources.iter().find(|(_, v)| is(Some(v)))
-        {
-            return Ok(Some(format!(
-                "{path}, a file the graph program of snapshot {snap} was made from (`xin snapshot show {snap} --source {}`)",
-                xin_graph::shell_word(path)
-            )));
-        }
+        Ok(None)
     }
-    Ok(None)
+
+    /// `label  value` lines, as `xin job show` prints a job.
+    pub(crate) fn lines(&self, store: &Store) -> Vec<(&'static str, String)> {
+        let snap = crate::format::snap8(&self.snap);
+        let mut l = vec![
+            (
+                "object",
+                crate::job::shown_path(&store.object_path(&self.oh), ""),
+            ),
+            ("oh", format!("oh_{}", self.oh.digest.to_hex())),
+        ];
+        match &self.kind {
+            Part::Graph => {
+                l.push(("is", format!("the graph of snapshot {snap}")));
+                l.push(("see", format!("xin snapshot show {snap} --graph")));
+            }
+            Part::LockBefore | Part::LockAfter => {
+                let when = match self.kind {
+                    Part::LockBefore => "before",
+                    _ => "after",
+                };
+                l.push((
+                    "is",
+                    format!("xin.lock {when} the build of snapshot {snap}"),
+                ));
+                l.push(("see", format!("xin snapshot show {snap}")));
+            }
+            Part::Source(path) => {
+                l.push((
+                    "is",
+                    format!("a file the graph program of snapshot {snap} was made from"),
+                ));
+                l.push(("file", path.clone()));
+                l.push((
+                    "see",
+                    format!(
+                        "xin snapshot show {snap} --source {}",
+                        crate::job::word(path)
+                    ),
+                ));
+            }
+        }
+        l
+    }
+
+    /// For `--json`: full ids, an absolute path.
+    pub(crate) fn json(&self, store: &Store) -> Value {
+        let (is, source) = match &self.kind {
+            Part::Graph => ("graph", None),
+            Part::LockBefore => ("config_before", None),
+            Part::LockAfter => ("config_after", None),
+            Part::Source(p) => ("source", Some(p)),
+        };
+        let mut m = vec![
+            (
+                "object",
+                Value::str(crate::job::abs_path(&store.object_path(&self.oh))),
+            ),
+            ("oh", Value::id(self.oh)),
+            ("snapshot", Value::id(self.snap)),
+            ("is", Value::str(is)),
+        ];
+        if let Some(p) = source {
+            m.push(("source", Value::str(p)));
+        }
+        Value::object(m)
+    }
 }
 
 /// A field of an execution record's measured usage (`resources.used`, D-32).
@@ -587,6 +673,13 @@ pub fn log(
         Target::Object(oh) => {
             let producers = store.producers(&oh).pass()?;
             if producers.is_empty() {
+                // One of a snapshot's own objects: no job made it, so no log; what it is.
+                if let Some(part) = SnapshotPart::find(store, &oh)? {
+                    for (head, text) in part.lines(store) {
+                        writeln!(err, "{head:<9}{text}").pass()?;
+                    }
+                    return Ok(true);
+                }
                 writeln!(err, "oh_{}: no producer recorded", short(&oh)).pass()?;
             }
             for p in producers {

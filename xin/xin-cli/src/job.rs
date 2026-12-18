@@ -129,19 +129,34 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
             json,
         } => {
             let s = cx.open()?;
-            let job = match log::job_of_path(&s, results, &job)? {
-                Some((id, output)) => {
-                    eprintln!("{job}: output {output} of job {id}");
-                    id
-                }
-                None => job,
-            };
-            let snap = resolve_given(&s, snap.as_deref())?;
             let how = match (script, json) {
                 (true, _) => ShowAs::Script,
                 (_, true) => ShowAs::Json,
                 _ => ShowAs::Text,
             };
+            let job = match log::job_of_path(&s, results, &job)? {
+                Some(log::PathIs::Output { job: id, output }) => {
+                    eprintln!("{job}: output {output} of job {id}");
+                    id
+                }
+                // Not a job's: what it is, in a job's place.
+                Some(log::PathIs::Snapshot(part)) => {
+                    match how {
+                        ShowAs::Script => {
+                            return Err(err!("{job} is not a job's output: it has no script"));
+                        }
+                        ShowAs::Json => std::io::Write::write_all(
+                            &mut std::io::stdout(),
+                            &part.json(&s).pretty(),
+                        )
+                        .pass()?,
+                        ShowAs::Text => print_lines(&part.lines(&s)),
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                None => job,
+            };
+            let snap = resolve_given(&s, snap.as_deref())?;
             show(&s, &job, snap.as_ref(), how)?;
             true
         }
@@ -185,9 +200,14 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
         JobCmd::History { job, limit } => {
             let s = cx.open()?;
             let job = match log::job_of_path(&s, results, &job)? {
-                Some((id, output)) => {
+                Some(log::PathIs::Output { job: id, output }) => {
                     eprintln!("{job}: output {output} of job {id}");
                     id
+                }
+                // Not a job's: no history of its own, but what it is.
+                Some(log::PathIs::Snapshot(part)) => {
+                    print_lines(&part.lines(&s));
+                    return Ok(ExitCode::SUCCESS);
                 }
                 None => job,
             };
@@ -287,7 +307,7 @@ fn exports_of(store: &Store, snap: &Snap, job: &str) -> Vec<String> {
 
 /// A path for a person: relative to the current directory when it is inside it, else absolute
 /// (D-79), with `suffix` appended; a link on a terminal (D-81).
-fn shown_path(abs: &Path, suffix: &str) -> String {
+pub(crate) fn shown_path(abs: &Path, suffix: &str) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
     let abs = if abs.is_absolute() {
         abs.to_path_buf()
@@ -302,7 +322,7 @@ fn shown_path(abs: &Path, suffix: &str) -> String {
 }
 
 /// Absolute, for `--json`.
-fn abs_path(p: &Path) -> String {
+pub(crate) fn abs_path(p: &Path) -> String {
     if p.is_absolute() {
         p.display().to_string()
     } else {
@@ -339,7 +359,7 @@ pub(crate) fn kept_dir(store: &Store, rel: &str) -> String {
 }
 
 /// An argument as text for a person: as it is when the shell would take it so, else quoted.
-fn word(a: &str) -> String {
+pub(crate) fn word(a: &str) -> String {
     let plain = !a.is_empty()
         && a.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._+@%=,:/-".contains(&b));
@@ -502,6 +522,133 @@ fn ran_text(r: &Entry) -> String {
     )
 }
 
+/// A node xin runs no script for: a fetch, a literal, an ingest, a reference, a Nix path.
+fn is_leaf(store: &Store, j: &Entry) -> bool {
+    if matches!(
+        s(j, "state"),
+        "resolved" | "fetched" | "ingested" | "written" | "referenced"
+    ) {
+        return true;
+    }
+    // A fetch that failed.
+    let recipe = parse_id::<Ih>(s(j, "ih")).and_then(|ih| store.recipe(&ih).ok().flatten());
+    matches!(recipe, Some(Value::Object(m)) if m.get("kind") == Some(&Value::str("fetch")))
+}
+
+/// `xin job show` for a leaf ([`is_leaf`]): where its content came from instead of a recipe.
+fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry, how: ShowAs) -> Res<()> {
+    let state = s(j, "state");
+    let ih = parse_id::<Ih>(s(j, "ih"));
+    let runs = match &ih {
+        Some(ih) => records(store, ih)?,
+        None => Vec::new(),
+    };
+    let outs = outputs(j);
+    // Where the content came from: a fetch's URL (its latest run's), an ingest's path.
+    let from = match runs.last().map(|r| s(r, "source")) {
+        Some(src) if !src.is_empty() => Some(src.to_owned()),
+        _ => outs.values().find_map(|oh| {
+            store.producers(oh).ok()?.into_iter().find_map(|p| match p {
+                xin_store::Producer::Ingest { path, .. } => {
+                    Some(String::from_utf8_lossy(&path).into_owned())
+                }
+                xin_store::Producer::Job(_) => None,
+            })
+        }),
+    };
+    let nix_path = s(j, "nix_path");
+    let declared = crate::snapshot::declared_stack(store, snap, job);
+    let exports = exports_of(store, snap, job);
+    if how == ShowAs::Json {
+        let strs = |v: &[String]| Value::Array(v.iter().map(Value::str).collect());
+        let opt = |v: Option<String>| v.map_or(Value::Null, Value::str);
+        let mut m: BTreeMap<String, Value> = BTreeMap::new();
+        let mut put = |k: &str, v: Value| {
+            m.insert(k.to_owned(), v);
+        };
+        put("job", Value::str(job));
+        put("state", Value::str(state));
+        if !s(j, "why").is_empty() {
+            put("why", Value::str(s(j, "why")));
+        }
+        put("snapshot", Value::str(snap.to_string()));
+        put("declared", strs(&declared));
+        put("exports", strs(&exports));
+        put("ih", ih.map_or(Value::Null, Value::id));
+        put("from", opt(from));
+        if !nix_path.is_empty() {
+            put("nix_path", Value::str(nix_path));
+        }
+        let outputs = outs.iter().map(|(o, oh)| {
+            (
+                o.clone(),
+                Value::object([
+                    ("oh", Value::id(*oh)),
+                    ("path", Value::str(abs_path(&store.object_path(oh)))),
+                ]),
+            )
+        });
+        put("outputs", Value::object(outputs));
+        put("runs", Value::Int(runs.len() as i64));
+        put(
+            "latest_run",
+            runs.last().cloned().map_or(Value::Null, Value::Object),
+        );
+        std::io::Write::write_all(&mut std::io::stdout(), &Value::Object(m).pretty()).pass()?;
+        return Ok(());
+    }
+    let why = s(j, "why").lines().next().unwrap_or("");
+    println!("job      {job}");
+    println!(
+        "state    {state}{}  (snapshot {})",
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        },
+        snap8(snap)
+    );
+    let mut col = Column::new();
+    let trace = declared.iter().map(String::as_str).collect::<Vec<_>>();
+    for l in xin_graph::format::trace_lines(&trace) {
+        col.line("trace", &l);
+    }
+    if !exports.is_empty() {
+        println!("exports  {}", exports.join(", "));
+    }
+    if let Some(ih) = &ih {
+        println!("ih       {ih}");
+        if store.recipe(ih).pass()?.is_some() {
+            println!("recipe   {}", shown_path(&store.recipe_path(ih), ""));
+        }
+    }
+    if let Some(from) = &from {
+        println!("from     {from}");
+    }
+    if !nix_path.is_empty() {
+        println!("nix      {nix_path}");
+    }
+    let mut col = Column::new();
+    let width = outs.keys().map(String::len).max().unwrap_or(0);
+    for (o, oh) in &outs {
+        col.line(
+            "outputs",
+            &format!("{o:<width$}  {}", shown_path(&store.object_path(oh), "")),
+        );
+    }
+    if let Some(r) = runs.last() {
+        println!("ran      {}  (run {n} of {n})", ran_text(r), n = runs.len());
+    }
+    Ok(())
+}
+
+/// `label  value` lines, in the column `xin job show` uses.
+pub(crate) fn print_lines(lines: &[(&str, String)]) {
+    for (head, text) in lines {
+        Column::new().line(head, text);
+    }
+}
+
 /// Print `head` (padded to the column) before the first line, blanks before the rest.
 struct Column {
     first: bool,
@@ -532,6 +679,9 @@ pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<(
             None => return Err(e),
         },
     };
+    if how != ShowAs::Script && is_leaf(store, &j) {
+        return show_leaf(store, job, &snap, &j, how);
+    }
     let (ih, recipe) = the_recipe(store, &j, job)?;
     let (script, args) = match xin_sandbox::split_script(&recipe.argv) {
         Some((s, a)) => (Some(String::from_utf8_lossy(s).into_owned()), a.to_vec()),

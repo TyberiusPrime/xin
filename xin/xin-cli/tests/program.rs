@@ -1944,7 +1944,14 @@ async def main() -> None:
     let o = xin(&dir, &["job", "show", path.to_str().unwrap()]);
     let out = text(&o);
     assert!(
-        !o.status.success() && out.contains(": the graph of snapshot "),
+        o.status.success() && out.contains("\nis       the graph of snapshot "),
+        "{out}"
+    );
+    // A fetch shows where it came from, as a job does its recipe.
+    let o = xin(&dir, &["job", "show", "f"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("state    fetched") && out.contains("from     file://"),
         "{out}"
     );
 }
