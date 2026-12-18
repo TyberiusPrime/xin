@@ -110,6 +110,11 @@ use one revision, so their packages are shared, say so in the project:
 xin.follow("nixpkgs", "github:NixOS/nixpkgs/<commit>")
 ```
 
+This changes the `xin.flake("nixpkgs", …)` calls, the project's and every library's, and
+nothing on the Nix side: a flake's own inputs stay as its `flake.lock` pins them. A
+`xin.flake("labtools", …)` whose packages are built from its own nixpkgs keeps building them
+from that one, whatever `nixpkgs` follows.
+
 ## A package's version in the program
 
 ```python

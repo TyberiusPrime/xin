@@ -4202,6 +4202,15 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-17~~ Out of scope: cluster nodes without systemd/cgroup delegation (a getrusage + affinity
   tier, SLURM integration).
 - ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).
+- **Q-19. Overriding a flake's inputs, and who decides a library's flakes.** `xin.follow`
+  (D-64) rewrites the url of every `xin.flake` of a name and nothing else: a flake's own inputs
+  (its `flake.lock`) aren't touched, so `labtools` still builds from its own nixpkgs. Overrides
+  per flake belong in `xin.flake` (its inputs, as Nix's `--override-input` /
+  `inputs.x.inputs.nixpkgs.follows`), not in `follow`. And `follow` itself is the base
+  composition problem again (D-16, D-65): a global switch by name, where the caller can't pick
+  per library and a library can't take its flake from the caller (as `xin.CALLER` does for
+  the base). Open: the form of input overrides in `xin.flake`, and whether a library's flakes
+  should be passed in like its base rather than matched by name.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

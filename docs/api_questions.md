@@ -1109,3 +1109,16 @@ Format per entry:
   object can't be an input (`.path()` is refused there too). So they get the directory, and
   the script or Nix code adds the file name: `"$in_cfg/cfg.toml"`, `"${inputs.cfg}/cfg.toml"`.
 - **Refs:** D-85; `xin-py/py/xin/_core.py` (`literal_file`, `_one_file`, `_ref`).
+
+## What `xin.follow` reaches
+
+- **Q:** Does `xin.follow` only affect top-level definitions, or can I override individual
+  flakes?
+- **A:** It matches flakes by name, and names are global: `xin.follow("nixpkgs", url)` changes
+  every `xin.flake("nixpkgs", …)`, the project's and every library's, wherever it was declared
+  (also before the `follow`, as long as nothing was read from it yet). There is no way to make
+  one library follow and another not; a library that must keep its own pin uses another name.
+  It doesn't reach into a flake's own inputs either: a flake `xin.flake("labtools", …)` whose
+  `flake.lock` pins its own nixpkgs keeps that one (xin passes no `--override-input`). Only flakes
+  declared with `xin.flake` follow.
+- **Refs:** D-64, Q-19; `xin-py/py/xin/_core.py` (`State.follow`, `State.flake_url`).
