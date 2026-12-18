@@ -1,0 +1,1470 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ start a documentation side reference / interaction with other software, note  
+  down that sshfs needs follow_symlinks to enable viewing the xin-results. In   
+  Xinkit, split the python api reference by module, document the aspera code.   
+  And we need a best-practices async/await how-to that teaches how to minimize  
+  the rounds.                                                                   
+
+● I'll start by looking at how the docs are laid out.
+
+  Read 1 file, ran 5 shell commands (ctrl+o to expand)
+
+● Gathering context: xin-results are relative symlinks into the store, which is
+  why sshfs needs follow_symlinks. Now reading the round semantics so the async
+  how-to is accurate.
+
+  Ran 6 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../../CLAUDE.md
+
+● Confirmed how rounds are triggered (a round starts only when every task is
+  blocked on a read). Now checking how xin reports round counts, then I'll write
+  the pages.
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Writing up the xin reference page for other software (sshfs first) and a
+  how-to on keeping IFD rounds few, and splitting xinkit's Python API reference
+  into one page per module. Next I'm checking what the xin-results links
+  actually point to. · summary
+
+  Searched for 2 patterns, ran 6 shell commands (ctrl+o to expand)
+
+● Any read of a non-ingest/reference node costs a round, and xin.use(node) is
+  its own synchronous round; since UV2Nix.env reads interpreter.version, each
+  awaited py.env call costs one too. I'm writing the xin pages now. · summary
+
+● Write(docs/content/how-to/few-ifd-rounds.md)
+  ⎿  Wrote 148 lines to docs/content/how-to/few-ifd-rounds.md
+       1 ---
+       2 title: Keep IFD rounds few
+       3 weight: 24
+       4 ---
+       5 
+       6 # Keep IFD rounds few
+       7 
+       8 A read of a job's output (`await xin.read(…)`, `xin.read_tsv`, `
+         xin.ls`, a nix node's
+       9 `.version`) builds that job first, in an *IFD round*. The progra
+     … +140 lines (~5 KB) (ctrl+o to expand)
+
+● Write(docs/content/reference/other-software.md)
+  ⎿  Wrote 33 lines to docs/content/reference/other-software.md
+      1 ---
+      2 title: Interaction with other software
+      3 weight: 70
+      4 ---
+      5 
+      6 # Interaction with other software
+      7 
+      8 What other software needs to know about xin's files, and what to
+        tell it. One section per
+      9 program.
+     … +24 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/how-to/few-ifd-rounds.md'…)
+  ⎿  docs/content/how-to/_index.md:31:- [Keep IFD rounds few: async/await b
+     est practices](few-ifd-rounds/)
+     docs/content/reference/_index.md:20:- [Interaction with other software
+     ](other-software/): what other programs need to work with
+  ⎿  Updated docs/content/how-to/few-ifd-rounds.md +2 -4
+      110  When you write a library:
+      111 
+      112  - Ask all of a function's reads before its first `await`, as a
+           bove.
+      113 -- Don't make a function `async` if it doesn't read: callers th
+          -en can't await it in the wrong                                
+      114 -  place.                                                      
+      113  - Keep a read you need in several places. A `Read` can be awai
+           ted any number of times, so a
+      114    cached function that returns one asks once:
+      115 
+     ...
+      142  - [The graph program](../../explanation/graph-program/): why r
+           eads build first, and what a
+      143    read freezes.
+      144  - [Python API: reading outputs](../../reference/python-api/#re
+           ad).
+      147 -- [Run a slow program faster](../../explanation/graph-program/
+          -#a-graph-that-depends-on-data):                               
+      148 -  `xin eval --profile` shows where the rest of the program's t
+          -ime goes.                                                     
+      145 +- [Profiling the program](../../explanation/graph-program/#a-g
+          +raph-that-depends-on-data):                                   
+      146 +  `xin eval --profile` shows where the rest of its time goes. 
+  ⎿  Updated docs/content/how-to/_index.md +1
+      28  - [Give jobs CPUs and memory](resources/)
+      29  - [Speed up many small Python jobs](fork-hosts/)
+      30  - [Pass thousands of inputs to one job](many-inputs/)
+      31 +- [Keep IFD rounds few: async/await best practices](few-ifd-rou
+         +nds/)                                                          
+      32 
+      33  **When things go wrong**
+      34  - [Debug a failed job](debug-failed-job/)
+  ⎿  Updated docs/content/reference/_index.md +2
+      17  - [Project files and names](project/): the files of a project,
+          job ids, snapshot names, job
+      18    states, environment variables.
+      19  - [Store layout](store-layout/): what's where in a store.
+      20 +- [Interaction with other software](other-software/): what othe
+         +r programs need to work with                                   
+      21 +  xin's files (sshfs, …).                                      
+      22 
+      23  Two pages are generated: after changing the CLI or the `xin` pa
+          ckage, run
+      24  `python3 docs/gen_reference.py path/to/xin`.
+
+● Update(docs/content/explanation/graph-program.md)
+  ⎿  Added 3 lines
+      44  file the program reads that changed after it read it is a chang
+          e too, even when the program
+      45  read it for the first time: the program runs again when the rou
+          nd is done.
+      46 
+      47 +Keep them few, too: each one is a wait. [Keep IFD rounds few](.
+         +./../how-to/few-ifd-rounds/)                                   
+      48 +shows how to ask many reads at once.                           
+      49 +                                                               
+      50  A program that takes long to run (it runs on every build) can b
+          e profiled: `xin eval
+      51  --profile` (or `xin build --profile`) runs it under Python's pr
+          ofiler, shows your functions by the time they took with
+      52  what they call, and everything by its own time, and writes the
+          statistics to
+
+● xin pages are done. Moving to xinkit: documenting aspera.py in code first,
+  then splitting the reference generator by module.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Now the aspera docstrings (no behaviour change):
+
+● Write(/project/xinkit/aspera.py)
+  ⎿  Added 47 lines, removed 6 lines
+       1 -import xin                                                     
+       1 +"""Downloads from ENA (the European Nucleotide Archive) with As
+         +pera. Experimental.                                            
+       2 +                                                               
+       3 +    with xin.under("", base=base):          # the download's sh
+         +ell tools: bash, coreutils                                     
+       4 +        reads = ena_download("vol1/fastq/ERR164/ERR164407/ERR16
+         +4407.fastq.gz")                                                
+       5 +                                                               
+       6 +    sh.build("count", script=t"zcat {reads}/ERR164407.fastq.gz 
+         +| wc -l > n.txt")                                              
+       7 +                                                               
+       8 +ENA serves its files over Aspera (FASP) as well as over FTP and
+         + HTTPS; for big files Aspera is                                
+       9 +usually much faster. `ena_download` runs IBM's `ascli` (aspera-
+         +cli, from a pinned flake) in a                                 
+      10 +netbuild against ENA's server `fasp.sra.ebi.ac.uk`, with the pu
+         +blic key ENA documents for                                     
+      11 +anonymous downloads and a target rate of 300 Mbit/s. Its output
+         + is pinned in xin.lock on first                                
+      12 +download: later builds use the pin without asking ENA again, an
+         +d `xin lock update <id>` asks                                  
+      13 +again.                                                         
+      14 +                                                               
+      15 +For files ENA also serves over HTTPS, `xin.fetch` is simpler: i
+         +dentified by its content alone,                                
+      16 +pinned the same way, and no slow start.                        
+      17 +                                                               
+      18 +Not in `from xinkit import …`: import it as `from xinkit.aspera
+         + import ena_download`.                                         
+      19 +"""                                                            
+      20 +                                                               
+      21  import functools
+      22 
+      23 +import xin                                                     
+      24 
+      25 +__all__ = ["aspera_ena_config", "ena_download", "get_aspera"]  
+      26 +                                                               
+      27 +                                                               
+      28  @functools.cache
+      29  def get_aspera():
+      30 +    """The nix node `tools/aspera`: aspera-cli (`ascli`), from 
+         +a pinned revision of                                           
+      31 +    github:IMTMarburg/flakes.                                  
+      32 +                                                               
+      33 +    Declared on the first call, under the prefix in effect then
+         + (`ena_download`'s:                                            
+      34 +    `downloads/ENA/tools/aspera`); later calls return that node
+         +, wherever they are made."""                                   
+      35      return xin.nix(
+      36          id="tools/aspera", flake="github:IMTMarburg/flakes?rev=
+          9324f00a10b4d9477bf9d177d0c68478418d7290&dir=aspera-cli"
+      37      )
+     ...
+      39 
+      40  @functools.cache
+      41  def aspera_ena_config():
+      42 +    """The literal `tools/aspera/config.yaml`: ascli's configur
+         +ation, with the preset `era` for                               
+      43 +    ENA's Aspera server (`ssh://fasp.sra.ebi.ac.uk:33001`, user
+         + `era-fasp`, target rate                                       
+      44 +    300 Mbit/s). Declared on the first call, like `get_aspera`.
+         +"""                                                            
+      45      return xin.literal(
+      46          id="tools/aspera/config.yaml",
+      47          text=t"""
+     ...
+      57 
+      58 
+      59  def ena_download(ena_path: str):
+      29 -    """                                                        
+      30 -    Download from ENA using aspera. Slow startup.              
+      31 -    id will be downloads/ENA/path                              
+      32 -    """                                                        
+      60 +    """Download `ena_path` from ENA with Aspera: the netbuild `
+         +downloads/ENA/<ena_path>`                                      
+      61 +    (under the caller's prefix), pinned in xin.lock on first ru
+         +n.                                                             
+      62 +                                                               
+      63 +    `ena_path` is the file's path on ENA's Aspera server, as EN
+         +A's file reports give it for                                   
+      64 +    `fastq_aspera` or `submitted_aspera` without the host: `vol
+         +1/fastq/ERR164/ERR164407/ERR164407.fastq.gz`.                  
+      65 +    No leading `/`: it is also the job id, and a leading `/` wo
+         +uld make that absolute.                                        
+      66 +                                                               
+      67 +    The output is a directory holding the downloaded file under
+         + its own name:                                                 
+      68 +    `{reads}/ERR164407.fastq.gz` in a script.                  
+      69 +                                                               
+      70 +    The job takes its base from the caller (`xin.CALLER`): call
+         + it inside                                                     
+      71 +    `with xin.under(…, base=…)`, with a base that has bash and 
+         +coreutils. ascli starts slowly                                 
+      72 +    (several seconds before the transfer begins), so for small 
+         +files `xin.fetch` over HTTPS is                                
+      73 +    quicker."""                                                
+      74      with xin.under("downloads/ENA"):
+      75          aspera = get_aspera()
+      76          sh = xin.with_base(xin.CALLER)
+     ...
+      84                      HOME=/tmp/HOME ascli server  \
+      85                          --ssh-keys="$KEY" \
+      86                          -Pera download "$1" \
+      46 -                        --to-folder=.                          
+      87 +                        --to-folder=.                          
+      88                       """,
+      89              args=[ena_path],
+      90              path=aspera,
+
+● Bash(python3 - <<'EOF'
+      p='aspera.py'…)
+  ⎿  +    with xin.under("data", base=base):      # base: the download's sh
+     ell tools (bash, coreutils)
+     +        reads = ena_download("vol1/fastq/ERR164/ERR164407/ERR164407.f
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated /project/xinkit/aspera.py +6 -6
+       1  """Downloads from ENA (the European Nucleotide Archive) with As
+          pera. Experimental.
+       2 
+       3 -    with xin.under("", base=base):          # the download's sh
+         -ell tools: bash, coreutils                                     
+       3 +    with xin.under("data", base=base):      # base: the downloa
+         +d's shell tools (bash, coreutils)                              
+       4          reads = ena_download("vol1/fastq/ERR164/ERR164407/ERR16
+          4407.fastq.gz")
+       5 +        # the job data/downloads/ENA/vol1/fastq/ERR164/ERR16440
+         +7/ERR164407.fastq.gz                                           
+       6 
+       7      sh.build("count", script=t"zcat {reads}/ERR164407.fastq.gz 
+          | wc -l > n.txt")
+       8 
+       9  ENA serves its files over Aspera (FASP) as well as over FTP and
+           HTTPS; for big files Aspera is
+       9 -usually much faster. `ena_download` runs IBM's `ascli` (aspera-
+         -cli, from a pinned flake) in a                                 
+      10 +often faster. `ena_download` runs IBM's `ascli` (aspera-cli, fr
+         +om a pinned flake) in a                                        
+      11  netbuild against ENA's server `fasp.sra.ebi.ac.uk`, with the pu
+          blic key ENA documents for
+      12  anonymous downloads and a target rate of 300 Mbit/s. Its output
+           is pinned in xin.lock on first
+      13  download: later builds use the pin without asking ENA again, an
+          d `xin lock update <id>` asks
+      14  again.
+      15 
+      16  For files ENA also serves over HTTPS, `xin.fetch` is simpler: i
+          dentified by its content alone,
+      16 -pinned the same way, and no slow start.                        
+      17 +pinned the same way, and quick to start.                       
+      18 
+      19  Not in `from xinkit import …`: import it as `from xinkit.aspera
+           import ena_download`.
+      20  """
+     ...
+      69      `{reads}/ERR164407.fastq.gz` in a script.
+      70 
+      71      The job takes its base from the caller (`xin.CALLER`): call
+           it inside
+      71 -    `with xin.under(…, base=…)`, with a base that has bash and 
+         -coreutils. ascli starts slowly                                 
+      72 -    (several seconds before the transfer begins), so for small 
+         -files `xin.fetch` over HTTPS is                                
+      73 -    quicker."""                                                
+      72 +    `with xin.under(…, base=…)`, with a base that has bash and 
+         +coreutils. ascli is slow to                                    
+      73 +    start, so for small files `xin.fetch` over HTTPS is quicker
+         +."""                                                           
+      74      with xin.under("downloads/ENA"):
+      75          aspera = get_aspera()
+      76          sh = xin.with_base(xin.CALLER)
+
+● The trailing space after --to-folder=. got stripped; that would change the
+  recipe and re-download pinned jobs. Restoring it:
+
+● Bash(sed -i 's/^\(                        --to-folder=\.\)$/\1 /' aspera.py &&
+      jj diff --git aspera.py | grep -c "to-folder"; grep -n "to-folder=. $"
+      aspera.py)
+  ⎿  0
+     87:                        --to-folder=.
+  ⎿  Updated /project/xinkit/aspera.py +1 -1
+      84                      HOME=/tmp/HOME ascli server  \
+      85                          --ssh-keys="$KEY" \
+      86                          -Pera download "$1" \
+      87 -                        --to-folder=.                          
+      87 +                        --to-folder=.                          
+      88                       """,
+      89              args=[ena_path],
+      90              path=aspera,
+
+● Script is byte-identical again. Now the generator split; first, which pages
+  link into the current single API page by anchor:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Only the bare python-api/ URL is linked, and a section index keeps it working.
+  Rewriting the generator:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 docs/gen_reference.py && ls docs/content/reference
+      docs/content/reference/python-api && cat
+      docs/content/reference/python-api/_index.md && sed -n 1,80p…)
+  ⎿  wrote /project/xinkit/docs/content/reference/python-api/: _index.md, u
+     v2nix.md, nixr.md, wget.md, aspera.md, common.md
+     docs/content/reference:
+     … +128 lines (ctrl+o to expand)
+  ⎿  Created /project/xinkit/docs/content/reference/python-api/_index.md
+     +23
+       1 +---                                                            
+       2 +title: "Python API"                                            
+       3 +weight: 10                                                     
+       4 +bookCollapseSection: true                                      
+       5 +---                                                            
+       6 +                                                               
+       7 +<!-- Generated by docs/gen_reference.py: don't edit, run it aga
+         +in. -->                                                        
+       8 +                                                               
+       9 +                                                               
+      10 +# The `xinkit` package                                         
+      11 +                                                               
+      12 +Every public name, with its own documentation: what editors sho
+         +w too, one page per module. Import them with `from xinkit impor
+         +t …` after `xin.use(…)`; see [Load xinkit](../../how-to/load/).
+         + The [how-to guides](../../how-to/) show them in use.          
+      13 +                                                               
+      14 +- **[Python environments (uv2nix)](uv2nix/)**: Python environme
+         +nts from a package list and a date, via uv and uv2nix.         
+      15 +  [`UV2Nix`](uv2nix/#UV2Nix), [`PyEnv`](uv2nix/#PyEnv), [`Pytho
+         +nOverride`](uv2nix/#PythonOverride), [`fetch_pypi`](uv2nix/#fet
+         +ch_pypi)                                                       
+      16 +- **[R environments (nixr)](nixr/)**: R with the CRAN and Bioco
+         +nductor of a given date, from nixR (github:tyberiusprime/nixR).
+         +                                                               
+      17 +  [`NixR`](nixr/#NixR), [`REnv`](nixr/#REnv), [`ROverride`](nix
+         +r/#ROverride), [`RPackage`](nixr/#RPackage), [`fetch_cran`](nix
+         +r/#fetch_cran), [`fetch_bioc`](nixr/#fetch_bioc)               
+      18 +- **[Downloads with wget (wget)](wget/)**: Downloads with wget,
+         + for servers that turn xin's own fetch away.                   
+      19 +  [`fetch_wget`](wget/#fetch_wget)                             
+      20 +- **[Downloads from ENA with Aspera (aspera)](aspera/)**: Downl
+         +oads from ENA (the European Nucleotide Archive) with Aspera. Ex
+         +perimental.                                                    
+      21 +  [`ena_download`](aspera/#ena_download), [`get_aspera`](aspera
+         +/#get_aspera), [`aspera_ena_config`](aspera/#aspera_ena_config)
+      22 +- **[Common](common/)**                                        
+      23 +  [`Env`](common/#Env), [`XinkitError`](common/#XinkitError)   
+  ⎿  Created /project/xinkit/docs/content/reference/python-api/uv2nix.md
+     +172
+        1 +---                                                           
+        2 +title: "Python environments (uv2nix)"                         
+        3 +weight: 10                                                    
+        4 +---                                                           
+        5 +                                                              
+        6 +<!-- Generated by docs/gen_reference.py: don't edit, run it ag
+          +ain. -->                                                      
+        7 +                                                              
+        8 +                                                              
+        9 +# Python environments (uv2nix)                                
+       10 +                                                              
+       11 +`from xinkit import UV2Nix, PyEnv, PythonOverride, fetch_pypi`
+       12 +                                                              
+       13 +Python environments from a package list and a date, via uv and
+          + uv2nix.                                                      
+       14 +                                                              
+       15 +    py = UV2Nix(NIXPKGS, hash_seed=0)                         
+       16 +    env = await py.env("2025-10-30", ["pandas", "scipy>=1.14"]
+          +)                                                             
+       17 +    python = sh.builder(env, "bin/python3")                   
+       18 +                                                              
+       19 +uv resolves the packages as of `date` (`uv lock --exclude-newe
+          +r`, a netbuild pinned in                                      
+       20 +xin.lock by its output); uv2nix turns the lock into a virtuale
+          +nv in a pure Nix expression,                                  
+       21 +with nixpkgs' Python. Same date and packages: same lock, same 
+          +environment.                                                  
+       22 +                                                              
+       23 +`hash_seed` is required: the environment's `python` runs with 
+          +PYTHONHASHSEED set to it.                                     
+       24 +Python otherwise picks a random seed per process, and the orde
+          +r of a set of strings (or                                     
+       25 +anything iterated in hash order) changes from run to run, and 
+          +so would a result written in that                             
+       26 +order. Any number from 0 to 4294967295 does; it is part of the
+          + recipe, so another seed is                                   
+       27 +another environment and rebuilds what uses it.                
+       28 +                                                              
+       29 +A `UV2Nix` says how environments are made; each method returns
+          + a new one, so a configured                                   
+       30 +builder can be shared and refined. What a package needs is sai
+          +d in one place, its override:                                 
+       31 +                                                              
+       32 +    py = UV2Nix(NIXPKGS, hash_seed=0, python="python312", over
+          +rides={                                                       
+       33 +        "dppd": {                                             
+       34 +            "source": xin.fetch("src/dppd", git="https://githu
+          +b.com/TyberiusPrime/dppd", rev="d16b…"),                      
+       35 +            "patch": "rm t.txt",                 # before uv l
+          +ocks it                                                       
+       36 +            "build_systems": ["setuptools"],                  
+       37 +            "attrs": {"doCheck": False},         # when Nix bu
+          +ilds it                                                       
+       38 +        },                                                    
+       39 +    })                                                        
+       40 +    tuned = py.override({"plotnine": {"attrs": {"postInstall":
+          + "touch $out/marker"}}})                                      
+     … +132 lines (ctrl+o to expand)
+  ⎿  Created /project/xinkit/docs/content/reference/python-api/nixr.md +173
+        1 +---                                                           
+        2 +title: "R environments (nixr)"                                
+        3 +weight: 20                                                    
+        4 +---                                                           
+        5 +                                                              
+        6 +<!-- Generated by docs/gen_reference.py: don't edit, run it ag
+          +ain. -->                                                      
+        7 +                                                              
+        8 +                                                              
+        9 +# R environments (nixr)                                       
+       10 +                                                              
+       11 +`from xinkit import NixR, REnv, ROverride, RPackage, fetch_cra
+          +n, fetch_bioc`                                                
+       12 +                                                              
+       13 +R with the CRAN and Bioconductor of a given date, from nixR (g
+          +ithub:tyberiusprime/nixR).                                    
+       14 +                                                              
+       15 +The simple case, R and some packages as they were on a date:  
+       16 +                                                              
+       17 +    r = NixR()                                                
+       18 +    R = await r.env("2025-10-30", ["dplyr", "ggplot2", "DESeq2
+          +"])   # job nixR/2025-10-30                                   
+       19 +                                                              
+       20 +    sh.build("plots", script=t"{R}/bin/Rscript {xin.ingest('pl
+          +ots.R')}")                                                    
+       21 +                                                              
+       22 +A `NixR` says how environments are made; each method returns a
+          + new one, so a configured                                     
+       23 +builder can be shared and refined. What a package needs is sai
+          +d in one place, a dict:                                       
+       24 +                                                              
+       25 +    r = NixR(                                                 
+       26 +        overrides={                                           
+       27 +            # Another version of a snapshot package, from CRAN
+          +'s archive. Its dependencies                                  
+       28 +            # differ from the snapshot's version: `deps` repla
+          +ces them.                                                     
+       29 +            "AsyK": {                                         
+       30 +                "version": "1.5.3",                           
+       31 +                "source": fetch_cran("AsyK", "1.5.3"),        
+       32 +                "deps": ["ICV", "KernSmooth", "OSCV", "decon",
+          + "kedd", "kerdiest", "ks", "locfit", "sm"],                   
+       33 +            },                                                
+       34 +            # Or edit them (a missing system library, a depend
+          +ency R CMD check wants, ...),                                 
+       35 +            # and set derivation attributes: data, or Nix code
+          + as a t-string (`old` is the                                  
+       36 +            # package's attributes before).                   
+       37 +            "ggplot2": {"add_deps": ["Matrix"], "drop_deps": [
+          +"MASS"]},                                                     
+       38 +            "Rcpp": {"attrs": {"doCheck": False, "NIX_CFLAGS_C
+          +OMPILE": t'(old.NIX_CFLAGS_COMPILE or "") + " -Wno-error"'}}, 
+       39 +        },                                                    
+       40 +        extra={                                               
+     … +133 lines (ctrl+o to expand)
+  ⎿  Created /project/xinkit/docs/content/reference/python-api/wget.md +62
+       1 +---                                                            
+       2 +title: "Downloads with wget (wget)"                            
+       3 +weight: 30                                                     
+       4 +---                                                            
+       5 +                                                               
+       6 +<!-- Generated by docs/gen_reference.py: don't edit, run it aga
+         +in. -->                                                        
+       7 +                                                               
+       8 +                                                               
+       9 +# Downloads with wget (wget)                                   
+      10 +                                                               
+      11 +`from xinkit import fetch_wget`                                
+      12 +                                                               
+      13 +Downloads with wget, for servers that turn xin's own fetch away
+         +.                                                              
+      14 +                                                               
+      15 +    data = fetch_wget(nixpkgs, "ref/genome", "https://example.o
+         +rg/files/genome.fa.gz")                                        
+      16 +                                                               
+      17 +Some servers refuse curl (a 403, or no answer at all) but docum
+         +ent wget, and answer it. A                                     
+      18 +`fetch_wget` is a netbuild: wget from your nixpkgs, run in the 
+         +sandbox with the network,                                      
+      19 +its output pinned in xin.lock on first download. Later builds u
+         +se the pin without asking the                                  
+      20 +server again; `xin lock update <id>` asks again, and fails if t
+         +he content changed.                                            
+      21 +                                                               
+      22 +Try `xin.fetch` first (with `user_agent=` and `headers=`, if th
+         +e server wants those): it is                                   
+      23 +identified by its content alone, so a mirror or another tool wi
+         +th the same bytes is the same                                  
+      24 +fetch. A `fetch_wget` is identified by its recipe until it is p
+         +inned: changing the URL, the                                   
+      25 +headers or nixpkgs asks again (same bytes, same pin, nothing do
+         +wnstream rebuilds).                                            
+      26 +                                                               
+      27 +## Names                                                       
+      28 +                                                               
+      29 +### `fetch_wget` {#fetch_wget}                                 
+      30 +                                                               
+      31 +```python                                                      
+      32 +def fetch_wget(                                                
+      33 +    nixpkgs: xin.Flake | xin.Packages,                         
+      34 +    id: str,                                                   
+      35 +    url: str | list[str],                                      
+      36 +    *,                                                         
+      37 +    filename: str | None = None,                               
+      38 +    user_agent: str | None = None,                             
+      39 +    headers: Mapping[str, str] | None = None,                  
+      40 +    unpack: Literal['none', 'tar', 'zip'] = 'none',            
+     … +22 lines (ctrl+o to expand)
+  ⎿  Created /project/xinkit/docs/content/reference/python-api/aspera.md
+     +75
+       1 +---                                                            
+       2 +title: "Downloads from ENA with Aspera (aspera)"               
+       3 +weight: 40                                                     
+       4 +---                                                            
+       5 +                                                               
+       6 +<!-- Generated by docs/gen_reference.py: don't edit, run it aga
+         +in. -->                                                        
+       7 +                                                               
+       8 +                                                               
+       9 +# Downloads from ENA with Aspera (aspera)                      
+      10 +                                                               
+      11 +`from xinkit.aspera import ena_download, get_aspera, aspera_ena
+         +_config`                                                       
+      12 +                                                               
+      13 +Downloads from ENA (the European Nucleotide Archive) with Asper
+         +a. Experimental.                                               
+      14 +                                                               
+      15 +    with xin.under("data", base=base):      # base: the downloa
+         +d's shell tools (bash, coreutils)                              
+      16 +        reads = ena_download("vol1/fastq/ERR164/ERR164407/ERR16
+         +4407.fastq.gz")                                                
+      17 +        # the job data/downloads/ENA/vol1/fastq/ERR164/ERR16440
+         +7/ERR164407.fastq.gz                                           
+      18 +                                                               
+      19 +    sh.build("count", script=t"zcat {reads}/ERR164407.fastq.gz 
+         +| wc -l > n.txt")                                              
+      20 +                                                               
+      21 +ENA serves its files over Aspera (FASP) as well as over FTP and
+         + HTTPS; for big files Aspera is                                
+      22 +often faster. `ena_download` runs IBM's `ascli` (aspera-cli, fr
+         +om a pinned flake) in a                                        
+      23 +netbuild against ENA's server `fasp.sra.ebi.ac.uk`, with the pu
+         +blic key ENA documents for                                     
+      24 +anonymous downloads and a target rate of 300 Mbit/s. Its output
+         + is pinned in xin.lock on first                                
+      25 +download: later builds use the pin without asking ENA again, an
+         +d `xin lock update <id>` asks                                  
+      26 +again.                                                         
+      27 +                                                               
+      28 +For files ENA also serves over HTTPS, `xin.fetch` is simpler: i
+         +dentified by its content alone,                                
+      29 +pinned the same way, and quick to start.                       
+      30 +                                                               
+      31 +Not in `from xinkit import …`: import it as `from xinkit.aspera
+         + import ena_download`.                                         
+      32 +                                                               
+      33 +## Names                                                       
+      34 +                                                               
+      35 +### `ena_download` {#ena_download}                             
+      36 +                                                               
+      37 +```python                                                      
+      38 +def ena_download(ena_path: str)                                
+      39 +```                                                            
+      40 +                                                               
+     … +35 lines (ctrl+o to expand)
+  ⎿  … +2 files changed
+     /project/xinkit/docs/content/reference/python-api.md
+     /project/xinkit/docs/content/reference/python-api/common.md
+
+● Generated fine. Small follow-ups: give "Common" a one-line intro, update
+  xinkit's reference index wording, and add an aspera how-to next to the wget
+  one.
+
+● Bash(python3 - <<'EOF'
+      p='docs/gen_reference.py'…)
+  ⎿  wrote /project/xinkit/docs/content/reference/python-api/: _index.md, u
+     v2nix.md, nixr.md, wget.md, aspera.md, common.md
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated /project/xinkit/docs/gen_reference.py +8 -4
+      42      module: str  # "": no introduction
+      43      imports: str
+      44      names: tuple[str, ...]
+      45 +    intro: str = ""  # for a page without a module: what its na
+         +mes have in common                                             
+      46 
+      47 
+      48  PAGES = [
+     ...
+      50      Page("nixr", "R environments (nixr)", "nixr", "xinkit", ("N
+          ixR", "REnv", "ROverride", "RPackage", "fetch_cran", "fetch_bio
+          c")),
+      51      Page("wget", "Downloads with wget (wget)", "wget", "xinkit"
+          , ("fetch_wget",)),
+      52      Page("aspera", "Downloads from ENA with Aspera (aspera)", "
+          aspera", "xinkit.aspera", ("ena_download", "get_aspera", "asper
+          a_ena_config")),
+      52 -    Page("common", "Common", "", "xinkit", ("Env", "XinkitError
+         -")),                                                           
+      53 +    Page(                                                      
+      54 +        "common", "Common", "", "xinkit", ("Env", "XinkitError"
+         +),                                                             
+      55 +        intro="What the environments of uv2nix and nixr share, 
+         +and the error xinkit raises.",                                 
+      56 +    ),                                                         
+      57  ]
+      58 
+      59 
+     ...
+      181      parts = [HEADER.format(title=p.title, weight=weight, extra
+           ="")]
+      182      parts.append(f"# {p.title}\n")
+      183      parts.append(f"`from {p.imports} import {', '.join(p.names
+           )}`\n")
+      180 -    if p.module:                                              
+      181 -        parts.append(doc(mods[p.module]) + "\n")              
+      184 +    if intro := doc(mods[p.module]) if p.module else p.intro: 
+      185 +        parts.append(intro + "\n")                            
+      186      parts.append("## Names\n")
+      187      for n in p.names:
+      188          parts.append(entry(mods, n))
+     ...
+      198          "[Load xinkit](../../how-to/load/). The [how-to guides
+           ](../../how-to/) show them in use.\n"
+      199      )
+      200      for p in PAGES:
+      197 -        summary = doc(mods[p.module]).split("\n\n", 1)[0].repl
+          -ace("\n", " ") if p.module else ""                            
+      201 +        summary = doc(mods[p.module]).split("\n\n", 1)[0].repl
+          +ace("\n", " ") if p.module else p.intro                       
+      202          names = ", ".join(f"[`{n}`]({p.slug}/#{n})" for n in p
+           .names)
+      203          parts.append(f"- **[{p.title}]({p.slug}/)**" + (f": {s
+           ummary}" if summary else "") + f"  \n  {names}")
+      204      return "\n".join(parts) + "\n"
+  ⎿  Updated /project/xinkit/docs/content/reference/_index.md +6 -4
+       8 
+       9  The facts, to look up.
+      10 
+      11 -- [Python API](python-api/): every class and function of the `x
+         -inkit` package (generated                                      
+      12 -  from its source).                                            
+      11 +- [Python API](python-api/): every class and function of the `x
+         +inkit` package, one page per                                   
+      12 +  module (generated from its source):                          
+      13 +  [uv2nix](python-api/uv2nix/), [nixr](python-api/nixr/), [wget
+         +](python-api/wget/),                                           
+      14 +  [aspera](python-api/aspera/), [common](python-api/common/).  
+      15  - [Jobs](jobs/): the jobs xinkit adds to your graph, by id, for
+           `xin job log` and friends.
+      16 
+      15 -The Python API page is generated: after changing the package, r
+         -un                                                             
+      16 -`python3 docs/gen_reference.py`.                               
+      17 +The Python API pages are generated: after changing the package 
+         +(or adding a module: give it a                                 
+      18 +page in `PAGES`), run `python3 docs/gen_reference.py`.         
+      19 
+      20  xin's own reference is at
+      21  [tyberiusprime.github.io/xin/reference](https://tyberiusprime.g
+          ithub.io/xin/reference/).
+  ⎿  Updated /project/xinkit/docs/content/how-to/_index.md +1
+      26 
+      27  **Data**
+      28  - [Download from a server that only answers wget](wget/)
+      29 +- [Download from ENA with Aspera](aspera/) (experimental)      
+  ⎿  Created /project/xinkit/docs/content/how-to/aspera.md +43
+       1 +---                                                            
+       2 +title: Download from ENA with Aspera                           
+       3 +weight: 31                                                     
+       4 +---                                                            
+       5 +                                                               
+       6 +# Download from ENA with Aspera                                
+       7 +                                                               
+       8 +*Experimental.*                                                
+       9 +                                                               
+      10 +ENA (the European Nucleotide Archive) serves its files over Asp
+         +era as well as over FTP and                                    
+      11 +HTTPS. `ena_download` downloads one with IBM's Aspera client, `
+         +ascli`, in a                                                   
+      12 +[netbuild](https://tyberiusprime.github.io/xin/how-to/network-j
+         +obs/):                                                         
+      13 +                                                               
+      14 +```python                                                      
+      15 +from xinkit.aspera import ena_download                         
+      16 +                                                               
+      17 +with xin.under("data", base=base):                             
+      18 +    reads = ena_download("vol1/fastq/ERR164/ERR164407/ERR164407
+         +.fastq.gz")                                                    
+      19 +                                                               
+      20 +sh.build("count", script=t"zcat {reads}/ERR164407.fastq.gz | wc
+         + -l > n.txt")                                                  
+      21 +```                                                            
+      22 +                                                               
+      23 +It isn't in `from xinkit import …` while it is experimental: im
+         +port it from `xinkit.aspera`.                                  
+      24 +                                                               
+      25 +- **The path** is the file's path on ENA's Aspera server: the `
+         +fastq_aspera` (or                                              
+      26 +  `submitted_aspera`) column of ENA's file report, without the 
+         +host                                                           
+      27 +  `fasp.sra.ebi.ac.uk:` and without a leading `/`.             
+      28 +- **The job id** is `downloads/ENA/<path>`, under the prefix yo
+         +u call it in: here                                             
+      29 +  `data/downloads/ENA/vol1/fastq/…`.                           
+      30 +- **The base** comes from you: call it inside `with xin.under(…
+         +, base=…)`, with a base that                                   
+      31 +  has bash and coreutils (the one your shell scripts use will d
+         +o). Without one, xin says the                                  
+      32 +  job has no base.                                             
+      33 +- **The output** is a directory with the file under its own nam
+         +e: `{reads}/ERR164407.fastq.gz`.                               
+      34 +                                                               
+      35 +The first download is pinned in `xin.lock`, and later builds us
+         +e the pin without asking ENA                                   
+      36 +again; `xin lock update <job id>` asks again, and fails if the 
+         +content changed.                                               
+      37 +                                                               
+      38 +`ascli` is slow to start. For small files, or when you don't ne
+         +ed Aspera's speed, the same file                               
+      39 +over HTTPS with `xin.fetch` is simpler: it starts at once and i
+         +s identified by its content                                    
+      40 +alone.                                                         
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated /project/xinkit/docs/content/reference/python-api/_index.md +1
+     -1
+      19    [`fetch_wget`](wget/#fetch_wget)
+      20  - **[Downloads from ENA with Aspera (aspera)](aspera/)**: Downl
+          oads from ENA (the European Nucleotide Archive) with Aspera. Ex
+          perimental.
+      21    [`ena_download`](aspera/#ena_download), [`get_aspera`](aspera
+          /#get_aspera), [`aspera_ena_config`](aspera/#aspera_ena_config)
+      22 -- **[Common](common/)**                                        
+      22 +- **[Common](common/)**: What the environments of uv2nix and ni
+         +xr share, and the error xinkit raises.                         
+      23    [`Env`](common/#Env), [`XinkitError`](common/#XinkitError)
+  ⎿  … +1 file changed
+     /project/xinkit/docs/content/reference/python-api/common.md
+● Building both Hugo sites (into the scratchpad) to check for broken pages:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The link checker tripped over the sites' base paths (/xin/, /xinkit/).
+  Rerunning it with those prefixes taken off:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No broken links on either site. Linting the changed Python, then marking the
+  two todo items done and committing both repos:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+❯ actually, sshfs without follow_symlinks will throw 'permission denied' on any 
+  symlink, I believe. maybe you can double check me there                       
+
+● The ruff warning (shebang on a non-executable file) is pre-existing: the old
+  generator has it too.
+
+  On sshfs: I'll check whether I can test it here rather than guess.
+
+  Listed 1 directory (ctrl+o to expand)
+
+● sshfs and sshd are both installed. I'll set up a throwaway user-level sshd on
+  localhost and test both mount modes on a project-like layout.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● No setuid fusermount3 in this sandbox, so a plain user mount fails. Trying
+  again inside a user+mount namespace, where sshfs can mount /dev/fuse directly:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The ssh login inside the namespace runs as "root", so sshd turns it away.
+  Retrying with my own user name:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Nothing reaches sshd's log. Checking whether a plain ssh login works at all,
+  outside the namespace:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Adding follow_symlinks makes all three link types in xin-results resolve,
+  which matches your report. Next I'll request one of the links directly from
+  the SFTP server, bypassing FUSE, to confirm the error is from sshfs and not my
+  namespace setup. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The SFTP server handles the links and reads fine, so the fault lies in the
+  sshfs client. I'm running a trivial same-directory link test with sshfs debug
+  output to see where the error comes from. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A simple a -> b link works without the option, so the failure depends on the
+  link target. Narrowing it down with a few target shapes:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● sshfs 3.7.7 refuses symlinks with absolute or .. targets with EPERM, even
+  though the SFTP server answers them normally, and every xin-results link is
+  one of those kinds. So you were right, and I'm rewriting the section to match.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Adding the tested version to the page, then stopping the test sshd and
+  committing both repos:
+
+● Bash(sed -i 's/^ones to `\/nix\/store\/…`. Without the option, sshfs
+      refuses/ones to `\/nix\/store\/…`. Without the option, sshfs (3.7.7, at
+      least) refuses/' docs/co…)
+  ⎿  23:ones to `/nix/store/…`. Without the option, sshfs (3.7.7, at least)
+      refuses to read any link whose target is
+     sshd stopped
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/other-software.md +1 -1
+      20 
+      21  The `xin-results*/` directories hold only symlinks: relative on
+          es into the store, which start
+      22  with `../` (`../../.xin/store/o/…`, or a shared store elsewhere
+           on the server), and absolute
+      23 -ones to `/nix/store/…`. Without the option, sshfs refuses to re
+         -ad any link whose target is                                    
+      23 +ones to `/nix/store/…`. Without the option, sshfs (3.7.7, at le
+         +ast) refuses to read any link whose target is                  
+      24  absolute or contains `..`: `ls -l` shows the links without targ
+          ets, and opening one fails
+      25  with "Operation not permitted". So every result fails. Links th
+          at only go down (`a -> sub/b`)
+      26  work, so a few links elsewhere in the project may still look fi
+          ne.
+
+● Everything is done and committed in both repos. On sshfs, you were right, and
+  my first draft had the reason wrong.
+
+  sshfs (tested here): I ran a local sshd and mounted a copy of a project layout
+  with sshfs 3.7.7, with and without follow_symlinks:
+  - Without the option, reading a link whose target is absolute or contains ..
+    fails with "Operation not permitted". The SFTP server answers those requests
+    normally, so it's the sshfs client that refuses. That covers every
+    xin-results link: store links start with ../ and Nix links are absolute.
+    Links that only point down (a -> sub/b) work.
+  - With follow_symlinks, all of them resolve: links into the project store,
+    into a store outside the mounted directory, and into the server's
+    /nix/store.
+  - The error text was "Operation not permitted", not "Permission denied". Some
+    tools may report it differently. I only tested 3.7.7, so the page says
+    "3.7.7, at least".
+
+  xin
+  - New reference page docs/content/reference/other-software.md ("Interaction
+    with other software"), with sshfs as its first section. It's linked from the
+    reference index.
+  - New how-to docs/content/how-to/few-ifd-rounds.md ("Keep IFD rounds few:
+    async/await best practices"). I checked each claim against the code:
+    - A round starts only when every task is waiting on a read, and it answers
+      every read asked so far.
+    - Every read of a build, fetch or nix node costs a round, even when it's
+      cached. Ingest and reference reads cost none.
+    - xin.use(node) is a round of its own, as soon as it's called.
+
+    The page then teaches: ask all reads before awaiting, run per-sample chains
+    side by side with asyncio.gather, and cache a Read rather than an async def.
+    Its library example uses xinkit's UV2Nix.env: each call reads the
+    interpreter version, so two awaited one after the other cost two rounds, and
+    gathered they cost one. The graph-program explanation now links to it.
+
+  xinkit
+  - API reference: it's now one page per module under
+    docs/content/reference/python-api/: uv2nix, nixr, wget, aspera and common,
+    plus an index page. The old python-api/ URL still works. gen_reference.py
+    writes the pages and stops with an error if a public name is on no page or
+    on two. Neither site has broken links.
+  - Aspera: aspera.py now has docstrings and an __all__. The download script is
+    unchanged byte for byte. I had accidentally stripped a trailing space, which
+    would have re-downloaded pinned files, and put it back. There's also a new
+    how-to, "Download from ENA with Aspera". ena_download stays out of from 
+    xinkit import … because it's experimental, and the docs say to import it
+    from xinkit.aspera.
+
+  I marked the "sshfs" and "document aspera" items DONE in todo.txt.
+
+  Two things in the aspera code you may want to fix:
+  - get_aspera() and aspera_ena_config() use functools.cache, so both nodes get
+    their id under the prefix of the first call and keep it for every later
+    call.
+  - ena_download builds its job id from the ENA path, so a path with a leading /
+    gives an absolute job id. For now the docs just say to leave the / off.
+
+✻ Cogitated for 5m 39s · done 9:40 AM
+
+※ recap: The xin and xinkit doc additions are finished and committed: the sshfs page (you were right that it fails without follow_symlinks), the IFD-rounds how-to, the per-module xinkit API reference and the aspera docs. Next, decide whether to fix the two aspera quirks I flagged. (turn off recaps in /config)
+
+❯ on the store move, add a section what doesn't get updated: i.e xin.ingest     
+  with relative paths                                                           
+
+  Searched for 2 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● Reading how the move-related pieces behave (ingest/reference paths, reference
+  pins) so the new section is accurate.
+
+  Searched for 3 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Reference pins are keyed by the path as written, with paths relative to the
+  project root. Next I'll check the move behaviour end to end using the built
+  xin on a project whose store is symlinked elsewhere and that ingests data from
+  outside it. · summary
+
+  Ran 6 shell commands (ctrl+o to expand)
+
+● Built. Now moving the project one directory deeper (store symlink made
+  absolute, as the how-to suggests), leaving outside/ behind:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Links into an outside store break when the project moves, and xin store attach
+  doesn't repair them. I'm now checking whether a successful build fixes the
+  view and what changing the reference's path does. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● Confirmed: a successful build rewrites the view, and re-pinning the reference
+  under its new path leaves the hash unchanged. I'm writing that section now. 
+  · summary
+
+● Update(docs/content/how-to/move.md)
+  ⎿  Added 32 lines
+      43  $ xin store attach
+      44  ```
+      45 
+      46 +## What isn't updated                                          
+      47 +                                                               
+      48 +`xin store attach` repairs xin's own links to stores and Nix. I
+         +t doesn't change your program or                               
+      49 +links you made yourself, and some links are only rewritten by t
+         +he next build.                                                 
+      50 +                                                               
+      51 +**Paths in the program.** `xin.ingest` and `xin.reference` path
+         +s are kept as written:                                         
+      52 +relative to the project root, or absolute. After a move:       
+      53 +                                                               
+      54 +- A relative path inside the project (`data/a.tsv`) moves with 
+         +it. Nothing to do.                                             
+      55 +- A relative path that leaves the project (`../shared-data/a.ts
+         +v`) now points next to the                                     
+      56 +  project's *new* place. Move that data along, or change the pa
+         +th. Until then, the node fails                                 
+      57 +  with `… does not exist`, and so does everything that uses it.
+      58 +- An absolute path (`/data/hg38.fa`) still points where it did.
+         + That's fine when only the                                     
+      59 +  project moved, and wrong when the data moved too.            
+      60 +                                                               
+      61 +Changing an ingest's path rebuilds nothing as long as the conte
+         +nt is the same: an ingest is                                   
+      62 +identified by its content. A reference is pinned under its path
+         + as written, so a new path is                                  
+      63 +pinned again: xin hashes all of the data once more (slow for bi
+         +g data), and with the same                                     
+      64 +content nothing downstream rebuilds. The old pin stays in `xin.
+         +lock`, unused.                                                 
+      65 +                                                               
+      66 +**Links you made.** A symlink you put into the project, such as
+         + `.xin/store` pointing at                                      
+      67 +another disk or code linked in for `xin.use`, is left alone. Gi
+         +ve such links absolute targets,                                
+      68 +or fix them after the move: a relative target that leaves the p
+         +roject breaks when the project                                 
+      69 +moves.                                                         
+      70 +                                                               
+      71 +**Result views whose store is elsewhere.** The links in `xin-re
+         +sults*/` are relative. Those                                   
+      72 +into the project store under `.xin/store` move with the project
+         +. But when `.xin/store` is a                                   
+      73 +symlink to another disk, or the results come from a shared stor
+         +e, the links lead out of the                                   
+      74 +project and break when it moves. `xin store attach` doesn't rew
+         +rite them. The next `xin build`                                
+      75 +of an export rewrites that export's view, so build each export 
+         +you look at                                                    
+      76 +(`xin build`, `xin build <export>`).                           
+      77 +                                                               
+      78  ## A store of an older format
+      79 
+      80  A newer xin may need to convert a store once:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I added a "What isn't updated" section to docs/content/how-to/move.md, linked
+  from the page's intro, and committed it in xin. I tested each claim with the
+  built xin: I made a project with its store symlinked to another directory and
+  data ingested from outside the project, built it, moved it one directory
+  deeper, then ran xin store attach and xin build.
+
+  The section covers three things:
+
+  - xin.ingest / xin.reference paths stay as written, relative to the project
+    root or absolute:
+    - A relative path inside the project moves with it.
+    - A relative path that leaves the project (../outside/…) now points next to
+      the new location. In the test, that node failed with … does not exist, and
+      so does anything that uses it.
+    - An absolute path still points where it did.
+  - Changing a path:
+    - For an ingest, the same content means nothing rebuilds.
+    - A reference is pinned under its path as written. I checked the code, and a
+      new path pins it again: the data is hashed in full once, and with the
+      same content nothing downstream rebuilds. The old pin stays in xin.lock.
+  - Symlinks you made yourself, like .xin/store pointing at another disk or code
+    linked in for xin.use, are left alone. A relative target that leaves the
+    project breaks.
+  - Result views whose store is outside the project: the links in xin-results*/
+    are relative, so when .xin/store is a symlink to another disk, or a shared
+    store is used, they break when the project moves. xin store attach did not
+    fix them in the test. The next xin build of each export rewrites that
+    export's view, so the section says to build each export you look at.
+
+  One detail not in the docs: a reference inside the project was re-read once
+  after the move ("re-read changed files; same content"), with no new pin.
+
+  The last point may be worth changing in xin rather than documenting: attach
+  could rewrite the result views too, because right now a moved project with an
+  external store shows broken results until you build again.
+
+✻ Sautéed for 1m 27s · done 9:51 AM
+
+❯ yes, have attach fix that as well.                                            
+
+● I'll start with how attach works today and how the views' link targets are
+  computed.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● References keep their data links without a hash, so finding the old location
+  means reading attach for what it records. I'm checking that next. · summary
+
+  Listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● Reference records hold an absolute data path and view links keep no hash, so a
+  link can't identify its reference on its own. I'm checking whether snapshots
+  store enough to rebuild a view, as xin snapshot link already does for
+  xin-results@<name>/. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Snapshots record each build's view directory and job outputs, and snapshot.rs
+  already has a view() to rebuild a view from one. I'm reading that code and how
+  snapshots get looked up next. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Rebuilding views from snapshots would also cut links that still work, so I'm
+  checking whether the store records the project's old location to fix the
+  broken ones precisely. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● I'm relinking only broken links: those with a hash are matched exactly in a
+  store, those without one only when a single reference fits, and the rest are
+  left alone for attach to report. Next I'm checking the Project struct, the
+  existing tests and the last decision number. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Before writing the repair function, I'm re-checking whether D-137's rule about
+  a missing xin.ingest path matches the build-time failure my test binary
+  reported, since that binary may predate D-137. I'll rebuild and re-test after
+  the change. · summary
+
+● Update(xin/xin-graph/src/results.rs)
+  ⎿  Added 60 lines
+      408          .flatten()
+      409  }
+      410 
+      411 +/// What [`repair_views`] did.                                
+      412 +#[derive(Debug, Default, PartialEq, Eq)]                      
+      413 +pub struct Repaired {                                         
+      414 +    /// Broken links pointed at their target again.           
+      415 +    pub fixed: usize,                                         
+      416 +    /// Broken links whose target wasn't found: the next build
+          + of their view rewrites them.                                 
+      417 +    pub left: Vec<PathBuf>,                                   
+      418 +}                                                             
+      419 +                                                              
+      420 +/// After the project (or a store) moved, point the views' bro
+          +ken relative links at their                                   
+      421 +/// targets again (D-138). A link into a store names its objec
+          +t (`…/o/<sh>/<hex>`): it is                                   
+      422 +/// found in `stores`, in order. A link to referenced data nam
+          +es no object: it is the one of                                
+      423 +/// `references` (absolute, as the project store records them)
+          + whose path ends as the link's                                
+      424 +/// does, if exactly one that exists does. Links that resolve,
+          + and absolute ones, aren't touched.                           
+      425 +pub fn repair_views(                                          
+      426 +    root: &Path,                                              
+      427 +    stores: &[&Store],                                        
+      428 +    references: &[PathBuf],                                   
+      429 +) -> io::Result<Repaired> {                                   
+      430 +    let mut out = Repaired::default();                        
+      431 +    let mut links = Vec::new();                               
+      432 +    for d in view_dirs(root)? {                               
+      433 +        collect_links(&d, &mut links)?;                       
+      434 +    }                                                         
+      435 +    for link in links {                                       
+      436 +        let target = fs::read_link(&link)?;                   
+      437 +        if target.is_absolute() || fs::metadata(&link).is_ok()
+          + {                                                            
+      438 +            continue;                                         
+      439 +        }                                                     
+      440 +        let to = match object_of(&target) {                   
+      441 +            Some(oh) => stores                                
+      442 +                .iter()                                       
+      443 +                .find(|s| s.available(&oh))                   
+      444 +                .and_then(|s| fs::canonicalize(s.object_path(&
+          +oh)).ok()),                                                   
+      445 +            None => {                                         
+      446 +                let tail: PathBuf = target                    
+      447 +                    .components()                             
+      448 +                    .skip_while(|c| matches!(c, Component::Par
+          +entDir | Component::CurDir))                                  
+      449 +                    .collect();                               
+      450 +                let mut found = references                    
+      451 +                    .iter()                                   
+      452 +                    .filter(|p| !tail.as_os_str().is_empty() &
+          +& p.ends_with(&tail) && p.exists());                          
+      453 +                match (found.next(), found.next()) {          
+      454 +                    (Some(p), None) => fs::canonicalize(p).ok(
+          +),                                                            
+      455 +                    _ => None,                                
+      456 +                }                                             
+      457 +            }                                                 
+      458 +        };                                                    
+      459 +        let Some(to) = to else {                              
+      460 +            out.left.push(link);                              
+      461 +            continue;                                         
+      462 +        };                                                    
+      463 +        let parent = fs::canonicalize(link.parent().expect("be
+          +low a view"))?;                                               
+      464 +        remove_link(&link)?;                                  
+      465 +        fs_err::os::unix::fs::symlink(relative_to(&to, &parent
+          +), &link)?;                                                   
+      466 +        out.fixed += 1;                                       
+      467 +    }                                                         
+      468 +    Ok(out)                                                   
+      469 +}                                                             
+      470 +                                                              
+      471  /// The objects the project's views link to (GC roots, D-41, D
+           -55).
+      472  pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
+      473      let mut links = Vec::new();
+
+● Now a unit test. Checking how to put an object and a reference into a test
+  store:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Update(xin/xin-graph/src/results.rs)
+  ⎿  Added 54 lines
+      630          assert_eq!(crate::format::view_name("default"), "xin-r
+           esults");
+      631      }
+      632 
+      633 +    /// D-138: after a move, broken links into a store outside
+          + the project and to referenced                                
+      634 +    /// data are pointed at their targets again; what resolves
+          + is left alone.                                               
+      635      #[test]
+      636 +    fn repair_views_after_a_move() {                          
+      637 +        let tmp = tempfile::tempdir().unwrap();               
+      638 +        let t = fs::canonicalize(tmp.path()).unwrap();        
+      639 +        let (old, new) = (t.join("a/proj"), t.join("b/deeper/p
+          +roj"));                                                       
+      640 +        let store = Store::init(&t.join("disk/store"), Default
+          +::default()).unwrap();                                        
+      641 +        fs::create_dir_all(t.join("raw/run7")).unwrap();      
+      642 +        fs::write(t.join("raw/run7/r.fq"), "reads").unwrap(); 
+      643 +        fs::create_dir_all(old.join("data")).unwrap();        
+      644 +        fs::write(old.join("data/a.tsv"), "a").unwrap();      
+      645 +        let (oh, _) = store.ingest_from(&old.join("data/a.tsv"
+          +), &[]).unwrap();                                             
+      646 +        let obj = fs::canonicalize(store.object_path(&oh)).unw
+          +rap();                                                        
+      647 +                                                              
+      648 +        // The views as a build at `old` made them: relative l
+          +inks from there.                                              
+      649 +        let view = old.join("xin-results");                   
+      650 +        fs::create_dir_all(view.join("data")).unwrap();       
+      651 +        let link = |at: &str, to: &Path| {                    
+      652 +            let l = view.join(at);                            
+      653 +            let rel = relative_to(to, &fs::canonicalize(l.pare
+          +nt().unwrap()).unwrap());                                     
+      654 +            fs_err::os::unix::fs::symlink(rel, l).unwrap();   
+      655 +        };                                                    
+      656 +        link("data/a.tsv", &obj);                             
+      657 +        link("run7", &t.join("raw/run7"));                    
+      658 +        link("local", &old.join("data/a.tsv"));               
+      659 +        fs_err::os::unix::fs::symlink("../nowhere/o/ab/cd", vi
+          +ew.join("lost")).unwrap();                                    
+      660 +        fs_err::os::unix::fs::symlink("/nix/store/x-gone", vie
+          +w.join("nix")).unwrap();                                      
+      661 +                                                              
+      662 +        fs::create_dir_all(new.parent().unwrap()).unwrap();   
+      663 +        fs::rename(&old, &new).unwrap();                      
+      664 +        let view = new.join("xin-results");                   
+      665 +        assert!(fs::metadata(view.join("data/a.tsv")).is_err()
+          +, "broken by the move");                                      
+      666 +                                                              
+      667 +        let refs = [t.join("raw/run7"), t.join("raw/other")]; 
+      668 +        let r = repair_views(&new, &[&store], &refs).unwrap();
+      669 +        assert_eq!(r.fixed, 2);                               
+      670 +        assert_eq!(r.left, [view.join("lost")]);              
+      671 +        assert_eq!(fs::read_to_string(view.join("data/a.tsv"))
+          +.unwrap(), "a");                                              
+      672 +        assert_eq!(                                           
+      673 +            fs::read_to_string(view.join("run7/r.fq")).unwrap(
+          +),                                                            
+      674 +            "reads"                                           
+      675 +        );                                                    
+      676 +        // Inside the project: it moved along, and stays as it
+          + was.                                                         
+      677 +        assert_eq!(fs::read_link(view.join("local")).unwrap(),
+          + Path::new("../data/a.tsv"));                                 
+      678 +        assert_eq!(                                           
+      679 +            fs::read_link(view.join("nix")).unwrap(),         
+      680 +            Path::new("/nix/store/x-gone")                    
+      681 +        );                                                    
+      682 +        // Nothing more to do the second time.                
+      683 +        let again = repair_views(&new, &[&store], &refs).unwra
+          +p();                                                          
+      684 +        assert_eq!(again.fixed, 0);                           
+      685 +    }                                                         
+      686 +                                                              
+      687 +    #[test]                                                   
+      688      fn relative_paths() {
+      689          let r = relative_to(
+      690              Path::new("/p/.xin/store/o/ab/abcd"),
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Test passes. Wiring it into xin store attach:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/store/mod.rs'…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06
+     s
+     total 20
+     drwxr-xr-x  6 finkernagel zti    8 Dec 16 17:29 .
+  ⎿  Updated xin/xin-cli/src/store/mod.rs +24 -5
+      122      // D-73
+      123      /// Repair the project after it or one of its stores moved
+           .
+      124      ///
+      125 -    /// Re-registers Nix GC roots, points glue stubs at the gr
+          -aph's `stores`, and refreshes the                             
+      126 -    /// project's roots there. (A moved store: fix its path in
+          - the graph first.)                                            
+      125 +    /// Re-registers Nix GC roots, points glue stubs at the gr
+          +aph's `stores`, refreshes the                                 
+      126 +    /// project's roots there, and points the result views' br
+          +oken links at their targets again.                            
+      127 +    /// (A moved store: fix its path in the graph first.)     
+      128      Attach,
+      129      /// Convert a store of an older format to this one (at PAT
+           H, or at --store).
+      130      ///
+     ...
+      341      Ok(ExitCode::SUCCESS)
+      342  }
+      343 
+      343 -/// `xin store attach` (D-42, D-73): after the project or an a
+          -ttached store moved, re-register the Nix                      
+      344 -/// GC roots of every store we can write, point broken glue st
+          -ubs at the attached stores                                    
+      345 -/// that have their objects, and refresh the project's roots. 
+      344 +/// `xin store attach` (D-42, D-73, D-138): after the project 
+          +or an attached store moved, re-register                       
+      345 +/// the Nix GC roots of every store we can write, point broken
+          + glue stubs at the attached stores                            
+      346 +/// that have their objects, refresh the project's roots, and 
+          +repair the result views' links.                               
+      347  fn attach(cx: &Ctx) -> Res<()> {
+      348      let store = cx.open()?;
+      349      let project = cx.project()?;
+     ...
+      366          }
+      367      }
+      368      project.refresh_roots(&store, &attached);
+      369 +    let stores: Vec<&Store> = std::iter::once(&store)         
+      370 +        .chain(attached.iter().map(|(_, s)| s))               
+      371 +        .collect();                                           
+      372 +    let references: Vec<_> = store.references().pass()?.into_v
+          +alues().collect();                                            
+      373 +    let r = xin_graph::results::repair_views(&project.root, &s
+          +tores, &references).pass()?;                                  
+      374 +    if r.fixed > 0 {                                          
+      375 +        println!("repaired {} result link(s)", r.fixed);      
+      376 +    }                                                         
+      377 +    if !r.left.is_empty() {                                   
+      378 +        println!(                                             
+      379 +            "{} result link(s) still point nowhere; building t
+          +heir export again rewrites them:",                            
+      380 +            r.left.len()                                      
+      381 +        );                                                    
+      382 +        for l in &r.left {                                    
+     … +6 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The fresh binary is xin/target_claude/debug/xin. Re-running the move scenario
+  end to end with it, adding a reference to data outside the project:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● attach now fixes all three broken links, and the re-test showed a missing
+  ingest path stops the program at its declaration (D-137), not at the node, so
+  I'm updating the docs and design.md to match. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Docs regenerated, and only the attach help changed in the CLI reference. Now
+  the full check: fmt, nextest, clippy.
+
+● Bash(cd /project/xin/xin && cargo fmt && cargo nextest run 2>&1 | tail -6;
+      cargo clippy --all-targets 2>&1 | grep -E "^(warning|error)" -A5 | head
+      -30; cargo clippy…)
+  ⎿          PASS [   2.513s] (311/314) xin-graph::graph netbuilds_take_tur
+     ns_at_their_server
+             PASS [   2.567s] (312/314) xin-graph::graph references_are_pin
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/results.rs +8 -5
+      662          fs::create_dir_all(new.parent().unwrap()).unwrap();
+      663          fs::rename(&old, &new).unwrap();
+      664          let view = new.join("xin-results");
+      665 -        assert!(fs::metadata(view.join("data/a.tsv")).is_err()
+          -, "broken by the move");                                      
+      665 +        assert!(                                              
+      666 +            fs::metadata(view.join("data/a.tsv")).is_err(),   
+      667 +            "broken by the move"                              
+      668 +        );                                                    
+      669 
+      670          let refs = [t.join("raw/run7"), t.join("raw/other")];
+      671          let r = repair_views(&new, &[&store], &refs).unwrap();
+      672          assert_eq!(r.fixed, 2);
+      673          assert_eq!(r.left, [view.join("lost")]);
+      674          assert_eq!(fs::read_to_string(view.join("data/a.tsv"))
+           .unwrap(), "a");
+      675 +        assert_eq!(fs::read_to_string(view.join("run7/r.fq")).
+          +unwrap(), "reads");                                           
+      676 +        // Inside the project: it moved along, and stays as it
+          + was.                                                         
+      677          assert_eq!(
+      673 -            fs::read_to_string(view.join("run7/r.fq")).unwrap(
+          -),                                                            
+      674 -            "reads"                                           
+      678 +            fs::read_link(view.join("local")).unwrap(),       
+      679 +            Path::new("../data/a.tsv")                        
+      680          );
+      676 -        // Inside the project: it moved along, and stays as it
+          - was.                                                         
+      677 -        assert_eq!(fs::read_link(view.join("local")).unwrap(),
+          - Path::new("../data/a.tsv"));                                 
+      681          assert_eq!(
+      682              fs::read_link(view.join("nix")).unwrap(),
+      683              Path::new("/nix/store/x-gone")
+  ⎿  (timeout 10m)
+
+● All 314 tests pass and clippy shows no warnings (cargo fmt reformatted
+  results.rs). Committing:
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin store attach now repairs result-view links that a move broke. It's
+  committed in xin as D-138.
+
+  What it does: after a move, it goes through every xin-results*/ view and
+  .xin/views/. It only changes relative links that no longer resolve:
+  - Links into a store contain the object's hash, so attach finds the object in
+    the project store or an attached store and links it again. This covers a
+    .xin/store symlinked to another disk and shared stores.
+  - Links to referenced data outside the project contain no hash. Attach
+    compares the link's path with the references the project store has recorded.
+    It relinks only when exactly one existing reference matches.
+  - Everything else is left alone: links that still resolve, absolute links
+    (/nix/store), and links it can't place. It lists those it can't place and
+    says the next build of that export rewrites them.
+
+  I didn't rebuild views from snapshots instead. That would have removed working
+  links, such as references inside the project, and -live views have no
+  snapshot to rebuild from.
+
+  Verified:
+  - I repeated the earlier move with the new binary, adding a reference to data
+    outside the project. After the move, three links were broken; xin store 
+    attach printed repaired 3 result link(s) and all four results read
+    correctly.
+  - A new unit test in xin-graph/src/results.rs covers the store-object link,
+    the outside reference, an in-project link (unchanged), an unfixable link
+    (listed) and an absolute link (untouched). Running it a second time changes
+    nothing.
+  - cargo nextest run: 314 passed, 2 skipped. cargo clippy --all-targets shows
+    no warnings.
+
+  Docs:
+  - The "What isn't updated" section in move.md now says attach repairs the
+    views.
+  - It also fixes something I got wrong last time. The earlier test binary was
+    older than D-137, so I wrote that an ingest path leaving the project makes
+    the node fail. With current xin, the program stops where the node is
+    declared, with an error naming the path.
+  - The attach help text and the generated cli.md describe the repair, and D-138
+    is in design.md.
+
+✻ Brewed for 3m 11s · done 9:55 AM
+
+※ recap: Goal: extend the xin and xinkit docs. Last task, now committed: `xin store attach` repairs the result links a project move broke, with the move how-to corrected to match. Next, review the new commits in both repos. (turn off recaps in /config)

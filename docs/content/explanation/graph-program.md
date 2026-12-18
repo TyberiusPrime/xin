@@ -44,6 +44,9 @@ as by Ctrl-C) and runs the program again, so a slow round is started over on eve
 file the program reads that changed after it read it is a change too, even when the program
 read it for the first time: the program runs again when the round is done.
 
+Keep them few, too: each one is a wait. [Keep IFD rounds few](../../how-to/few-ifd-rounds/)
+shows how to ask many reads at once.
+
 A program that takes long to run (it runs on every build) can be profiled: `xin eval
 --profile` (or `xin build --profile`) runs it under Python's profiler, shows your functions by the time they took with
 what they call, and everything by its own time, and writes the statistics to

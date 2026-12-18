@@ -28,6 +28,7 @@ Recipes for one task each. They assume you know the basics from the
 - [Give jobs CPUs and memory](resources/)
 - [Speed up many small Python jobs](fork-hosts/)
 - [Pass thousands of inputs to one job](many-inputs/)
+- [Keep IFD rounds few: async/await best practices](few-ifd-rounds/)
 
 **When things go wrong**
 - [Debug a failed job](debug-failed-job/)

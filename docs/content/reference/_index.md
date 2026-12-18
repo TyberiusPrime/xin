@@ -17,6 +17,8 @@ The facts, to look up.
 - [Project files and names](project/): the files of a project, job ids, snapshot names, job
   states, environment variables.
 - [Store layout](store-layout/): what's where in a store.
+- [Interaction with other software](other-software/): what other programs need to work with
+  xin's files (sshfs, …).
 
 Two pages are generated: after changing the CLI or the `xin` package, run
 `python3 docs/gen_reference.py path/to/xin`.
