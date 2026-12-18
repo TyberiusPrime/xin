@@ -94,10 +94,11 @@ pub fn begin(
     Ok((id, entry))
 }
 
-/// What the build for the graph program's reads (D-139) settled while the program ran: the
-/// snapshot of the graph the program then wrote records it too (D-126). Only final statuses.
+/// What xin built for the graph program while it ran, for its reads (D-139) and its editors
+/// (D-102): the snapshot of the graph the program then wrote records it too (D-145). Only
+/// final statuses.
 #[derive(Clone, Debug, Default)]
-pub struct Reads {
+pub struct ProgramBuilds {
     pub nodes: BTreeMap<String, Status>,
     /// The lock keys each of its jobs used (D-100).
     pub lock_used: BTreeMap<String, BTreeSet<Lock>>,
@@ -114,21 +115,21 @@ pub fn finish(
 }
 
 /// [`finish`], also recording the result view (D-60): where it went and what it left out, and
-/// the jobs built for the program's reads (D-139). A job in both is recorded as the build for
-/// reads settled it: that is where it ran; the build then found it cached.
+/// the jobs built for the program while it ran (D-145). A job in both is recorded as the
+/// program's build settled it: that is where it ran; the build then found it cached.
 pub fn finish_with_view(
     store: &Store,
     snap: &Snap,
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
     view: Option<&ViewOutcome>,
-    reads: Option<&Reads>,
+    program: Option<&ProgramBuilds>,
 ) -> Result<(), Report<StoreError>> {
-    let empty = Reads::default();
-    let reads = reads.unwrap_or(&empty);
+    let empty = ProgramBuilds::default();
+    let program = program.unwrap_or(&empty);
     let mut jobs: BTreeMap<String, Value> = BTreeMap::new();
     for (id, st) in &eval.nodes {
-        if reads.nodes.contains_key(id) {
+        if program.nodes.contains_key(id) {
             continue;
         }
         let mut e = job_entry(st);
@@ -139,12 +140,12 @@ pub fn finish_with_view(
         }
         jobs.insert(id.clone(), e);
     }
-    for (id, st) in &reads.nodes {
+    for (id, st) in &program.nodes {
         jobs.insert(id.clone(), job_entry(st));
     }
     // The lock entries each used (D-100), in either build.
     for (id, e) in &mut jobs {
-        let keys: BTreeSet<Lock> = [eval.lock_used.get(id), reads.lock_used.get(id)]
+        let keys: BTreeSet<Lock> = [eval.lock_used.get(id), program.lock_used.get(id)]
             .into_iter()
             .flatten()
             .flatten()

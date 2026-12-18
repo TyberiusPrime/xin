@@ -328,7 +328,7 @@ impl<'a> FileWatch<'a> {
         ) {
             Ok((snap, _)) => {
                 if let Some(r) = self.rounds {
-                    r.hand_reads_to(&snap);
+                    r.hand_builds_to(&snap);
                 }
                 snap
             }
@@ -442,9 +442,9 @@ impl FileWatch<'_> {
                     *fp = xin_py::fingerprint(f);
                 }
             }
-            // What an earlier run's reads built belongs to no snapshot of this run.
+            // What was built for an earlier run belongs to no snapshot of this run.
             if let Some(r) = self.rounds {
-                r.forget_reads();
+                r.forget_builds();
             }
             let stopper = Arc::new(Stopper::default());
             let (r, loaded, why) = std::thread::scope(|scope| {

@@ -1841,9 +1841,9 @@ fn job_state(store: &xin_store::Store, snap: &xin_store::Snap, job: &str) -> Opt
     }
 }
 
-/// D-126: a job built only for a read, which no target needs, is in the snapshot too; one a
-/// target needs as well is recorded as the build for reads left it (built), not as the build
-/// then found it (cached).
+/// D-145: a job built only for a read or for the editors, which no target needs, is in the
+/// snapshot too; one a target needs as well is recorded as the build for reads left it
+/// (built), not as the build then found it (cached).
 #[test]
 fn jobs_built_for_reads_alone_are_in_the_snapshot() {
     if !sandbox_tests() {
@@ -1863,6 +1863,8 @@ fn jobs_built_for_reads_alone_are_in_the_snapshot() {
 sh = xin.with_base(xin.ingest("base"))
 f = xin.fetch("f", url="file://{}")
 b = sh.build("b", script="echo b > out.txt", export=True)
+ed = sh.build("ed", script="echo X=1 > foo.py")
+xin.editor(ed, root="scripts")
 
 
 async def main() -> None:
@@ -1888,6 +1890,17 @@ async def main() -> None:
     assert_eq!(
         job_state(&store, snap, "note").as_deref(),
         Some("written"),
+        "{out}"
+    );
+    assert_eq!(
+        job_state(&store, snap, "b").as_deref(),
+        Some("built"),
+        "{out}"
+    );
+    assert!(out.contains("for editors: building ed"), "{out}");
+    assert_eq!(
+        job_state(&store, snap, "ed").as_deref(),
+        Some("built"),
         "{out}"
     );
     // Its pin is the snapshot's too (D-100).
@@ -1918,6 +1931,20 @@ async def main() -> None:
     let out = text(&o);
     assert!(
         o.status.success() && out.contains("output out of job f"),
+        "{out}"
+    );
+    // The snapshot's own objects say what they are.
+    let xin_store::Value::Object(rec) = store.snapshot_record(snap).unwrap() else {
+        panic!("a snapshot is an object")
+    };
+    let Some(xin_store::Value::Str(graph)) = rec.get("graph") else {
+        panic!("no graph")
+    };
+    let path = store.object_path(&xin_store::Oh::parse(graph).unwrap());
+    let o = xin(&dir, &["job", "show", path.to_str().unwrap()]);
+    let out = text(&o);
+    assert!(
+        !o.status.success() && out.contains(": the graph of snapshot "),
         "{out}"
     );
 }

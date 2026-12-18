@@ -14,7 +14,7 @@ use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
 use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
-use xin_graph::snapshot::Reads;
+use xin_graph::snapshot::ProgramBuilds;
 use xin_graph::{Evaluation, Graph, Status};
 use xin_store::{Pass, Report, Snap, Store};
 
@@ -153,11 +153,11 @@ pub(crate) struct Rounds<'a> {
     store: &'a Store,
     root: PathBuf,
     budget: xin_graph::Budget,
-    /// What the build for the current run's reads settled (D-139), for the snapshot of the
-    /// graph that run writes (D-126).
-    reads: Mutex<Reads>,
+    /// What the current run of the program built, for its reads and its editors, for the
+    /// snapshot of the graph that run writes (D-145).
+    built: Mutex<ProgramBuilds>,
     /// …handed to that snapshot, until its version is done.
-    reads_of: Mutex<BTreeMap<Snap, Reads>>,
+    built_for: Mutex<BTreeMap<Snap, ProgramBuilds>>,
 }
 
 impl<'a> Rounds<'a> {
@@ -172,28 +172,28 @@ impl<'a> Rounds<'a> {
             store,
             root,
             budget,
-            reads: Mutex::default(),
-            reads_of: Mutex::default(),
+            built: Mutex::default(),
+            built_for: Mutex::default(),
         }
     }
 
-    /// The graph the program wrote has snapshot `snap`: what its reads' build settled is
+    /// The graph the program wrote has snapshot `snap`: what was built for the program is
     /// recorded there when the version is done.
-    pub(crate) fn hand_reads_to(&self, snap: &Snap) {
-        let reads = std::mem::take(&mut *guard(&self.reads));
-        guard(&self.reads_of).insert(*snap, reads);
+    pub(crate) fn hand_builds_to(&self, snap: &Snap) {
+        let built = std::mem::take(&mut *guard(&self.built));
+        guard(&self.built_for).insert(*snap, built);
     }
 
-    /// A new run of the program: what the last one's reads built goes to no snapshot.
-    pub(crate) fn forget_reads(&self) {
-        *guard(&self.reads) = Reads::default();
+    /// A new run of the program: what was built for the last one goes to no snapshot.
+    pub(crate) fn forget_builds(&self) {
+        *guard(&self.built) = ProgramBuilds::default();
     }
 
-    /// What the build for reads settled, for the snapshot `snap`: only jobs of its graph.
-    fn reads_for(&self, snap: &Snap, graph: &Graph) -> Option<Reads> {
-        let mut reads = guard(&self.reads_of).remove(snap)?;
-        reads.nodes.retain(|id, _| graph.nodes.contains_key(id));
-        Some(reads)
+    /// What was built for the program, for the snapshot `snap`: only jobs of its graph.
+    fn builds_for(&self, snap: &Snap, graph: &Graph) -> Option<ProgramBuilds> {
+        let mut built = guard(&self.built_for).remove(snap)?;
+        built.nodes.retain(|id, _| graph.nodes.contains_key(id));
+        Some(built)
     }
 
     /// Build the export `export` of the graph file `graph` into its view, quietly (D-78).
@@ -206,7 +206,7 @@ impl<'a> Rounds<'a> {
     ) -> Result<(), String> {
         let text = fs::read_to_string(graph).map_err(|e| e.to_string())?;
         let g = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", graph.display()))?;
-        let failed = self.evaluate(g, export, stop, None, &|_, _| {}, false)?;
+        let failed = self.evaluate(g, export, stop, None, &|_, _| {})?;
         if stop.load(Ordering::SeqCst) {
             return Err("stopped".into());
         }
@@ -267,7 +267,7 @@ impl<'a> Rounds<'a> {
                     }
                     let g = parse_version(&text)?;
                     w.stores = stores_of(&g);
-                    self.evaluate(g, xin_py::IFD_EXPORT, halt, Some(&mut w), &tell, true)?;
+                    self.evaluate(g, xin_py::IFD_EXPORT, halt, Some(&mut w), &tell)?;
                     if let Some(e) = w.error.take() {
                         return Err(e);
                     }
@@ -282,7 +282,7 @@ impl<'a> Rounds<'a> {
 
     /// Evaluate `export` of `g`, quietly, with new versions from `watch`; `tell` hears of each
     /// job as it settles (also those a version carried over). Returns how many nodes of the
-    /// last version failed. `reads`: keep what settles for the snapshot (the build for reads).
+    /// last version failed. What settles is kept for the snapshot (D-145).
     fn evaluate(
         &self,
         g: Graph,
@@ -290,11 +290,16 @@ impl<'a> Rounds<'a> {
         stop: &AtomicBool,
         watch: Option<&mut dyn xin_graph::eval::Watch>,
         tell: &dyn Fn(&str, &Status),
-        reads: bool,
     ) -> Result<usize, String> {
+        // The first final status: a later version (the next batch of reads) or build (the
+        // editors') finds the job cached, but this run made it there (a read node can't
+        // change in a run, D-67).
         let keep = |id: &str, st: &Status| {
-            if reads && !matches!(st, Status::Superseded { .. }) {
-                guard(&self.reads).nodes.insert(id.to_owned(), st.clone());
+            if !matches!(st, Status::Superseded { .. }) {
+                guard(&self.built)
+                    .nodes
+                    .entry(id.to_owned())
+                    .or_insert_with(|| st.clone());
             }
         };
         let targets = [export.to_owned()];
@@ -358,12 +363,11 @@ impl<'a> Rounds<'a> {
                 }
             },
             &mut |version, eval| {
-                if reads {
-                    let mut r = guard(&self.reads);
-                    for (id, keys) in &eval.lock_used {
-                        r.lock_used.entry(id.clone()).or_default().extend(keys);
-                    }
+                let mut b = guard(&self.built);
+                for (id, keys) in &eval.lock_used {
+                    b.lock_used.entry(id.clone()).or_default().extend(keys);
                 }
+                drop(b);
                 report.done(version, eval)
             },
         );
@@ -533,7 +537,7 @@ fn run(
             watch_header();
             header_shown = true;
             match watch::until_loaded(e.watch, &status, &mut || {
-                rounds.forget_reads();
+                rounds.forget_builds();
                 load(
                     program.as_deref(),
                     &file,
@@ -597,7 +601,7 @@ fn run(
         },
     )
     .pass()?;
-    rounds.hand_reads_to(&snap);
+    rounds.hand_builds_to(&snap);
     let mut watcher = match watching {
         true => {
             let program = program
@@ -692,7 +696,7 @@ struct Progress<'a> {
     current: RefCell<Arc<Graph>>,
     /// What each job gave before, to say when a job that ran gave the same outputs again.
     before: RefCell<snapshot::Before<'a>>,
-    /// The program's builds: what its reads built goes into each version's snapshot (D-126).
+    /// The program's builds: what they built goes into each version's snapshot (D-145).
     rounds: Option<&'a Rounds<'a>>,
 }
 
@@ -741,8 +745,8 @@ impl Progress<'_> {
         let lock_after = fs::read(self.root.join(LOCK)).ok();
         let store = self.store;
         self.drained.set(eval.drained);
-        let reads = match (&snap, self.rounds) {
-            (Some(snap), Some(r)) => r.reads_for(snap, &version.graph),
+        let program = match (&snap, self.rounds) {
+            (Some(snap), Some(r)) => r.builds_for(snap, &version.graph),
             _ => None,
         };
         if eval.interrupted || eval.superseded {
@@ -753,7 +757,7 @@ impl Progress<'_> {
                     lock_after.as_deref(),
                     &eval,
                     None,
-                    reads.as_ref(),
+                    program.as_ref(),
                 )
                 .pass()?;
             }
@@ -781,7 +785,7 @@ impl Progress<'_> {
                 lock_after.as_deref(),
                 &eval,
                 view.as_ref(),
-                reads.as_ref(),
+                program.as_ref(),
             )
             .pass()?;
         }

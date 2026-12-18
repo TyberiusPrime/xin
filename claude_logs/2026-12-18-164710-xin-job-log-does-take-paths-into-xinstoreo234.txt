@@ -1,0 +1,2733 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin/xin
+
+
+❯ xin job log does take paths into .xin/store/o/234/<hash>, but it doesn't take 
+  'oh_'                                                                         
+
+  Listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Bash(cd /project/xin && source env.sh >/dev/null 2>&1; cd xin && cargo build
+      -p xin-cli 2>&1 | tail -2; ls -d ../examples/01-pipeline/.xin
+      ../examples/*/.xin 2>&1 |…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.15
+     s
+     … +27 lines (ctrl+o to expand)
+  ⎿  Created /project/xin/inputs.json
+  ⎿  Created /project/xin/env.txt +172
+        1 +SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          +tive-5.3p20:bin:bash                                          
+        2 +COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 +allowSubstitutes=                                             
+        4 +__HM_SESS_VARS_SOURCED=1                                      
+        5 +XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          +g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          +ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          +r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 +BWRAP_CGROUP_SCOPE=1                                          
+        7 +CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 +NIX_BUILD_CORES=32                                            
+        9 +NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          +ll-env                                                        
+       10 +configureFlags=                                               
+       11 +mesonFlags=                                                   
+       12 +AI_AGENT=claude-code_2-1-334_agent                            
+       13 +CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 +shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          +bin:bash                                                      
+       15 +depsHostHost=                                                 
+       16 +SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 +CLAUDE_PID=14                                                 
+       18 +STRINGS=strings                                               
+       19 +CLAUDE_EFFORT=medium                                          
+       20 +LD_FOR_BUILD=ld                                               
+       21 +depsTargetTarget=                                             
+       22 +XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          +:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          +finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          +s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          +x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          +le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          +s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          +x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          +hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          +ystem:sw:share:pixmaps                                        
+       23 +stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          +x                                                             
+       24 +LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          +s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 +NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          +sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          +:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          +clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          +hon3-3.14.10-env:include                                      
+       26 +builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          +0:bin:bash                                                    
+       27 +shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 +export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          +zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 +export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          +-python3-3.14.10:bin:python3                                  
+       30 +export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          + pwd)                                                         
+       31 +                                                              
+       32 +NO_AT_BRIDGE=1                                                
+       33 +CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 +EDITOR=nvim                                                   
+       35 +phases=buildPhase                                             
+       36 +CARGO_TARGET_DIR=target_claude                                
+       37 +PWD=:project:xin                                              
+       38 +NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          +ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          +l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          +e                                                             
+       39 +SOURCE_DATE_EPOCH=315532800                                   
+       40 +LOGNAME=finkernagel                                           
+     … +132 lines (ctrl+o to expand)
+  ⎿  Created /project/xin/path.json +1
+      1 +/nix/store/bb97k9p6d38i2c34c2v44ds3ma0j6f94-procps-4.0.7/bin:/ni
+        +x/store/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin:/nix
+        +/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/n
+        +ix/store/drsakfvw4mb6jvryljr0n9siq0999yi2-socat-1.8.1.3/bin:/nix
+        +/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin:/
+        +nix/store/vcl03wprz13z197xl5bjsyi575bglqxg-gcc-16.2.0/bin:/nix/s
+        +tore/z6wpcvcz7k826nv9ffps7b9wip22pj7n-glibc-2.44-79-bin/bin:/nix
+        +/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/nix/
+        +store/gh235l7qzslq8lbmmldf1x7s90lvkqdh-binutils-wrapper-2.46/bin
+        +:/nix/store/s416crz0daqjbma8bmcb0rwadzvdq0vk-binutils-2.46/bin:/
+        +nix/store/yk8wlpynhhkxk91jb67p3699sxjrqfb6-cargo/bin:/nix/store/
+        +30j3xcvdqlh3rm2825mz6symg35qnrcj-bacon-3.26.0/bin:/nix/store/6il
+        +vnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin:/nix/store/a
+        +58xvzww9cxd3g3ppaxfcszhjszh3kqd-cargo-nextest-0.9.151/bin:/nix/s
+        +tore/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0/bin:/nix/st
+        +ore/df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env/bin:/ni
+        +x/store/7zmnfha1ysfdggl404ikk3140b0qpn63-rust-default-1.100.1/bi
+        +n:/nix/store/fh7xnjwm707qp3rwn8bx0i48ycmk1hzw-hugo-0.172.0/bin:/
+        +nix/store/xjjhmpvprj96vknizx36vd2061gsv40m-patchelf-0.15.2/bin:/
+        +nix/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/n
+        +ix/store/m1zh4kxi9s7ybkngk8lhxvsvjss4nr9s-findutils-4.11.0/bin:/
+        +nix/store/rlpaxkb57njfnb6kx2i5janj4p8jbjv0-diffutils-3.12/bin:/n
+        +ix/store/iii7kfaszyigq4df062cai17w6bns5rx-gnused-4.10/bin:/nix/s
+        +tore/pmdmv5gj97smzc0c41x1lf7qvw57qjgq-gnugrep-3.12/bin:/nix/stor
+        +e/v2f9mrs8baibvg1fq799gp77balrn8hi-gawk-5.4.1/bin:/nix/store/bwf
+        +dibxkr2rih365jnzdy1r425jjc0s7-gnutar-1.35/bin:/nix/store/r964gff
+        +7spb4bajf845sa2258r5mapkm-gzip-1.15/bin:/nix/store/lq8qjndzf2pm6
+        +5gmd0bbbnvpsshfbg5j-bzip2-1.0.8-bin/bin:/nix/store/5jnhyl7nrwv6j
+        +scqjbkygw5c68395yak-gnumake-4.4.1/bin:/nix/store/0pyz2yqh3dicxn8
+        +sgiqgbvp052rxm42h-bash-5.3p20/bin:/nix/store/7sr1aha5597k3vdb803
+        +dcrcp92ca8n4a-patch-2.8.1/bin:/nix/store/ma0dzb01zsbqgbcipbzb37k
+        +97i803xlq-xz-5.8 … [+2147 chars]                                
+  ⎿  (timeout 10m)
+
+● I'm reproducing this now in example 08, which already has a store.
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● I couldn't reproduce this. With the current build, xin job log accepts oh_
+  ids. I built examples/01-pipeline in a scratch copy and tried each form on the
+  report output:
+
+  ┌───────────────────────────────┬──────────────────────────────────────────┐
+  │           Argument            │                  Result                  │
+  ├───────────────────────────────┼──────────────────────────────────────────┤
+  │ .xin/store/o/f3/f35fa6de…3697 │ works                                    │
+  ├───────────────────────────────┼──────────────────────────────────────────┤
+  │ oh_f35fa6de…3697 (full)       │ works                                    │
+  ├───────────────────────────────┼──────────────────────────────────────────┤
+  │ oh_f35fa6de (prefix)          │ works                                    │
+  ├───────────────────────────────┼──────────────────────────────────────────┤
+  │ f35fa6de (bare hex)           │ works                                    │
+  ├───────────────────────────────┼──────────────────────────────────────────┤
+  │ oh_f35fa6de…3697/report.md    │ fails: "not a job, not a path into the   │
+  │                               │ store … and not a hash prefix"           │
+  └───────────────────────────────┴──────────────────────────────────────────┘
+
+  The oh_ handling has been in find (xin-cli/src/log.rs:166) since 2026-12-04.
+  It strips oh_/ih_ and looks the prefix up under o/<2 hex>/ and x/<2 hex>/.
+
+  So two things could explain what you saw:
+
+  1. A path inside an object, written as oh_<hash>/sub/file. This really doesn't
+     work. A store path that points inside an object works, because path_object
+     follows it up to the object. The oh_ route needs the argument to be hex
+     only. The fix would be to drop anything after the first / in an oh_…/ih_…
+     argument before looking it up.
+  2. An older xin binary from before that change. There's no xin on the PATH
+     here, so I can't tell which build you ran.
+
+  Can you send the exact command and the error? If it's case 1, I'll add support
+  for oh_<hash>/<subpath> to job log, job accessed and job history.
+
+✻ Cogitated for 1m 5s · done 3:39 PM
+
+※ recap: You wanted xin job log to accept oh_ ids, but in my tests it already does; only oh_<hash>/<subpath> fails. Next, send me the exact command and error so I know whether to add subpath support. (turn off recaps in /config)
+
+❯ uh... so I started in dev with a fresh store, ran once, and now I got a bunch 
+  of o/ where the answer from job show is 'not a job of any snapshot in the     
+  history'.. Hopefuly it's just not looking where we're putting the IDFs, but   
+  they should show up in the snapshot...                                        
+  cargo run job show .xin/store/o/2b/2b41104c3e10e8c06a99761568d8b93838be1cdf08 
+  eddeb2bcc9e5fd23b35f58                                                        
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show .xin/st 
+  ore/o/2b/2b41104c3e10e8c06a99761568d8b93838be1cdf08eddeb2bcc9e5fd23b35f58     
+  xin: .xin/store/o/2b/2b41104c3e10e8c06a99761568d8b93838be1cdf08eddeb2bcc9e5fd 
+  23b35f58: not a job of any snapshot in the history (built yet?)               
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● These objects are in the snapshot as non-output files: the graph and lock
+  files, plus the .py sources. Next I'll check the six directories. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The graph shows 24 nodes, but the HEAD snapshot records only 7 jobs, missing
+  the src/… and uv2nix/… jobs that ran just before it. I'm checking how the
+  snapshot chooses which jobs to record. · summary
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● The src fetches and the uv2nix lock netbuild feed the uv2nix env node. Next
+  I'm checking how the result record collects its jobs when a build is
+  interrupted. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● finish records only the nodes this evaluation visited, so the earlier src/…
+  and uv2nix/… builds that ran before the snapshot are missed. I'm checking how
+  builds that happen mid-program get recorded. · summary
+
+  Searched for 2 patterns, ran 2 shell commands (ctrl+o to expand)
+
+● The builds for the program's reads (D-139) run as their own evaluation, and
+  Rounds writes no snapshot. I'm checking next whether the final build reaches
+  those jobs. · summary
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● D-126 says the final snapshot records every job built for the program's reads.
+  In your store it doesn't, so this looks like a bug. I'll check the test
+  that's meant to cover it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've found the cause. I'll make one last check: whether the final graph still
+  carries the xin-ifd export.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● You were partly right: xin isn't looking in the wrong place. The jobs built
+  for your program's awaits are never written into the snapshot.
+
+  Where your 18 objects come from
+
+  - Six are recorded in the snapshot, just not as job outputs. 2b41… is the
+    graph, 7e55… is the lock (config_before/config_after), and the ten .py
+    objects are the program's sources. xin snapshot show HEAD lists them in its
+    graph/lock/sources lines. No job made them, so job log says "no producer
+    recorded" for them.
+  - The ones from await py.env(…) really are missing. That's src/uv2nix/…,
+    src/pyproject.nix/…, src/build-system-pkgs/…, src/uv2nix_hammer_overrides/…,
+    uv2nix/lock/…/lock and uv2nix/lock/…/pyproject.toml (cee36b…). They were
+    built for the program's reads (D-139) at 14:56:45–46, before the main build.
+    job log oh_<hash> finds their runs, but the HEAD snapshot lists only 7
+    jobs.
+
+  Why that's a bug
+
+  D-126 says the reads build writes no snapshot, because "the final graph holds
+  every job a round built, so the build's snapshot records them." Half of that
+  is true: all of them are among the final graph's 24 nodes. But
+  snapshot::finish (xin-graph/src/snapshot.rs:115) records only eval.nodes,
+  which is what the main build visited for its targets. Your default export is
+  constant_node_fail, nixR/2025-10-30 and test, and none of them depends on
+  py/env, so those jobs never enter the record. The test meant to cover this
+  (rounds_write_no_snapshot) only counts snapshots; it never checks that the
+  fetched job f is in the record.
+
+  What this breaks besides job show:
+  - job history and snapshot diff don't see these jobs.
+  - GC: D-126 says only the build's temporary roots protect them, and those last
+    until the process ends. After that, nothing in the history keeps them
+    unless an export uses them.
+
+  Separately: job show only takes a job id, unlike job log and job history,
+  which also take a store path. Once the jobs are in the snapshot, job show 
+  <path> could map the path to its job the way job history does.
+
+  Proposed fix (not started): keep the status of every job the reads build
+  settles, and merge those into the build's snapshot result next to eval.nodes.
+  Where both have the same job, the main build's entry wins. Nothing gets
+  evaluated twice, and failed or stopped reads get recorded too. I'd also:
+  - extend rounds_write_no_snapshot to check that f is in the record;
+  - add path support to job show;
+  - note the change in the design doc as a refinement of D-126.
+
+  Should I go ahead?
+
+✻ Sautéed for 1m 26s · done 3:59 PM
+
+❯ are we reevaluating them once we're in the main job? I mean cached, probably, 
+  but that means we can't record the main builds' entry, does it?               
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● They're only evaluated again if the main build's targets depend on them. When
+  they are, the main build's entry is the wrong one to keep, so I had the
+  precedence backwards.
+
+  Case 1: no target depends on them (your build). The main build never visits
+  them. eval.nodes has no entry for them, and the reads build's entry is the
+  only one there is.
+
+  Case 2: a target depends on them (for example, an export that uses py/env).
+  The main build evaluates them again and finds them in the store, because a
+  node that was read can't change afterwards (D-67). Its entry then says only
+  that the outputs already existed:
+  - a build or fetch gets state: "cached" with ih and outputs, but no wall_ms or
+    conflict;
+  - a literal or ingest gets changed: false.
+
+  If the main build's entry won, the snapshot would say "cached" for a job this
+  run actually built. snapshot diff and job history would then lose that run.
+
+  Revised rule: the reads build's entry wins whenever it reached a final state:
+  built, fetched, cached, written, ingested, failed, and so on. The main build's
+  entry is used only for jobs the reads build didn't settle, meaning it never
+  reached them or they were stopped. Both entries describe the same job with the
+  same ih and outputs, so there's no conflict to resolve; the reads build's
+  entry is just the one that says what happened. I'd also merge lock_used from
+  both, so a pruned clone keeps the pins the reads build used.
+
+  One leftover case: if the program fails or is stopped, there is no main build,
+  and nothing records what the reads build did. That's unchanged from today, so
+  I'd leave it.
+
+  Should I implement it with this rule?
+
+✻ Cogitated for 15s · done 4:02 PM
+
+※ recap: The goal is to get jobs built for the program's `await` reads recorded in the build's snapshot; right now they're missing. Nothing is implemented yet; the next step is your go-ahead to make the reads build's entry win over the main build's. (turn off recaps in /config)
+
+❯ does 'is stopped' include ctrl-c once the actual jobs are running? otherwise, 
+  go ahead                                                                      
+
+● Yes, as long as the program has finished. Ctrl-C during the main build's jobs
+  interrupts that evaluation, and done still writes the snapshot with those jobs
+  marked interrupted. In your run, test shows interrupted for exactly that
+  reason, so the merge covers that case. Only Ctrl-C while the program itself is
+  running leaves no snapshot, because the graph never arrives. I'll check that
+  in the code while implementing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ctrl-C during the program skips the snapshot, since snapshot::begin only runs
+  after load returns, while Ctrl-C during the main build still completes it.
+  Next I'm checking how xin watch starts snapshots, since it reuses that build. 
+  · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+● Watch mode needs the reads' statuses tied to the next run's snapshot, so I'll
+  collect them in Rounds, hand them to the snapshot in build.rs and watch.rs,
+  and have Progress::done merge them; checking the callers first. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The design is settled. I'm starting with xin-graph/src/snapshot.rs.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/snapshot.rs'…)
+  ⎿  34:pub use gc::{GcLock, GcOptions, GcReport, Keep, Retention, RootStat
+     us, SweepReport};
+     35:pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Lock, Log,
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin-graph/src/snapshot.rs +51 -26
+       4  //! version is done (or superseded), its result: what happened 
+          to every evaluated job, and
+       5  //! the lock after.
+       6 
+       7 -use std::collections::BTreeMap;                                
+       7 +use std::collections::{BTreeMap, BTreeSet};                    
+       8  use std::io;
+       9  use std::path::Path;
+      10  use std::process::{Command, Stdio};
+     ...
+      12  use fs_err as fs;
+      13 
+      14  use xin_store::{
+      15 -    ClaimOutcome, HistoryEntry, Ingested, Oh, Referenced, Repor
+         -t, Snap, Store, StoreError, Value,                             
+      16 -    passed,                                                    
+      15 +    ClaimOutcome, HistoryEntry, Ingested, Lock, Oh, Referenced,
+         + Report, Snap, Store, StoreError,                              
+      16 +    Value, passed,                                             
+      17  };
+      18 
+      19  use crate::eval::{Evaluation, Status};
+     ...
+       94      Ok((id, entry))
+       95  }
+       96 
+       97 +/// What the build for the graph program's reads (D-139) settl
+          +ed while the program ran: the                                 
+       98 +/// snapshot of the graph the program then wrote records it to
+          +o (D-126). Only final statuses.                               
+       99 +#[derive(Clone, Debug, Default)]                              
+      100 +pub struct Reads {                                            
+      101 +    pub nodes: BTreeMap<String, Status>,                      
+      102 +    /// The lock keys each of its jobs used (D-100).          
+      103 +    pub lock_used: BTreeMap<String, BTreeSet<Lock>>,          
+      104 +}                                                             
+      105 +                                                              
+      106  /// The version of `snap` is done (or superseded): record what
+            happened to its jobs.
+      107  pub fn finish(
+      108      store: &Store,
+     ...
+      110      lock_after: Option<&[u8]>,
+      111      eval: &Evaluation,
+      112  ) -> Result<(), Report<StoreError>> {
+      104 -    finish_with_view(store, snap, lock_after, eval, None)     
+      113 +    finish_with_view(store, snap, lock_after, eval, None, None
+          +)                                                             
+      114  }
+      115 
+     … +70 lines (ctrl+o to expand)
+
+● Now the CLI side: Rounds collects the reads, and Progress::done hands them
+  over.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  xin-cli/src/build.rs:170:        Rounds {
+  ⎿  Updated xin-cli/src/build.rs +86 -13
+       6  use std::path::{Path, PathBuf};
+       7  use std::process::ExitCode;
+       8  use std::sync::atomic::{AtomicBool, Ordering};
+       9 -use std::sync::{Arc, mpsc};                                    
+       9 +use std::collections::BTreeMap;                                
+      10 +use std::sync::{Arc, Mutex, mpsc};                             
+      11  use std::time::Duration;
+      12 
+      13  use clap_complete::engine::ArgValueCompleter;
+      14  use fs_err as fs;
+      15  use xin_graph::eval::{Carried, EvalError, Version};
+      16  use xin_graph::results::Live;
+      17 +use xin_graph::snapshot::Reads;                                
+      18  use xin_graph::{Evaluation, Graph, Status};
+      19  use xin_store::{Pass, Report, Snap, Store};
+      20 
+     ...
+      153      store: &'a Store,
+      154      root: PathBuf,
+      155      budget: xin_graph::Budget,
+      156 +    /// What the build for the current run's reads settled (D-
+          +139), for the snapshot of the                                 
+      157 +    /// graph that run writes (D-126).                        
+      158 +    reads: Mutex<Reads>,                                      
+      159 +    /// …handed to that snapshot, until its version is done.  
+      160 +    reads_of: Mutex<BTreeMap<Snap, Reads>>,                   
+      161  }
+      162 
+      156 -impl Rounds<'_> {                                             
+      163 +impl<'a> Rounds<'a> {                                         
+      164 +    pub(crate) fn new(                                        
+      165 +        sup: &'a Supervisor,                                  
+      166 +        store: &'a Store,                                     
+      167 +        root: PathBuf,                                        
+      168 +        budget: xin_graph::Budget,                            
+      169 +    ) -> Self {                                               
+      170 +        Rounds {                                              
+      171 +            sup,                                              
+      172 +            store,                                            
+      173 +            root,                                             
+      174 +            budget,                                           
+      175 +            reads: Mutex::default(),                          
+     … +171 lines (ctrl+o to expand)
+
+● Next, watch.rs: it needs to hand the reads over after begin, and drop
+  leftovers at the start of each program run.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/watch.rs'…)
+  ⎿  error[E0618]: expected function, found `PathBuf`
+         --> xin-cli/src/build.rs:362:33
+          |
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/watch.rs +10 -1
+      326                  ephemeral: &graph.ephemeral_jobs(),
+      327              },
+      328          ) {
+      329 -            Ok((snap, _)) => snap,                            
+      329 +            Ok((snap, _)) => {                                
+      330 +                if let Some(r) = self.rounds {                
+      331 +                    r.hand_reads_to(&snap);                   
+      332 +                }                                             
+      333 +                snap                                          
+      334 +            }                                                 
+      335              Err(e) => {
+      336                  eprintln!("xin: can't write a snapshot: {e}");
+      337                  return None;
+     ...
+      442                      *fp = xin_py::fingerprint(f);
+      443                  }
+      444              }
+      445 +            // What an earlier run's reads built belongs to no
+          + snapshot of this run.                                        
+      446 +            if let Some(r) = self.rounds {                    
+      447 +                r.forget_reads();                             
+      448 +            }                                                 
+      449              let stopper = Arc::new(Stopper::default());
+      450              let (r, loaded, why) = std::thread::scope(|scope|
+           {
+      451                  let s = stopper.clone();
+  ⎿  Updated xin-cli/src/build.rs +6 -3
+       3 
+       4  use crate::format::{Block, human, outs, short, status};
+       5  use std::cell::{Cell, RefCell};
+       6 +use std::collections::BTreeMap;                                
+       7  use std::path::{Path, PathBuf};
+       8  use std::process::ExitCode;
+       9  use std::sync::atomic::{AtomicBool, Ordering};
+       9 -use std::collections::BTreeMap;                                
+      10  use std::sync::{Arc, Mutex, mpsc};
+      11  use std::time::Duration;
+      12 
+     ...
+      184          lock(&self.reads_of).insert(*snap, reads);
+      185      }
+      186 
+      187 +    /// A new run of the program: what the last one's reads bu
+          +ilt goes to no snapshot.                                      
+      188 +    pub(crate) fn forget_reads(&self) {                       
+      189 +        *lock(&self.reads) = Reads::default();                
+      190 +    }                                                         
+      191 +                                                              
+      192      /// What the build for reads settled, for the snapshot `sn
+           ap`: only jobs of its graph.
+      193      fn reads_for(&self, snap: &Snap, graph: &Graph) -> Option<
+           Reads> {
+      194          let mut reads = lock(&self.reads_of).remove(snap)?;
+     ...
+      226          halt: &AtomicBool,
+      227          stop: &AtomicBool,
+      228      ) -> Result<(), String> {
+      224 -        // A new run of the program: what an earlier run's rea
+          -ds built is not its.                                          
+      225 -        *lock(&self.reads) = Reads::default();                
+      229          let Ok(first) = versions.recv() else {
+      230              return Ok(());
+      231          };
+  ⎿  Updated xin-graph/src/snapshot.rs +1 -2
+      133          }
+      134          let mut e = job_entry(st);
+      135          // Not done when the build was interrupted (Ctrl-C): n
+           ot superseded by a version.
+      136 -        if let (Value::Object(m), true, Status::Superseded { .
+          -. }) =                                                        
+      137 -            (&mut e, eval.interrupted, st)                    
+      136 +        if let (Value::Object(m), true, Status::Superseded { .
+          +. }) = (&mut e, eval.interrupted, st)                         
+      137          {
+      138              m.insert("state".into(), Value::str("interrupted")
+           );
+      139          }
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  Updated xin-cli/src/build.rs +8 -7
+      180      /// The graph the program wrote has snapshot `snap`: what 
+           its reads' build settled is
+      181      /// recorded there when the version is done.
+      182      pub(crate) fn hand_reads_to(&self, snap: &Snap) {
+      183 -        let reads = std::mem::take(&mut *lock(&self.reads));  
+      184 -        lock(&self.reads_of).insert(*snap, reads);            
+      183 +        let reads = std::mem::take(&mut *guard(&self.reads)); 
+      184 +        guard(&self.reads_of).insert(*snap, reads);           
+      185      }
+      186 
+      187      /// A new run of the program: what the last one's reads bu
+           ilt goes to no snapshot.
+      188      pub(crate) fn forget_reads(&self) {
+      189 -        *lock(&self.reads) = Reads::default();                
+      189 +        *guard(&self.reads) = Reads::default();               
+      190      }
+      191 
+      192      /// What the build for reads settled, for the snapshot `sn
+           ap`: only jobs of its graph.
+      193      fn reads_for(&self, snap: &Snap, graph: &Graph) -> Option<
+           Reads> {
+      194 -        let mut reads = lock(&self.reads_of).remove(snap)?;   
+      194 +        let mut reads = guard(&self.reads_of).remove(snap)?;  
+      195          reads.nodes.retain(|id, _| graph.nodes.contains_key(id
+           ));
+      196          Some(reads)
+      197      }
+     ...
+      294      ) -> Result<usize, String> {
+      295          let keep = |id: &str, st: &Status| {
+      296              if reads && !matches!(st, Status::Superseded { ..
+           }) {
+      297 -                lock(&self.reads).nodes.insert(id.to_owned(), 
+          -st.clone());                                                  
+      297 +                guard(&self.reads).nodes.insert(id.to_owned(),
+          + st.clone());                                                 
+      298              }
+      299          };
+      300          let targets = [export.to_owned()];
+     ...
+      359              },
+      360              &mut |version, eval| {
+      361                  if reads {
+      362 -                    let mut r = lock(&self.reads);            
+      362 +                    let mut r = guard(&self.reads);           
+      363                      for (id, keys) in &eval.lock_used {
+      364                          r.lock_used.entry(id.clone()).or_defau
+           lt().extend(keys);
+      365                      }
+     ...
+      533              watch_header();
+      534              header_shown = true;
+     … +12 lines (ctrl+o to expand)
+
+● The build passes, so I'm adding a test where no target needs the read job,
+  since that's the case you have. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿      Finished `test` profile [unoptimized + debuginfo] target(s) in 4.1
+     3s
+     ────────────
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/tests/program.rs +86
+      1815          panic!("a snapshot is an object")
+      1816      };
+      1817      assert_eq!(m.get("config_before"), Some(&xin_store::Value
+            ::Null));
+      1818 +    // The snapshot records the job built for the read as tha
+           +t build left it (D-126): the                                 
+      1819 +    // build then found it cached.                           
+      1820 +    assert_eq!(                                              
+      1821 +        job_state(&store, &history[0].snap, "f").as_deref(), 
+      1822 +        Some("fetched"),                                     
+      1823 +        "{out}"                                              
+      1824 +    );                                                       
+      1825  }
+      1826 
+      1827 +/// The state a snapshot's result records for `job`.         
+      1828 +fn job_state(store: &xin_store::Store, snap: &xin_store::Snap
+           +, job: &str) -> Option<String> {                             
+      1829 +    let Some(xin_store::Value::Object(r)) = store.snapshot_re
+           +sult(snap).unwrap() else {                                   
+      1830 +        panic!("no result for the snapshot")                 
+      1831 +    };                                                       
+      1832 +    let Some(xin_store::Value::Object(jobs)) = r.get("jobs") 
+           +else {                                                       
+      1833 +        panic!("a result has jobs")                          
+      1834 +    };                                                       
+      1835 +    match jobs.get(job)? {                                   
+      1836 +        xin_store::Value::Object(j) => match j.get("state") {
+      1837 +            Some(xin_store::Value::Str(s)) => Some(s.clone())
+           +,                                                            
+      1838 +            _ => None,                                       
+      1839 +        },                                                   
+      1840 +        _ => None,                                           
+      1841 +    }                                                        
+      1842 +}                                                            
+      1843 +                                                             
+      1844 +/// D-126: a job built only for a read, which no target needs
+           +, is in the snapshot too.                                    
+      1845 +#[test]                                                      
+      1846 +fn jobs_built_for_reads_alone_are_in_the_snapshot() {        
+      1847 +    if !sandbox_tests() {                                    
+      1848 +        return;                                              
+      1849 +    }                                                        
+      1850 +    let tmp = tempfile::tempdir().unwrap();                  
+      1851 +    let served = tmp.path().join("served.txt");              
+      1852 +    fs::write(&served, "hello").unwrap();                    
+      1853 +    let dir = tmp.path().join("p");                          
+      1854 +    fs::create_dir(&dir).unwrap();                           
+     … +54 lines (ctrl+o to expand)
+  ⎿  Created env.txt +171
+        1 +SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          +tive-5.3p20:bin:bash                                          
+        2 +COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 +allowSubstitutes=                                             
+        4 +__HM_SESS_VARS_SOURCED=1                                      
+        5 +XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          +g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          +ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          +r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 +BWRAP_CGROUP_SCOPE=1                                          
+        7 +CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 +NIX_BUILD_CORES=32                                            
+        9 +NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          +ll-env                                                        
+       10 +configureFlags=                                               
+       11 +mesonFlags=                                                   
+       12 +AI_AGENT=claude-code_2-1-334_agent                            
+       13 +CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 +shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          +bin:bash                                                      
+       15 +depsHostHost=                                                 
+       16 +SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 +CLAUDE_PID=14                                                 
+       18 +STRINGS=strings                                               
+       19 +CLAUDE_EFFORT=medium                                          
+       20 +LD_FOR_BUILD=ld                                               
+       21 +depsTargetTarget=                                             
+       22 +XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          +:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          +finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          +s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          +x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          +le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          +s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          +x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          +hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          +ystem:sw:share:pixmaps                                        
+       23 +stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          +x                                                             
+       24 +LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          +s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 +NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          +sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          +:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          +clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          +hon3-3.14.10-env:include                                      
+       26 +builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          +0:bin:bash                                                    
+       27 +shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 +export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          +zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 +export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          +-python3-3.14.10:bin:python3                                  
+       30 +export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          + pwd)                                                         
+       31 +                                                              
+       32 +NO_AT_BRIDGE=1                                                
+       33 +CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 +EDITOR=nvim                                                   
+       35 +phases=buildPhase                                             
+       36 +CARGO_TARGET_DIR=target_claude                                
+       37 +PWD=:project:xin:xin                                          
+       38 +NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          +ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          +l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          +e                                                             
+       39 +SOURCE_DATE_EPOCH=315532800                                   
+       40 +LOGNAME=finkernagel                                           
+     … +131 lines (ctrl+o to expand)
+  ⎿  Created inputs.json
+  ⎿  Created path.json +1
+      1 +/nix/store/bb97k9p6d38i2c34c2v44ds3ma0j6f94-procps-4.0.7/bin:/ni
+        +x/store/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin:/nix
+        +/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/n
+        +ix/store/drsakfvw4mb6jvryljr0n9siq0999yi2-socat-1.8.1.3/bin:/nix
+        +/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin:/
+        +nix/store/vcl03wprz13z197xl5bjsyi575bglqxg-gcc-16.2.0/bin:/nix/s
+        +tore/z6wpcvcz7k826nv9ffps7b9wip22pj7n-glibc-2.44-79-bin/bin:/nix
+        +/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/nix/
+        +store/gh235l7qzslq8lbmmldf1x7s90lvkqdh-binutils-wrapper-2.46/bin
+        +:/nix/store/s416crz0daqjbma8bmcb0rwadzvdq0vk-binutils-2.46/bin:/
+        +nix/store/yk8wlpynhhkxk91jb67p3699sxjrqfb6-cargo/bin:/nix/store/
+        +30j3xcvdqlh3rm2825mz6symg35qnrcj-bacon-3.26.0/bin:/nix/store/6il
+        +vnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin:/nix/store/a
+        +58xvzww9cxd3g3ppaxfcszhjszh3kqd-cargo-nextest-0.9.151/bin:/nix/s
+        +tore/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0/bin:/nix/st
+        +ore/df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env/bin:/ni
+        +x/store/7zmnfha1ysfdggl404ikk3140b0qpn63-rust-default-1.100.1/bi
+        +n:/nix/store/fh7xnjwm707qp3rwn8bx0i48ycmk1hzw-hugo-0.172.0/bin:/
+        +nix/store/xjjhmpvprj96vknizx36vd2061gsv40m-patchelf-0.15.2/bin:/
+        +nix/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/n
+        +ix/store/m1zh4kxi9s7ybkngk8lhxvsvjss4nr9s-findutils-4.11.0/bin:/
+        +nix/store/rlpaxkb57njfnb6kx2i5janj4p8jbjv0-diffutils-3.12/bin:/n
+        +ix/store/iii7kfaszyigq4df062cai17w6bns5rx-gnused-4.10/bin:/nix/s
+        +tore/pmdmv5gj97smzc0c41x1lf7qvw57qjgq-gnugrep-3.12/bin:/nix/stor
+        +e/v2f9mrs8baibvg1fq799gp77balrn8hi-gawk-5.4.1/bin:/nix/store/bwf
+        +dibxkr2rih365jnzdy1r425jjc0s7-gnutar-1.35/bin:/nix/store/r964gff
+        +7spb4bajf845sa2258r5mapkm-gzip-1.15/bin:/nix/store/lq8qjndzf2pm6
+        +5gmd0bbbnvpsshfbg5j-bzip2-1.0.8-bin/bin:/nix/store/5jnhyl7nrwv6j
+        +scqjbkygw5c68395yak-gnumake-4.4.1/bin:/nix/store/0pyz2yqh3dicxn8
+        +sgiqgbvp052rxm42h-bash-5.3p20/bin:/nix/store/7sr1aha5597k3vdb803
+        +dcrcp92ca8n4a-patch-2.8.1/bin:/nix/store/ma0dzb01zsbqgbcipbzb37k
+        +97i803xlq-xz-5.8 … [+2147 chars]                                
+  ⎿  (timeout 10m)
+
+● The snapshot assertions pass, but xin job show f fails on a fetch node with
+  "recipe: missing field base". I'm checking whether that failure predates my
+  change, using a project where a fetch is a plain target. · summary
+
+● Bash(S=/tmp/claude/claude-1001/s/257189794936/scratchpad; rm -rf $S/f1; mkdir
+      -p $S/f1/p; echo hello > $S/f1/served.txt; printf 'import xin\nf =
+      xin.fetch("f", url="…)
+  ⎿  --- graph done: ✔ 1 node in 0.0s; snapshot 15027c72
+         results/: 1 entry
+     xin: recipe: missing field `base`
+     … +9 lines (ctrl+o to expand)
+  ⎿  Deleted /project/xin/env.txt -172
+        1 -SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          -tive-5.3p20:bin:bash                                          
+        2 -COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 -allowSubstitutes=                                             
+        4 -__HM_SESS_VARS_SOURCED=1                                      
+        5 -XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          -g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          -ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          -r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 -BWRAP_CGROUP_SCOPE=1                                          
+        7 -CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 -NIX_BUILD_CORES=32                                            
+        9 -NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          -ll-env                                                        
+       10 -configureFlags=                                               
+       11 -mesonFlags=                                                   
+       12 -AI_AGENT=claude-code_2-1-334_agent                            
+       13 -CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 -shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          -bin:bash                                                      
+       15 -depsHostHost=                                                 
+       16 -SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 -CLAUDE_PID=14                                                 
+       18 -STRINGS=strings                                               
+       19 -CLAUDE_EFFORT=medium                                          
+       20 -LD_FOR_BUILD=ld                                               
+       21 -depsTargetTarget=                                             
+       22 -XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          -:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          -finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          -s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          -x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          -le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          -s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          -x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          -hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          -ystem:sw:share:pixmaps                                        
+       23 -stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          -x                                                             
+       24 -LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          -s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 -NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          -sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          -:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          -clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          -hon3-3.14.10-env:include                                      
+       26 -builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          -0:bin:bash                                                    
+       27 -shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 -export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          -zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 -export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          --python3-3.14.10:bin:python3                                  
+       30 -export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          - pwd)                                                         
+       31 -                                                              
+       32 -NO_AT_BRIDGE=1                                                
+       33 -CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 -EDITOR=nvim                                                   
+       35 -phases=buildPhase                                             
+       36 -CARGO_TARGET_DIR=target_claude                                
+       37 -PWD=:project:xin                                              
+       38 -NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          -ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          -l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          -e                                                             
+       39 -SOURCE_DATE_EPOCH=315532800                                   
+       40 -LOGNAME=finkernagel                                           
+     … +132 lines (ctrl+o to expand)
+  ⎿  Deleted /project/xin/inputs.json
+  ⎿  Deleted /project/xin/path.json -1
+      1 -/nix/store/bb97k9p6d38i2c34c2v44ds3ma0j6f94-procps-4.0.7/bin:/ni
+        -x/store/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin:/nix
+        -/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/n
+        -ix/store/drsakfvw4mb6jvryljr0n9siq0999yi2-socat-1.8.1.3/bin:/nix
+        -/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin:/
+        -nix/store/vcl03wprz13z197xl5bjsyi575bglqxg-gcc-16.2.0/bin:/nix/s
+        -tore/z6wpcvcz7k826nv9ffps7b9wip22pj7n-glibc-2.44-79-bin/bin:/nix
+        -/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/nix/
+        -store/gh235l7qzslq8lbmmldf1x7s90lvkqdh-binutils-wrapper-2.46/bin
+        -:/nix/store/s416crz0daqjbma8bmcb0rwadzvdq0vk-binutils-2.46/bin:/
+        -nix/store/yk8wlpynhhkxk91jb67p3699sxjrqfb6-cargo/bin:/nix/store/
+        -30j3xcvdqlh3rm2825mz6symg35qnrcj-bacon-3.26.0/bin:/nix/store/6il
+        -vnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin:/nix/store/a
+        -58xvzww9cxd3g3ppaxfcszhjszh3kqd-cargo-nextest-0.9.151/bin:/nix/s
+        -tore/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0/bin:/nix/st
+        -ore/df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env/bin:/ni
+        -x/store/7zmnfha1ysfdggl404ikk3140b0qpn63-rust-default-1.100.1/bi
+        -n:/nix/store/fh7xnjwm707qp3rwn8bx0i48ycmk1hzw-hugo-0.172.0/bin:/
+        -nix/store/xjjhmpvprj96vknizx36vd2061gsv40m-patchelf-0.15.2/bin:/
+        -nix/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/n
+        -ix/store/m1zh4kxi9s7ybkngk8lhxvsvjss4nr9s-findutils-4.11.0/bin:/
+        -nix/store/rlpaxkb57njfnb6kx2i5janj4p8jbjv0-diffutils-3.12/bin:/n
+        -ix/store/iii7kfaszyigq4df062cai17w6bns5rx-gnused-4.10/bin:/nix/s
+        -tore/pmdmv5gj97smzc0c41x1lf7qvw57qjgq-gnugrep-3.12/bin:/nix/stor
+        -e/v2f9mrs8baibvg1fq799gp77balrn8hi-gawk-5.4.1/bin:/nix/store/bwf
+        -dibxkr2rih365jnzdy1r425jjc0s7-gnutar-1.35/bin:/nix/store/r964gff
+        -7spb4bajf845sa2258r5mapkm-gzip-1.15/bin:/nix/store/lq8qjndzf2pm6
+        -5gmd0bbbnvpsshfbg5j-bzip2-1.0.8-bin/bin:/nix/store/5jnhyl7nrwv6j
+        -scqjbkygw5c68395yak-gnumake-4.4.1/bin:/nix/store/0pyz2yqh3dicxn8
+        -sgiqgbvp052rxm42h-bash-5.3p20/bin:/nix/store/7sr1aha5597k3vdb803
+        -dcrcp92ca8n4a-patch-2.8.1/bin:/nix/store/ma0dzb01zsbqgbcipbzb37k
+        -97i803xlq-xz-5.8 … [+2147 chars]                                
+  ⎿  Deleted env.txt -171
+        1 -SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          -tive-5.3p20:bin:bash                                          
+        2 -COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 -allowSubstitutes=                                             
+        4 -__HM_SESS_VARS_SOURCED=1                                      
+        5 -XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          -g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          -ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          -r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 -BWRAP_CGROUP_SCOPE=1                                          
+        7 -CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 -NIX_BUILD_CORES=32                                            
+        9 -NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          -ll-env                                                        
+       10 -configureFlags=                                               
+       11 -mesonFlags=                                                   
+       12 -AI_AGENT=claude-code_2-1-334_agent                            
+       13 -CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 -shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          -bin:bash                                                      
+       15 -depsHostHost=                                                 
+       16 -SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 -CLAUDE_PID=14                                                 
+       18 -STRINGS=strings                                               
+       19 -CLAUDE_EFFORT=medium                                          
+       20 -LD_FOR_BUILD=ld                                               
+       21 -depsTargetTarget=                                             
+       22 -XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          -:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          -finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          -s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          -x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          -le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          -s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          -x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          -hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          -ystem:sw:share:pixmaps                                        
+       23 -stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          -x                                                             
+       24 -LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          -s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 -NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          -sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          -:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          -clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          -hon3-3.14.10-env:include                                      
+       26 -builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          -0:bin:bash                                                    
+       27 -shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 -export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          -zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 -export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          --python3-3.14.10:bin:python3                                  
+       30 -export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          - pwd)                                                         
+       31 -                                                              
+       32 -NO_AT_BRIDGE=1                                                
+       33 -CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 -EDITOR=nvim                                                   
+       35 -phases=buildPhase                                             
+       36 -CARGO_TARGET_DIR=target_claude                                
+       37 -PWD=:project:xin:xin                                          
+       38 -NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          -ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          -l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          -e                                                             
+       39 -SOURCE_DATE_EPOCH=315532800                                   
+       40 -LOGNAME=finkernagel                                           
+     … +131 lines (ctrl+o to expand)
+  ⎿  Deleted inputs.json
+  ⎿  … +5 files changed
+     path.json
+     xin-cli/src/build.rs
+     xin-cli/src/watch.rs
+     +2 more
+  ⎿  (timeout 10m)
+
+● I moved the working copy to the wrong commit while restoring (jj edit @- went
+  to the parent commit, not to my change). Switching back to my change,
+  ymqqspqm:
+
+● Bash(jj edit ymqqspqm 2>&1 | tail -2; jj log -r 'all()' -n 4 --no-graph -T
+      'change_id.short() ++ " " ++ if(current_working_copy,"@ ","") ++
+      description.first_line()…)
+  ⎿    jj config set --user user.name "Some One"
+       jj config set --user user.email "someone@example.com"
+     ymqqspqmuzsq @
+     … +17 lines (ctrl+o to expand)
+  ⎿  Created /project/xin/env.txt +172
+        1 +SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          +tive-5.3p20:bin:bash                                          
+        2 +COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 +allowSubstitutes=                                             
+        4 +__HM_SESS_VARS_SOURCED=1                                      
+        5 +XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          +g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          +ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          +r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 +BWRAP_CGROUP_SCOPE=1                                          
+        7 +CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 +NIX_BUILD_CORES=32                                            
+        9 +NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          +ll-env                                                        
+       10 +configureFlags=                                               
+       11 +mesonFlags=                                                   
+       12 +AI_AGENT=claude-code_2-1-334_agent                            
+       13 +CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 +shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          +bin:bash                                                      
+       15 +depsHostHost=                                                 
+       16 +SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 +CLAUDE_PID=14                                                 
+       18 +STRINGS=strings                                               
+       19 +CLAUDE_EFFORT=medium                                          
+       20 +LD_FOR_BUILD=ld                                               
+       21 +depsTargetTarget=                                             
+       22 +XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          +:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          +finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          +s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          +x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          +le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          +s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          +x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          +hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          +ystem:sw:share:pixmaps                                        
+       23 +stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          +x                                                             
+       24 +LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          +s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 +NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          +sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          +:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          +clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          +hon3-3.14.10-env:include                                      
+       26 +builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          +0:bin:bash                                                    
+       27 +shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 +export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          +zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 +export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          +-python3-3.14.10:bin:python3                                  
+       30 +export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          + pwd)                                                         
+       31 +                                                              
+       32 +NO_AT_BRIDGE=1                                                
+       33 +CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 +EDITOR=nvim                                                   
+       35 +phases=buildPhase                                             
+       36 +CARGO_TARGET_DIR=target_claude                                
+       37 +PWD=:project:xin                                              
+       38 +NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          +ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          +l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          +e                                                             
+       39 +SOURCE_DATE_EPOCH=315532800                                   
+       40 +LOGNAME=finkernagel                                           
+     … +132 lines (ctrl+o to expand)
+  ⎿  Created /project/xin/inputs.json
+  ⎿  Created /project/xin/path.json +1
+      1 +/nix/store/bb97k9p6d38i2c34c2v44ds3ma0j6f94-procps-4.0.7/bin:/ni
+        +x/store/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin:/nix
+        +/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/n
+        +ix/store/drsakfvw4mb6jvryljr0n9siq0999yi2-socat-1.8.1.3/bin:/nix
+        +/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin:/
+        +nix/store/vcl03wprz13z197xl5bjsyi575bglqxg-gcc-16.2.0/bin:/nix/s
+        +tore/z6wpcvcz7k826nv9ffps7b9wip22pj7n-glibc-2.44-79-bin/bin:/nix
+        +/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/nix/
+        +store/gh235l7qzslq8lbmmldf1x7s90lvkqdh-binutils-wrapper-2.46/bin
+        +:/nix/store/s416crz0daqjbma8bmcb0rwadzvdq0vk-binutils-2.46/bin:/
+        +nix/store/yk8wlpynhhkxk91jb67p3699sxjrqfb6-cargo/bin:/nix/store/
+        +30j3xcvdqlh3rm2825mz6symg35qnrcj-bacon-3.26.0/bin:/nix/store/6il
+        +vnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin:/nix/store/a
+        +58xvzww9cxd3g3ppaxfcszhjszh3kqd-cargo-nextest-0.9.151/bin:/nix/s
+        +tore/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0/bin:/nix/st
+        +ore/df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env/bin:/ni
+        +x/store/7zmnfha1ysfdggl404ikk3140b0qpn63-rust-default-1.100.1/bi
+        +n:/nix/store/fh7xnjwm707qp3rwn8bx0i48ycmk1hzw-hugo-0.172.0/bin:/
+        +nix/store/xjjhmpvprj96vknizx36vd2061gsv40m-patchelf-0.15.2/bin:/
+        +nix/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/n
+        +ix/store/m1zh4kxi9s7ybkngk8lhxvsvjss4nr9s-findutils-4.11.0/bin:/
+        +nix/store/rlpaxkb57njfnb6kx2i5janj4p8jbjv0-diffutils-3.12/bin:/n
+        +ix/store/iii7kfaszyigq4df062cai17w6bns5rx-gnused-4.10/bin:/nix/s
+        +tore/pmdmv5gj97smzc0c41x1lf7qvw57qjgq-gnugrep-3.12/bin:/nix/stor
+        +e/v2f9mrs8baibvg1fq799gp77balrn8hi-gawk-5.4.1/bin:/nix/store/bwf
+        +dibxkr2rih365jnzdy1r425jjc0s7-gnutar-1.35/bin:/nix/store/r964gff
+        +7spb4bajf845sa2258r5mapkm-gzip-1.15/bin:/nix/store/lq8qjndzf2pm6
+        +5gmd0bbbnvpsshfbg5j-bzip2-1.0.8-bin/bin:/nix/store/5jnhyl7nrwv6j
+        +scqjbkygw5c68395yak-gnumake-4.4.1/bin:/nix/store/0pyz2yqh3dicxn8
+        +sgiqgbvp052rxm42h-bash-5.3p20/bin:/nix/store/7sr1aha5597k3vdb803
+        +dcrcp92ca8n4a-patch-2.8.1/bin:/nix/store/ma0dzb01zsbqgbcipbzb37k
+        +97i803xlq-xz-5.8 … [+2147 chars]                                
+  ⎿  Created env.txt +171
+        1 +SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          +tive-5.3p20:bin:bash                                          
+        2 +COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 +allowSubstitutes=                                             
+        4 +__HM_SESS_VARS_SOURCED=1                                      
+        5 +XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          +g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          +ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          +r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 +BWRAP_CGROUP_SCOPE=1                                          
+        7 +CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 +NIX_BUILD_CORES=32                                            
+        9 +NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          +ll-env                                                        
+       10 +configureFlags=                                               
+       11 +mesonFlags=                                                   
+       12 +AI_AGENT=claude-code_2-1-334_agent                            
+       13 +CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 +shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          +bin:bash                                                      
+       15 +depsHostHost=                                                 
+       16 +SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 +CLAUDE_PID=14                                                 
+       18 +STRINGS=strings                                               
+       19 +CLAUDE_EFFORT=medium                                          
+       20 +LD_FOR_BUILD=ld                                               
+       21 +depsTargetTarget=                                             
+       22 +XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          +:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          +finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          +s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          +x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          +le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          +s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          +x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          +hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          +ystem:sw:share:pixmaps                                        
+       23 +stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          +x                                                             
+       24 +LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          +s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 +NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          +sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          +:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          +clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          +hon3-3.14.10-env:include                                      
+       26 +builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          +0:bin:bash                                                    
+       27 +shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 +export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          +zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 +export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          +-python3-3.14.10:bin:python3                                  
+       30 +export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          + pwd)                                                         
+       31 +                                                              
+       32 +NO_AT_BRIDGE=1                                                
+       33 +CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 +EDITOR=nvim                                                   
+       35 +phases=buildPhase                                             
+       36 +CARGO_TARGET_DIR=target_claude                                
+       37 +PWD=:project:xin:xin                                          
+       38 +NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          +ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          +l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          +e                                                             
+       39 +SOURCE_DATE_EPOCH=315532800                                   
+       40 +LOGNAME=finkernagel                                           
+     … +131 lines (ctrl+o to expand)
+  ⎿  Created inputs.json
+  ⎿  … +5 files changed
+     path.json
+     xin-cli/src/build.rs
+     xin-cli/src/watch.rs
+     +2 more
+
+● My changes are back, and four stray files (env.txt, inputs.json and path.json,
+  in xin/ and xin/xin/) have appeared that weren't there at the start. I'll
+  check what they are before removing anything. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Sourcing env.sh wrote them; they're dumps of my own shell's environment. I'll
+  remove them.
+
+● Bash(rm env.txt inputs.json path.json xin/env.txt xin/inputs.json
+      xin/path.json && cd xin && jj diff --stat)
+  ⎿  xin-cli/src/build.rs      | 103 ++++++++++++++++++++++++++++++++++++++
+     +++-------
+     xin-cli/src/watch.rs      |  11 ++++-
+     … +4 lines (ctrl+o to expand)
+  ⎿  Deleted /project/xin/env.txt -172
+        1 -SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          -tive-5.3p20:bin:bash                                          
+        2 -COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 -allowSubstitutes=                                             
+        4 -__HM_SESS_VARS_SOURCED=1                                      
+        5 -XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          -g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          -ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          -r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 -BWRAP_CGROUP_SCOPE=1                                          
+        7 -CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 -NIX_BUILD_CORES=32                                            
+        9 -NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          -ll-env                                                        
+       10 -configureFlags=                                               
+       11 -mesonFlags=                                                   
+       12 -AI_AGENT=claude-code_2-1-334_agent                            
+       13 -CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 -shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          -bin:bash                                                      
+       15 -depsHostHost=                                                 
+       16 -SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 -CLAUDE_PID=14                                                 
+       18 -STRINGS=strings                                               
+       19 -CLAUDE_EFFORT=medium                                          
+       20 -LD_FOR_BUILD=ld                                               
+       21 -depsTargetTarget=                                             
+       22 -XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          -:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          -finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          -s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          -x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          -le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          -s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          -x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          -hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          -ystem:sw:share:pixmaps                                        
+       23 -stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          -x                                                             
+       24 -LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          -s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 -NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          -sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          -:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          -clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          -hon3-3.14.10-env:include                                      
+       26 -builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          -0:bin:bash                                                    
+       27 -shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 -export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          -zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 -export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          --python3-3.14.10:bin:python3                                  
+       30 -export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          - pwd)                                                         
+       31 -                                                              
+       32 -NO_AT_BRIDGE=1                                                
+       33 -CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 -EDITOR=nvim                                                   
+       35 -phases=buildPhase                                             
+       36 -CARGO_TARGET_DIR=target_claude                                
+       37 -PWD=:project:xin                                              
+       38 -NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          -ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          -l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          -e                                                             
+       39 -SOURCE_DATE_EPOCH=315532800                                   
+       40 -LOGNAME=finkernagel                                           
+     … +132 lines (ctrl+o to expand)
+  ⎿  Deleted /project/xin/inputs.json
+  ⎿  Deleted /project/xin/path.json -1
+      1 -/nix/store/bb97k9p6d38i2c34c2v44ds3ma0j6f94-procps-4.0.7/bin:/ni
+        -x/store/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin:/nix
+        -/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin:/n
+        -ix/store/drsakfvw4mb6jvryljr0n9siq0999yi2-socat-1.8.1.3/bin:/nix
+        -/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin:/
+        -nix/store/vcl03wprz13z197xl5bjsyi575bglqxg-gcc-16.2.0/bin:/nix/s
+        -tore/z6wpcvcz7k826nv9ffps7b9wip22pj7n-glibc-2.44-79-bin/bin:/nix
+        -/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/nix/
+        -store/gh235l7qzslq8lbmmldf1x7s90lvkqdh-binutils-wrapper-2.46/bin
+        -:/nix/store/s416crz0daqjbma8bmcb0rwadzvdq0vk-binutils-2.46/bin:/
+        -nix/store/yk8wlpynhhkxk91jb67p3699sxjrqfb6-cargo/bin:/nix/store/
+        -30j3xcvdqlh3rm2825mz6symg35qnrcj-bacon-3.26.0/bin:/nix/store/6il
+        -vnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin:/nix/store/a
+        -58xvzww9cxd3g3ppaxfcszhjszh3kqd-cargo-nextest-0.9.151/bin:/nix/s
+        -tore/y6aiwsx3n0z6nnbg0bcmg3dz9va2sd5p-ripgrep-15.2.0/bin:/nix/st
+        -ore/df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env/bin:/ni
+        -x/store/7zmnfha1ysfdggl404ikk3140b0qpn63-rust-default-1.100.1/bi
+        -n:/nix/store/fh7xnjwm707qp3rwn8bx0i48ycmk1hzw-hugo-0.172.0/bin:/
+        -nix/store/xjjhmpvprj96vknizx36vd2061gsv40m-patchelf-0.15.2/bin:/
+        -nix/store/dq6g7c4js4914pngiy51mj19jj1fnd27-coreutils-9.12/bin:/n
+        -ix/store/m1zh4kxi9s7ybkngk8lhxvsvjss4nr9s-findutils-4.11.0/bin:/
+        -nix/store/rlpaxkb57njfnb6kx2i5janj4p8jbjv0-diffutils-3.12/bin:/n
+        -ix/store/iii7kfaszyigq4df062cai17w6bns5rx-gnused-4.10/bin:/nix/s
+        -tore/pmdmv5gj97smzc0c41x1lf7qvw57qjgq-gnugrep-3.12/bin:/nix/stor
+        -e/v2f9mrs8baibvg1fq799gp77balrn8hi-gawk-5.4.1/bin:/nix/store/bwf
+        -dibxkr2rih365jnzdy1r425jjc0s7-gnutar-1.35/bin:/nix/store/r964gff
+        -7spb4bajf845sa2258r5mapkm-gzip-1.15/bin:/nix/store/lq8qjndzf2pm6
+        -5gmd0bbbnvpsshfbg5j-bzip2-1.0.8-bin/bin:/nix/store/5jnhyl7nrwv6j
+        -scqjbkygw5c68395yak-gnumake-4.4.1/bin:/nix/store/0pyz2yqh3dicxn8
+        -sgiqgbvp052rxm42h-bash-5.3p20/bin:/nix/store/7sr1aha5597k3vdb803
+        -dcrcp92ca8n4a-patch-2.8.1/bin:/nix/store/ma0dzb01zsbqgbcipbzb37k
+        -97i803xlq-xz-5.8 … [+2147 chars]                                
+  ⎿  Deleted env.txt -171
+        1 -SHELL=:nix:store:f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interac
+          -tive-5.3p20:bin:bash                                          
+        2 -COREPACK_ENABLE_AUTO_PIN=0                                    
+        3 -allowSubstitutes=                                             
+        4 -__HM_SESS_VARS_SOURCED=1                                      
+        5 -XDG_CONFIG_DIRS=:etc:xdg::home:finkernagel:.nix-profile:etc:xd
+          -g::nix:profile:etc:xdg::home:finkernagel:.local:state:nix:prof
+          -ile:etc:xdg::etc:profiles:per-user:finkernagel:etc:xdg::nix:va
+          -r:nix:profiles:default:etc:xdg::run:current-system:sw:etc:xdg 
+        6 -BWRAP_CGROUP_SCOPE=1                                          
+        7 -CLAUDE_CODE_CHILD_SESSION=1                                   
+        8 -NIX_BUILD_CORES=32                                            
+        9 -NIX_GCROOT=:nix:store:4lrpaifvpm44pws4riyc7cgwfxmdjla3-nix-she
+          -ll-env                                                        
+       10 -configureFlags=                                               
+       11 -mesonFlags=                                                   
+       12 -AI_AGENT=claude-code_2-1-334_agent                            
+       13 -CLAUDE_CODE_SESSION_ID=6bb312f0-b21b-484b-932c-d4e37478763e   
+       14 -shell=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p20:
+          -bin:bash                                                      
+       15 -depsHostHost=                                                 
+       16 -SYSTEMD_XKB_DIRECTORY=:etc:X11:xkb                            
+       17 -CLAUDE_PID=14                                                 
+       18 -STRINGS=strings                                               
+       19 -CLAUDE_EFFORT=medium                                          
+       20 -LD_FOR_BUILD=ld                                               
+       21 -depsTargetTarget=                                             
+       22 -XCURSOR_PATH=:home:finkernagel:.icons::home:finkernagel:.local
+          -:share:icons::home:finkernagel:.nix-profile:share:icons::home:
+          -finkernagel:.nix-profile:share:pixmaps::nix:profile:share:icon
+          -s::nix:profile:share:pixmaps::home:finkernagel:.local:state:ni
+          -x:profile:share:icons::home:finkernagel:.local:state:nix:profi
+          -le:share:pixmaps::etc:profiles:per-user:finkernagel:share:icon
+          -s::etc:profiles:per-user:finkernagel:share:pixmaps::nix:var:ni
+          -x:profiles:default:share:icons::nix:var:nix:profiles:default:s
+          -hare:pixmaps::run:current-system:sw:share:icons::run:current-s
+          -ystem:sw:share:pixmaps                                        
+       23 -stdenv=:nix:store:g0h36d9yyqhniv9g9h6wawb6ykgg88kr-stdenv-linu
+          -x                                                             
+       24 -LOCALE_ARCHIVE_2_27=:nix:store:3ryiykzm735y4vh16vqh1q4yk4rvj63
+          -s-glibc-locales-2.44-57:lib:locale:locale-archive             
+       25 -NIX_CFLAGS_COMPILE_FOR_BUILD= -isystem :nix:store:df4shvq7w9q0
+          -sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:include -isystem :nix
+          -:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-python3-3.14.10-env:in
+          -clude -isystem :nix:store:df4shvq7w9q0sy5bxlg548m1cvnsfz6w-pyt
+          -hon3-3.14.10-env:include                                      
+       26 -builder=:nix:store:0pyz2yqh3dicxn8sgiqgbvp052rxm42h-bash-5.3p2
+          -0:bin:bash                                                    
+       27 -shellHook=#export RUSTFLAGS="-C link-arg=-fuse-ld=mold"       
+       28 -export XIN_BOOTSTRAP=:nix:store:m137xp1jq20r7s52z0jjmk2xm0yazs
+          -zp-busybox-static-x86_64-unknown-linux-musl-1.37.0:bin:busybox
+       29 -export PYO3_PYTHON=:nix:store:phzh0ymkfypfmmcgcdmj6rhd73iypiax
+          --python3-3.14.10:bin:python3                                  
+       30 -export XIN_REPO=$(git rev-parse --show-toplevel 2>:dev:null ||
+          - pwd)                                                         
+       31 -                                                              
+       32 -NO_AT_BRIDGE=1                                                
+       33 -CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000                           
+       34 -EDITOR=nvim                                                   
+       35 -phases=buildPhase                                             
+       36 -CARGO_TARGET_DIR=target_claude                                
+       37 -PWD=:project:xin:xin                                          
+       38 -NIX_PROFILES=:run:current-system:sw :nix:var:nix:profiles:defa
+          -ult :etc:profiles:per-user:finkernagel :home:finkernagel:.loca
+          -l:state:nix:profile :nix:profile :home:finkernagel:.nix-profil
+          -e                                                             
+       39 -SOURCE_DATE_EPOCH=315532800                                   
+       40 -LOGNAME=finkernagel                                           
+     … +131 lines (ctrl+o to expand)
+  ⎿  Deleted inputs.json
+  ⎿  … +1 file changed
+     path.json
+
+● The job show failure on fetch nodes predates my change, since the parent
+  commit fails the same way. I'm checking the last test step with job history f
+  and will report the job show bug separately, then moving on to path support
+  for job show by looking at how job history handles it. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/job.rs'…)
+  ⎿   Nextest run ID 8f7e0c39-73f5-467f-9e17-3b22428c4928 with nextest prof
+     ile: default
+         Starting 2 tests across 1 binary (48 tests skipped)
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/job.rs +9 -1
+      27      /// what it used, and its script. Objects are shown as path
+          s into the store. `xin job log
+      28      /// <job> --list` lists all runs.
+      29      Show {
+      30 -        /// A job id.                                          
+      30 +        /// A job id, or a path into the store (in `results/` o
+         +r any other result view): the                                  
+      31 +        /// job that has it as an output.                      
+      32          #[arg(add = ArgValueCompleter::new(complete::jobs))]
+      33          job: String,
+      34          /// Look it up in this snapshot instead of the latest o
+          ne that has it.
+     ...
+      129              json,
+      130          } => {
+      131              let s = cx.open()?;
+      132 +            let job = match log::job_of_path(&s, results, &job
+          +)? {                                                          
+      133 +                Some((id, output)) => {                       
+      134 +                    eprintln!("{job}: output {output} of job {
+          +id}");                                                        
+      135 +                    id                                        
+      136 +                }                                             
+      137 +                None => job,                                  
+      138 +            };                                                
+      139              let snap = resolve_given(&s, snap.as_deref())?;
+      140              let how = match (script, json) {
+      141                  (true, _) => ShowAs::Script,
+  ⎿  Updated xin-cli/tests/program.rs +15 -2
+      1898          matches!(f.get("lock"), Some(xin_store::Value::Array(
+            a)) if !a.is_empty()),
+      1899          "{f:?}"
+      1900      );
+      1901 -    // And the commands that look jobs up find it.           
+      1902 -    let o = xin(&dir, &["job", "show", "f"]);                
+      1901 +    // And the commands that look jobs up find it, by id or b
+           +y its output's path.                                         
+      1902 +    let o = xin(&dir, &["job", "history", "f"]);             
+      1903      assert!(o.status.success(), "{}", text(&o));
+      1904 +    let Some(xin_store::Value::Object(outs)) = f.get("outputs
+           +") else {                                                    
+      1905 +        panic!("no outputs")                                 
+      1906 +    };                                                       
+      1907 +    let Some(xin_store::Value::Str(oh)) = outs.get("out") els
+           +e {                                                          
+      1908 +        panic!("no out")                                     
+      1909 +    };                                                       
+      1910 +    let path = store.object_path(&xin_store::Oh::parse(oh).un
+           +wrap());                                                     
+      1911 +    let o = xin(&dir, &["job", "history", path.to_str().unwra
+           +p()]);                                                       
+      1912 +    let out = text(&o);                                      
+      1913 +    assert!(                                                 
+      1914 +        o.status.success() && out.contains("output out of job
+           + f"),                                                        
+      1915 +        "{out}"                                              
+      1916 +    );                                                       
+      1917  }
+      1918 
+      1919  /// A project with a busybox base (`sh`, `sleep`, `echo`, `fa
+            lse`) in `base/`.
+
+● Both pass. The path test above goes through job history, because job show
+  fails on fetch nodes. I'll check job show <path> by hand on the example-01
+  build job.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● job show works with store paths. Now a check that the new test actually
+  catches the bug: I'll temporarily disable the hand-over and confirm the test
+  fails.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new test fails without the fix and passes with it, but
+  rounds_write_no_snapshot passes even without the hand-over, so I'm checking
+  what a re-evaluated fetch reports. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+● The fetch tests can't yet tell which build's store entry wins, since fetched
+  entries don't show their source. I'm adding a build-job case to settle
+  precedence. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿          PASS [   0.383s] (1/1) xin-cli::program jobs_built_for_reads_a
+     lone_are_in_the_snapshot
+     ────────────
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/tests/program.rs +7 -1
+      1841      }
+      1842  }
+      1843 
+      1844 -/// D-126: a job built only for a read, which no target needs
+           -, is in the snapshot too.                                    
+      1844 +/// D-126: a job built only for a read, which no target needs
+           +, is in the snapshot too; one a                              
+      1845 +/// target needs as well is recorded as the build for reads l
+           +eft it (built), not as the build                             
+      1846 +/// then found it (cached).                                  
+      1847  #[test]
+      1848  fn jobs_built_for_reads_alone_are_in_the_snapshot() {
+      1849      if !sandbox_tests() {
+     ...
+      1854      fs::write(&served, "hello").unwrap();
+      1855      let dir = tmp.path().join("p");
+      1856      fs::create_dir(&dir).unwrap();
+      1857 +    busybox_base(&dir);                                      
+      1858      fs::write(
+      1859          dir.join("xinfile.py"),
+      1860          format!(
+      1861              r#"import xin
+      1862 
+      1863 +sh = xin.with_base(xin.ingest("base"))                       
+      1864  f = xin.fetch("f", url="file://{}")
+      1865 +b = sh.build("b", script="echo b > out.txt", export=True)    
+      1866 
+      1867 
+      1868  async def main() -> None:
+      1869 +    await xin.read_text(b, "out.txt")                        
+      1870      xin.literal("note", await xin.read_text(f), export=True)
+      1871  "#,
+      1872              served.display()
+  ⎿  (timeout 10m)
+
+● Without the hand-over, b shows as cached, and with it as built; all test files
+  are restored. Next I'm updating the design doc and CLI reference, then
+  running the full test suite and clippy. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat >> docs/design.md <<'EOF'…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     docs/content/reference/cli.md |   3 +-
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/design.md +21
+      4438      out the base too, if it is one: the reviewer's project ha
+            s it.
+      4439  - **Not done:** `xin job show` lists a left-out output's path
+             without saying it is absent, and
+      4440    `xin snapshot link` says "only on a remote?" for it.
+      4441 +                                                             
+      4442 +**D-145. A snapshot records the jobs built for the program's 
+           +reads** (implemented: `Reads` and                            
+      4443 +`finish_with_view` in `xin-graph/src/snapshot.rs`, `Rounds::h
+           +and_reads_to` in                                             
+      4444 +`xin-cli/src/build.rs`; the tests `rounds_write_no_snapshot`,
+      4445 +`jobs_built_for_reads_alone_are_in_the_snapshot`; refines D-1
+           +26, D-139). D-126 said the build's                           
+      4446 +snapshot records every job a round built, as the final graph 
+           +holds them all. But a snapshot                               
+      4447 +records what its evaluation visited, which is the target expo
+           +rt and what it needs: a job built                            
+      4448 +only for a read (a lock or the sources behind `await env(…)`,
+           + an export nothing uses) was in the                          
+      4449 +graph, its outputs in the store, and in no snapshot. `xin job
+           + show`, `xin job history` and                                
+      4450 +`xin snapshot diff` didn't know it, and GC kept it only until
+           + the process ended.                                          
+      4451 +- **The build for reads keeps what it settles** (final status
+           +es, not superseded ones) and the                             
+      4452 +  lock keys its jobs used. The graph the run then writes gets
+           + them with its snapshot, and                                 
+      4453 +  its result records them next to the build's jobs, only thos
+           +e of its graph.                                              
+      4454 +- **A job in both is recorded as the build for reads settled 
+           +it:** that is where it ran (built,                           
+      4455 +  pinned); the build then found it cached. Its lock keys are 
+           +the union of both.                                           
+      4456 +- **Every run of the program starts afresh** (`xin watch`, an
+           +d `xin build` waiting for a broken                           
+      4457 +  program): what an earlier run's reads built goes to no snap
+           +shot.                                                        
+      4458 +- **No snapshot, no record:** a program that fails or is stop
+           +ped (Ctrl-C while it runs) writes                            
+      4459 +  no graph and so no snapshot, as before; its jobs' runs are 
+           +in `x/`. Ctrl-C once the program is                          
+      4460 +  done stops the build, whose snapshot records them as above.
+      4461 +- `xin job show` takes a path into the store too, as `xin job
+           + history` does.                                              
+  ⎿  Updated /project/xin/docs/content/reference/cli.md +2 -1
+      306 
+      307  Arguments:
+      308    <JOB>
+      309 -          A job id                                            
+      309 +          A job id, or a path into the store (in `results/` or
+          + any other result view): the job that                         
+      310 +          has it as an output                                 
+      311 
+      312  Options:
+      313        --snap <SNAP>
+
+● I'll also correct the wrong claim in D-126 itself, so it points to D-145.
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  warning: items after a test module
+         --> xin-cli/src/build.rs:1287:1
+          |
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/design.md +2 -1
+      3839    each round with it and their supervisor: `evaluate_versions
+            ` on the round's graph, the
+      3840    export `xin-ifd`, quiet (D-78), into its view (D-112). The
+            editors' build (D-102) too.
+      3841  - **No snapshot for a round.** The final graph holds every jo
+            b a round built (a round's graph
+      3842 -  is the graph so far), so the build's snapshot records them.
+           - Their execution records name no                             
+      3842 +  is the graph so far), and the build's snapshot records them
+           + (D-145: also those its target                               
+      3843 +  doesn't need). Their execution records name no             
+      3844    snapshot. The snapshot's lock before is read before the pro
+            gram runs, so the pins its rounds
+      3845    made show as its changes.
+      3846  - **GC:** what a round made stays protected by the build's te
+            mp roots until the process ends
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿          PASS [   0.334s] (318/330) xin-store::store ingest_copies_and_
+     caches
+             PASS [   0.835s] (319/330) xin-sandbox::build nix_flake_input_
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/build.rs +5 -5
+      1283      println!("{}", style::status(&line));
+      1284  }
+      1285 
+      1286 +/// A lock that a panic elsewhere doesn't poison for us: what
+           + it guards stays usable.                                     
+      1287 +fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {  
+      1288 +    m.lock().unwrap_or_else(std::sync::PoisonError::into_inne
+           +r)                                                           
+      1289 +}                                                            
+      1290 +                                                             
+      1291  #[cfg(test)]
+      1292  mod tests {
+      1293      use std::time::Duration;
+     ...
+      1318          assert!(!unremarkable(&Status::Blocked { ih }));
+      1319      }
+      1320  }
+      1316 -                                                             
+      1317 -/// A lock that a panic elsewhere doesn't poison for us: what
+           - it guards stays usable.                                     
+      1318 -fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {  
+      1319 -    m.lock().unwrap_or_else(std::sync::PoisonError::into_inne
+           -r)                                                           
+      1320 -}                                                            
+  ⎿  (timeout 10m)
+
+● All 330 tests pass and clippy is clean. Committing with jj:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Jobs built for the program's reads are now recorded in the snapshot, and xin 
+  job show accepts a path into the store. The full test suite passes (330 tests)
+  with no clippy warnings, and it's committed as ymqqspqm. I haven't re-run
+  your dev project; its current snapshot was written before the fix, so the next
+  xin build there will be the first to list the src/… and uv2nix/… jobs.
+
+  On Ctrl-C: yes, it's covered once the program has finished. The snapshot
+  begins only after the program returns its graph (build.rs). Ctrl-C during the
+  main build's jobs still finishes that snapshot, and the reads' jobs are merged
+  in. Ctrl-C while the program itself is running leaves no graph and therefore
+  no snapshot, same as before; those runs are still in x/.
+
+  What changed:
+  - Recording the reads: the build for the program's reads keeps every job it
+    finishes, plus the lock pins they used. The graph the program then writes
+    passes them to its snapshot, keeping only jobs in that graph. Each new
+    program run starts empty, so under xin watch (or while xin build waits for a
+    broken program to be fixed) nothing carries over from an earlier run.
+  - When both builds have a job: the reads build's entry wins, so a build job is
+    recorded as built, not cached. Lock pins from both are combined. I was
+    wrong about fetches earlier: one already in the store also reports fetched,
+    so for fetches it made no difference.
+  - job show <path> maps the path to its job, the way job history does.
+
+  Tests: I added jobs_built_for_reads_alone_are_in_the_snapshot. It covers your
+  case (a fetch only a read needs, with its lock pin) and a build job that both
+  builds need, which must be recorded as built. With the hand-over switched off
+  it fails, with b recorded as cached. rounds_write_no_snapshot now also checks
+  that f is in the record.
+
+  Docs: new decision D-145, D-126's wrong claim corrected, and cli.md
+  regenerated.
+
+  Two problems I found but didn't fix:
+  - xin job show fails on any fetch node with "recipe: missing field base". It
+    fails the same way on the parent commit, so it isn't from this change.
+    That's why the new test checks the path lookup with job history.
+  - Unclear error for the snapshot's own objects: giving job show/job history
+    the path of the graph, lock or a program source still says "no job in the
+    history has it as an output". It could say it's snapshot X's graph instead.
+
+  Separately, while checking the job show bug I briefly moved the jj working
+  copy onto the parent commit, and sourcing env.sh wrote env.txt, inputs.json
+  and path.json into xin/ and xin/xin/. I moved the working copy back and
+  deleted those files; the commit contains only the seven files of this change.
+
+✻ Sautéed for 4m 25s · done 4:20 PM
+
+❯ glad we could get this out of the way, but rebuilding the store in dev, the   
+  first 5 out of five are still failing. They can't all be the graph, can they? 
+  finkernagel[1]>cargo run job show .xin/store/o/7e/7e55b39e6c0a6eae5ca5ea59c86 
+  3ee04437f492addf48663d1b018fed6646eee                                         
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.06s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show .xin/st 
+  ore/o/7e/7e55b39e6c0a6eae5ca5ea59c863ee04437f492addf48663d1b018fed6646eee     
+  xin: .xin/store/o/7e/7e55b39e6c0a6eae5ca5ea59c863ee04437f492addf48663d1b018fe 
+  d6646eee is object oh_7e55b39e6c0a, but no job in the history has it as an    
+  output                                                                        
+                                                                                
+         [ 0s105 | Dec 18 04:22PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel[1]>cargo run job show .xin/store/o/40/40949796d5d4ffb6e2132c3b128 
+  5e9d764ecf9fcd675ade91830e0a99716e19c/                                        
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show .xin/st 
+  ore/o/40/40949796d5d4ffb6e2132c3b1285e9d764ecf9fcd675ade91830e0a99716e19c/    
+  xin: .xin/store/o/40/40949796d5d4ffb6e2132c3b1285e9d764ecf9fcd675ade91830e0a9 
+  9716e19c/ is object oh_40949796d5d4, but no job in the history has it as an   
+  output                                                                        
+                                                                                
+         [ 0s108 | Dec 18 04:22PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel[1]>cargo run job show .xin/store/o/72/                            
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show         
+  .xin/store/o/72/                                                              
+  xin: .xin/store/o/72/: not a job of any snapshot in the history (built yet?)  
+                                                                                
+         [ 0s122 | Dec 18 04:22PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel[1]>cargo run job show .xin/store/o/72/72fad0e20ab2f3896ae8a4b2801 
+  56292f04491234ebf844e4765395c943c21e5                                         
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.06s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show .xin/st 
+  ore/o/72/72fad0e20ab2f3896ae8a4b280156292f04491234ebf844e4765395c943c21e5     
+  xin: .xin/store/o/72/72fad0e20ab2f3896ae8a4b280156292f04491234ebf844e4765395c 
+  943c21e5 is object oh_72fad0e20ab2, but no job in the history has it as an    
+  output                                                                        
+
+● Two of those are expected: 7e55… is the lock and 72fa… is nixr.py, both
+  recorded under the snapshot's config/sources, not as job outputs.
+  .xin/store/o/72/ is a shard directory rather than an object. But 4094… is the
+  output of src/uv2nix_hammer_overrides/…, so after the fix it should be found.
+  I'll look at what the new snapshot recorded.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● The new snapshot now includes uv2nix/tools/python312 from the reads build, so
+  the hand-over works. The src/… fetches and the lock are still missing, though
+  their objects exist in this store, so I'm checking which run produced them. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The reads build recorded uv2nix/tools/python312, but the four src/… fetches
+  and the lock netbuild are missing from the main build records. I suspect the
+  editors' build (D-102), which I left out of Rounds on purpose, is the cause,
+  and I'll confirm that next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The editors' build in xin.editor(…) isn't recorded, since I passed false, so
+  I'm recording it too and renaming the type and helpers to drop "reads". 
+  · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  Traceback (most recent call last):
+       File "<stdin>", line 39, in <module>
+     AssertionError: reads_of: Mutex::default()
+     … +41 lines (ctrl+o to expand)
+  ⎿  Updated xin-graph/src/snapshot.rs +12 -11
+       94      Ok((id, entry))
+       95  }
+       96 
+       97 -/// What the build for the graph program's reads (D-139) settl
+          -ed while the program ran: the                                 
+       98 -/// snapshot of the graph the program then wrote records it to
+          -o (D-126). Only final statuses.                               
+       97 +/// What xin built for the graph program while it ran, for its
+          + reads (D-139) and its editors                                
+       98 +/// (D-102): the snapshot of the graph the program then wrote 
+          +records it too (D-145). Only                                  
+       99 +/// final statuses.                                           
+      100  #[derive(Clone, Debug, Default)]
+      100 -pub struct Reads {                                            
+      101 +pub struct ProgramBuilds {                                    
+      102      pub nodes: BTreeMap<String, Status>,
+      103      /// The lock keys each of its jobs used (D-100).
+      104      pub lock_used: BTreeMap<String, BTreeSet<Lock>>,
+     ...
+      115  }
+      116 
+      117  /// [`finish`], also recording the result view (D-60): where i
+           t went and what it left out, and
+      117 -/// the jobs built for the program's reads (D-139). A job in b
+          -oth is recorded as the build for                              
+      118 -/// reads settled it: that is where it ran; the build then fou
+          -nd it cached.                                                 
+      118 +/// the jobs built for the program while it ran (D-145). A job
+          + in both is recorded as the                                   
+      119 +/// program's build settled it: that is where it ran; the buil
+          +d then found it cached.                                       
+      120  pub fn finish_with_view(
+      121      store: &Store,
+      122      snap: &Snap,
+      123      lock_after: Option<&[u8]>,
+      124      eval: &Evaluation,
+      125      view: Option<&ViewOutcome>,
+      125 -    reads: Option<&Reads>,                                    
+      126 +    program: Option<&ProgramBuilds>,                          
+      127  ) -> Result<(), Report<StoreError>> {
+      127 -    let empty = Reads::default();                             
+      128 -    let reads = reads.unwrap_or(&empty);                      
+      128 +    let empty = ProgramBuilds::default();                     
+      129 +    let program = program.unwrap_or(&empty);                  
+      130      let mut jobs: BTreeMap<String, Value> = BTreeMap::new();
+      131      for (id, st) in &eval.nodes {
+      131 -        if reads.nodes.contains_key(id) {                     
+      132 +        if program.nodes.contains_key(id) {                   
+      133              continue;
+      134          }
+     … +15 lines (ctrl+o to expand)
+
+● snapshot.rs is renamed, and build.rs is still unwritten because one pattern
+  didn't match. I'm dropping the flag from both Rounds::evaluate callers so they
+  record, then redoing build.rs. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The final check was wrong: the 16-space pattern also matches inside the
+  20-space line. I'll rerun without that check.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  Updated xin-cli/src/build.rs +35 -37
+      14  use fs_err as fs;
+      15  use xin_graph::eval::{Carried, EvalError, Version};
+      16  use xin_graph::results::Live;
+      17 -use xin_graph::snapshot::Reads;                                
+      17 +use xin_graph::snapshot::ProgramBuilds;                        
+      18  use xin_graph::{Evaluation, Graph, Status};
+      19  use xin_store::{Pass, Report, Snap, Store};
+      20 
+     ...
+      153      store: &'a Store,
+      154      root: PathBuf,
+      155      budget: xin_graph::Budget,
+      156 -    /// What the build for the current run's reads settled (D-
+          -139), for the snapshot of the                                 
+      157 -    /// graph that run writes (D-126).                        
+      158 -    reads: Mutex<Reads>,                                      
+      156 +    /// What the current run of the program built, for its rea
+          +ds and its editors, for the                                   
+      157 +    /// snapshot of the graph that run writes (D-145).        
+      158 +    built: Mutex<ProgramBuilds>,                              
+      159      /// …handed to that snapshot, until its version is done.
+      160 -    reads_of: Mutex<BTreeMap<Snap, Reads>>,                   
+      160 +    built_for: Mutex<BTreeMap<Snap, ProgramBuilds>>,          
+      161  }
+      162 
+      163  impl<'a> Rounds<'a> {
+     ...
+      172              store,
+      173              root,
+      174              budget,
+      175 -            reads: Mutex::default(),                          
+      176 -            reads_of: Mutex::default(),                       
+      175 +            built: Mutex::default(),                          
+      176 +            built_for: Mutex::default(),                      
+      177          }
+      178      }
+      179 
+      180 -    /// The graph the program wrote has snapshot `snap`: what 
+          -its reads' build settled is                                   
+      180 +    /// The graph the program wrote has snapshot `snap`: what 
+          +was built for the program is                                  
+      181      /// recorded there when the version is done.
+      182 -    pub(crate) fn hand_reads_to(&self, snap: &Snap) {         
+      183 -        let reads = std::mem::take(&mut *guard(&self.reads)); 
+      184 -        guard(&self.reads_of).insert(*snap, reads);           
+      182 +    pub(crate) fn hand_builds_to(&self, snap: &Snap) {        
+     … +128 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/watch.rs +3 -3
+      328          ) {
+      329              Ok((snap, _)) => {
+      330                  if let Some(r) = self.rounds {
+      331 -                    r.hand_reads_to(&snap);                   
+      331 +                    r.hand_builds_to(&snap);                  
+      332                  }
+      333                  snap
+      334              }
+     ...
+      442                      *fp = xin_py::fingerprint(f);
+      443                  }
+      444              }
+      445 -            // What an earlier run's reads built belongs to no
+          - snapshot of this run.                                        
+      445 +            // What was built for an earlier run belongs to no
+          + snapshot of this run.                                        
+      446              if let Some(r) = self.rounds {
+      447 -                r.forget_reads();                             
+      447 +                r.forget_builds();                            
+      448              }
+      449              let stopper = Arc::new(Stopper::default());
+      450              let (r, loaded, why) = std::thread::scope(|scope|
+           {
+
+● It builds cleanly. Now a test for the editors' case. I'll look at an existing
+  editor test to see how xin.editor is used.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll extend the new test with a build job that only xin.editor uses.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● My earlier b assertion was never written, because the replace ran on text that
+  cargo fmt had already rewrapped and didn't check for a match, so the check I
+  reported actually failed on f. I'm adding both assertions properly and redoing
+  that check. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿          FAIL [   0.426s] (1/1) xin-cli::program jobs_built_for_reads_a
+     lone_are_in_the_snapshot
+       stdout ───
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/tests/program.rs +16 -3
+      1841      }
+      1842  }
+      1843 
+      1844 -/// D-126: a job built only for a read, which no target needs
+           -, is in the snapshot too; one a                              
+      1845 -/// target needs as well is recorded as the build for reads l
+           -eft it (built), not as the build                             
+      1846 -/// then found it (cached).                                  
+      1844 +/// D-145: a job built only for a read or for the editors, wh
+           +ich no target needs, is in the                               
+      1845 +/// snapshot too; one a target needs as well is recorded as t
+           +he build for reads left it                                   
+      1846 +/// (built), not as the build then found it (cached).        
+      1847  #[test]
+      1848  fn jobs_built_for_reads_alone_are_in_the_snapshot() {
+      1849      if !sandbox_tests() {
+     ...
+      1863  sh = xin.with_base(xin.ingest("base"))
+      1864  f = xin.fetch("f", url="file://{}")
+      1865  b = sh.build("b", script="echo b > out.txt", export=True)
+      1866 +ed = sh.build("ed", script="mkdir -p lib/python3.12/site-pack
+           +ages; echo X=1 > lib/python3.12/site-packages/foo.py")       
+      1867 +xin.editor(ed, root="scripts")                               
+      1868 
+      1869 
+      1870  async def main() -> None:
+     ...
+      1892          Some("written"),
+      1893          "{out}"
+      1894      );
+      1895 +    assert_eq!(                                              
+      1896 +        job_state(&store, snap, "b").as_deref(),             
+      1897 +        Some("built"),                                       
+      1898 +        "{out}"                                              
+      1899 +    );                                                       
+      1900 +    assert!(out.contains("for editors: building ed"), "{out}"
+           +);                                                           
+      1901 +    assert_eq!(                                              
+      1902 +        job_state(&store, snap, "ed").as_deref(),            
+      1903 +        Some("built"),                                       
+      1904 +        "{out}"                                              
+      1905 +    );                                                       
+      1906      // Its pin is the snapshot's too (D-100).
+      1907      let Some(xin_store::Value::Object(r)) = store.snapshot_re
+            sult(snap).unwrap() else {
+      1908          panic!("no result")
+  Ran 1 shell command (ctrl+o to expand)
+
+● The busybox base in the tests only has sh, sleep, echo and false, so mkdir
+  isn't found. The editors accept an output without site-packages, so a plain
+  file is enough.
+
+● Bash(sed -i 's|ed = sh.build("ed", script="mkdir -p
+      lib/python3.12/site-packages; echo X=1 >
+      lib/python3.12/site-packages/foo.py")|ed = sh.build("ed", script="echo X…)
+  ⎿  1866:ed = sh.build("ed", script="echo X=1 > foo.py")
+         thread 'jobs_built_for_reads_alone_are_in_the_snapshot' (23070) pa
+     nicked at xin-cli/tests/program.rs:1895:5:
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/tests/program.rs +1 -1
+      1863  sh = xin.with_base(xin.ingest("base"))
+      1864  f = xin.fetch("f", url="file://{}")
+      1865  b = sh.build("b", script="echo b > out.txt", export=True)
+      1866 -ed = sh.build("ed", script="mkdir -p lib/python3.12/site-pack
+           -ages; echo X=1 > lib/python3.12/site-packages/foo.py")       
+      1866 +ed = sh.build("ed", script="echo X=1 > foo.py")              
+      1867  xin.editor(ed, root="scripts")
+      1868 
+      1869 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Even with the fix, b still gets recorded as cached, because the second version
+  overwrote the built status. I'll keep the first final status for each job so
+  the work that actually happened is what's recorded. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿          PASS [   0.241s] (1/3) xin-cli::program rounds_write_no_snapsh
+     ot
+             PASS [   0.409s] (2/3) xin-cli::program jobs_built_for_reads_a
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/build.rs +7 -1
+      291          watch: Option<&mut dyn xin_graph::eval::Watch>,
+      292          tell: &dyn Fn(&str, &Status),
+      293      ) -> Result<usize, String> {
+      294 +        // The first final status: a later version (the next b
+          +atch of reads) or build (the                                  
+      295 +        // editors') finds the job cached, but this run made i
+          +t there (a read node can't                                    
+      296 +        // change in a run, D-67).                            
+      297          let keep = |id: &str, st: &Status| {
+      298              if !matches!(st, Status::Superseded { .. }) {
+      296 -                guard(&self.built).nodes.insert(id.to_owned(),
+          - st.clone());                                                 
+      299 +                guard(&self.built)                            
+      300 +                    .nodes                                    
+      301 +                    .entry(id.to_owned())                     
+      302 +                    .or_insert_with(|| st.clone());           
+      303              }
+      304          };
+      305          let targets = [export.to_owned()];
+
+● All three pass. I'll redo the without-fix check, and this time verify that the
+  edit really applied before running.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Without the hand-over, f is missing (None). I'll also check that the b
+  assertion catches the overwrite bug, by switching back to plain insert for one
+  run.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The overwrite is caught by the b assertion. Next I'll make job_of_path say
+  what the three snapshot-owned objects are, since "no job has it as an output"
+  hid that. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/log.rs'…)
+  ⎿  xin: .xin/store/o/7e/7e55b39e6c0a6eae5ca5ea59c863ee04437f492addf48663d
+     1b018fed6646eee is object oh_7e55b39e6c0a: xin.lock as snapshot bbf2c1
+     c4's build began, not a job's output
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/log.rs +42
+      254              }
+      255          }
+      256      }
+      257 +    if let Some(part) = snapshot_part(store, &oh)? {          
+      258 +        return Err(err!(                                      
+      259 +            "{what} is object oh_{}: {part}, not a job's outpu
+          +t",                                                           
+      260 +            short(&oh)                                        
+      261 +        ));                                                   
+      262 +    }                                                         
+      263      Err(err!(
+      264          "{what} is object oh_{}, but no job in the history has
+            it as an output",
+      265          short(&oh)
+      266      ))
+      267  }
+      268 
+      269 +/// What a snapshot keeps `oh` as, if it isn't a job's output:
+          + its graph, `xin.lock` before or                              
+      270 +/// after its build, or a file the program was made from. The 
+          +latest snapshot that has it.                                  
+      271 +fn snapshot_part(store: &Store, oh: &Oh) -> Res<Option<String>
+          +> {                                                           
+      272 +    let is = |v: Option<&Value>| matches!(v, Some(Value::Str(s
+          +)) if crate::snapshot::parse_id::<Oh>(s) == Some(*oh));       
+      273 +    let mut seen = std::collections::BTreeSet::new();         
+      274 +    for e in store.history().pass()?.iter().rev() {           
+      275 +        if !seen.insert(e.snap) {                             
+      276 +            continue;                                         
+      277 +        }                                                     
+      278 +        let Ok(Value::Object(m)) = store.snapshot(&e.snap) els
+          +e {                                                           
+      279 +            continue;                                         
+      280 +        };                                                    
+      281 +        let snap = crate::format::snap8(&e.snap);             
+      282 +        if is(m.get("graph")) {                               
+      283 +            return Ok(Some(format!(                           
+      284 +                "the graph of snapshot {snap} (`xin snapshot s
+          +how {snap} --graph`)"                                         
+      285 +            )));                                              
+      286 +        }                                                     
+      287 +        if is(m.get("config_before")) {                       
+      288 +            return Ok(Some(format!("xin.lock as snapshot {snap
+          +}'s build began")));                                          
+      289 +        }                                                     
+      290 +        if is(m.get("config_after")) {                        
+      291 +            return Ok(Some(format!("xin.lock as snapshot {snap
+          +}'s build ended")));                                          
+      292 +        }                                                     
+      293 +        if let Some(Value::Object(sources)) = m.get("sources")
+     … +14 lines (ctrl+o to expand)
+
+● The three snapshot-level objects now report what they are. The 4094… snapshot
+  still says "no job" because it predates this fix, so I'll add a test assertion
+  for the new message, update D-145, and run everything. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The suite passes and D-145 is updated, but the test assertion didn't go in:
+  cargo fmt had wrapped the line I anchored on. I'll anchor on the formatted
+  text.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿  1
+     ────────────
+          Summary [   5.451s] 330 tests run: 330 passed, 2 skipped
+  ⎿  Updated xin-cli/tests/program.rs +14
+      1933          o.status.success() && out.contains("output out of job
+             f"),
+      1934          "{out}"
+      1935      );
+      1936 +    // The snapshot's own objects say what they are.         
+      1937 +    let xin_store::Value::Object(rec) = store.snapshot_record
+           +(snap).unwrap() else {                                       
+      1938 +        panic!("a snapshot is an object")                    
+      1939 +    };                                                       
+      1940 +    let Some(xin_store::Value::Str(graph)) = rec.get("graph")
+           + else {                                                      
+      1941 +        panic!("no graph")                                   
+      1942 +    };                                                       
+      1943 +    let path = store.object_path(&xin_store::Oh::parse(graph)
+           +.unwrap());                                                  
+      1944 +    let o = xin(&dir, &["job", "show", path.to_str().unwrap()
+           +]);                                                          
+      1945 +    let out = text(&o);                                      
+      1946 +    assert!(                                                 
+      1947 +        !o.status.success() && out.contains(": the graph of s
+           +napshot "),                                                  
+      1948 +        "{out}"                                              
+      1949 +    );                                                       
+      1950  }
+      1951 
+      1952  /// A project with a busybox base (`sh`, `sleep`, `echo`, `fa
+            lse`) in `base/`.
+  ⎿  (timeout 10m)
+
+● All green. Before committing, I'll make sure every assertion I meant to add is
+  actually in the test, given the earlier slip.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● No, only one of the five is the graph. Two more belong to the snapshot itself,
+  one was a shard directory, and one exposed a second hole in my fix, now
+  closed. Everything is committed as lmuyknmp and the full suite passes (330
+  tests, clippy clean). I haven't run xin build in your dev project; the
+  snapshot there predates this fix.
+
+  ┌──────────────────┬───────────────────────────────────────────────────────┐
+  │      Object      │                      What it is                       │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ 2b41…            │ The snapshot's graph.                                 │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ 7e55…            │ xin.lock as the build began.                          │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ 72fa…            │ xinkit/nixr.py, one of the files your program was     │
+  │                  │ made from.                                            │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ .xin/store/o/72/ │ A shard directory, not an object.                     │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ 4094…            │ Output of src/uv2nix_hammer_overrides/…. This one was │
+  │                  │  a real miss.                                         │
+  └──────────────────┴───────────────────────────────────────────────────────┘
+
+  The miss: the last line of your xinfile.py, xin.editor(py, …), builds the
+  uv2nix env, its four src/… fetches and the lock while the program runs. That's
+  a second build alongside the one for awaits, and I had only recorded the
+  await one. Your new snapshot did pick up uv2nix/tools/python312, which comes
+  from await interpreter.version. Now the editors' build is recorded too.
+
+  A bug in my first fix, which I'd also misreported: last time I said that
+  without the fix b was recorded as cached, and with it built. That was wrong.
+  The b check never got into the test, and in fact it ended up cached either
+  way. The build for awaits goes through several rounds within one program run,
+  and a later round found b cached and overwrote "built". Now the first final
+  status per job is kept, which is safe because those jobs can't change within a
+  run. Running the test without the fix shows it now catches both problems.
+
+  Clearer error: job show and job history on one of the snapshot's own objects
+  now say what it is, for example:
+  - …: the graph of snapshot bbf2c1c4 (xin snapshot show bbf2c1c4 --graph), not 
+    a job's output
+  - …: xin.lock as snapshot bbf2c1c4's build began, not a job's output
+
+  I checked these on your dev store.
+
+  After your next xin build in dev, 4094… and the other src/…/uv2nix/… outputs
+  should resolve to their jobs. D-145 in docs/design.md now covers the editors'
+  build, the first-status rule and the new error.
+
+✻ Worked for 3m 41s · done 4:27 PM
+
+※ recap: You wanted the dev store's objects traceable to jobs in the snapshot. Builds for awaited reads and for `xin.editor` are now recorded, committed as `lmuyknmp`. Next: rerun `xin build` in dev and check that `job show` finds `4094…`. (turn off recaps in /config)
+
+❯ ok, now make it nice, no need to get all read 'xin:' on the user and deviate  
+  that much from our regular job show output                                    
+
+● I'll look at how job show lays out its normal output, so the snapshot-object
+  case can match it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● job show will succeed for snapshot objects, printing a short label-value block
+  that points to the snapshot's graph, and job history and job log will do the
+  same; I'm checking their callers first. · summary
+
+  Searched for 1 pattern, ran 4 shell commands (ctrl+o to expand)
+
+● I'll add a snapshot-object type to log.rs with a text form matching job show's
+  9-column layout and a JSON form, so job show, job history and job log print
+  it rather than failing. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/log.rs'…)
+  ⎿  error[E0277]: `Vec<u8>` doesn't implement `std::fmt::Display`
+        --> xin-cli/src/job.rs:148:56
+         |
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/log.rs +136 -43
+      219          })
+      220  }
+      221 
+      222 +/// What a path into the store given for a job id is.         
+      223 +pub(crate) enum PathIs {                                      
+      224 +    /// Output `output` of job `job` (its latest appearance). 
+      225 +    Output { job: String, output: String },                   
+      226 +    /// One of a snapshot's own objects, not a job's output.  
+      227 +    Snapshot(SnapshotPart),                                   
+      228 +}                                                             
+      229 +                                                              
+      230  /// For commands that take a job id: when `what` is not a job 
+           of the history (nor a glob) but a
+      223 -/// path into the store, the id of the job whose output it is 
+          -(its latest appearance), and which                            
+      224 -/// output. `None` when `what` is to be taken as a job id.    
+      225 -pub(crate) fn job_of_path(                                    
+      226 -    store: &Store,                                            
+      227 -    results: &Path,                                           
+      228 -    what: &str,                                               
+      229 -) -> Res<Option<(String, String)>> {                          
+      231 +/// path into the store, what it is: the output of a job (its 
+          +latest appearance), or one of a                               
+      232 +/// snapshot's own objects. `None` when `what` is to be taken 
+          +as a job id.                                                  
+      233 +pub(crate) fn job_of_path(store: &Store, results: &Path, what:
+          + &str) -> Res<Option<PathIs>> {                               
+      234      if xin_graph::glob::is_glob(what) || crate::snapshot::late
+           st_job(store, what)?.is_some() {
+      235          return Ok(None);
+      236      }
+     ...
+      253                  if let Value::Str(s) = v
+      254                      && crate::snapshot::parse_id::<Oh>(s) == S
+           ome(oh)
+      255                  {
+      252 -                    return Ok(Some((id.clone(), name.clone()))
+          -);                                                            
+      256 +                    return Ok(Some(PathIs::Output {           
+      257 +                        job: id.clone(),                      
+      258 +                        output: name.clone(),                 
+      259 +                    }));                                      
+      260                  }
+      261              }
+      262          }
+      263      }
+      257 -    if let Some(part) = snapshot_part(store, &oh)? {          
+      258 -        return Err(err!(                                      
+      259 -            "{what} is object oh_{}: {part}, not a job's outpu
+          -t",                                                           
+     … +172 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/job.rs +32 -9
+      129              json,
+      130          } => {
+      131              let s = cx.open()?;
+      132 +            let how = match (script, json) {                  
+      133 +                (true, _) => ShowAs::Script,                  
+      134 +                (_, true) => ShowAs::Json,                    
+      135 +                _ => ShowAs::Text,                            
+      136 +            };                                                
+      137              let job = match log::job_of_path(&s, results, &job
+           )? {
+      133 -                Some((id, output)) => {                       
+      138 +                Some(log::PathIs::Output { job: id, output }) 
+          +=> {                                                          
+      139                      eprintln!("{job}: output {output} of job {
+           id}");
+      140                      id
+      141                  }
+      142 +                // Not a job's: what it is, in a job's place. 
+      143 +                Some(log::PathIs::Snapshot(part)) => {        
+      144 +                    match how {                               
+      145 +                        ShowAs::Script => {                   
+      146 +                            return Err(err!("{job} is not a jo
+          +b's output: it has no script"));                              
+      147 +                        }                                     
+      148 +                        ShowAs::Json => println!("{}", part.js
+          +on(&s).pretty()),                                             
+      149 +                        ShowAs::Text => print_lines(&part.line
+          +s(&s)),                                                       
+      150 +                    }                                         
+      151 +                    return Ok(ExitCode::SUCCESS);             
+      152 +                }                                             
+      153                  None => job,
+      154              };
+      155              let snap = resolve_given(&s, snap.as_deref())?;
+      140 -            let how = match (script, json) {                  
+      141 -                (true, _) => ShowAs::Script,                  
+      142 -                (_, true) => ShowAs::Json,                    
+      143 -                _ => ShowAs::Text,                            
+      144 -            };                                                
+      156              show(&s, &job, snap.as_ref(), how)?;
+      157              true
+      158          }
+     ...
+      196          JobCmd::History { job, limit } => {
+      197              let s = cx.open()?;
+      198              let job = match log::job_of_path(&s, results, &job
+           )? {
+      188 -                Some((id, output)) => {                       
+     … +41 lines (ctrl+o to expand)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/job.rs'…)
+  ⎿  object   .xin/store/o/2b/2b41104c3e10e8c06a99761568d8b93838be1cdf08edd
+     eb2bcc9e5fd23b35f58
+     oh       oh_2b41104c3e10e8c06a99761568d8b93838be1cdf08eddeb2bcc9e5fd23
+     … +26 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/job.rs +5 -1
+      145                          ShowAs::Script => {
+      146                              return Err(err!("{job} is not a jo
+           b's output: it has no script"));
+      147                          }
+      148 -                        ShowAs::Json => println!("{}", part.js
+          -on(&s).pretty()),                                             
+      148 +                        ShowAs::Json => std::io::Write::write_
+          +all(                                                          
+      149 +                            &mut std::io::stdout(),           
+      150 +                            &part.json(&s).pretty(),          
+      151 +                        )                                     
+      152 +                        .pass()?,                             
+      153                          ShowAs::Text => print_lines(&part.line
+           s(&s)),
+      154                      }
+      155                      return Ok(ExitCode::SUCCESS);
+
+● All three print in job show's layout and exit 0, so I'm checking whether the
+  4094 snapshot resolves now that your dev store has a new one. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● The snapshot fix now maps 4094… to the right store path, but fetch nodes still
+  hit the older job show bug ("recipe: missing field base"), so I'm fixing that
+  next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Job show for leaf jobs (fetch, literal, ingest, reference, Nix) will print
+  state, recipe, source, outputs and last run in the usual layout, instead of
+  failing in the_recipe. I'm reusing the text half of show's pieces for it. 
+  · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The netbuild's recipe here (5ca4…, the uv2nix lock) is an identity record with
+  no builder, so job show may fail on it too. Checking both:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Netbuilds are fine, but every leaf currently fails with xin: … is a leaf, so
+  I'm adding a leaf branch to show that prints the same layout. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/job.rs'…)
+  ⎿  .xin/store/o/40/40949796d5d4ffb6e2132c3b1285e9d764ecf9fcd675ade91830e0
+     a99716e19c: output out of job src/uv2nix_hammer_overrides/8aa81000fc9d
+     job      src/uv2nix_hammer_overrides/8aa81000fc9d
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/job.rs +123
+      522      )
+      523  }
+      524 
+      525 +/// A node xin runs no script for: a fetch, a literal, an inge
+          +st, a reference, a Nix path.                                  
+      526 +fn is_leaf(store: &Store, j: &Entry) -> bool {                
+      527 +    if matches!(                                              
+      528 +        s(j, "state"),                                        
+      529 +        "resolved" | "fetched" | "ingested" | "written" | "ref
+          +erenced"                                                      
+      530 +    ) {                                                       
+      531 +        return true;                                          
+      532 +    }                                                         
+      533 +    // A fetch that failed.                                   
+      534 +    let recipe = parse_id::<Ih>(s(j, "ih")).and_then(|ih| stor
+          +e.recipe(&ih).ok().flatten());                                
+      535 +    matches!(recipe, Some(Value::Object(m)) if m.get("kind") =
+          += Some(&Value::str("fetch")))                                 
+      536 +}                                                             
+      537 +                                                              
+      538 +/// `xin job show` for a leaf ([`is_leaf`]): where its content
+          + came from instead of a recipe.                               
+      539 +fn show_leaf(store: &Store, job: &str, snap: &Snap, j: &Entry,
+          + how: ShowAs) -> Res<()> {                                    
+      540 +    let state = s(j, "state");                                
+      541 +    let ih = parse_id::<Ih>(s(j, "ih"));                      
+      542 +    let runs = match &ih {                                    
+      543 +        Some(ih) => records(store, ih)?,                      
+      544 +        None => Vec::new(),                                   
+      545 +    };                                                        
+      546 +    let outs = outputs(j);                                    
+      547 +    // Where the content came from: a fetch's URL (its latest 
+          +run's), an ingest's path.                                     
+      548 +    let from = match runs.last().map(|r| s(r, "source")) {    
+      549 +        Some(src) if !src.is_empty() => Some(src.to_owned()), 
+      550 +        _ => outs.values().find_map(|oh| {                    
+      551 +            store.producers(oh).ok()?.into_iter().find_map(|p|
+          + match p {                                                    
+      552 +                xin_store::Producer::Ingest { path, .. } => { 
+      553 +                    Some(String::from_utf8_lossy(&path).into_o
+          +wned())                                                       
+      554 +                }                                             
+      555 +                xin_store::Producer::Job(_) => None,          
+      556 +            })                                                
+      557 +        }),                                                   
+      558 +    };                                                        
+      559 +    let nix_path = s(j, "nix_path");                          
+      560 +    let declared = crate::snapshot::declared_stack(store, snap
+          +, job);                                                       
+      561 +    let exports = exports_of(store, snap, job);               
+     … +95 lines (ctrl+o to expand)
+
+● Fetch, literal and Nix jobs all display normally and exit 0. I'm updating the
+  graph assertion that still expects the old error, adding a job show check on
+  fetch, and checking whether other tests depend on the old messages. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(grep -c 'is       the graph of snapshot\|from     file://'
+      xin-cli/tests/program.rs; cargo clippy --all-targets 2>&1 | grep -E
+      "^(warning|error)" -A6 | head -20…)
+  ⎿  2
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/design.md +6 -1
+      4465    done stops the build, whose snapshot records them as above.
+      4466  - `xin job show` takes a path into the store too, as `xin job
+             history` does. A path to one of
+      4467    a snapshot's own objects (its graph, `xin.lock` before or a
+            fter, a file the program was made
+      4468 -  from) says which, instead of "no job has it as an output". 
+      4468 +  from) is no error: `job show`, `job history` and `job log` 
+           +say what it is in `job show`'s                               
+      4469 +  columns (`object`, `oh`, `is`, `see`: the `xin snapshot sho
+           +w` that prints it).                                          
+      4470 +- **`xin job show` of a leaf** (fetched, written, ingested, r
+           +eferenced, resolved; a failed                                
+      4471 +  fetch) shows what it has instead of failing for want of a s
+           +cript: state, trace, exports, ih                             
+      4472 +  and recipe if any, `from` (a fetch's URL, an ingest's path)
+           +, `nix` (a Nix path), outputs and                            
+      4473 +  its latest run. `--script` still says it has none.         
+
+● Clippy is clean, the suite passes, and D-145 is updated. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● These cases no longer give a xin: error. job show prints them in its usual
+  columns and exits 0. Committed as zqwqoltk; the full suite passes (330 tests),
+  clippy is clean, and I checked each case on your dev store.
+
+  A snapshot's own object (graph, lock, program source):
+  object   .xin/store/o/72/72fad0e20ab2…
+  oh       oh_72fad0e20ab2f3896ae8a4b280156292f04491234ebf844e4765395c943c21e5
+  is       a file the graph program of snapshot 7bc0db55 was made from
+  file     /home/finkernagel/upstream/xin2/xinkit/nixr.py
+  see      xin snapshot show 7bc0db55 --source 
+  /home/finkernagel/upstream/xin2/xinkit/nixr.py
+  The graph shows is  the graph of snapshot 7bc0db55 and see  xin snapshot show 
+  7bc0db55 --graph. The lock shows is  xin.lock before the build of snapshot 
+  7bc0db55. job history and job log print the same block, and --json gives the
+  same facts with full ids.
+
+  Leaf jobs: your next path, 4094…, resolved to its job but then failed with
+  "recipe: missing field base". Every fetch, literal, ingest, reference and Nix
+  node failed like that, because job show expected a build recipe. They now show
+  what they have:
+  job      src/uv2nix_hammer_overrides/8aa81000fc9d
+  state    fetched  (snapshot 7bc0db55)
+  trace    xinfile.py:185 ->
+           xinkit/uv2nix.py:464 -> :344
+  ih       ih_0c16adf3d3f2…
+  recipe   .xin/store/d/0c/0c16adf3d3f2….json
+  from     https://github.com/TyberiusPrime/uv2nix_hammer_overrides/archive/8aa8
+  1000….tar.gz
+  outputs  out  .xin/store/o/40/40949796d5d4…
+  ran      2026-12-18 15:33:35 UTC, 3.5s, ok  (run 1 of 1)
+  A literal shows its state, trace and outputs; a Nix node shows nix  
+  /nix/store/…-fish-4.2.1. --script on these still returns an error, since there
+  is no script to print.
+
+  Your rebuilt snapshot 7bc0db55 now includes the src/… fetches and the uv2nix
+  lock, so the earlier fix works on the real project. The test checks the new
+  graph block and job show on a fetch, and D-145 describes both changes.
+
+✻ Cogitated for 2m 51s · done 4:37 PM
+
+❯ ah, there is my original bug:                                                 
+  finkernagel[1]>cargo run job log .xin/store/o/ab/ab17a8ddda637233fae592076eb2 
+  a7dacb0c6ca9e2aa8a2f398556570af3183b                                          
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job log .xin/sto 
+  re/o/ab/ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b      
+  object   .xin/store/o/ab/ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f3985 
+  56570af3183b                                                                  
+  oh       oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b  
+  is       a file the graph program of snapshot 7bc0db55 was made from          
+  file     other.py                                                             
+  see      xin snapshot show 7bc0db55 --source other.py                         
+                                                                                
+         [ 0s112 | Dec 18 04:39PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel>cargo run job log                                                 
+  oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b           
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job log          
+  oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b           
+  object   .xin/store/o/ab/ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f3985 
+  56570af3183b                                                                  
+  oh       oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b  
+  is       a file the graph program of snapshot 7bc0db55 was made from          
+  file     other.py                                                             
+  see      xin snapshot show 7bc0db55 --source other.py                         
+                                                                                
+         [ 0s112 | Dec 18 04:39PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel>cargo run job show                                                
+  oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b           
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.07s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show         
+  oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b           
+  xin: oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b: not 
+  a job of any snapshot in the history (built yet?)                             
+                                                                                
+         [ 0s112 | Dec 18 04:39PM ]                                             
+                                                                                
+   nix develop: /home/finkernagel/upstream/xin2/xin/                            
+  ff-m5:~/upstream/xin2/dev                                                     
+  finkernagel[1]>cargo run job show .xin/store/o/ab/ab17a8ddda637233fae592076eb 
+  2a7dacb0c6ca9e2aa8a2f398556570af3183b                                         
+      Finished dev profile [unoptimized + debuginfo] target(s) in 0.06s         
+       Running /home/finkernagel/.cache/cargo/target/debug/xin job show .xin/st 
+  ore/o/ab/ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b     
+  object   .xin/store/o/ab/ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f3985 
+  56570af3183b                                                                  
+  oh       oh_ab17a8ddda637233fae592076eb2a7dacb0c6ca9e2aa8a2f398556570af3183b  
+  is       a file the graph program of snapshot 7bc0db55 was made from          
+  file     other.py                                                             
+  see      xin snapshot show 7bc0db55 --source other.py                         
+
+● Right: job log resolves oh_…, ih_… and bare hex prefixes, but job show and job
+  history only resolve paths. I'll make them share job log's hash lookup, so
+  all three take the same forms.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● I'm moving the lookup into a shared helper so that job show on an older object
+  or ih displays the job as it was in the snapshot where it was found. 
+  · summary
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● The function landed inside the enum: my anchor comment also appears on one of
+  its variants. I'll move it.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/log.rs'…)
+  ⎿                  .and_then(|t| xin_graph::results::object_of(&t))
+             })
+     }
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/log.rs +28 -28
+      239      },
+      240      /// Job `job` as it was in snapshot `snap` (the latest wit
+           h that ih).
+      241      Job { job: String, snap: Snap },
+      242 -    /// The job with ih `ih`, as the latest snapshot that has 
+          -it records it.                                                
+      243 -fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs
+          -> {                                                           
+      244 -    let mut seen = std::collections::BTreeSet::new();         
+      245 -    for e in store.history().pass()?.iter().rev() {           
+      246 -        if !seen.insert(e.snap) {                             
+      247 -            continue;                                         
+      248 -        }                                                     
+      249 -        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.sn
+          -ap) else {                                                    
+      250 -            continue;                                         
+      251 -        };                                                    
+      252 -        for (id, j) in &jobs {                                
+      253 -            if let Some(Value::Str(s)) = j.get("ih")          
+      254 -                && crate::snapshot::parse_id::<Ih>(s) == Some(
+          -*ih)                                                          
+      255 -            {                                                 
+      256 -                return Ok(PathIs::Job {                       
+      257 -                    job: id.clone(),                          
+      258 -                    snap: e.snap,                             
+      259 -                });                                           
+      260 -            }                                                 
+      261 -        }                                                     
+      262 -    }                                                         
+      263 -    Err(err!(                                                 
+      264 -        "{what} is job ih_{}, but no snapshot in the history h
+          -as it (`xin job log {what}` shows its runs)",                 
+      265 -        short(ih)                                             
+      266 -    ))                                                        
+      267 -}                                                             
+      268 -                                                              
+      269 -/// One of a snapshot's own objects, not a job's output.      
+      242 +    /// One of a snapshot's own objects, not a job's output.  
+      243      Snapshot(SnapshotPart),
+      244  }
+      245 
+     ...
+      299      ))
+      300  }
+      301 
+      302 +/// The job with ih `ih`, as the latest snapshot that has it r
+          +ecords it.                                                    
+      303 +fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs
+          +> {                                                           
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin-cli/src/job.rs +3 -1
+      209          JobCmd::History { job, limit } => {
+      210              let s = cx.open()?;
+      211              let job = match log::job_of_path(&s, results, &job
+           )? {
+      212 -                Some(log::PathIs::Output { job: id, output, ..
+          - }) => {                                                      
+      212 +                Some(log::PathIs::Output {                    
+      213 +                    job: id, output, ..                       
+      214 +                }) => {                                       
+      215                      eprintln!("{job}: output {output} of job {
+           id}");
+      216                      id
+      217                  }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All forms resolve. Plain misses still give the usual "not a job" error, and an
+  unmatched oh_… says nothing matches. Next: the arguments' help text, test
+  cases, docs, then the full run.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(grep -c 'for given in \[oh.as_str()' xin-cli/tests/program.rs; python3
+      ../docs/gen_reference.py target_claude/debug/xin 2>&1 | tail -1; jj diff
+      --stat; jj descr…)
+  ⎿  1
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated /project/xin/docs/content/reference/cli.md +6 -4
+      306 
+      307  Arguments:
+      308    <JOB>
+      309 -          A job id, or a path into the store (in `results/` or
+          - any other result view): the job that                         
+      310 -          has it as an output                                 
+      309 +          A job id; a path into the store (in `results/` or an
+          +y other result view) or an object's                           
+      310 +          hash (`oh_…`): the job that has it as an output; or 
+          +a job's hash (`ih_…`, or bare hex for                         
+      311 +          either), as the snapshot it was found in had it     
+      312 
+      313  Options:
+      314        --snap <SNAP>
+     ...
+      484 
+      485  Arguments:
+      486    <JOB>
+      486 -          A job id, a glob, or a path into the store (in `resu
+          -lts/` or any other result view): the                          
+      487 -          job that has it as an output                        
+      487 +          A job id, a glob, a path into the store (in `results
+          +/` or any other result view) or an                            
+      488 +          object's hash (`oh_…`): the job that has it as an ou
+          +tput; or a job's hash (`ih_…`, or bare                        
+      489 +          hex for either)                                     
+      490 
+      491  Options:
+      492    -n, --limit <LIMIT>
+
+● Fixed: xin job show and xin job history now take everything xin job log takes,
+  including oh_…. So the original bug was in job show, not job log; your first
+  message had it slightly mixed up, and I didn't spot that. Committed as
+  yqywxwyp; the full suite passes (330 tests) and clippy is clean.
+
+  The cause was that job log had its own hash lookup and the other two never
+  used it. That lookup is now one shared helper, so all three accept:
+  - a path into the store;
+  - oh_…, the job that made that object, or the block saying which snapshot it
+    belongs to (your other.py case);
+  - ih_…, the job with that hash;
+  - a bare hex prefix of either.
+
+  On your dev store:
+  $ xin job show oh_ab17a8ddda63…
+  object   .xin/store/o/ab/ab17a8ddda63…
+  oh       oh_ab17a8ddda637233…
+  is       a file the graph program of snapshot 7bc0db55 was made from
+  file     other.py
+  see      xin snapshot show 7bc0db55 --source other.py
+
+  $ xin job show ih_0c16adf3
+  ih_0c16adf3: job src/uv2nix_hammer_overrides/8aa81000fc9d
+  job      src/uv2nix_hammer_overrides/8aa81000fc9d
+  state    fetched  (snapshot 7bc0db55)
+  …
+
+  Some details:
+  - Which version you see: given a hash or a path, job show now shows the job as
+    it was in the snapshot where that object or ih was found, not its latest
+    version. --snap still overrides that.
+  - Errors: a bare hex string that matches nothing gets the usual "not a job of
+    any snapshot" error. An oh_…/ih_… that matches nothing says "nothing in the
+    store matches". A known ih that no snapshot lists points you to xin job log.
+  - Tests and docs: the test runs job show with a full oh_, an oh_ prefix, a
+    full ih_ and a bare hex prefix. The help text for both commands, the
+    regenerated cli.md and D-145 are updated.
+
+✻ Crunched for 1m 19s · done 4:41 PM
+
+※ recap: We were making xin's job commands explain any store object; `job show` and `job history` now accept `oh_`, `ih_`, hex prefixes and paths, and it's committed. Next, try your original `job show oh_…` in dev.

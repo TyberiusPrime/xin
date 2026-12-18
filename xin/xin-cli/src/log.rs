@@ -254,10 +254,52 @@ pub(crate) fn job_of_path(
             }
         }
     }
+    if let Some(part) = snapshot_part(store, &oh)? {
+        return Err(err!(
+            "{what} is object oh_{}: {part}, not a job's output",
+            short(&oh)
+        ));
+    }
     Err(err!(
         "{what} is object oh_{}, but no job in the history has it as an output",
         short(&oh)
     ))
+}
+
+/// What a snapshot keeps `oh` as, if it isn't a job's output: its graph, `xin.lock` before or
+/// after its build, or a file the program was made from. The latest snapshot that has it.
+fn snapshot_part(store: &Store, oh: &Oh) -> Res<Option<String>> {
+    let is = |v: Option<&Value>| matches!(v, Some(Value::Str(s)) if crate::snapshot::parse_id::<Oh>(s) == Some(*oh));
+    let mut seen = std::collections::BTreeSet::new();
+    for e in store.history().pass()?.iter().rev() {
+        if !seen.insert(e.snap) {
+            continue;
+        }
+        let Ok(Value::Object(m)) = store.snapshot(&e.snap) else {
+            continue;
+        };
+        let snap = crate::format::snap8(&e.snap);
+        if is(m.get("graph")) {
+            return Ok(Some(format!(
+                "the graph of snapshot {snap} (`xin snapshot show {snap} --graph`)"
+            )));
+        }
+        if is(m.get("config_before")) {
+            return Ok(Some(format!("xin.lock as snapshot {snap}'s build began")));
+        }
+        if is(m.get("config_after")) {
+            return Ok(Some(format!("xin.lock as snapshot {snap}'s build ended")));
+        }
+        if let Some(Value::Object(sources)) = m.get("sources")
+            && let Some((path, _)) = sources.iter().find(|(_, v)| is(Some(v)))
+        {
+            return Ok(Some(format!(
+                "{path}, a file the graph program of snapshot {snap} was made from (`xin snapshot show {snap} --source {}`)",
+                xin_graph::shell_word(path)
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// A field of an execution record's measured usage (`resources.used`, D-32).
