@@ -3,8 +3,8 @@
 //! Live are the objects that a *kept* snapshot needs, plus the objects behind every
 //! snapshot's graph and lock (they are what lets an old snapshot be rebuilt), plus extra
 //! roots (the result view), all closed over manifest `refs`. Everything else in `o/` is
-//! deleted in two phases (§6.2), except copied ingests: those may be irreplaceable and are
-//! only listed unless `remove_ingested`. Recipes, realisations, execution records, logs,
+//! deleted in two phases (§6.2), except copied ingests whose source no longer holds them:
+//! those may be irreplaceable and are only listed unless `remove_ingested` (D-143). Recipes, realisations, execution records, logs,
 //! snapshots and import records are never collected. `failed/` is emptied.
 //!
 //! Which snapshots are kept is activity-based, not calendar-based (Q-14):
@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -92,8 +93,12 @@ pub struct GcReport {
     pub live_objects: usize,
     /// Deleted (or, dry run, deletable) objects and their sizes.
     pub deleted: Vec<(Oh, u64)>,
-    /// Dead copied ingests: kept unless `remove_ingested` (then they are in `deleted` too).
+    /// Dead copied ingests whose sources changed or are gone: kept unless `remove_ingested`
+    /// (then they are in `deleted` too).
     pub dead_ingests: Vec<DeadIngest>,
+    /// Dead copied ingests whose source still holds them (by the ingest stat cache): deleted
+    /// like any object, they are in `deleted`.
+    pub ingests_at_source: usize,
     /// `roots/nix` links removed: Nix's own GC may now collect these paths.
     pub nix_released: Vec<String>,
     pub failed_removed: usize,
@@ -235,7 +240,14 @@ impl Store {
                 && producers
                     .iter()
                     .all(|p| matches!(p, Producer::Ingest { .. }));
-            if only_ingested {
+            // Its source still holds it: ingesting it again gives it back.
+            let at_source = only_ingested
+                && sources.iter().any(|(path, _)| {
+                    self.ingest_source_holds(Path::new(std::ffi::OsStr::from_bytes(path)), &oh)
+                });
+            if at_source {
+                report.ingests_at_source += 1;
+            } else if only_ingested {
                 report.dead_ingests.push(DeadIngest { oh, bytes, sources });
                 if !opts.remove_ingested {
                     continue;

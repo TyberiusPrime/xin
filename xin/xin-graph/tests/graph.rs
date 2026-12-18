@@ -1088,10 +1088,11 @@ fn nodes_fall_through_to_attached_stores() {
         (kind(status(&e, "count")), kind(status(&e, "report"))),
         ("built", "built")
     );
-    // The lab's GC keeps its ingested data (D-41): the stub to it still works.
+    // The lab's GC collected its ingested data too, whose source is unchanged (D-143): the
+    // project ingests it again.
     assert_eq!(
         (kind(status(&e, "raw")), kind(status(&e, "dl"))),
-        ("ingest-cached", "fetched")
+        ("ingested", "fetched")
     );
     assert!(matches!(
         status(&e, "dl"),

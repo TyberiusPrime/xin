@@ -1230,8 +1230,9 @@ Options:
           [possible values: auto, always, never]
 
       --remove-ingested
-          Also delete unused objects that were copied in by `ingest`. Their source may have changed
-          since, so they can be irreplaceable
+          Also delete unused objects that were copied in by `ingest` whose source has changed or is
+          gone, so they can be irreplaceable. (Those still unchanged at their source are always
+          deleted.)
 
       --days <DAYS>
           How many earlier days with changes keep their earliest and median build (default: the

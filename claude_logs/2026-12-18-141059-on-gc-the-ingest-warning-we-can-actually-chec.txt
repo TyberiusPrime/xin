@@ -1,0 +1,559 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ - on gc, the ingest warning: We can actually check whether they're still      
+  around and unchanged...                                                       
+
+  Searched for 1 pattern, ran 4 shell commands (ctrl+o to expand)
+
+● Looking at how gc flags dead ingests and how ingest's stat cache works, so I
+  can check sources cheaply before warning.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● Now the implementation: a read-free check in ingest.rs, used by gc.
+
+● Update(xin/xin-store/src/ingest.rs)
+  ⎿  Added 37 lines
+      189      Ok(out)
+      190  }
+      191 
+      192 +/// The OH of the tree at `root` if it can be had without read
+          +ing any file: every file's stat                               
+      193 +/// is in `prev` (symlinks are read, they are not data). `None
+          +`: a file is new or its stat                                  
+      194 +/// changed, or the tree can't be walked (gone, unsupported en
+          +tries).                                                       
+      195 +pub fn oh_from_stats(root: &Path, prev: &BTreeMap<Vec<u8>, Fil
+          +eStat>) -> Option<Oh> {                                       
+      196 +    fn walk(path: &Path, rel: &[u8], prev: &BTreeMap<Vec<u8>, 
+          +FileStat>) -> Option<Node> {                                  
+      197 +        let m = fs::symlink_metadata(path).ok()?;             
+      198 +        let ft = m.file_type();                               
+      199 +        if ft.is_symlink() {                                  
+      200 +            Some(Node::symlink(fs::read_link(path).ok()?.as_os
+          +_str().as_bytes()))                                           
+      201 +        } else if ft.is_file() {                              
+      202 +            let p = prev.get(rel).filter(|p| p.stat == stat_st
+          +ring(&m))?;                                                   
+      203 +            Some(Node::file_from_parts(m.mode() & 0o100 != 0, 
+          +m.size(), p.blob))                                            
+      204 +        } else if ft.is_dir() {                               
+      205 +            let mut entries = BTreeMap::new();                
+      206 +            for e in fs::read_dir(path).ok()? {               
+      207 +                let name = e.ok()?.file_name().as_bytes().to_v
+          +ec();                                                         
+      208 +                check_name(&name).ok()?;                      
+      209 +                let child_rel = if rel.is_empty() {           
+      210 +                    name.clone()                              
+      211 +                } else {                                      
+      212 +                    [rel, b"/", &name].concat()               
+      213 +                };                                            
+      214 +                let child = walk(                             
+      215 +                    &path.join(std::ffi::OsStr::from_bytes(&na
+          +me)),                                                         
+      216 +                    &child_rel,                               
+      217 +                    prev,                                     
+      218 +                )?;                                           
+      219 +                entries.insert(name, child);                  
+      220 +            }                                                 
+      221 +            Node::dir(entries).ok()                           
+      222 +        } else {                                              
+      223 +            None                                              
+      224 +        }                                                     
+      225 +    }                                                         
+      226 +    walk(root, b"", prev).map(|n| n.oh())                     
+      227 +}                                                             
+      228 +                                                              
+      229  /// The entries of `files` whose stat is still what was record
+           ed: a file that changed while
+      230  /// it was hashed or copied is left out, so it is read again n
+           ext time.
+      231  pub fn still_current(
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/ingest.rs'…)
+  ⎿  398:    /// Stage `node` (the hashed tree at `src`) and commit it. Fil
+     es `prev` (a committed
+  ⎿  Updated xin/xin-store/src/ingest.rs +15 -2
+      353      /// there instead of copied (D-42).
+      354      pub fn ingest_from(&self, src: &Path, attached: &[(String,
+            Store)]) -> Result<(Oh, Ingested)> {
+      355          let src = fs::canonicalize(src).pass()?;
+      356 -        let key = Digest::of(src.as_os_str().as_bytes()).to_he
+          -x();                                                          
+      357 -        let cache_path = self.root().join("cache/ingest").join
+          -(format!("{key}.json"));                                      
+      356 +        let cache_path = self.ingest_cache_path(&src);        
+      357          let (cached_oh, cached_files) = read_stat_cache(&cache
+           _path);
+      358          let scan = scan(&src, &cached_files)?;
+      359          let oh = scan.node.oh();
+     ...
+      381          Ok((oh, how))
+      382      }
+      383 
+      384 +    /// The stat cache file of the (canonical) source path `sr
+          +c`.                                                           
+      385 +    fn ingest_cache_path(&self, src: &Path) -> PathBuf {      
+      386 +        let key = Digest::of(src.as_os_str().as_bytes()).to_he
+          +x();                                                          
+      387 +        self.root().join("cache/ingest").join(format!("{key}.j
+          +son"))                                                        
+      388 +    }                                                         
+      389 +                                                              
+      390 +    /// Whether `src` (a path `oh` was ingested from, as recor
+          +ded) still holds `oh`, judged by                              
+      391 +    /// the stat cache alone: nothing is read, so a source who
+          +se stat changed counts as                                     
+      392 +    /// changed even when its content didn't.                 
+      393 +    pub fn ingest_source_holds(&self, src: &Path, oh: &Oh) -> 
+          +bool {                                                        
+      394 +        let (_, files) = read_stat_cache(&self.ingest_cache_pa
+          +th(src));                                                     
+      395 +        !files.is_empty() && oh_from_stats(src, &files).as_ref
+          +() == Some(oh)                                                
+      396 +    }                                                         
+      397 +                                                              
+      398      /// Stage `node` (the hashed tree at `src`) and commit it.
+            Files `prev` (a committed
+      399      /// object of this store, not a glue stub) has at the same
+            path with the same content
+      400      /// are hard-linked from it; the others are copied from `s
+           rc`. Returns the committed OH.
+
+● Now gc: an ingest whose source still holds it is replaceable, so it's
+  collected like any other object.
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/gc.rs'…)
+  ⎿  133:                "\nWARNING: {} ingested object(s) ({}) are no long
+     er used, and their source has changed or is gone:\n\
+     134-                 this may be the only copy. Kept; --remove-ingeste
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs +16 -4
+       3  //! Live are the objects that a *kept* snapshot needs, plus the
+           objects behind every
+       4  //! snapshot's graph and lock (they are what lets an old snapsh
+          ot be rebuilt), plus extra
+       5  //! roots (the result view), all closed over manifest `refs`. E
+          verything else in `o/` is
+       6 -//! deleted in two phases (§6.2), except copied ingests: those 
+         -may be irreplaceable and are                                   
+       7 -//! only listed unless `remove_ingested`. Recipes, realisations
+         -, execution records, logs,                                     
+       6 +//! deleted in two phases (§6.2), except copied ingests whose s
+         +ource no longer holds them:                                    
+       7 +//! those may be irreplaceable and are only listed unless `remo
+         +ve_ingested` (D-143). Recipes, realisations, execution records,
+         + logs,                                                         
+       8  //! snapshots and import records are never collected. `failed/`
+           is emptied.
+       9  //!
+      10  //! Which snapshots are kept is activity-based, not calendar-ba
+          sed (Q-14):
+     ...
+      18 
+      19  use std::collections::{BTreeMap, BTreeSet};
+      20  use std::io;
+      21 +use std::os::unix::ffi::OsStrExt;                              
+      22  use std::os::unix::fs::MetadataExt;
+      23  use std::path::{Path, PathBuf};
+      24  use std::time::Duration;
+     ...
+       93      pub live_objects: usize,
+       94      /// Deleted (or, dry run, deletable) objects and their siz
+           es.
+       95      pub deleted: Vec<(Oh, u64)>,
+       95 -    /// Dead copied ingests: kept unless `remove_ingested` (th
+          -en they are in `deleted` too).                                
+       96 +    /// Dead copied ingests whose sources changed or are gone:
+          + kept unless `remove_ingested`                                
+       97 +    /// (then they are in `deleted` too).                     
+       98      pub dead_ingests: Vec<DeadIngest>,
+       99 +    /// Dead copied ingests whose source still holds them (by 
+          +the ingest stat cache): deleted                               
+      100 +    /// like any object, they are in `deleted`.               
+      101 +    pub ingests_at_source: usize,                             
+      102      /// `roots/nix` links removed: Nix's own GC may now collec
+           t these paths.
+      103      pub nix_released: Vec<String>,
+      104      pub failed_removed: usize,
+     ...
+      240                  && producers
+      241                      .iter()
+      242                      .all(|p| matches!(p, Producer::Ingest { ..
+            }));
+      238 -            if only_ingested {                                
+      243 +            // Its source still holds it: ingesting it again g
+          +ives it back.                                                 
+      244 +            let at_source = only_ingested                     
+      245 +                && sources.iter().any(|(path, _)| {           
+      246 +                    self.ingest_source_holds(Path::new(std::ff
+          +i::OsStr::from_bytes(path)), &oh)                             
+      247 +                });                                           
+      248 +            if at_source {                                    
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/store/gc.rs +11 -4
+      16      /// Only show what would be deleted.
+      17      #[arg(short = 'n', long)]
+      18      dry_run: bool,
+      19 -    /// Also delete unused objects that were copied in by `inge
+         -st`. Their source may                                          
+      20 -    /// have changed since, so they can be irreplaceable.      
+      19 +    /// Also delete unused objects that were copied in by `inge
+         +st` whose source has changed                                   
+      20 +    /// or is gone, so they can be irreplaceable. (Those still 
+         +unchanged at their source are                                  
+      21 +    /// always deleted.)                                       
+      22      #[arg(long)]
+      23      remove_ingested: bool,
+      24      /// How many earlier days with changes keep their earliest 
+          and median build (default:
+     ...
+      118          r.deleted.len(),
+      119          human(r.freed_bytes())
+      120      );
+      121 +    if r.ingests_at_source > 0 {                              
+      122 +        println!(                                             
+      123 +            "ingested:  {} unused object(s) {would}deleted: st
+          +ill unchanged at their source",                               
+      124 +            r.ingests_at_source                               
+      125 +        );                                                    
+      126 +    }                                                         
+      127      if !r.dead_ingests.is_empty() {
+      128          let total: u64 = r.dead_ingests.iter().map(|d| d.bytes
+           ).sum();
+      129          if remove_ingested {
+      130              println!("ingested data {would}deleted ({}):", hum
+           an(total));
+      131          } else {
+      132              println!(
+      126 -                "\nWARNING: {} ingested object(s) ({}) are no 
+          -longer used, but were copied into the store:\n\               
+      127 -                 if their source has changed since, this is th
+          -e only copy. Kept; --remove-ingested deletes them.",          
+      133 +                "\nWARNING: {} ingested object(s) ({}) are no 
+          +longer used, and their source has changed or is gone:\n\      
+      134 +                 this may be the only copy. Kept; --remove-ing
+          +ested deletes them.",                                         
+      135                  r.dead_ingests.len(),
+      136                  human(total)
+      137              );
+
+● Now the tests: the existing gc test relied on an unchanged source being kept,
+  so I'll change its source first and add a test for the new case.
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/tests/store.rs'…)
+  ⎿      assert!(s.set_bookmark("../x", &b).is_err());
+         assert!(s.delete_bookmark("submitted-v1").unwrap());
+         assert_eq!(s.bookmark("submitted-v1").unwrap(), None);
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/store.rs +48
+       996  }
+       997 
+       998  #[test]
+       999 +fn gc_deletes_ingests_still_at_their_source() {              
+      1000 +    let tmp = TempDir::new().unwrap();                       
+      1001 +    let s = Store::init(&tmp.path().join("store"), "t").unwra
+           +p();                                                         
+      1002 +    let dir = tmp.path().join("raw");                        
+      1003 +    fs::create_dir_all(dir.join("sub")).unwrap();            
+      1004 +    fs::write(dir.join("a.txt"), "a\n").unwrap();            
+      1005 +    fs::write(dir.join("sub/b.txt"), "b\n").unwrap();        
+      1006 +    symlink("a.txt", dir.join("link")).unwrap();             
+      1007 +    let (unchanged, _) = s.ingest(&dir).unwrap();            
+      1008 +    let file = tmp.path().join("one.txt");                   
+      1009 +    fs::write(&file, "one\n").unwrap();                      
+      1010 +    let (gone, _) = s.ingest(&file).unwrap();                
+      1011 +    fs::remove_file(&file).unwrap();                         
+      1012 +    // Same content, but a new stat: nothing is read, so it c
+           +ounts as changed.                                            
+      1013 +    let touched_path = tmp.path().join("two.txt");           
+      1014 +    fs::write(&touched_path, "two\n").unwrap();              
+      1015 +    let (touched, _) = s.ingest(&touched_path).unwrap();     
+      1016 +    fs::remove_file(&touched_path).unwrap();                 
+      1017 +    fs::write(&touched_path, "two\n").unwrap();              
+      1018 +    // A file added to an ingested directory.                
+      1019 +    let grown_dir = tmp.path().join("grown");                
+      1020 +    fs::create_dir_all(&grown_dir).unwrap();                 
+      1021 +    fs::write(grown_dir.join("x"), "x\n").unwrap();          
+      1022 +    let (grown, _) = s.ingest(&grown_dir).unwrap();          
+      1023 +    fs::write(grown_dir.join("y"), "y\n").unwrap();          
+      1024 +                                                             
+      1025 +    let r = s.gc(&GcOptions::default()).unwrap();            
+      1026 +    assert_eq!(r.ingests_at_source, 1);                      
+      1027 +    assert_eq!(                                              
+      1028 +        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>()
+           +,                                                            
+      1029 +        vec![unchanged]                                      
+      1030 +    );                                                       
+      1031 +    let mut kept: Vec<Oh> = r.dead_ingests.iter().map(|d| d.o
+           +h).collect();                                                
+      1032 +    kept.sort();                                             
+      1033 +    let mut want = vec![gone, touched, grown];               
+      1034 +    want.sort();                                             
+      1035 +    assert_eq!(kept, want);                                  
+     … +32 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(sed -i '1000,1001c\    let tmp = tempfile::tempdir().unwrap();\n    let s
+      = new_store(tmp.path());' xin/xin-store/tests/store.rs && sed -n
+      998,1003p xin/xin-sto…)
+  ⎿  #[test]
+     fn gc_deletes_ingests_still_at_their_source() {
+         let tmp = tempfile::tempdir().unwrap();
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/store.rs +2 -2
+       997 
+       998  #[test]
+       999  fn gc_deletes_ingests_still_at_their_source() {
+      1000 -    let tmp = TempDir::new().unwrap();                       
+      1001 -    let s = Store::init(&tmp.path().join("store"), "t").unwra
+           -p();                                                         
+      1000 +    let tmp = tempfile::tempdir().unwrap();                  
+      1001 +    let s = new_store(tmp.path());                           
+      1002      let dir = tmp.path().join("raw");
+      1003      fs::create_dir_all(dir.join("sub")).unwrap();
+      1004      fs::write(dir.join("a.txt"), "a\n").unwrap();
+  ⎿  Updated xin/xin-store/src/ingest.rs +8 -2
+      197          let m = fs::symlink_metadata(path).ok()?;
+      198          let ft = m.file_type();
+      199          if ft.is_symlink() {
+      200 -            Some(Node::symlink(fs::read_link(path).ok()?.as_os
+          -_str().as_bytes()))                                           
+      200 +            Some(Node::symlink(                               
+      201 +                fs::read_link(path).ok()?.as_os_str().as_bytes
+          +(),                                                           
+      202 +            ))                                                
+      203          } else if ft.is_file() {
+      204              let p = prev.get(rel).filter(|p| p.stat == stat_st
+           ring(&m))?;
+      203 -            Some(Node::file_from_parts(m.mode() & 0o100 != 0, 
+          -m.size(), p.blob))                                            
+      205 +            Some(Node::file_from_parts(                       
+      206 +                m.mode() & 0o100 != 0,                        
+      207 +                m.size(),                                     
+      208 +                p.blob,                                       
+      209 +            ))                                                
+      210          } else if ft.is_dir() {
+      211              let mut entries = BTreeMap::new();
+      212              for e in fs::read_dir(path).ok()? {
+
+● Passing. Now the design record and user docs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat >> docs/design.md <<'EOF'…)
+  ⎿  and whatever those refer to (a script naming its interpreter, a link i
+     nto another output),
+     but not the intermediates that only went into making them: those can b
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +18 -1
+      1176    produces a conflict (D-4), as it should.
+      1177  - **Ingested copies are protected:** a dead object whose only
+             producers are ingests may be the
+      1178    last copy of data whose source has changed. `xin store gc`
+            lists them with their source paths and
+      1179 -  deletes them only with `--remove-ingested`. (Ingests that m
+           -erely point at data, D-18 external                           
+      1179 +  deletes them only with `--remove-ingested`. One whose sourc
+           +e still holds it is collected (D-143). (Ingests that merely p
+           +oint at data, D-18 external                                  
+      1180    sources, will be collected freely once they exist.)
+      1181  - **Fetched objects are disposable**: the pin lets them be re
+            -fetched. If upstream vanishes,
+      1182    they are gone. Teaching bookmarks what to protect (the buil
+            d closure versus the runtime
+     ...
+      4363    only) instead of `xin-results*`.
+      4364  - **No migration:** old `xin-results*/` directories are no lo
+            nger views (nor GC roots); delete them.
+      4365    The next build writes `results/`.
+      4366 +                                                             
+      4367 +**D-143. GC collects unused ingests that their source still h
+           +olds** (implemented:                                         
+      4368 +`oh_from_stats` and `Store::ingest_source_holds` in `xin-stor
+           +e/src/ingest.rs`,                                            
+      4369 +`GcReport::ingests_at_source`; the test `gc_deletes_ingests_s
+           +till_at_their_source`; refines §8's                          
+      4370 +protection of ingested copies). The protection is for data wh
+           +ose source changed: the copy may be                          
+      4371 +the last one. A copy whose source is still there and unchange
+           +d is no more precious than a fetched                         
+      4372 +object, and listing it under a warning taught users to ignore
+           + the warning.                                                
+      4373 +- **Unchanged** is judged from the ingest stat cache (`cache/
+           +ingest/`, D-62) without reading any                          
+      4374 +  data: the source is walked, every file must have the record
+           +ed stat (new files or changed stats                          
+      4375 +  fail), symlinks are read, and the tree built from the cache
+           +d hashes must have the dead                                  
+      4376 +  object's OH. Any recorded source path will do.             
+      4377 +- **Conservative:** a `touch`, a copy back, a source never in
+           +gested into this store's cache (or                           
+      4378 +  whose stat changed while it was ingested) counts as changed
+           +. The object is then kept and                                
+      4379 +  listed, as before; `--remove-ingested` still deletes it.   
+      4380 +- **Output:** `xin store gc` counts the collected ones (`inge
+           +sted:  N unused object(s) deleted:                           
+      4381 +  still unchanged at their source`); the warning lists only t
+           +hose whose source changed or is                              
+      4382 +  gone.                                                      
+  ⎿  Updated docs/content/how-to/free-space.md +3 -1
+      52  `xin store gc -v` lists the snapshots it keeps, each with `(bui
+          ld closure)` or `(targets)`.
+      53  Results you want to keep with everything that made them: bookma
+          rk their snapshot.
+      54 
+      55 -Ingested data that nothing uses any more stays, because its sou
+         -rce may have changed since and                                 
+      55 +Ingested data that nothing uses any more is deleted when its so
+         +urce is still there and unchanged                              
+      56 +(xin checks the files' size, times and inode against what it sa
+         +w when ingesting, without reading                              
+      57 +them): ingesting again gives it back. If the source has changed
+         + or is gone, it stays, because                                 
+      58  it may be the only copy. `--remove-ingested` deletes it too.
+      59 
+      60  ## Prune old snapshots
+  ⎿  Updated docs/content/explanation/history.md +1 -1
+      34  three months still has its last state when you come back.
+      35 
+      36  Garbage collection runs only when you ask. It never deletes dat
+          a you ingested and nothing
+      37 -uses unless you say so, because it may be the only copy.       
+      37 +uses unless you say so, if its source has changed since: it may
+         + be the only copy.                                             
+      38 
+      39  ## Bookmarks
+      40 
+  ⎿  Updated docs/content/reference/store-layout.md +3 -1
+      346  history and snapshots without `target_outputs` keep their buil
+           d closure: every job's outputs,
+      347  Nix path and recipe inputs and base. The other kept snapshots
+           keep only their
+      348  `target_outputs` (and Nix paths of those jobs), closed over `r
+           efs` and `nix_refs` (D-114). It removes unused `roots/nix` lin
+           ks and all of `failed/`, and
+      349 -lists unused *ingested* objects (possibly the only copy) witho
+          -ut deleting them unless asked.                                
+      349 +lists unused *ingested* objects whose source has changed or is
+          + gone (possibly the only copy)                                
+      350 +without deleting them unless asked; those whose source still h
+          +olds them (by the ingest stat                                 
+      351 +cache, nothing read) are deleted (D-143).                     
+      352  Deletion is two-phase: the manifest goes, the object is rename
+           d to `.trash-*` within its shard,
+      353  then the owner sweeps it (also on every open); `xin store gc -
+           -sweep` (as root, e.g. from cron) sweeps
+      354  all trash, for users who never come back. Realisations and all
+            records stay (until
+
+● Bash(python3 - <<'EOF'
+      p='docs/content/explanation/history.md'…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     docs/content/explanation/history.md    |  5 +--
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/explanation/history.md +3 -2
+      33  The window is measured in days *with changes*, not calendar day
+          s: a project you leave for
+      34  three months still has its last state when you come back.
+      35 
+      36 -Garbage collection runs only when you ask. It never deletes dat
+         -a you ingested and nothing                                     
+      37 -uses unless you say so, if its source has changed since: it may
+         - be the only copy.                                             
+      36 +Garbage collection runs only when you ask. Data you ingested th
+         +at nothing uses is deleted                                     
+      37 +only while its source still holds it; if the source has changed
+         +, the store's copy may be the                                  
+      38 +only one, so it stays unless you say so.                       
+      39 
+      40  ## Bookmarks
+      41 
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● One graph test assumed the lab store's gc keeps unchanged ingested data. Under
+  the new rule it's collected and the project re-ingests it, so I'm updating
+  that expectation.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/tests/graph.rs'…)
+  ⎿          PASS [   4.353s] (324/324) xin-cli::watch an_edit_of_a_read_so
+     urce_while_the_program_runs_is_not_lost
+     ────────────
+          Summary [   5.107s] 324 tests run: 324 passed, 2 skipped
+  ⎿  Updated xin/xin-graph/tests/graph.rs +3 -2
+      1088          (kind(status(&e, "count")), kind(status(&e, "report")
+            )),
+      1089          ("built", "built")
+      1090      );
+      1091 -    // The lab's GC keeps its ingested data (D-41): the stub 
+           -to it still works.                                           
+      1091 +    // The lab's GC collected its ingested data too, whose so
+           +urce is unchanged (D-143): the                               
+      1092 +    // project ingests it again.                             
+      1093      assert_eq!(
+      1094          (kind(status(&e, "raw")), kind(status(&e, "dl"))),
+      1094 -        ("ingest-cached", "fetched")                         
+      1095 +        ("ingested", "fetched")                              
+      1096      );
+      1097      assert!(matches!(
+      1098          status(&e, "dl"),
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin store gc now checks whether an unused ingested object's source is still
+  there and unchanged. If it is, gc deletes the object like any other, because
+  ingesting again gives it back. The warning now lists only the objects whose
+  source has changed or is gone. All tests pass, clippy shows no warnings, and
+  it's committed with jj as D-143.
+
+  How the check works: it uses the ingest stat cache (cache/ingest/) and reads
+  no file contents. It walks the source path and requires every file to match
+  the size, inode, times and mode recorded at ingest. It reads the symlinks,
+  rebuilds the tree from the cached hashes, and compares the result with the
+  dead object's hash. If any recorded source path still holds the object, it
+  counts as unchanged.
+
+  It errs on the side of keeping data. A touch, a copy put back in place, a new
+  file in the directory, or a source this store has no cache entry for all count
+  as changed. Those objects are kept and listed as before, and
+  --remove-ingested still deletes them. Gc never hashes large data.
+
+  What else changed:
+  - xin-store/src/ingest.rs: new oh_from_stats and Store::ingest_source_holds.
+  - xin-store/src/gc.rs: new GcReport::ingests_at_source. The dead_ingests list
+    now holds only objects whose source changed or is gone.
+  - xin store gc prints ingested:  N unused object(s) deleted: still unchanged 
+    at their source, and the warning text now says "their source has changed or
+    is gone".
+  - Tests: a new test, gc_deletes_ingests_still_at_their_source, covers an
+    unchanged directory with a symlink, a deleted source, a touched file and a
+    directory with an added file. gc_keeps_what_snapshots_need now edits its
+    source before running gc. In nodes_fall_through_to_attached_stores, the lab
+    store's gc now collects its unchanged ingested data, so the project ingests
+    it again (ingested instead of ingest-cached).
+  - Docs: D-143 in docs/design.md plus a pointer from the GC section, and
+    updates to free-space.md, history.md and store-layout.md.
+
+  Your usage limit has been reached, so I stopped there. One thing is left: I
+  ran the reference generator, but cli.md didn't change. The binary it read from
+  target_claude/debug/xin was probably built before the new --remove-ingested
+  help text. Rebuild that binary and run python3 docs/gen_reference.py 
+  target_claude/debug/xin again to update it.
+
+● Usage limit reached · set to continue automatically at 1:40pm
+
+✻ Crunched for 2m 25s · done 12:51 PM

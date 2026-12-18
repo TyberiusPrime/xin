@@ -52,7 +52,9 @@ a job that uses them has to run.
 `xin store gc -v` lists the snapshots it keeps, each with `(build closure)` or `(targets)`.
 Results you want to keep with everything that made them: bookmark their snapshot.
 
-Ingested data that nothing uses any more stays, because its source may have changed since and
+Ingested data that nothing uses any more is deleted when its source is still there and unchanged
+(xin checks the files' size, times and inode against what it saw when ingesting, without reading
+them): ingesting again gives it back. If the source has changed or is gone, it stays, because
 it may be the only copy. `--remove-ingested` deletes it too.
 
 ## Prune old snapshots

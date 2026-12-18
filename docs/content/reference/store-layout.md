@@ -346,7 +346,9 @@ today, the last earlier day with changes, and the earliest and median build of e
 history and snapshots without `target_outputs` keep their build closure: every job's outputs,
 Nix path and recipe inputs and base. The other kept snapshots keep only their
 `target_outputs` (and Nix paths of those jobs), closed over `refs` and `nix_refs` (D-114). It removes unused `roots/nix` links and all of `failed/`, and
-lists unused *ingested* objects (possibly the only copy) without deleting them unless asked.
+lists unused *ingested* objects whose source has changed or is gone (possibly the only copy)
+without deleting them unless asked; those whose source still holds them (by the ingest stat
+cache, nothing read) are deleted (D-143).
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
 then the owner sweeps it (also on every open); `xin store gc --sweep` (as root, e.g. from cron) sweeps
 all trash, for users who never come back. Realisations and all records stay (until

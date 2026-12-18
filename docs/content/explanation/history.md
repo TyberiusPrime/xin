@@ -33,8 +33,9 @@ hashes of other outputs in it.
 The window is measured in days *with changes*, not calendar days: a project you leave for
 three months still has its last state when you come back.
 
-Garbage collection runs only when you ask. It never deletes data you ingested and nothing
-uses unless you say so, because it may be the only copy.
+Garbage collection runs only when you ask. Data you ingested that nothing uses is deleted
+only while its source still holds it; if the source has changed, the store's copy may be the
+only one, so it stays unless you say so.
 
 ## Bookmarks
 

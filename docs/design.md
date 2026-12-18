@@ -1176,7 +1176,7 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
   produces a conflict (D-4), as it should.
 - **Ingested copies are protected:** a dead object whose only producers are ingests may be the
   last copy of data whose source has changed. `xin store gc` lists them with their source paths and
-  deletes them only with `--remove-ingested`. (Ingests that merely point at data, D-18 external
+  deletes them only with `--remove-ingested`. One whose source still holds it is collected (D-143). (Ingests that merely point at data, D-18 external
   sources, will be collected freely once they exist.)
 - **Fetched objects are disposable**: the pin lets them be re-fetched. If upstream vanishes,
   they are gone. Teaching bookmarks what to protect (the build closure versus the runtime
@@ -4363,3 +4363,20 @@ root began with `xin`, and a shell's completion stopped after `xin` each time.
   only) instead of `xin-results*`.
 - **No migration:** old `xin-results*/` directories are no longer views (nor GC roots); delete them.
   The next build writes `results/`.
+
+**D-143. GC collects unused ingests that their source still holds** (implemented:
+`oh_from_stats` and `Store::ingest_source_holds` in `xin-store/src/ingest.rs`,
+`GcReport::ingests_at_source`; the test `gc_deletes_ingests_still_at_their_source`; refines §8's
+protection of ingested copies). The protection is for data whose source changed: the copy may be
+the last one. A copy whose source is still there and unchanged is no more precious than a fetched
+object, and listing it under a warning taught users to ignore the warning.
+- **Unchanged** is judged from the ingest stat cache (`cache/ingest/`, D-62) without reading any
+  data: the source is walked, every file must have the recorded stat (new files or changed stats
+  fail), symlinks are read, and the tree built from the cached hashes must have the dead
+  object's OH. Any recorded source path will do.
+- **Conservative:** a `touch`, a copy back, a source never ingested into this store's cache (or
+  whose stat changed while it was ingested) counts as changed. The object is then kept and
+  listed, as before; `--remove-ingested` still deletes it.
+- **Output:** `xin store gc` counts the collected ones (`ingested:  N unused object(s) deleted:
+  still unchanged at their source`); the warning lists only those whose source changed or is
+  gone.

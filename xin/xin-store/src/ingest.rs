@@ -189,6 +189,49 @@ pub fn scan(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Result<Scan> {
     Ok(out)
 }
 
+/// The OH of the tree at `root` if it can be had without reading any file: every file's stat
+/// is in `prev` (symlinks are read, they are not data). `None`: a file is new or its stat
+/// changed, or the tree can't be walked (gone, unsupported entries).
+pub fn oh_from_stats(root: &Path, prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<Oh> {
+    fn walk(path: &Path, rel: &[u8], prev: &BTreeMap<Vec<u8>, FileStat>) -> Option<Node> {
+        let m = fs::symlink_metadata(path).ok()?;
+        let ft = m.file_type();
+        if ft.is_symlink() {
+            Some(Node::symlink(
+                fs::read_link(path).ok()?.as_os_str().as_bytes(),
+            ))
+        } else if ft.is_file() {
+            let p = prev.get(rel).filter(|p| p.stat == stat_string(&m))?;
+            Some(Node::file_from_parts(
+                m.mode() & 0o100 != 0,
+                m.size(),
+                p.blob,
+            ))
+        } else if ft.is_dir() {
+            let mut entries = BTreeMap::new();
+            for e in fs::read_dir(path).ok()? {
+                let name = e.ok()?.file_name().as_bytes().to_vec();
+                check_name(&name).ok()?;
+                let child_rel = if rel.is_empty() {
+                    name.clone()
+                } else {
+                    [rel, b"/", &name].concat()
+                };
+                let child = walk(
+                    &path.join(std::ffi::OsStr::from_bytes(&name)),
+                    &child_rel,
+                    prev,
+                )?;
+                entries.insert(name, child);
+            }
+            Node::dir(entries).ok()
+        } else {
+            None
+        }
+    }
+    walk(root, b"", prev).map(|n| n.oh())
+}
+
 /// The entries of `files` whose stat is still what was recorded: a file that changed while
 /// it was hashed or copied is left out, so it is read again next time.
 pub fn still_current(
@@ -316,8 +359,7 @@ impl Store {
     /// there instead of copied (D-42).
     pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Oh, Ingested)> {
         let src = fs::canonicalize(src).pass()?;
-        let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
-        let cache_path = self.root().join("cache/ingest").join(format!("{key}.json"));
+        let cache_path = self.ingest_cache_path(&src);
         let (cached_oh, cached_files) = read_stat_cache(&cache_path);
         let scan = scan(&src, &cached_files)?;
         let oh = scan.node.oh();
@@ -343,6 +385,20 @@ impl Store {
             self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
         }
         Ok((oh, how))
+    }
+
+    /// The stat cache file of the (canonical) source path `src`.
+    fn ingest_cache_path(&self, src: &Path) -> PathBuf {
+        let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
+        self.root().join("cache/ingest").join(format!("{key}.json"))
+    }
+
+    /// Whether `src` (a path `oh` was ingested from, as recorded) still holds `oh`, judged by
+    /// the stat cache alone: nothing is read, so a source whose stat changed counts as
+    /// changed even when its content didn't.
+    pub fn ingest_source_holds(&self, src: &Path, oh: &Oh) -> bool {
+        let (_, files) = read_stat_cache(&self.ingest_cache_path(src));
+        !files.is_empty() && oh_from_stats(src, &files).as_ref() == Some(oh)
     }
 
     /// Stage `node` (the hashed tree at `src`) and commit it. Files `prev` (a committed

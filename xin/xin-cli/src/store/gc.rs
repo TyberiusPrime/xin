@@ -16,8 +16,9 @@ pub(crate) struct GcArgs {
     /// Only show what would be deleted.
     #[arg(short = 'n', long)]
     dry_run: bool,
-    /// Also delete unused objects that were copied in by `ingest`. Their source may
-    /// have changed since, so they can be irreplaceable.
+    /// Also delete unused objects that were copied in by `ingest` whose source has changed
+    /// or is gone, so they can be irreplaceable. (Those still unchanged at their source are
+    /// always deleted.)
     #[arg(long)]
     remove_ingested: bool,
     /// How many earlier days with changes keep their earliest and median build (default:
@@ -117,14 +118,20 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
         r.deleted.len(),
         human(r.freed_bytes())
     );
+    if r.ingests_at_source > 0 {
+        println!(
+            "ingested:  {} unused object(s) {would}deleted: still unchanged at their source",
+            r.ingests_at_source
+        );
+    }
     if !r.dead_ingests.is_empty() {
         let total: u64 = r.dead_ingests.iter().map(|d| d.bytes).sum();
         if remove_ingested {
             println!("ingested data {would}deleted ({}):", human(total));
         } else {
             println!(
-                "\nWARNING: {} ingested object(s) ({}) are no longer used, but were copied into the store:\n\
-                 if their source has changed since, this is the only copy. Kept; --remove-ingested deletes them.",
+                "\nWARNING: {} ingested object(s) ({}) are no longer used, and their source has changed or is gone:\n\
+                 this may be the only copy. Kept; --remove-ingested deletes them.",
                 r.dead_ingests.len(),
                 human(total)
             );

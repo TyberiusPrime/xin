@@ -996,6 +996,50 @@ fn snapshots_history_bookmarks() {
 }
 
 #[test]
+fn gc_deletes_ingests_still_at_their_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = new_store(tmp.path());
+    let dir = tmp.path().join("raw");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("a.txt"), "a\n").unwrap();
+    fs::write(dir.join("sub/b.txt"), "b\n").unwrap();
+    symlink("a.txt", dir.join("link")).unwrap();
+    let (unchanged, _) = s.ingest(&dir).unwrap();
+    let file = tmp.path().join("one.txt");
+    fs::write(&file, "one\n").unwrap();
+    let (gone, _) = s.ingest(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    // Same content, but a new stat: nothing is read, so it counts as changed.
+    let touched_path = tmp.path().join("two.txt");
+    fs::write(&touched_path, "two\n").unwrap();
+    let (touched, _) = s.ingest(&touched_path).unwrap();
+    fs::remove_file(&touched_path).unwrap();
+    fs::write(&touched_path, "two\n").unwrap();
+    // A file added to an ingested directory.
+    let grown_dir = tmp.path().join("grown");
+    fs::create_dir_all(&grown_dir).unwrap();
+    fs::write(grown_dir.join("x"), "x\n").unwrap();
+    let (grown, _) = s.ingest(&grown_dir).unwrap();
+    fs::write(grown_dir.join("y"), "y\n").unwrap();
+
+    let r = s.gc(&GcOptions::default()).unwrap();
+    assert_eq!(r.ingests_at_source, 1);
+    assert_eq!(
+        r.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+        vec![unchanged]
+    );
+    let mut kept: Vec<Oh> = r.dead_ingests.iter().map(|d| d.oh).collect();
+    kept.sort();
+    let mut want = vec![gone, touched, grown];
+    want.sort();
+    assert_eq!(kept, want);
+    assert!(!s.has_object(&unchanged));
+    assert!(s.has_object(&gone) && s.has_object(&touched) && s.has_object(&grown));
+    // Ingesting it again gives it back.
+    assert_eq!(s.ingest(&dir).unwrap(), (unchanged, Ingested::Copied));
+}
+
+#[test]
 fn gc_keeps_what_snapshots_need() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
@@ -1080,6 +1124,8 @@ fn gc_keeps_what_snapshots_need() {
     ));
     drop(other);
 
+    // The ingest's source has changed since: the store's copy may be the only one.
+    fs::write(&data, "edited\n").unwrap();
     let dry = s
         .gc(&GcOptions {
             dry_run: true,
@@ -1090,6 +1136,7 @@ fn gc_keeps_what_snapshots_need() {
         dry.deleted.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
         vec![old]
     );
+    assert_eq!(dry.ingests_at_source, 0);
     assert_eq!(
         dry.dead_ingests.iter().map(|d| d.oh).collect::<Vec<_>>(),
         vec![ingested]
@@ -1134,6 +1181,7 @@ fn gc_keeps_what_snapshots_need() {
     );
     assert!(!s.has_object(&ingested));
     // Its ingest cache entry no longer short-cuts: ingesting copies again.
+    fs::write(&data, "raw data\n").unwrap();
     assert_eq!(s.ingest(&data).unwrap(), (ingested, Ingested::Copied));
 
     // A gc.lock left by a crashed GC on this host doesn't block opening the store.
