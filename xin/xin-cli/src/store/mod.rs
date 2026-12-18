@@ -112,10 +112,12 @@ pub(crate) enum StoreCmd {
         /// everything then. Their data must still be what the build read.
         #[arg(long)]
         ingest_references: bool,
-        /// Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches`
-        /// (repeatable or comma-separated). Their records, results and manifests come along,
-        /// their data doesn't: `xin build` or `xin check` in the clone makes them again and
-        /// compares. Refused if a job's runs gave different outputs.
+        /// Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches`,
+        /// `ingests`, `references` (repeatable or comma-separated). Their records, results and
+        /// manifests come along, their data doesn't: `xin build` or `xin check` in the clone
+        /// makes them again and compares. Ingested and referenced data must be put where the
+        /// graph reads it: `xin check --include ingests,references` compares it. Refused if a
+        /// job's runs gave different outputs.
         #[arg(long, value_enum, value_delimiter = ',')]
         leave_out: Vec<pruned_clone::LeaveOut>,
     },

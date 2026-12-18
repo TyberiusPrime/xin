@@ -20,6 +20,7 @@ pub mod reference;
 pub mod report;
 pub mod seal;
 pub mod shared;
+pub mod source_check;
 pub mod store;
 pub mod tree;
 pub mod walk;
@@ -46,6 +47,7 @@ pub use reference::{RefChanged, Referenced};
 pub use report::{AsContext, Pass, Passed, Report, io_kind, passed, passed_as};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
 pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};
+pub use source_check::{SourceChecked, SourceKind, source_identity, source_ih};
 pub use store::{
     ClaimOutcome, Committed, InitOptions, Partial, Producer, Realisation, Stage, Store, StoreError,
 };

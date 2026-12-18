@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use xin_sandbox::Ref;
-use xin_store::{ClaimOutcome, Ih, LockFile, Pass, Report, StoreError, passed_as};
+use xin_store::{ClaimOutcome, Ih, LockFile, Oh, Pass, Report, SourceKind, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Queued, Work};
@@ -43,6 +43,9 @@ pub struct CheckJob {
     pub rank: u64,
     /// Run with these CPUs instead of the declared ones (`--vary-cores`).
     pub cpus: Option<Cpus>,
+    /// An ingest or reference: the content its snapshot read, which its source must still
+    /// hold (D-144).
+    pub source: Option<Oh>,
 }
 
 /// Why `xin check` started a job with a prelude without a host (D-91).
@@ -177,6 +180,64 @@ pub(super) fn fetch(cx: &Context, lock: &mut LockFile, id: &str, node: &Node) ->
     match cx.check.filter(|c| c.jobs.contains_key(id)) {
         Some(c) => refetch(cx, c, lock, id, node),
         None => eval_leaf(cx, lock, id, node, None),
+    }
+}
+
+/// Evaluate a leaf that isn't a fetch: an ingest or reference to check has its source hashed
+/// again (D-144).
+pub(super) fn leaf(
+    cx: &Context,
+    lock: &mut LockFile,
+    id: &str,
+    node: &Node,
+    inputs: Option<std::collections::BTreeMap<String, xin_sandbox::ExprInput>>,
+) -> NodeResult {
+    let (kind, path) = match node {
+        Node::Ingest { path } => (SourceKind::Ingest, path),
+        Node::Reference { path } => (SourceKind::Reference, path),
+        _ => return eval_leaf(cx, lock, id, node, inputs),
+    };
+    let Some((c, expected)) = cx
+        .check
+        .and_then(|c| Some((c, c.jobs.get(id)?.source?)))
+        .filter(|(c, _)| c.deadline.is_none_or(|d| std::time::Instant::now() < d))
+    else {
+        return eval_leaf(cx, lock, id, node, inputs);
+    };
+    let p = cx.root.join(path);
+    if !p.exists() {
+        return failed(format!("{} does not exist", p.display()));
+    }
+    let t0 = std::time::Instant::now();
+    let checked = cx
+        .store
+        .check_source(kind, &p, &expected, id, &c.session)
+        .pass()?;
+    if checked.got != expected {
+        return Ok((
+            Status::Differs {
+                ih: checked.ih,
+                before: [("out".to_owned(), expected.to_string())].into(),
+                now: [("out".to_owned(), checked.got.to_string())].into(),
+                record: Some(checked.record),
+            },
+            None,
+        ));
+    }
+    // The content it had: taken in as a build would (it may have been left out, D-144).
+    match eval_leaf(cx, lock, id, node, inputs)? {
+        (Status::Ingested { oh, .. } | Status::Referenced { oh, .. }, v) if oh == expected => Ok((
+            Status::Built {
+                ih: checked.ih,
+                outputs: [("out".to_owned(), oh)].into(),
+                claim: ClaimOutcome::Same,
+                wall: t0.elapsed(),
+                into: None,
+                again_for: None,
+            },
+            v,
+        )),
+        r => Ok(r),
     }
 }
 

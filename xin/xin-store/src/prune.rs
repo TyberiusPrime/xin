@@ -7,9 +7,9 @@
 //! references (D-62) stay references. Not copied: other snapshots, bookmarks, clones,
 //! checks, failed attempts, other attempts' records, project roots, caches.
 //!
-//! A clone can leave out the outputs of jobs of some kinds (builds, netbuilds, fetches): their
-//! manifests, claims and records come along, so a build or check in the clone makes them again
-//! and compares (D-144).
+//! A clone can leave out the outputs of jobs of some kinds (builds, netbuilds, fetches, ingests,
+//! references): their manifests, claims and records come along, so a build or check in the
+//! clone makes them again and compares (D-144).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -88,8 +88,8 @@ impl Store {
     /// used. On failure, `dest` is removed again.
     /// `targets`: what the clone is for (as `xin build` takes them), recorded as its
     /// snapshot's targets, so that its view (`xin snapshot link`) is what was cloned.
-    /// `leave_out`: recipe kinds (`build`, `netbuild`, `fetch`) whose jobs' outputs are left
-    /// out (D-144): only their manifests come along, unless a kept object needs them. Refused
+    /// `leave_out`: kinds (`build`, `netbuild`, `fetch`, `ingest`, `reference`) whose jobs'
+    /// outputs are left out (D-144): only their manifests come along, unless a kept object needs them. Refused
     /// if any of those jobs has a conflict: the clone's build would stop there.
     #[allow(clippy::too_many_arguments)]
     pub fn pruned_clone(
@@ -315,7 +315,13 @@ impl<'a> Plan<'a> {
             for oh in &outputs {
                 made_by.entry(*oh).or_insert_with(|| id.clone());
             }
-            if job_ih(j).is_some_and(|ih| left_ihs.contains(&ih)) {
+            let left = match str_of(j, "state") {
+                // Sources have no recipe (D-144): by what they are.
+                Some("ingested") => leave_out.contains("ingest"),
+                Some("referenced") => leave_out.contains("reference"),
+                _ => job_ih(j).is_some_and(|ih| left_ihs.contains(&ih)),
+            };
+            if left {
                 rebuildable.extend(outputs);
             } else {
                 stays.extend(outputs);

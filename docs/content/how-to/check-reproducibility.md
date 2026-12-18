@@ -51,4 +51,9 @@ gets a new result.
 $ xin check --vary-cores        # run with another CPU count: catches results that depend on it
 $ xin check --cold              # run jobs with a prelude without their fork host
 $ xin check --include fetches   # download again and compare with the pin
+$ xin check --include ingests,references   # read your data again: is it still what the build read?
 ```
+
+Data is read again every time you ask, from every file, since it can change at any time. A
+difference isn't a conflict: put the data back, or build with the new data. `xin check diff
+<ingest>` names the files that differ.

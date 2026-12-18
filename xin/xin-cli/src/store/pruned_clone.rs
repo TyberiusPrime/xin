@@ -23,15 +23,21 @@ pub enum LeaveOut {
     Netbuilds,
     /// Fetches: downloaded again, compared with their pin
     Fetches,
+    /// Ingests: the data is brought along otherwise; `xin check --include ingests` compares it
+    Ingests,
+    /// References: as ingests
+    References,
 }
 
 impl LeaveOut {
-    /// The kind in their recipes.
-    fn recipe_kind(self) -> &'static str {
+    /// The kind in their recipes, or of source.
+    fn kind(self) -> &'static str {
         match self {
             LeaveOut::Builds => "build",
             LeaveOut::Netbuilds => "netbuild",
             LeaveOut::Fetches => "fetch",
+            LeaveOut::Ingests => "ingest",
+            LeaveOut::References => "reference",
         }
     }
 }
@@ -47,7 +53,12 @@ pub fn pruned_clone(
     ingest_references: bool,
     leave_out: &[LeaveOut],
 ) -> Res<()> {
-    let leave_out: BTreeSet<&str> = leave_out.iter().map(|k| k.recipe_kind()).collect();
+    if ingest_references && leave_out.contains(&LeaveOut::References) {
+        return Err(err!(
+            "--ingest-references puts the data of references in, --leave-out references leaves it out: one or the other"
+        ));
+    }
+    let leave_out: BTreeSet<&str> = leave_out.iter().map(|k| k.kind()).collect();
     let snap = match given {
         Some(s) => *s,
         None => store

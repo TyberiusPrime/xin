@@ -64,5 +64,12 @@ reproduced, and the store holds everything, like a full clone.
 downloads them again and checks each against its pin, so it also tells whether the sources
 still serve what you used.
 
+Large data you don't want to ship, say reads that are in a public archive, can be left out
+too: `--leave-out builds,ingests,references`. The reviewer downloads the data, puts it where
+your graph reads it, and runs `xin check --include ingests,references`: it reads the data,
+compares it with what your build read (a file that differs is named), and then makes and
+compares every job built from it. A plain `xin build` would build from other data without a
+word, since it has nothing to compare it with.
+
 A job whose runs already gave different outputs can't be left out: make it deterministic
 first. Referenced data is a reference here too; `--ingest-references` puts it in.

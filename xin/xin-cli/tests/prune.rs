@@ -538,3 +538,60 @@ fn a_clone_without_downloads_downloads_them_again_and_compares() {
         "{out}"
     );
 }
+
+#[test]
+fn a_clone_without_its_data_is_checked_against_the_data_brought() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[]);
+    fs::create_dir_all(dir.join("big")).unwrap();
+    fs::write(dir.join("big/a"), "a").unwrap();
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap().replace(
+        r#""nodes": {"#,
+        r#""nodes": {"big": {"kind": "reference", "drv": {"path": "big"}}, "use": {"kind": "build", "drv": {"base": "base", "inputs": {"r": "r1", "big": "big"}, "script": "cat $in_r $in_big/a > f"}},"#,
+    );
+    fs::write(dir.join("xin.json"), graph).unwrap();
+    let o = xin(dir, &["build", "use"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let o = xin(
+        dir,
+        &[
+            "store",
+            "pruned-clone",
+            "--leave-out",
+            "references",
+            "--ingest-references",
+            "x",
+            "use",
+        ],
+    );
+    assert!(text(&o).contains("one or the other"), "{}", text(&o));
+    let out = clone_without(dir, "builds,ingests,references", &["use"]);
+    assert!(out.contains("4 job output(s) left out"), "{out}");
+    assert!(!out.contains("reference(s)"), "{out}");
+
+    // The data, brought along otherwise: other content first, then the build's.
+    fs::write(dir.join("r1"), "not one").unwrap();
+    let o = xin(dir, &["check", "--include", "ingests,references"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("DIFFERS   r1"), "{out}");
+    assert!(out.contains("same      big"), "{out}");
+    assert!(out.contains("skipped   use: its input r1 differs"), "{out}");
+
+    fs::write(dir.join("r1"), "one").unwrap();
+    let o = xin(dir, &["check", "--include", "ingests,references"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for job in ["r1", "big", "base", "use"] {
+        assert!(out.contains(&format!("same      {job} ")), "{job}: {out}");
+    }
+    assert_eq!(
+        fs::read_to_string(output_of(dir, "use").join("f")).unwrap(),
+        "onea"
+    );
+}

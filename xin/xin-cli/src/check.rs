@@ -14,7 +14,7 @@ use std::time::Instant;
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
-use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, Store, Value, passed};
+use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, SourceKind, Store, Value, passed, source_ih};
 
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
@@ -73,8 +73,8 @@ pub(crate) struct CheckArgs {
 #[derive(clap::Args, Clone)]
 pub(crate) struct KindArgs {
     /// Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
-    /// gave), `builds`, `placed` (jobs whose outputs are in another store). Repeatable or
-    /// comma-separated. Default: builds and placed.
+    /// gave), `ingests`, `references` (their data is read again), `builds`, `placed` (jobs whose
+    /// outputs are in another store). Repeatable or comma-separated. Default: builds and placed.
     #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
     include: Vec<Kind>,
     /// Leave these kinds of job out (as for --include).
@@ -257,6 +257,49 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Ih) -> Res<Option<Evidence>>
     Ok(Some(e))
 }
 
+/// The evidence for a source (D-144): the build's reading of it, and the check runs recorded
+/// for `ih` since. Its data can be put right, so only the readings since the last that differed
+/// count: the last one decides whether it differs.
+pub fn source_evidence(store: &Store, ih: &Ih, oh: &Oh) -> Res<Evidence> {
+    let mut e = Evidence {
+        outputs: [("out".to_owned(), *oh)].into(),
+        agree: 1,
+        ..Evidence::default()
+    };
+    // In the order they were read (record names have seconds only).
+    let mut records: Vec<BTreeMap<String, Value>> = store
+        .exec_records(ih)
+        .pass()?
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Value::Object(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    records.sort_by_key(|r| match get(r, "start_ms") {
+        Some(Value::Int(t)) => *t,
+        _ => 0,
+    });
+    for r in records {
+        match str_of(&r, "status") {
+            "ok" => {
+                e.agree += 1;
+                e.differ = 0;
+                e.hosts.insert(str_of(&r, "host").to_owned());
+                if let Some(Value::Int(n)) = get(&r, "wall_ms") {
+                    e.wall_ms = Some(*n as u64);
+                }
+            }
+            "mismatch" => {
+                e.agree = 1;
+                e.differ = 1;
+            }
+            _ => {}
+        }
+    }
+    Ok(e)
+}
+
 /// A kind of job a check is about (`--include`, `--exclude`).
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -266,6 +309,10 @@ pub enum Kind {
     Netbuilds,
     /// Fetches: downloaded again, compared with their pin.
     Fetches,
+    /// Ingests: their data read again, compared with what the build read.
+    Ingests,
+    /// References: their data read again, compared with what the build read.
+    References,
     /// Jobs whose outputs are placed in another store, of any kind.
     Placed,
 }
@@ -276,6 +323,8 @@ impl Kind {
             Kind::Builds => ("build job", "build jobs"),
             Kind::Netbuilds => ("netbuild", "netbuilds"),
             Kind::Fetches => ("fetch", "fetches"),
+            Kind::Ingests => ("ingest", "ingests"),
+            Kind::References => ("reference", "references"),
             Kind::Placed => ("job in another store", "jobs in other stores"),
         };
         plural(n, one, many)
@@ -286,6 +335,8 @@ impl Kind {
             Kind::Builds => "builds",
             Kind::Netbuilds => "netbuilds",
             Kind::Fetches => "fetches",
+            Kind::Ingests => "ingests",
+            Kind::References => "references",
             Kind::Placed => "placed",
         }
     }
@@ -305,8 +356,8 @@ impl Kinds {
         Kinds(k)
     }
 
-    /// Whether node `n` is in, and if not the kind that leaves it out. `None`: a node that
-    /// runs nothing (ingest, literal, Nix).
+    /// Whether node `n` is in, and if not the kind that leaves it out. `None`: a node there is
+    /// nothing to check of (literal, Nix).
     fn admit(&self, n: &Node) -> Option<Result<(), Kind>> {
         let (kind, placed) = match n {
             Node::Build(b) => (
@@ -314,6 +365,8 @@ impl Kinds {
                 b.store.is_some(),
             ),
             Node::Fetch(_) => (Kind::Fetches, false),
+            Node::Ingest { .. } => (Kind::Ingests, false),
+            Node::Reference { .. } => (Kind::References, false),
             _ => return None,
         };
         Some(if !self.0.contains(&kind) {
@@ -343,9 +396,20 @@ struct Scope {
 
 impl Scope {
     fn ih(&self, id: &str) -> Option<Ih> {
+        if let Some((kind, oh)) = self.source(id) {
+            return Some(source_ih(kind, &oh));
+        }
         self.entries
             .get(id)
             .and_then(|e| parse_id::<Ih>(str_of(e, "ih")))
+    }
+
+    /// An ingest or reference: its kind, and the content the build read (D-144).
+    fn source(&self, id: &str) -> Option<(SourceKind, Oh)> {
+        match self.graph.nodes.get(id)? {
+            Node::Ingest { .. } | Node::Reference { .. } => entry_source(self.entries.get(id)?),
+            _ => None,
+        }
     }
 
     fn build(&self, id: &str) -> Option<&BuildNode> {
@@ -456,7 +520,7 @@ fn scope(
         } else {
             targets.join(" ")
         };
-        let mut why = "ingest, literal and Nix nodes run nothing".to_owned();
+        let mut why = "literal and Nix nodes have nothing to check".to_owned();
         for (k, n) in &left {
             why.push_str(&format!(
                 "; {} left out (--include {})",
@@ -494,6 +558,11 @@ fn evidences(store: &Store, sc: &Scope) -> Res<BTreeMap<String, Result<Evidence,
     let mut out = BTreeMap::new();
     for id in &sc.ids {
         let state = sc.entries.get(id).map_or("", |e| str_of(e, "state"));
+        if let Some((kind, oh)) = sc.source(id) {
+            let ev = source_evidence(store, &source_ih(kind, &oh), &oh)?;
+            out.insert(id.clone(), Ok(ev));
+            continue;
+        }
         let ev = match (sc.ih(id), sc.claims(store, id)) {
             (None, _) => Err(format!("no recipe in that build (state {state})")),
             (_, Err(why)) => Err(why),
@@ -534,6 +603,8 @@ struct Todo {
     placed: Option<String>,
     /// It has a prelude (D-91).
     fork: bool,
+    /// An ingest or reference: the content the build read.
+    source: Option<Oh>,
 }
 
 /// What a check found for one job.
@@ -606,7 +677,9 @@ fn run(
     let mut known: Vec<String> = vec![];
     let mut todo: Vec<Todo> = vec![];
     let evs = evidences(store, &sc)?;
-    let conflicted = known_set(&evs);
+    // A source that differed is read again: its data may have been put right.
+    let mut conflicted = known_set(&evs);
+    conflicted.retain(|id| sc.source(id).is_none());
     let needs = sc.graph.needs(sc.graph.nodes.keys().map(String::as_str));
     for id in &sc.ids {
         if skip.iter().any(|g| g.is_match(id)) {
@@ -632,7 +705,11 @@ fn run(
             ));
             continue;
         }
-        let need = (a.times as usize + 1).saturating_sub(ev.agree);
+        // A source's data can change any time: asked for, it is read again every time.
+        let need = match sc.source(id) {
+            Some(_) => a.times as usize,
+            None => (a.times as usize + 1).saturating_sub(ev.agree),
+        };
         if need == 0 {
             done += 1;
             continue;
@@ -654,6 +731,7 @@ fn run(
             cpus,
             placed: sc.placed(id).map(str::to_owned),
             fork: b.is_some_and(|b| b.fork.is_some()),
+            source: sc.source(id).map(|(_, oh)| oh),
         });
     }
     if a.vary_cores && budget.cpus.len() < 2 && todo.iter().any(|t| t.cpus == Some(Cpus::Count(2)))
@@ -899,6 +977,7 @@ fn run(
                                 rank: rank as u64,
                                 cpus: t.cpus,
                                 placed: t.placed.clone(),
+                                source: t.source,
                             },
                         )
                     })
@@ -1045,15 +1124,24 @@ fn run(
         .filter(|(_, o)| o.word() == "differs")
         .map(|(id, _)| id)
         .chain(&known);
+    let (sources, differing): (Vec<&String>, Vec<&String>) =
+        differing.partition(|id| sc.source(id).is_some());
     let (pinned, built): (Vec<&String>, Vec<&String>) =
-        differing.partition(|id| match &sc.graph.nodes[id.as_str()] {
-            Node::Fetch(_) => true,
-            Node::Build(b) => b.net,
-            _ => false,
-        });
+        differing
+            .into_iter()
+            .partition(|id| match &sc.graph.nodes[id.as_str()] {
+                Node::Fetch(_) => true,
+                Node::Build(b) => b.net,
+                _ => false,
+            });
     if !built.is_empty() {
         println!(
             "    a job that differs blocks the jobs that use it until it is deterministic: fix its recipe (a seed, a thread count as a parameter, a sorted listing)"
+        );
+    }
+    if !sources.is_empty() {
+        println!(
+            "    an ingest or reference that differs holds other data than the build read: the jobs that use it get new recipes, and aren't checked; put the data back, or build with it"
         );
     }
     if !pinned.is_empty() {
@@ -1148,12 +1236,21 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                 },
                 status(
                     "DIFFERS",
-                    &format!(
-                        "{id}  the network gave other content: pinned {}, now {}{cores}\n\
-                     files: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
-                        text(before),
-                        text(now)
-                    ),
+                    &if t.source.is_some() {
+                        format!(
+                            "{id}  its data isn't what the build read: then {}, now {}\n\
+                         files: \"xin check diff {q}\"",
+                            text(before),
+                            text(now)
+                        )
+                    } else {
+                        format!(
+                            "{id}  the network gave other content: pinned {}, now {}{cores}\n\
+                         files: \"xin check diff {q}\"\nlogs: \"xin job log {q} --all\"",
+                            text(before),
+                            text(now)
+                        )
+                    },
                 ),
             )
         }
@@ -1169,7 +1266,10 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
                 ),
             )
         }
-        Status::Cached { from: None, .. } | Status::Fetched { .. } => {
+        Status::Cached { from: None, .. }
+        | Status::Fetched { .. }
+        | Status::Ingested { .. }
+        | Status::Referenced { .. } => {
             let why = "the time budget (--budget) was used up".to_owned();
             (
                 Outcome::Unchecked(why.clone()),
@@ -1485,8 +1585,13 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -
             )
         })?,
     };
-    let ih = parse_id::<Ih>(str_of(&entry, "ih"))
-        .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
+    // An ingest or reference (D-144): checked by reading its data again.
+    let source = entry_source(&entry);
+    let ih = match source {
+        Some((kind, oh)) => source_ih(kind, &oh),
+        None => parse_id::<Ih>(str_of(&entry, "ih"))
+            .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?,
+    };
     // A placed job (D-43) is claimed in the store it is placed in.
     let attached = match (str_of(&entry, "store"), project_of(store_path)) {
         ("", _) | (_, None) => vec![],
@@ -1502,8 +1607,11 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -
             .map(|(_, s)| s)
             .with_context(|| format!("{job}: its result is in store {name}, which isn't open"))?,
     };
-    let ev = evidence(store, claims, &ih)?
-        .with_context(|| format!("{job} has no result in this store"))?;
+    let ev = match source {
+        Some((_, oh)) => source_evidence(store, &ih, &oh)?,
+        None => evidence(store, claims, &ih)?
+            .with_context(|| format!("{job} has no result in this store"))?,
+    };
     let mut alternates = claims.alternates(&ih).pass()?;
     // Netbuilds and fetches the network answered differently (D-93): their records say what came.
     let mut unkept = vec![];
@@ -1590,7 +1698,11 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -
             for p in b.keys().filter(|p| !a.contains_key(*p)) {
                 println!("    only in the other: {}", show(p));
             }
-            if let Some(p) = changed.first() {
+            // The data a source held is where it was, not in the store.
+            if let Some(p) = changed
+                .first()
+                .filter(|_| store.has_object(before) && store.has_object(now))
+            {
                 let at = |oh: &Oh| {
                     let base = store.object_path(oh);
                     if p.is_empty() { base } else { base.join(p) }
@@ -1604,8 +1716,26 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -
             }
         }
     }
-    println!("\nlogs of every run: \"xin job log {q} --all\"");
+    if source.is_none() {
+        println!("\nlogs of every run: \"xin job log {q} --all\"");
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A snapshot entry of an ingest or reference: its kind, and the content the build read.
+fn entry_source(entry: &BTreeMap<String, Value>) -> Option<(SourceKind, Oh)> {
+    let kind = match str_of(entry, "state") {
+        "ingested" => SourceKind::Ingest,
+        "referenced" => SourceKind::Reference,
+        _ => return None,
+    };
+    match get(entry, "outputs")? {
+        Value::Object(o) => match o.get("out")? {
+            Value::Str(s) => Some((kind, parse_id::<Oh>(s)?)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn show(p: &str) -> &str {

@@ -17,7 +17,6 @@ use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, reservation};
-use super::leaf::eval_leaf;
 use super::lookup::{lookup_wave, pin_netbuilds};
 use super::run::{Run, supersede};
 use super::transfers::{After, Transfers, remake_failure};
@@ -718,7 +717,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             // Our own hashing, and the `nix` processes we start, stay on the granted CPU
             // (affinity is inherited).
             pin_thread(&cpus);
-            let result = eval_leaf(cx, &mut lock, &id, &node, inputs);
+            let result = check::leaf(cx, &mut lock, &id, &node, inputs);
             let _ = tx.send(Done::Leaf {
                 task,
                 id,

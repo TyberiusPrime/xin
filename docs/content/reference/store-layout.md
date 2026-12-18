@@ -205,6 +205,12 @@ Its `status` is `ok`, `failed` (`detail`: the error), or `mismatch` when the con
 (`detail: {expected, got}`, sha256 hashes or commits); `check` names the check session (D-93)
 that downloaded it again, else `null`.
 
+**Ingests and references** have no recipe, but `xin check --include ingests,references` (D-144)
+reads their data again: its records (`kind: ingest|reference`, `status: ok|mismatch`, `detail:
+{expected, got}`, `check`, `source`) are kept by the IH of `{v, kind, outputs: {out: oh}}`, whose
+recipe goes to `d/`. Content that differs gets its manifest in `m/` without an object, so
+`xin check diff` can name the files.
+
 ## Snapshots and history — `s/`, `refs/` (D-38)
 
 A **snapshot** is written when a graph arrives (every `xin build`, every version `xin watch`

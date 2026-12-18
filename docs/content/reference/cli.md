@@ -576,23 +576,27 @@ Options:
 
       --include <KIND>
           Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
-          gave), `builds`, `placed` (jobs whose outputs are in another store). Repeatable or
-          comma-separated. Default: builds and placed
+          gave), `ingests`, `references` (their data is read again), `builds`, `placed` (jobs whose
+          outputs are in another store). Repeatable or comma-separated. Default: builds and placed
 
           Possible values:
-          - builds:    Build jobs
-          - netbuilds: Netbuilds: their result is what the network gave
-          - fetches:   Fetches: downloaded again, compared with their pin
-          - placed:    Jobs whose outputs are placed in another store, of any kind
+          - builds:     Build jobs
+          - netbuilds:  Netbuilds: their result is what the network gave
+          - fetches:    Fetches: downloaded again, compared with their pin
+          - ingests:    Ingests: their data read again, compared with what the build read
+          - references: References: their data read again, compared with what the build read
+          - placed:     Jobs whose outputs are placed in another store, of any kind
 
       --exclude <KIND>
           Leave these kinds of job out (as for --include)
 
           Possible values:
-          - builds:    Build jobs
-          - netbuilds: Netbuilds: their result is what the network gave
-          - fetches:   Fetches: downloaded again, compared with their pin
-          - placed:    Jobs whose outputs are placed in another store, of any kind
+          - builds:     Build jobs
+          - netbuilds:  Netbuilds: their result is what the network gave
+          - fetches:    Fetches: downloaded again, compared with their pin
+          - ingests:    Ingests: their data read again, compared with what the build read
+          - references: References: their data read again, compared with what the build read
+          - placed:     Jobs whose outputs are placed in another store, of any kind
 
   -j, --cores <CORES>
           Use at most this many CPUs for builds (default: all this process may use)
@@ -636,14 +640,16 @@ Options:
 
       --include <KIND>
           Check these kinds of job too: `netbuilds`, `fetches` (their result is what the network
-          gave), `builds`, `placed` (jobs whose outputs are in another store). Repeatable or
-          comma-separated. Default: builds and placed
+          gave), `ingests`, `references` (their data is read again), `builds`, `placed` (jobs whose
+          outputs are in another store). Repeatable or comma-separated. Default: builds and placed
 
           Possible values:
-          - builds:    Build jobs
-          - netbuilds: Netbuilds: their result is what the network gave
-          - fetches:   Fetches: downloaded again, compared with their pin
-          - placed:    Jobs whose outputs are placed in another store, of any kind
+          - builds:     Build jobs
+          - netbuilds:  Netbuilds: their result is what the network gave
+          - fetches:    Fetches: downloaded again, compared with their pin
+          - ingests:    Ingests: their data read again, compared with what the build read
+          - references: References: their data read again, compared with what the build read
+          - placed:     Jobs whose outputs are placed in another store, of any kind
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
@@ -652,10 +658,12 @@ Options:
           Leave these kinds of job out (as for --include)
 
           Possible values:
-          - builds:    Build jobs
-          - netbuilds: Netbuilds: their result is what the network gave
-          - fetches:   Fetches: downloaded again, compared with their pin
-          - placed:    Jobs whose outputs are placed in another store, of any kind
+          - builds:     Build jobs
+          - netbuilds:  Netbuilds: their result is what the network gave
+          - fetches:    Fetches: downloaded again, compared with their pin
+          - ingests:    Ingests: their data read again, compared with what the build read
+          - references: References: their data read again, compared with what the build read
+          - placed:     Jobs whose outputs are placed in another store, of any kind
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1352,15 +1360,19 @@ Options:
           everything then. Their data must still be what the build read
 
       --leave-out <LEAVE_OUT>
-          Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches` (repeatable
-          or comma-separated). Their records, results and manifests come along, their data doesn't:
-          `xin build` or `xin check` in the clone makes them again and compares. Refused if a job's
-          runs gave different outputs
+          Leave out the outputs of these kinds of job: `builds`, `netbuilds`, `fetches`, `ingests`,
+          `references` (repeatable or comma-separated). Their records, results and manifests come
+          along, their data doesn't: `xin build` or `xin check` in the clone makes them again and
+          compares. Ingested and referenced data must be put where the graph reads it: `xin check
+          --include ingests,references` compares it. Refused if a job's runs gave different outputs
 
           Possible values:
-          - builds:    Build jobs
-          - netbuilds: Netbuilds: made again, compared with their pin
-          - fetches:   Fetches: downloaded again, compared with their pin
+          - builds:     Build jobs
+          - netbuilds:  Netbuilds: made again, compared with their pin
+          - fetches:    Fetches: downloaded again, compared with their pin
+          - ingests:    Ingests: the data is brought along otherwise; `xin check --include ingests`
+            compares it
+          - references: References: as ingests
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

@@ -2925,8 +2925,9 @@ intact?", not "does it reproduce?".
   that build evaluated. Which kinds: `--include`/`--exclude` with `builds`, `placed`,
   `netbuilds`, `fetches` (repeatable or comma-separated). The default is builds and placed
   builds; netbuilds and fetches only on request, as their result is what the network gave, and
-  so a difference there says more about a source than about the project. `ingest`, `literal`
-  and `nix` nodes run nothing to check (a Nix rebuild check is for later).
+  so a difference there says more about a source than about the project. `ingests` and
+  `references` too, on request: their data is read again (D-144). `literal` and `nix` nodes have
+  nothing to check (a Nix rebuild check is for later).
   - *Placed jobs* (`meta.store`, D-43) are compared with their claim in the store they are
     placed in; a rerun claims there, so a difference is a conflict in that store. Their
     execution records are the project store's, as for any placed build.
@@ -4394,14 +4395,15 @@ claimed against the existing claim (D-93's "forgotten inputs are built again, wh
 them too"); a pinned fetch whose object is gone is downloaded again and checked against its pin.
 - **`--leave-out <kinds>`**, named as `xin check --include` names them, one question each:
   `builds` (do the jobs reproduce? the reviewer needs CPU), `netbuilds` and `fetches` (do the
-  downloads still give their pins? the reviewer needs the network and the sources still up).
+  downloads still give their pins? the reviewer needs the network and the sources still up),
+  `ingests` and `references` (is the reviewer's copy of the data the one used? below).
   No shorthand for several kinds: each is a different question, so it is spelled out.
 - **Left out:** the outputs of the kept jobs whose recipe kind is one of those (`build`, placed
-  ones included; `netbuild`; `fetch`). Their manifest (with `.tree`) and `p/` entries are copied,
+  ones included; `netbuild`; `fetch`), or whose state is `ingested` or `referenced`. Their manifest (with `.tree`) and `p/` entries are copied,
   so `xin check diff` can name the files that differ, and the claim, recipe, execution record and
   logs as in any pruned clone.
-- **Kept:** everything else: ingested data, references (as references unless
-  `--ingest-references`), `literal` outputs, Nix imports and archives, the snapshot's own objects
+- **Kept:** everything else: ingested data and references unless left out (references as
+  references unless `--ingest-references`), `literal` outputs, Nix imports and archives, the snapshot's own objects
   (graph, lock, sources), the lock's pins, and the outputs of kinds not left out. An object that
   is also one of these (an ingest with a job output's bytes) is kept, as is anything a kept
   object references, so the clone still holds every object its objects reference.
@@ -4415,10 +4417,24 @@ them too"); a pinned fetch whose object is gone is downloaded again and checked 
   leaves the same outputs out works. GC leaves the manifests alone.
 - **The evidence comes along:** the claim's execution record is the author's run; the
   reviewer's build adds one, so `xin check report` counts every job it ran as reproduced.
-- **Next: the data itself** (`ingests`, `references`). They have no recipe and no pin, only
-  their OH in the snapshot; a reviewer who brings other data gets new IHs downstream, which a
-  build builds fresh, unclaimed and unreported. So leaving them out goes with `xin check
-  --include ingests,references`: read the sources again and compare their OHs with the
-  snapshot's, as a fetch is downloaded again (a check skips jobs whose recipe changed).
+- **The data itself** (`--leave-out ingests,references`): the reviewer brings it, put where the
+  graph reads it. It has no recipe and no pin, only its OH in the snapshot, and a build can't
+  tell other data from the right one: it gives new IHs downstream, built fresh, unclaimed and
+  unreported. So such a clone goes with `xin check --include ingests,references`, which checks
+  the data and every job built from it in one go:
+  - *A check of a source* hashes it again from every file (the stat cache is not used) and
+    compares the OH with the snapshot's. Same: it is taken in as a build would (ingested, or the
+    reference's stub made), and the check goes on. Other: `DIFFERS`, no conflict (the data can be
+    put right), the jobs that use it get no value and are skipped. The new content's manifest is
+    written without its object, so `xin check diff` names the files that differ without copying
+    the data in.
+  - *Evidence:* records in `x/<ih>/` (`kind: ingest|reference`, `status: ok|mismatch`, `detail:
+    {expected, got}`), keyed by the IH of `{v, kind, outputs: {out: oh}}` (as a netbuild's, D-83),
+    whose recipe is put in `d/`. The build's own reading counts as the first; only the readings
+    since the last mismatch count, in `start_ms` order, so the last decides.
+  - *Every time:* asked for, a source is read again whatever its evidence, since data can change
+    after it was reproduced. Not by default: reading terabytes is a decision.
+  - `--ingest-references` with `--leave-out references` is refused. Leaving out ingests leaves
+    out the base too, if it is one: the reviewer's project has it.
 - **Not done:** `xin job show` lists a left-out output's path without saying it is absent, and
   `xin snapshot link` says "only on a remote?" for it.

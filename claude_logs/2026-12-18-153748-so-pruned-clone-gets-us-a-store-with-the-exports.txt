@@ -1,0 +1,2886 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ So pruned clone get's us a store with the exports, and exactly what they      
+  need. Now imagine an export that enables xin check, but doesn't contain       
+  any/much of the job outputs themselves. Two stages, either no data at all, or 
+  just the inputs... what's your take on this.                                  
+
+  Searched for 1 pattern, listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● I'm reading the design for xin check, pruned clones and D-1. Here's my take.
+
+  My take: worth doing, and xin is closer to it than it looks
+
+  What check needs is the claims, not the bytes. Comparing a rerun against a
+  result only uses the realisation (IH → OH), and xin check diff only uses the
+  manifest trees, which list each file's blob hash. The design already points
+  this way. D-1 says realisations and objects are separate, with realisations
+  "tiny and precious" and objects "large and disposable", and pulls from a
+  remote are already planned to be lazy. D-93 also already says "Forgotten
+  inputs (gc, forget) are built again, which compares them too." So check can
+  already rebuild an input that's missing. A store with no data is just that
+  case everywhere at once.
+
+  The two stages
+
+  Stage 0: no data at all. The clone holds recipes, claims, records, logs, the
+  snapshot and lock, and manifests with their trees. Nothing is in o/. This only
+  works if every leaf of the graph can be made again:
+  - Fetches can be downloaded again if the URL still works.
+  - Nix paths can be fetched again if a substituter still has them, or if you
+    ship the archives (D-106).
+  - Ingests and references can't be made again. Their data is simply gone.
+
+  So stage 0 is really a manifest of the claims, which is useful for auditing
+  ("these are the hashes I said I got") but not for reproducing. I'd ship it
+  only as a mode that's rejected unless every leaf is a fetch or a Nix path, so
+  you can't make it by accident.
+
+  Stage 1: inputs only. This is the useful one. But I'd define "inputs" by a
+  rule rather than by node kind: ship every object that can't be regenerated, 
+  and leave out everything a checkable job can make again. That means:
+  - Ingested data, and references ingested on the way (--ingest-references
+    becomes the default here).
+  - Netbuild outputs, because their result is whatever the network gave and they
+    can't be checked anyway.
+  - Outputs of jobs that have a conflict. This one matters. Downstream of a
+    known difference nothing gets checked. In a full clone, a downstream job can
+    still be checked against the original output. In a hollow clone it's
+    blocked for good unless that output is shipped.
+  - Fetches as an option. Defaulting to shipping them makes sense for a paper,
+    since links stop working over the years.
+  - The Nix closure, or its archives.
+
+  Add --keep <glob> so the author can also ship expensive intermediates on
+  purpose, like a 3-day alignment. Then a reviewer can check the cheap
+  downstream half without paying for the upstream half. That turns the two
+  stages into one dial: which cut through the graph gets shipped. Stage 0 and
+  "full pruned clone" are the two ends of it.
+
+  What changes in check
+
+  - Checking a job means rebuilding its upstream first. Checking a deep job
+    costs its whole ancestry. The rule "one of each group, cheapest first" has
+    to count the cost of ancestors that are still missing, which the recorded
+    wall_ms already gives. --budget and --per-group still work, but a sample now
+    pulls in a chain of jobs, not one.
+  - Each upstream rebuild is itself a check. Its output is compared with the
+    shipped claim. If it matches, it's stored as a real object and feeds the
+    jobs downstream. If it differs, it goes to .alt/ and the jobs downstream
+    wait, just as now. First-writer-wins is exactly right here: the shipped
+    claim is the canonical one, and the reproducer's run is either the second
+    witness or a conflict.
+  - The hollow store fills up as it's checked. A finished check leaves behind a
+    fully materialised, fully reproduced store. Optionally, intermediates could
+    be dropped once everything that uses them is done, the way ephemeral outputs
+    are, so a reviewer with little disk space can still check a huge pipeline.
+  - check diff can still list which files differ from the manifests. It just
+    can't show a content diff against the original, so the diffoscope suggestion
+    needs to say that. The logs are still there.
+
+  The hard part: the store invariant
+
+  "An object exists if and only if its manifest exists." The m/ manifest is the
+  commit marker. A hollow store needs manifests whose objects aren't there, and
+  a lot of code reads "claim present + manifest present" as "done":
+  - build would skip the job.
+  - snapshot link would produce broken links.
+  - GC's closure check would fail.
+
+  Options:
+  1. Keep hollow manifests somewhere else (say h/<sh>/<oh>.json plus .tree), and
+     move them into m/ once the object arrives. Nothing that exists today sees
+     them, so nothing breaks quietly. Check and check diff learn to look in h/.
+  2. Use the store header. It already has "kind": "materialized", and D-1's "is
+     it materialized or a blob store?" suggests the field was meant to vary. A
+     "kind": "claims" store could relax the invariant for the whole store. But
+     then every code path has to branch on the store kind, which is broader and
+     easier to get wrong.
+
+  I'd go with (1). It fits the lazy remote pull in D-1: a hollow manifest is
+  exactly what a lazy pull leaves behind before the bytes arrive. So this is the
+  same mechanism, designed once.
+
+  Two things to settle first
+
+  - Records count as evidence. "A claim without its records counts as
+    unchecked." The hollow export has to ship the records, which it does, but
+    you need to decide whether the reviewer's store treats the author's runs as
+    one witness. I think it should: "reproduced" then means "the reviewer got
+    the author's bytes", which is the claim the paper is making.
+  - Placed jobs (whose outputs live in another store) in a hollow export: their
+    claim lives in the placed store, so the export has to bring those claims
+    into its own r/. That's an easy edge case to miss.
+
+  If you want this written up as a D-n with the cut rule and the h/ layout, I
+  can draft it in docs/design.md.
+
+✻ Brewed for 55s · done 2:14 PM
+
+❯ I'd go further, can't export stage 1 if you have conflicts.                   
+  Isn't this 'special check' just a build - it would fail on conflict, build    
+  and materialize otherwise? What hapens right now if we got a claim, but the   
+  o/ is missing?                                                                
+
+  Searched for 2 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● You're right that it's just a build. I checked the code, and xin already
+  handles a missing o/ correctly.
+
+  What happens now when there's a claim but o/ is missing
+
+  1. Lookup treats it as a miss. lookup_wave (xin-graph/src/eval/lookup.rs:54)
+     only counts a claim as usable if every output is available(). has_object
+     (xin-store/src/store.rs:497) requires both the manifest and o/ to exist.
+     The comment there covers exactly this case: "someone may have deleted it by
+     hand: then it is absent, and committing it again puts it back".
+  2. So the job runs, and the result is claimed (Store::claim, store.rs:927).
+     The canonical r/ already exists, so the new outputs are compared with it:
+     - Same: the object is materialised again, and the run writes an x/ record
+       naming the canonical outputs.
+     - Conflict: the result goes to .alt/, the .conflict marker is set, and
+       every job that uses it is blocked.
+  3. Check does the same thing (eval/check.rs:137: "Forgotten outputs: it
+     runs").
+
+  The evidence takes care of itself too. "Reproduced" means two or more
+  successful runs whose x/ records name the canonical outputs. The author's
+  record ships with the export, and the reviewer's rebuild adds a second one. So
+  after a plain xin build on a hollow store, every rebuilt job counts as
+  reproduced in xin check report, with the reviewer's host in the record. xin 
+  check is then only needed for more than that: --times, --vary-cores, --cold.
+
+  So the design gets much smaller
+
+  - A hollow export is a pruned clone that keeps m/ (manifest plus .tree) and 
+    leaves out o/ for every job output that can be rebuilt. It doesn't need a
+    new store kind or an h/ directory. A manifest without its object is already
+    a state the store tolerates: the object counts as absent and gets put back
+    when it's committed again. I take back the h/ idea.
+  - What it ships in o/: ingested data, references (always ingested), netbuild
+    outputs, the snapshot's own objects (graph, lock, sources), optionally
+    fetches, and the Nix closure or its archives.
+  - Refusing to export when there are conflicts: agreed. That also drops the
+    "ship the outputs of conflicted jobs" rule. A result the author couldn't
+    reproduce themselves has no business in a reproduction kit. I'd go a step
+    further and have the export report how many jobs are still unchecked (a
+    single run). It shouldn't refuse because of them, since a hollow export
+    exists to get them checked, but the author should see the number.
+  - The reviewer's workflow is the project sources plus xin build. If it
+    succeeds, everything was reproduced and is now materialised. If a job
+    conflicts, the build fails at it and the snapshot result says which one.
+
+  What I haven't checked yet
+
+  This is the part that could break:
+  - GC, xin verify and the closure check on a store full of manifests without
+    objects. verify rehashes objects, so it may count each missing one as
+    damage. GC's closure check, which runs against o/ and n/, may complain too.
+  - snapshot link and job show before anything has been rebuilt.
+  - refs: the closure edges from an object that was shipped to one that's
+    hollow. Ingested data shouldn't reference job outputs, but netbuild outputs
+    could.
+  - Rooted Nix paths: they need the host's /nix/store, so a hollow export
+    probably has to require Nix archives. Otherwise the reviewer depends on what
+    cache.nixos.org still has.
+
+  The quickest way to settle all of these is a test: build an example, delete o/
+  for the job outputs, then run xin build, check report, verify and gc. Want me
+  to write it?
+
+✻ Cogitated for 33s · done 2:20 PM
+
+❯ go ahead                                                                      
+
+  Searched for 1 pattern, listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+● I'll try it by hand first to see what actually happens, then turn the findings
+  into a test.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Building works from the shell. Next I'll make a pruned clone, remove the job
+  outputs from o/, and run each command against it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That went wrong on my side: the old store is read-only, so rm -rf only
+  half-removed it. I'll clean up with xin store rm and start again.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Read-only commands behave. Next: did gc drop the hollow manifests, and what do
+  build and check do?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A build failed. Let me see why.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That one is my fault: I made the o/ shard directories read-only after
+  deleting. Let me check what a normal store uses.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Shard directories are normally writable, so I'll put them back and build
+  again.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A plain xin build on the hollow store rebuilds both missing outputs with
+  identical bytes and check report marks them reproduced. Next I'm testing the
+  conflict case with a non-deterministic job. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Important finding: on the rebuild, rand conflicts, but after is still built,
+  from the reviewer's new output. The build exits 0 with ✔. Let me check whether
+  that's intended.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The design (D-22) says the jobs that use a conflicted result must not run, but
+  the build that finds the conflict lets them run anyway. Let me confirm that
+  only the next build blocks.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The first build after a conflict exits 0 and links results/after to output
+  from the reviewer's run, so only the next build blocks. I'm tracing where
+  check applies that blocking. · summary
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Two build changes are planned: conflicting builds will stop passing output to
+  dependent jobs, and conflicted results will no longer count as success. I'm
+  checking what depends on the current behaviour first. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll make both changes and then see which tests break.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/mod.rs'; s=open(p).read()…)  ⎿  23:use std::collections::{BTreeMap, BTreeSet};
+     24:use std::path::Path;
+     25:use std::sync::atomic::AtomicBool;
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +15 -11
+      136  }
+      137 
+      138  impl Status {
+      139 +    /// Did it succeed? A build whose outputs conflict with an
+          + earlier claim did not: its                                   
+      140 +    /// dependents don't run (D-22).                          
+      141      pub fn ok(&self) -> bool {
+      140 -        matches!(                                             
+      141 -            self,                                             
+      142 -            Status::Ingested { .. }                           
+      143 -                | Status::Written { .. }                      
+      144 -                | Status::Referenced { .. }                   
+      145 -                | Status::Fetched { .. }                      
+      146 -                | Status::Resolved { .. }                     
+      147 -                | Status::Cached { .. }                       
+      148 -                | Status::Built { .. }                        
+      149 -                | Status::Placed { .. }                       
+      150 -        )                                                     
+      142 +        match self {                                          
+      143 +            Status::Built { claim, .. } => !matches!(claim, Cl
+          +aimOutcome::Conflict { .. }),                                 
+      144 +            _ => matches!(                                    
+      145 +                self,                                         
+      146 +                Status::Ingested { .. }                       
+      147 +                    | Status::Written { .. }                  
+      148 +                    | Status::Referenced { .. }               
+      149 +                    | Status::Fetched { .. }                  
+      150 +                    | Status::Resolved { .. }                 
+      151 +                    | Status::Cached { .. }                   
+      152 +                    | Status::Placed { .. }                   
+      153 +            ),                                                
+      154 +        }                                                     
+      155      }
+      156 
+      157      /// The store a successful job's outputs are in: an attach
+           ed one by name, or `None` for
+  ⎿  Updated xin/xin-graph/src/eval/check.rs +14 -6
+      145      }
+      146  }
+      147 
+      148 -/// A finished job's result: one that differs makes its group'
+          -s other jobs go last, and the                                 
+      149 -/// jobs that use it are not checked (they get no value): fixi
+          -ng it gives them new recipes.                                 
+      148 +/// A finished job's result. A build that conflicts gives the 
+          +jobs that use it no value, in                                 
+      149 +/// a build as in a check (D-22): they'd run on outputs that a
+          +ren't its result. In a check,                                 
+      150 +/// one that differs also makes its group's other jobs go last
+          +, and the jobs that use it are                                
+      151 +/// not checked: fixing it gives them new recipes.            
+      152  pub(super) fn result(cx: &Context, run: &mut Run, id: &str, re
+           sult: NodeResult) -> NodeResult {
+      153      match result {
+      154          Ok((
+     ...
+      157                  ..
+      158              }
+      159              | Status::Differs { .. }),
+      158 -            _,                                                
+      159 -        )) if cx.check.is_some_and(|c| c.jobs.contains_key(id)
+          -) => {                                                        
+      160 -            run.demoted.insert(run.graph().group_of(id));     
+      161 -            Ok((s, None))                                     
+      160 +            v,                                                
+      161 +        )) => {                                               
+      162 +            if cx.check.is_some_and(|c| c.jobs.contains_key(id
+          +)) {                                                          
+      163 +                run.demoted.insert(run.graph().group_of(id)); 
+      164 +                Ok((s, None))                                 
+      165 +            } else if matches!(s, Status::Built { .. }) {     
+      166 +                Ok((s, None))                                 
+      167 +            } else {                                          
+      168 +                Ok((s, v))                                    
+      169 +            }                                                 
+      170          }
+      171          r => r,
+      172      }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Fixed: the build now stops at the conflict and exits 1. Now the test. Pruned
+  clones are tested in prune.rs, so I'll put it there.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(sed -i 's/for a in \["sh", "cat", "seq", "echo"\]/for a in ["sh", "cat",
+      "seq", "echo", "head"]/' xin-cli/tests/common/mod.rs && grep -n '"head"'
+      xin-cli/tests/…)
+  ⎿  37:        for a in ["sh", "cat", "seq", "echo", "head"] {
+        Compiling xin-graph v0.1.0 (/project/xin/xin/xin-graph)
+        Compiling xin-py v0.1.0 (/project/xin/xin/xin-py)
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/common/mod.rs +1 -1
+      34              bin.join("busybox"),
+      35          )
+      36          .unwrap();
+      37 -        for a in ["sh", "cat", "seq", "echo"] {                
+      37 +        for a in ["sh", "cat", "seq", "echo", "head"] {        
+      38              fs_err::os::unix::fs::symlink("busybox", bin.join(a
+          )).unwrap();
+      39          }
+      40      }
+  ⎿  Updated xin/xin-cli/tests/prune.rs +146
+       5 
+       6  mod common;
+       7 
+       8 +use std::fs::Permissions;                                      
+       9 +use std::os::unix::fs::PermissionsExt;                         
+      10 +use std::path::Path;                                           
+      11 +                                                               
+      12  use common::{project, text, xin};
+      13  use fs_err as fs;
+      14 
+     ...
+      303          "{out}"
+      304      );
+      305  }
+      306 +                                                              
+      307 +/// Move a pruned clone into place as the project's store, the
+          +n take the outputs of `jobs`                                  
+      308 +/// out of `o/`, keeping their manifests and claims: a store w
+          +ith what checking needs but                                   
+      309 +/// not the data (the job outputs) itself.                    
+      310 +fn hollow(dir: &Path, clone: &str, jobs: &[&str]) {           
+      311 +    fs::rename(dir.join(".xin/store"), dir.join("full")).unwra
+          +p();                                                          
+      312 +    fs::rename(dir.join(clone), dir.join(".xin/store")).unwrap
+          +();                                                           
+      313 +    for job in jobs {                                         
+      314 +        let o = xin(dir, &["job", "show", job]);              
+      315 +        let out = text(&o);                                   
+      316 +        assert!(o.status.success(), "{out}");                 
+      317 +        let line = out.lines().find(|l| l.starts_with("outputs
+          + ")).expect(&out);                                            
+      318 +        let object = dir.join(line.split_whitespace().last().u
+          +nwrap());                                                     
+      319 +        writable(&object);                                    
+      320 +        fs::remove_dir_all(&object).unwrap();                 
+      321 +        let manifest = dir.join(".xin/store/m").join(         
+      322 +            object                                            
+      323 +                .strip_prefix(dir.join(".xin/store/o"))       
+      324 +                .unwrap()                                     
+      325 +                .with_extension("json"),                      
+      326 +        );                                                    
+      327 +        assert!(manifest.exists(), "{}", manifest.display()); 
+      328 +    }                                                         
+      329 +}                                                             
+      330 +                                                              
+      331 +fn writable(path: &Path) {                                    
+      332 +    let m = fs::symlink_metadata(path).unwrap();              
+     … +115 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● Both new tests pass. Now the full suite and clippy, to see what the change to
+  conflict handling breaks elsewhere.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 326 tests pass and clippy is clean. I'm updating D-22 to say a conflicting
+  build blocks too, and logging the question about a missing o/ directory. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  Warning: Per-repo config not found. Generating an empty one.
+     Per-repo config is stored in the same directory as your user config fo
+     r security reasons.
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +3 -1
+      1072  - **Evaluation** happens in dependency order (deterministic,
+            by job id). Leaves are ingested (D-18, with a
+      1073    stat cache in `cache/ingest/`) or resolved (D-35). For a bu
+            ild node, IH is computed from its
+      1074    resolved recipe, followed by a lookup: realised with all ou
+            tputs present → cache hit; conflicted → blocked
+      1075 -  (D-22); else build. A failure skips the node's dependents a
+           -nd nothing else. Resource requests are                       
+      1075 +  (D-22); else build. A build whose claim conflicts (outputs 
+           +forgotten or never copied, built again                       
+      1076 +  with other bytes) has failed: its dependents don't run on t
+           +he other outputs, in the build that                          
+      1077 +  found it as in later ones (D-22). A failure skips the node'
+           +s dependents and nothing else. Resource requests are         
+      1078    hints. The project root and `$HOME` are forbidden in output
+            s (§5.2).
+      1079  - **The result view** was `xin-results/<job id>/<output>`, re
+            lative symlinks into the store, for build
+      1080    nodes and for ingest nodes (`out`). Links of
+  ⎿  Updated docs/api_questions.md +18
+      1154    test that passed an `oh` as an `ih`.
+      1155  - **Refs:** D-25; `xin-store/src/hash.rs` (`TypedId`, `typed_
+            ids!`), `xin-cli/src/log.rs`
+      1156    (`find`).
+      1157 +                                                             
+      1158 +## What happens when a job has a claim but its outputs aren't
+           + in `o/`?                                                    
+      1159 +                                                             
+      1160 +- **Q:** A job has its claim in `r/` (and the manifests in `m
+           +/`), but its output objects are                              
+      1161 +  gone from `o/`. What does a build do?                      
+      1162 +- **A:** It runs the job again. The lookup counts a claim as 
+           +a hit only if every output is                                
+      1163 +  there (`has_object`: the manifest *and* `o/`), so the job r
+           +uns, and its outputs are claimed                             
+      1164 +  against the existing claim: the same bytes put the object b
+           +ack (`same output as before`),                               
+      1165 +  and the run's execution record counts as one more reproduct
+           +ion for `xin check report`.                                  
+      1166 +  Other bytes are a conflict: they go to `<ih>.alt/`, the bui
+           +ld fails at that job, and the                                
+      1167 +  jobs that use it are skipped (`its input … differs`), so no
+           +thing runs on outputs that aren't                            
+      1168 +  the job's result. Until 2026-12 the build that found the co
+           +nflict still ran them; only the                              
+      1169 +  next build blocked. `xin check report` and `xin check diff`
+           + work without the objects, since                             
+      1170 +  they read claims, execution records and manifests; `xin sna
+           +pshot link` leaves such a job out.                           
+      1171 +  So a pruned clone without the job outputs is something a pl
+           +ain `xin build` checks.                                      
+      1172 +- **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`look
+           +up_wave`), `xin-store/src/store.rs`                          
+      1173 +  (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`re
+           +sult`), `xin-graph/src/eval/mod.rs`                          
+      1174 +  (`Status::ok`), `xin-cli/tests/prune.rs`.                  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The test is written, and it turned up a bug in xin build, which I fixed. Both
+  are committed with jj, along with the docs updates. All 326 tests pass and
+  clippy has no warnings.
+
+  What happens with a claim but no o/
+
+  I tested this on a pruned clone with the job outputs deleted from o/, keeping
+  their claims, run records and manifests:
+
+  ┌────────────┬────────────────────────────────────────────────────────────┐
+  │  Command   │                      Without the data                      │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ check      │ works: "2 jobs not run again yet"                          │
+  │ report     │                                                            │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ check diff │ works, since it only reads the manifests                   │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ snapshot   │ leaves the job out, saying "not in the store (only on a    │
+  │ link       │ remote?)". The wording is misleading here.                 │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ store gc   │ no complaints, and the manifests are kept                  │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ job show   │ lists the paths of the missing objects without saying      │
+  │            │ they're missing                                            │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ build      │ runs every job again and reports "same output as before".  │
+  │            │ The objects are back.                                      │
+  └────────────┴────────────────────────────────────────────────────────────┘
+
+  After that build, check report lists both jobs as reproduced: the author's run
+  plus the reviewer's run count as two. xin check then has nothing left to do.
+  So, as you suspected, the "special check" is just xin build.
+
+  There's no xin verify command, so I couldn't test that one.
+
+  The bug
+
+  When a build reran a job and got different bytes, it did record the conflict.
+  But it then ran the jobs that use that output on the new bytes, linked them
+  into results/, and exited 0 with ✔. Only the next build blocked. The design
+  says the jobs that use a conflicted result must not run (D-22), and xin check
+  already held to that. A plain build didn't.
+
+  For a hollow export this would have been the worst case: a reviewer's build
+  looks green while running on outputs that aren't the author's.
+
+  The fix is small:
+  - Status::ok() (xin-graph/src/eval/mod.rs): a build whose claim conflicts now
+    counts as failed.
+  - check::result (xin-graph/src/eval/check.rs): a conflicted build passes no
+    output on to its dependents in any build, not only in a check.
+
+  Now the build shows skipped   after: its input rand differs, makes no results/
+  link, and exits 1. This applies to any project, not only hollow ones: it
+  triggers whenever a build reruns a job whose outputs were deleted.
+
+  Tests
+
+  Two new tests in xin-cli/tests/prune.rs:
+  - a_build_on_a_hollow_clone_reproduces_its_results covers the table above,
+    then the build putting the objects back and the jobs counting as reproduced.
+  - a_build_that_finds_a_conflict_runs_nothing_that_uses_it uses a job that
+    writes random bytes. It checks the conflict, the skipped job that uses it,
+    the missing view, check diff and the blocking on the next build.
+
+  The conflict test needs head in the test project, so I added it to the tools
+  linked in tests/common.
+
+  Docs
+
+  - The build-evaluation paragraph in docs/design.md now says the build that
+    finds a conflict blocks too.
+  - Your question went into docs/api_questions.md.
+
+  Still open for the export itself
+
+  - Shard directories have to stay writable after removing objects. I first left
+    them read-only, and the rebuild then failed when it tried to put the object
+    back. The export has to get this right.
+  - The export command isn't written yet: a pruned-clone flag that leaves out
+    the job outputs and refuses when the snapshot has conflicts.
+  - Messages: snapshot link's "only on a remote?" and job show should say the
+    result has to be built again.
+
+✻ Brewed for 3m 0s · done 2:26 PM
+
+❯ shouldn't 'skipped   after: its input rand differs,' be 'skipped   after: its 
+  input rand is conflicted,?                                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm splitting the CONFLICT and Differs statuses so the pin-mismatch case keeps
+  "differs" while real conflicts get their own wording. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/deps.rs'; s=open(p).read()…)
+  ⎿  1167:  jobs that use it are skipped (`its input … is conflicted`), so
+     nothing runs on outputs that aren't
+          Summary [   6.410s] 326 tests run: 326 passed, 2 skipped
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +5 -2
+      76                      Status::Built {
+      77                          claim: ClaimOutcome::Conflict { .. },
+      78                          ..
+      79 -                    }                                          
+      80 -                    | Status::Differs { .. } => "differs",     
+      79 +                    } => "conflicted",                         
+      80 +                    // Not a conflict: the network gave other c
+         +ontent than the pin.                                           
+      81 +                    Status::Differs { .. } => "differs",       
+      82                      Status::Blocked { .. } => "blocked",
+      83                      Status::Skipped { .. } => "skipped",
+      84                      _ => "did not succeed",
+     ...
+      101                  let verb = match (*state, ds.len()) {
+      102                      ("blocked", 1) => "is blocked",
+      103                      ("blocked", _) => "are blocked",
+      104 +                    ("conflicted", 1) => "is conflicted",     
+      105 +                    ("conflicted", _) => "are conflicted",    
+      106                      ("skipped", 1) => "was skipped",
+      107                      ("differs", 1) => "differs",
+      108                      ("differs", _) => "differ",
+  ⎿  Updated xin/xin-cli/tests/prune.rs +1 -1
+      432      assert!(!o.status.success(), "{out}");
+      433      assert!(out.contains("CONFLICT"), "{out}");
+      434      assert!(
+      435 -        out.contains("skipped   after: its input rand differs"
+          -),                                                            
+      435 +        out.contains("skipped   after: its input rand is confl
+          +icted"),                                                      
+      436          "{out}"
+      437      );
+      438      assert!(!dir.join("results").exists(), "{out}");
+  ⎿  Updated xin/xin-cli/tests/check.rs +1 -1
+      128      assert!(out.contains("files: \"xin check diff 'rand'\""),
+           "{out}");
+      129      // What uses a job that differs isn't checked: fixing that
+            changes its recipe.
+      130      assert!(
+      131 -        out.contains("skipped   after: its input rand differs"
+          -),                                                            
+      131 +        out.contains("skipped   after: its input rand is confl
+          +icted"),                                                      
+      132          "{out}"
+      133      );
+      134      assert!(out.contains("3 same, 1 differ, 1 skipped"), "{out
+           }");
+  ⎿  Updated docs/api_questions.md +1 -1
+      1164    against the existing claim: the same bytes put the object b
+            ack (`same output as before`),
+      1165    and the run's execution record counts as one more reproduct
+            ion for `xin check report`.
+      1166    Other bytes are a conflict: they go to `<ih>.alt/`, the bui
+            ld fails at that job, and the
+      1167 -  jobs that use it are skipped (`its input … differs`), so no
+           -thing runs on outputs that aren't                            
+      1167 +  jobs that use it are skipped (`its input … is conflicted`),
+           + so nothing runs on outputs that aren't                      
+      1168    the job's result. Until 2026-12 the build that found the co
+            nflict still ran them; only the
+      1169    next build blocked. `xin check report` and `xin check diff`
+             work without the objects, since
+      1170    they read claims, execution records and manifests; `xin sna
+            pshot link` leaves such a job out.
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Yes, that's better, and I've changed it. The old message lumped together two
+  different things:
+
+  - A conflict: a rebuild gave bytes other than the job's claim. A job using it
+    now reads skipped   after: its input rand is conflicted (or are conflicted
+    for several inputs). That fits the CONFLICT on the line above and the next
+    build's is blocked.
+  - A pin mismatch: a refetch or netbuild gave content other than its pin. The
+    design says this is explicitly not a conflict, so it keeps "differs".
+
+  The change is in why_skipped (xin-graph/src/eval/deps.rs). I updated the
+  expected text in tests/check.rs and tests/prune.rs, and the new entry in
+  docs/api_questions.md. All 326 tests pass, clippy has no warnings, and it's
+  committed with jj.
+
+  One place still says "differs" on purpose. On a later check, a job that wasn't
+  run because its input differs shows unchecked after: its input rand differs.
+  That message comes from xin check's own records, and "differs" is the word
+  check uses throughout (DIFFERS, the DIFFER column in check report). So within
+  a check run, rand shows as DIFFERS and the job that uses it as is conflicted.
+  If you'd rather check said "conflicted" too, that's a bigger rename across its
+  output and records.
+
+✻ Worked for 34s · done 2:28 PM
+
+❯ ok, I think a flag (--minimal?) to pruned-clone would suffice.                
+
+● I'll look at how pruned-clone is built before adding the flag.
+
+  Searched for 3 patterns, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● I'm adding the --minimal flag by leaving out build outputs, copying only
+  manifests, .tree and p/ entries for the kept objects, and refusing if any kept
+  job has a conflict marker. · summary
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● Now the store side.
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿  87:pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, locks:
+     bool) -> BTreeSet<Oh> {
+     88-    let keys: &[&str] = if locks {
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/prune.rs +106 -18
+       6  //! these jobs, as HEAD. Objects are copied and sealed again (t
+          heir hash is checked);
+       7  //! references (D-62) stay references. Not copied: other snapsh
+          ots, bookmarks, clones,
+       8  //! checks, failed attempts, other attempts' records, project r
+          oots, caches.
+       9 +//!                                                            
+      10 +//! A minimal clone leaves out the outputs of build jobs: their
+         + manifests, claims and                                         
+      11 +//! records come along, so a build in the clone runs them again
+         + and compares (D-144).                                         
+      12 
+      13  use std::collections::{BTreeMap, BTreeSet};
+      14  use std::io;
+     ...
+      54      /// Nix GC root links made (Nix must be told of them: they 
+          are new paths).
+      55      pub nix_roots: usize,
+      56      pub exec_records: usize,
+      57 +    /// Build outputs left out (`minimal`): their manifests onl
+         +y. And their bytes.                                            
+      58 +    pub left_out: usize,                                       
+      59 +    pub left_out_bytes: u64,                                   
+      60  }
+      61 
+      62  /// Job states whose result is in the store (or in Nix).
+     ...
+      87      /// used. On failure, `dest` is removed again.
+      88      /// `targets`: what the clone is for (as `xin build` takes 
+          them), recorded as its
+      89      /// snapshot's targets, so that its view (`xin snapshot lin
+          k`) is what was cloned.
+      90 +    /// With `minimal`, the outputs of build jobs are left out 
+         +(D-144): only their manifests                                  
+      91 +    /// come along, unless a kept object needs them. Refused if
+         + any of the jobs has a                                         
+      92 +    /// conflict: the clone's build would stop there.          
+      93 +    #[allow(clippy::too_many_arguments)]                       
+      94      pub fn pruned_clone(
+      95          &self,
+      96          dest: &Path,
+     ...
+       99          jobs: &BTreeSet<String>,
+      100          others: &[&Store],
+      101          ingest_references: bool,
+      102 +        minimal: bool,                                        
+      103      ) -> Result<Pruned> {
+       93 -        let mut plan = Plan::make(self, snap, jobs, others)?; 
+      104 +        let mut plan = Plan::make(self, snap, jobs, others, mi
+          +nimal)?;                                                      
+      105          plan.ingest_references = ingest_references;
+      106          plan.record.insert(
+      107              "targets".into(),
+     ...
+      141      ihs: BTreeSet<Ih>,
+      142      /// Objects in copy order (what one needs comes first), ea
+           ch with its store.
+     … +172 lines (ctrl+o to expand)
+
+● I need to fix one gap first: ingest jobs have no IH, so the IH loop never sees
+  their outputs. I'll sort outputs by job after that loop instead.
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿  'records.insert((si, sharded("l", &log, ".zst")));\n
+       }\n                }\n                records.insert((si, rel));\n
+                   pruned.exec_records += 1;\n            }\n        }\n\n'
+  ⎿  Updated xin/xin-store/src/prune.rs +7 -48
+      253                  roots.add(recipe);
+      254              }
+      255              if minimal {
+      256 -                let (id, j) = kept                            
+      257 -                    .iter()                                   
+      258 -                    .find(|(_, j)| obj(j).and_then(job_ih) == 
+          -Some(*ih))                                                    
+      259 -                    .expect("a kept job's IH");               
+      256                  if s.root().join(sharded("r", ih, ".conflict")
+           ).exists() {
+      261 -                    conflicted.push(id.clone());              
+      257 +                    conflicted.extend(                        
+      258 +                        kept.iter()                           
+      259 +                            .filter(|(_, j)| obj(j).and_then(j
+          +ob_ih) == Some(*ih))                                          
+      260 +                            .map(|(id, _)| id.clone()),       
+      261 +                    );                                        
+      262                  }
+      263 -                let build = recipe                            
+      264 -                    .as_ref()                                 
+      265 -                    .and_then(obj)                            
+      266 -                    .and_then(|r| str_of(r, "kind"))          
+      267 -                    == Some("build");                         
+      268 -                let outputs = obj(j)                          
+      269 -                    .and_then(|j| j.get("outputs"))           
+      270 -                    .and_then(obj)                            
+      271 -                    .into_iter()                              
+      272 -                    .flat_map(|o| o.values())                 
+      273 -                    .filter_map(|v| match v {                 
+      274 -                        Value::Str(o) => Oh::parse(o).ok(),   
+      275 -                        _ => None,                            
+      276 -                    });                                       
+      277 -                if build {                                    
+      278 -                    rebuildable.extend(outputs);              
+      279 -                } else {                                      
+      280 -                    stays.extend(outputs);                    
+      263 +                if recipe.as_ref().and_then(obj).and_then(|r| 
+          +str_of(r, "kind")) == Some("build") {                         
+      264 +                    build_ihs.insert(*ih);                    
+      265                  }
+      266              }
+      283 -            // The attempt that made the claim: its record and
+          - logs.                                                        
+      284 -            let c = Value::decode_lenient(&fs::read(s.root().j
+          -oin(&claim)).pass()?).pass()?;                                
+      285 -            let exec = obj(&c).and_then(|c| str_of(c, "exec"))
+          -.map(str::to_owned);                                          
+     … +25 lines (ctrl+o to expand)
+
+● That replacement removed too much: the exec-record code after it went too.
+  I'll look at the area and put it back.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Update(xin/xin-store/src/prune.rs)
+  ⎿  Added 24 lines
+      264                      build_ihs.insert(*ih);
+      265                  }
+      266              }
+      267 +            // The attempt that made the claim: its record and
+          + logs.                                                        
+      268 +            let c = Value::decode_lenient(&fs::read(s.root().j
+          +oin(&claim)).pass()?).pass()?;                                
+      269 +            let exec = obj(&c).and_then(|c| str_of(c, "exec"))
+          +.map(str::to_owned);                                          
+      270 +            if let Some(rel) = exec                           
+      271 +                .filter(|r| r.starts_with("x/") && !r.contains
+          +("..") && s.root().join(r).exists())                          
+      272 +            {                                                 
+      273 +                let rec = Value::decode_lenient(&fs::read(s.ro
+          +ot().join(&rel)).pass()?).pass()?;                            
+      274 +                for l in obj(&rec)                            
+      275 +                    .and_then(|r| r.get("logs"))              
+      276 +                    .and_then(obj)                            
+      277 +                    .into_iter()                              
+      278 +                    .flat_map(|l| l.values())                 
+      279 +                {                                             
+      280 +                    if let Value::Str(l) = l                  
+      281 +                        && let Ok(log) = Log::parse(l)        
+      282 +                        && s.log_path(&log).exists()          
+      283 +                    {                                         
+      284 +                        records.insert((si, sharded("l", &log,
+          + ".zst")));                                                   
+      285 +                    }                                         
+      286 +                }                                             
+      287 +                records.insert((si, rel));                    
+      288 +                pruned.exec_records += 1;                     
+      289 +            }                                                 
+      290 +        }                                                     
+      291          if !conflicted.is_empty() {
+      292              return Err(Report::new(StoreError::Invalid(format!
+           (
+      293                  "a minimal clone can't hold a job whose runs g
+           ave different outputs: its build would stop there. \
+
+● Update(xin/xin-store/src/prune.rs)
+  ⎿  Added 16 lines
+      295                  conflicted.join(", ")
+      296              ))));
+      297          }
+      298 +        for j in kept.values().filter_map(obj) {              
+      299 +            let outputs = j                                   
+      300 +                .get("outputs")                               
+      301 +                .and_then(obj)                                
+      302 +                .into_iter()                                  
+      303 +                .flat_map(|o| o.values())                     
+      304 +                .filter_map(|v| match v {                     
+      305 +                    Value::Str(o) => Oh::parse(o).ok(),       
+      306 +                    _ => None,                                
+      307 +                });                                           
+      308 +            if job_ih(j).is_some_and(|ih| build_ihs.contains(&
+          +ih)) {                                                        
+      309 +                rebuildable.extend(outputs);                  
+      310 +            } else {                                          
+      311 +                stays.extend(outputs);                        
+      312 +            }                                                 
+      313 +        }                                                     
+      314 
+      315          // Objects and Nix paths, closed over references; a co
+           pied Nix import is an object.
+      316          let sources = Sources::strict(srcs.clone());
+● Bash(sed -i 's/        let mut conflicted = Vec::new();/        let mut
+      conflicted = Vec::new();\n        let mut build_ihs: BTreeSet<Ih> =
+      BTreeSet::new();/' xin-st…)
+  ⎿  Updated xin/xin-store/src/prune.rs +1
+      205          let mut rebuildable: BTreeSet<Oh> = BTreeSet::new();
+      206          let mut stays: BTreeSet<Oh> = own.into_iter().collect(
+           );
+      207          let mut conflicted = Vec::new();
+      208 +        let mut build_ihs: BTreeSet<Ih> = BTreeSet::new();    
+      209 
+      210          let mut records = BTreeSet::new();
+      211          let mut pruned = Pruned {
+
+● It compiles. Let me check the whole diff against what was committed, to make
+  sure nothing else was lost.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The diff is clean. Now the CLI flag and its summary line.
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/store/mod.rs'; s=open(p).read()…)
+  ⎿  xin-cli/src/store/pruned_clone.rs:62:        .pruned_clone(
+  ⎿  Updated xin/xin-cli/src/store/mod.rs +8
+      112          /// everything then. Their data must still be what the
+            build read.
+      113          #[arg(long)]
+      114          ingest_references: bool,
+      115 +        /// Leave out the outputs of build jobs: their records
+          +, results and manifests come                                  
+      116 +        /// along, their data doesn't. `xin build` in the clon
+          +e runs them again and compares                                
+      117 +        /// each with its result, so the clone checks that the
+          +y reproduce. Inputs, fetches and                              
+      118 +        /// netbuilds come along as always. Refused if a job's
+          + runs gave different outputs.                                 
+      119 +        #[arg(long)]                                          
+      120 +        minimal: bool,                                        
+      121      },
+      122      /// Where jobs' results are, compared with where the graph
+            wants them (`meta.store`).
+      123      #[command(subcommand)]
+     ...
+      182              targets,
+      183              snap,
+      184              ingest_references,
+      185 +            minimal,                                          
+      186          } => {
+      187              let s = cx.open()?;
+      188              let snap = snapshot::resolve_given(&s, snap.as_der
+           ef())?;
+     ...
+      193                  &targets,
+      194                  snap.as_ref(),
+      195                  ingest_references,
+      196 +                minimal,                                      
+      197              )?;
+      198          }
+      199          StoreCmd::Locations(cmd) => return locations::run(cx,
+           cmd),
+  ⎿  Updated xin/xin-cli/src/store/pruned_clone.rs +17 -1
+      23      targets: &[String],
+      24      given: Option<&Snap>,
+      25      ingest_references: bool,
+      26 +    minimal: bool,                                             
+      27  ) -> Res<()> {
+      28      let snap = match given {
+      29          Some(s) => *s,
+     ...
+      59      };
+      60      let others: Vec<&Store> = attached.iter().map(|(_, s)| s).c
+          ollect();
+      61      let p = store
+      61 -        .pruned_clone(dest, &snap, targets, &needed, &others, i
+         -ngest_references)                                              
+      62 +        .pruned_clone(                                         
+      63 +            dest,                                              
+      64 +            &snap,                                             
+      65 +            targets,                                           
+      66 +            &needed,                                           
+      67 +            &others,                                           
+      68 +            ingest_references,                                 
+      69 +            minimal,                                           
+      70 +        )                                                      
+      71          .pass()?;
+      72      if p.nix_roots > 0 {
+      73          // D-106: those paths stay in this host's Nix store onl
+          y.
+     ...
+      109          },
+      110          p.exec_records
+      111      );
+      112 +    if minimal {                                              
+      113 +        println!(                                             
+      114 +            "  {} job output(s) left out, {}: `xin build` ther
+          +e makes them again and compares",                             
+      115 +            p.left_out,                                       
+      116 +            human(p.left_out_bytes)                           
+      117 +        );                                                    
+      118 +    }                                                         
+      119      if p.pins_before > 0 {
+      120          println!(
+      121              "  {} of {} lock pin(s){}",
+
+● Now I'll switch the two tests over to --minimal instead of deleting objects by
+  hand. The conflict test can then also cover the refusal: a minimal clone
+  taken from a store that now has a conflict.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/prune.rs'; s=open(p).read()…)
+  ⎿          FAIL [   0.798s] (1/6) xin-cli::prune a_build_in_a_minimal_clo
+     ne_reproduces_its_results
+         test a_build_in_a_minimal_clone_reproduces_its_results ... FAILED
+     … +48 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/prune.rs +76 -42
+       5 
+       6  mod common;
+       7 
+       8 -use std::fs::Permissions;                                      
+       9 -use std::os::unix::fs::PermissionsExt;                         
+      10 -use std::path::Path;                                           
+       8 +use std::path::{Path, PathBuf};                                
+       9 
+      10  use common::{project, text, xin};
+      11  use fs_err as fs;
+     ...
+      302      );
+      303  }
+      304 
+      307 -/// Move a pruned clone into place as the project's store, the
+          -n take the outputs of `jobs`                                  
+      308 -/// out of `o/`, keeping their manifests and claims: a store w
+          -ith what checking needs but                                   
+      309 -/// not the data (the job outputs) itself.                    
+      310 -fn hollow(dir: &Path, clone: &str, jobs: &[&str]) {           
+      305 +/// Make the minimal clone of `targets` the project's store (t
+          +he full one goes to `full/`),                                 
+      306 +/// and start without a result view.                          
+      307 +fn minimal_clone(dir: &Path, targets: &[&str]) -> String {    
+      308 +    let mut args = vec!["store", "pruned-clone", "--minimal", 
+          +"minimal"];                                                   
+      309 +    args.extend(targets);                                     
+      310 +    let o = xin(dir, &args);                                  
+      311 +    let out = text(&o);                                       
+      312 +    assert!(o.status.success(), "{out}");                     
+      313      fs::rename(dir.join(".xin/store"), dir.join("full")).unwra
+           p();
+      312 -    fs::rename(dir.join(clone), dir.join(".xin/store")).unwrap
+          -();                                                           
+      313 -    for job in jobs {                                         
+      314 -        let o = xin(dir, &["job", "show", job]);              
+      315 -        let out = text(&o);                                   
+      316 -        assert!(o.status.success(), "{out}");                 
+      317 -        let line = out.lines().find(|l| l.starts_with("outputs
+          - ")).expect(&out);                                            
+      318 -        let object = dir.join(line.split_whitespace().last().u
+          -nwrap());                                                     
+      319 -        writable(&object);                                    
+      320 -        fs::remove_dir_all(&object).unwrap();                 
+      321 -        let manifest = dir.join(".xin/store/m").join(         
+      322 -            object                                            
+      323 -                .strip_prefix(dir.join(".xin/store/o"))       
+      324 -                .unwrap()                                     
+      325 -                .with_extension("json"),                      
+     … +119 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/prune.rs +6 -1
+      261                              .map(|(id, _)| id.clone()),
+      262                      );
+      263                  }
+      264 -                if recipe.as_ref().and_then(obj).and_then(|r| 
+          -str_of(r, "kind")) == Some("build") {                         
+      264 +                if recipe                                     
+      265 +                    .as_ref()                                 
+      266 +                    .and_then(obj)                            
+      267 +                    .and_then(|r| str_of(r, "kind"))          
+      268 +                    == Some("build")                          
+      269 +                {                                             
+      270                      build_ihs.insert(*ih);
+      271                  }
+      272              }
+  ⎿  (timeout 10m)
+
+● Two failures. The first is in my test: job show doesn't take ingest nodes. Now
+  the second:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A full pruned clone made from a minimal clone fails because the data was never
+  rebuilt there, and the error message is confusing; I'm checking exactly where
+  it breaks. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The closure walk refuses any object that isn't in o/. That also means a
+  --minimal clone of a minimal clone fails, and that case should work. Let me
+  read the walk.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The walk only needs manifests, so a pruned clone can follow objects whose data
+  is missing. I'll make it an error only when an object that must be copied
+  lacks its data, and name the job in the message. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/keep.rs'; s=open(p).read()…)
+  ⎿  476-
+     477:    pub fn manifest_path(&self, oh: &Oh) -> PathBuf {
+  ⎿  Updated xin/xin-store/src/keep.rs +14 -1
+      228              .or_else(|| s.iter().position(|s| s.available(oh))
+           )
+      229      }
+      230 
+      231 +    /// The first store with `oh`'s manifest but maybe not the
+          + object: one a minimal clone                                  
+      232 +    /// left out (D-144). A pruned clone follows its reference
+          +s all the same.                                               
+      233 +    pub fn described(&self, oh: &Oh) -> Option<usize> {       
+      234 +        self.stores                                           
+      235 +            .iter()                                           
+      236 +            .position(|s| s.manifest_path(oh).exists())       
+      237 +    }                                                         
+      238 +                                                              
+      239      /// `p`'s import record, from the first store that has one
+           .
+      240      pub fn nix_import(&self, p: &NixPath) -> Result<Option<Nix
+           Import>> {
+      241          if !self.strict {
+     ...
+      264          let mut out = vec![];
+      265          match item {
+      266              Item::Object(oh) => {
+      259 -                let Some(i) = self.find(oh) else {            
+      267 +                let found = self.find(oh);                    
+      268 +                let found = match self.strict {               
+      269 +                    true => found.or_else(|| self.described(oh
+          +)),                                                           
+      270 +                    false => found,                           
+      271 +                };                                            
+      272 +                let Some(i) = found else {                    
+      273                      return match self.strict {
+      274                          true => Err(Report::new(StoreError::Mi
+           ssingRef(*oh))),
+      275                          false => Ok(out),
+  ⎿  Updated xin/xin-store/src/prune.rs +26 -4
+      301                  conflicted.join(", ")
+      302              ))));
+      303          }
+      304 -        for j in kept.values().filter_map(obj) {              
+      305 -            let outputs = j                                   
+      304 +        // The job that made each output, for errors.         
+      305 +        let mut made_by: BTreeMap<Oh, String> = BTreeMap::new(
+          +);                                                            
+      306 +        for (id, j) in kept.iter().filter_map(|(id, j)| Some((
+          +id, obj(j)?))) {                                              
+      307 +            let outputs: Vec<Oh> = j                          
+      308                  .get("outputs")
+      309                  .and_then(obj)
+      310                  .into_iter()
+     ...
+      312                  .filter_map(|v| match v {
+      313                      Value::Str(o) => Oh::parse(o).ok(),
+      314                      _ => None,
+      313 -                });                                           
+      315 +                })                                            
+      316 +                .collect();                                   
+      317 +            for oh in &outputs {                              
+      318 +                made_by.entry(*oh).or_insert_with(|| id.clone(
+          +));                                                           
+      319 +            }                                                 
+      320              if job_ih(j).is_some_and(|ih| build_ihs.contains(&
+           ih)) {
+      321                  rebuildable.extend(outputs);
+      322              } else {
+     ...
+      350          let mut src_of: BTreeMap<Oh, usize> = BTreeMap::new();
+      351          let mut deps: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new();
+      352          for oh in closure.objects {
+      347 -            let si = sources.find(&oh).ok_or(StoreError::Missi
+          -ngRef(oh))?;                                                  
+      353 +            let si = sources                                  
+      354 +                .find(&oh)                                    
+      355 +                .or_else(|| sources.described(&oh))           
+      356 +                .ok_or(StoreError::MissingRef(oh))?;          
+      357              let mut d = srcs[si].refs(&oh)?;
+      358              for p in srcs[si].nix_refs(&oh)? {
+      359                  if let Some(NixImport {
+     ...
+      381          let copied: BTreeSet<Oh> = copied.into_iter().collect(
+           );
+      382          let (order, left_out): (Vec<Oh>, Vec<Oh>) =
+      383              order.into_iter().partition(|oh| copied.contains(o
+           h));
+      384 +        // To copy, but only its manifest is here: a minimal c
+          +lone's, not built again yet.                                  
+      385 +        let absent: Vec<String> = order                       
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/prune.rs -1
+      360          assert!(!object.exists(), "{job}: {}", object.display(
+           ));
+      361          assert!(manifest_of(dir, &object).exists(), "{job}");
+      362      }
+      363 -    assert!(output_of(dir, "r1").exists());                   
+      363 
+      364      // What reads only results, records and manifests works wi
+           thout the data.
+      365      let o = xin(dir, &["check", "report"]);
+
+● Now the tests: test 1 gets a clone-of-a-clone section, and test 2 drops its
+  wrong final assertion.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/prune.rs'; s=open(p).read()…)
+  ⎿          PASS [   0.343s] (1/6) xin-cli::prune a_pruned_clone_needs_eve
+     ry_result
+             PASS [   0.609s] (2/6) xin-cli::prune references_stay_referenc
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/prune.rs +15 -12
+      379      assert!(o.status.success(), "{}", text(&o));
+      380      assert!(manifest_of(dir, &output_of(dir, "c")).exists());
+      381 
+      382 +    // It clones as a minimal clone again, not as a full one: 
+          +the data isn't here.                                          
+      383 +    let o = xin(dir, &["store", "pruned-clone", "--minimal", "
+          +again", "c"]);                                                
+      384 +    assert!(o.status.success(), "{}", text(&o));              
+      385 +    let o = xin(dir, &["store", "pruned-clone", "full-again", 
+          +"c"]);                                                        
+      386 +    let out = text(&o);                                       
+      387 +    assert!(!o.status.success(), "{out}");                    
+      388 +    assert!(                                                  
+      389 +        out.contains("only described (a minimal clone?): the o
+          +utputs of a, c"),                                             
+      390 +        "{out}"                                               
+      391 +    );                                                        
+      392 +    assert!(!dir.join("full-again").exists());                
+      393 +                                                              
+      394      // A plain build runs both jobs again, gets their results,
+            and puts them back.
+      395      let o = xin(dir, &["build"]);
+      396      let out = text(&o);
+     ...
+      417      let out = text(&o);
+      418      assert!(o.status.success(), "{out}");
+      419      assert!(out.contains("2 reproduced before"), "{out}");
+      420 +    // Now it holds everything: a full clone works.           
+      421 +    let o = xin(dir, &["store", "pruned-clone", "full-again", 
+          +"c"]);                                                        
+      422 +    assert!(o.status.success(), "{}", text(&o));              
+      423  }
+      424 
+      425  #[test]
+     ...
+      480          "{out}"
+      481      );
+      482      assert!(!dir.join("again").exists());
+      468 -    let o = xin(                                              
+      469 -        dir,                                                  
+      470 -        &[                                                    
+      471 -            "store",                                          
+      472 -            "pruned-clone",                                   
+      473 -            "again",                                          
+      474 -            "--snap",                                         
+      475 -            "HEAD~2",                                         
+      476 -            "after",                                          
+      477 -        ],                                                    
+     … +3 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It's only the order of the job names. I'll sort them.
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿       Summary [   5.359s] 326 tests run: 326 passed, 2 skipped
+  ⎿  Updated xin/xin-store/src/prune.rs +2
+      386              .iter()
+      387              .filter(|oh| sources.find(oh).is_none())
+      388              .map(|oh| made_by.get(oh).map_or_else(|| oh.to_str
+           ing(), Clone::clone))
+      389 +            .collect::<BTreeSet<_>>()                         
+      390 +            .into_iter()                                      
+      391              .collect();
+      392          if !absent.is_empty() {
+      393              return Err(Report::new(StoreError::Invalid(format!
+           (
+  ⎿  (timeout 10m)
+
+● All 326 tests pass and clippy is clean. Now the docs: a design entry, the
+  publish how-to, the regenerated CLI reference and the questions log.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cat >> docs/design.md <<'EOF'…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     docs/api_questions.md                 |   3 +-
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +28
+      4382  - **Output:** `xin store gc` counts the collected ones (`inge
+            sted:  N unused object(s) deleted:
+      4383    still unchanged at their source`); the warning lists only t
+            hose whose source changed or is
+      4384    gone.
+      4385 +                                                             
+      4386 +**D-144. A minimal pruned clone: what checking a build needs,
+           + without the build's outputs**                               
+      4387 +(implemented: `minimal` in `Store::pruned_clone`, `xin-store/
+           +src/prune.rs`; `Sources::described`                          
+      4388 +in `xin-store/src/keep.rs`; `xin store pruned-clone --minimal
+           +`; the tests in                                              
+      4389 +`xin-cli/tests/prune.rs`; refines D-100, uses D-1). A full pr
+           +uned clone hands over the results; a                         
+      4390 +minimal one hands over the claims, so that someone else can c
+           +heck them. `xin build` in it                                 
+      4391 +reproduces the results (or stops where they don't), with no s
+           +pecial mode: a claim whose outputs                           
+      4392 +aren't in `o/` is not a hit, the job runs, and its outputs ar
+           +e claimed against the existing claim                         
+      4393 +(D-93's "forgotten inputs are built again, which compares the
+           +m too").                                                     
+      4394 +- **Left out:** the outputs of the kept jobs whose recipe is 
+           +a `build` (placed ones included). Their                      
+      4395 +  manifest (with `.tree`) and `p/` entries are copied, so `xi
+           +n check diff` can name the files that                        
+      4396 +  differ, and the claim, recipe, execution record and logs as
+           + in any pruned clone.                                        
+      4397 +- **Kept:** everything that can't be made again by running a 
+           +recipe: ingested data, references                            
+      4398 +  (as references unless `--ingest-references`), fetch and net
+           +build outputs, `literal` outputs, Nix                        
+      4399 +  imports and archives, and the snapshot's own objects (graph
+           +, lock, sources). An object that is                          
+      4400 +  also one of these (an ingest with a job output's bytes) is 
+           +kept, as is anything a kept object                           
+      4401 +  references, so the clone still holds every object its objec
+           +ts reference.                                                
+      4402 +- **Refused with a conflict:** if any kept job's IH has a con
+           +flict marker, the clone's build would                        
+      4403 +  stop at it; the jobs must be made deterministic first. A fu
+           +ll clone still takes conflicts along.                        
+      4404 +- **The store's rule is relaxed by one case:** a manifest wit
+           +hout its object, which was already                           
+      4405 +  read as "absent" (`has_object` wants both) and which commit
+           +ting the object again repairs. A                             
+      4406 +  pruned clone's closure walk follows such an object's refere
+           +nces from its manifest; a full                               
+      4407 +  clone of a minimal clone is refused (by job: "not in this s
+           +tore, only described"), a minimal                            
+      4408 +  one of it works. GC leaves the manifests alone.            
+      4409 +- **The evidence comes along:** the claim's execution record 
+           +is the author's run; the                                     
+      4410 +  reviewer's build adds one, so `xin check report` counts eve
+           +ry job it ran as reproduced.                                 
+      4411 +- **Not done:** `xin job show` lists a left-out output's path
+           + without saying it is absent, and                            
+      4412 +  `xin snapshot link` says "only on a remote?" for it.       
+  ⎿  Updated docs/content/how-to/publish.md +19
+      43  ```
+      44 
+      45  The data must still be what the build read; if it changed, buil
+          d again first.
+      46 +                                                               
+      47 +## A clone to check your results with                          
+      48 +                                                               
+      49 +A pruned clone hands over the results. To let someone check tha
+         +t they reproduce, hand over the                                
+      50 +claims instead:                                                
+      51 +                                                               
+      52 +```console                                                     
+      53 +$ xin store pruned-clone --minimal ../check-store figures      
+      54 +```                                                            
+      55 +                                                               
+      56 +It leaves out the outputs of build jobs and keeps everything el
+         +se: the input data, the                                        
+      57 +downloads, the tools, the recipes, the logs, and for each resul
+         +t its hashes, down to every                                    
+      58 +file. With the clone as a project's store and the project's sou
+         +rces, `xin build figures` runs                                 
+      59 +every job again and compares each output with the result: `same
+         + output as before`, or a                                       
+      60 +`CONFLICT`, where the build stops. Afterwards `xin check report
+         +` lists every job it ran as                                    
+      61 +reproduced, and the store holds everything, like a full clone. 
+      62 +                                                               
+      63 +A job whose runs already gave different outputs can't be in a m
+         +inimal clone: make it                                          
+      64 +deterministic first. Referenced data is a reference here too; `
+         +--ingest-references` puts it in.                               
+  ⎿  Updated docs/api_questions.md +2 -1
+      1168    the job's result. Until 2026-12 the build that found the co
+            nflict still ran them; only the
+      1169    next build blocked. `xin check report` and `xin check diff`
+             work without the objects, since
+      1170    they read claims, execution records and manifests; `xin sna
+            pshot link` leaves such a job out.
+      1171 -  So a pruned clone without the job outputs is something a pl
+           -ain `xin build` checks.                                      
+      1171 +  So a pruned clone without the job outputs is something a pl
+           +ain `xin build` checks:                                      
+      1172 +  `xin store pruned-clone --minimal` makes one (D-144).      
+      1173  - **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`look
+            up_wave`), `xin-store/src/store.rs`
+      1174    (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`re
+            sult`), `xin-graph/src/eval/mod.rs`
+      1175    (`Status::ok`), `xin-cli/tests/prune.rs`.
+  ⎿  Updated docs/content/reference/cli.md +6
+      1351            Copy the data of references into the new store, as
+            ingested inputs: the store holds
+      1352            everything then. Their data must still be what the
+            build read
+      1353 
+      1354 +      --minimal                                              
+      1355 +          Leave out the outputs of build jobs: their records,
+           + results and manifests come along,                           
+      1356 +          their data doesn't. `xin build` in the clone runs t
+           +hem again and compares each with its                         
+      1357 +          result, so the clone checks that they reproduce. In
+           +puts, fetches and netbuilds come along                       
+      1358 +          as always. Refused if a job's runs gave different o
+           +utputs                                                       
+      1359 +                                                             
+      1360        --no-status
+      1361            No status line at the bottom of the terminal (`buil
+            d`, `watch`, `check`)
+      1362 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin store pruned-clone --minimal now works and is committed with jj. All 326
+  tests pass and clippy has no warnings.
+
+  $ xin store pruned-clone --minimal ../check-store figures
+  ../check-store: snapshot 02b3f31d (cut from 42cc8ed2), 4 of 4 job(s), what
+  figures needs
+    3 object(s), 1.3 MiB; 0 Nix path(s); 2 execution record(s)
+    2 job output(s) left out, 24 B: `xin build` there makes them again and
+  compares
+
+  Left out: the outputs of jobs whose recipe is a build. Their manifest (with
+  .tree), p/ entries, claim, recipe, run record and logs still come along.
+  That's enough for check report and for check diff to name the files that
+  differ.
+
+  Kept: everything a recipe can't make again: ingested data, references (still
+  as references unless you add --ingest-references), fetch and netbuild outputs,
+  literals, Nix paths, and the snapshot's graph, lock and sources. An object is
+  also kept if a kept object references it, so the clone never holds an object
+  whose references are missing.
+
+  Refused: if any of the jobs has a conflict. The message names the jobs and
+  says to make them deterministic first.
+
+  Something I found along the way
+
+  A pruned clone made from a minimal clone, before anything was rebuilt in it,
+  failed with a confusing error about an uncommitted object. Now:
+  - a --minimal clone of a minimal clone works, because the closure walk follows
+    a left-out object through its manifest;
+  - a full clone of one is refused with "not in this store, only described (a
+    minimal clone?): the outputs of a, c. xin build makes them again; or clone
+    with --minimal";
+  - after a xin build in it, a full clone works.
+
+  Tests
+
+  Two tests in xin-cli/tests/prune.rs now use the flag:
+  - a_build_in_a_minimal_clone_reproduces_its_results checks that the outputs
+    are gone while their manifests stay, that check report, check diff, snapshot
+    link and gc work, and the clone-of-a-clone behaviour above. It then builds,
+    and checks that both jobs show "same output as before" and count as
+    reproduced, and that a full clone works afterwards.
+  - a_build_that_finds_a_conflict_runs_nothing_that_uses_it covers the conflict
+    found by the build, the blocking on the next build, and --minimal being
+    refused once there's a conflict.
+
+  Docs
+
+  - D-144 in docs/design.md.
+  - A new section in how-to/publish.md, "A clone to check your results with".
+  - The regenerated CLI reference.
+  - A pointer to the flag in api_questions.md.
+
+  Not done
+
+  - xin job show lists a left-out output's path without saying it's missing.
+  - snapshot link says "only on a remote?" for a left-out output, when it should
+    say to build first.
+  - No test covers a fetch or netbuild output being kept; I only reasoned
+    through those from the recipe kinds.
+
+✻ Cooked for 4m 17s · done 2:32 PM
+
+※ recap: We're building a way to export a store others can use to check your results: `xin store pruned-clone --minimal` is done, tested and committed. Next is clearer wording in `job show` and `snapshot link` for outputs that need rebuilding. (turn off recaps in /config)
+
+❯ I think we should rename this to --no-outputs, and have --minimal be the      
+  truly 'reproduces, even down to fetches and references' case. It's a          
+  different question. Current one checks the builds, the new one the fetches.   
+  Or do we teach 'xin check inputs' to do that?                                 
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I agree they're different questions, and I'd split them by what the reviewer
+  has to bring rather than by builds vs fetches. That gives three tiers, and
+  only the last one needs xin check inputs.
+
+  ┌──────────────────────┬──────────────────────┬──────────────────────────┐
+  │       Left out       │    Reviewer needs    │   What a build in the    │
+  │                      │                      │       clone checks       │
+  ├──────────────────────┼──────────────────────┼──────────────────────────┤
+  │ build outputs        │ CPU time             │ the jobs reproduce       │
+  │ (current flag)       │                      │                          │
+  ├──────────────────────┼──────────────────────┼──────────────────────────┤
+  │ + fetches, netbuilds │ network, sources     │ the downloads still      │
+  │                      │ still online         │ match their pins         │
+  ├──────────────────────┼──────────────────────┼──────────────────────────┤
+  │ + ingests,           │ their own copy of    │ nothing, unless we add   │
+  │ references           │ the data             │ something                │
+  └──────────────────────┴──────────────────────┴──────────────────────────┘
+
+  Tier 2 already works with a plain xin build. In xin-sandbox/src/fetch.rs, a
+  pinned fetch whose object isn't available is downloaded again and checked
+  against the pin. A netbuild reruns with its pin as the expected output. So
+  leaving those outputs out needs no new check. The build fails on a mismatch,
+  and that is the honest answer. This tier only changes what pruned-clone
+  copies.
+
+  Tier 3 is where a build stays silent. Ingested data has no recipe and no pin,
+  only its OH in the snapshot. If the reviewer brings different data, it gets a
+  new OH. Every job downstream then gets a new IH with no claim to compare
+  against. Everything builds fresh, unchecked, and the build shows ✔. So that
+  question needs its own command. xin check inputs would hash the ingests and
+  references as they resolve now and compare them with the snapshot's OHs. With
+  the stat cache that's cheap. For fetches it would do what --include fetches
+  already does. A reviewer runs it first and then builds.
+
+  Naming
+
+  Rather than --no-outputs plus a --minimal with a different meaning, I'd use
+  one flag with the same kind names xin check already uses:
+
+  --leave-out builds                     # today's flag
+  --leave-out builds,netbuilds,fetches   # needs the network
+  --leave-out ...,ingests,references     # reviewer brings the data; pair with 
+  `xin check inputs`
+  --minimal                              # shorthand: everything a build can 
+  verify by itself
+
+  --no-outputs is also slightly wrong once fetches are in play, because fetch
+  results are outputs too. With --leave-out, each tier is a list of kinds, and
+  --minimal has one clear meaning: everything left out that a build can still
+  verify by itself.
+
+  The ingest tier is worth having for large public datasets. You don't ship 2 TB
+  of reads; the reviewer downloads them from the archive, and check inputs
+  confirms the download is the same data before an expensive rebuild starts.
+
+  My recommendation is --leave-out with --minimal as the shorthand, implementing
+  builds, netbuilds and fetches now. Ingests and references would follow
+  together with xin check inputs. Shall I go ahead with that, or do you prefer
+  the two named flags?
+
+✻ Crunched for 40s · done 2:53 PM
+
+※ recap: We're building pruned-clone exports that let others check your results; `--minimal` (build outputs left out) is committed. Next, you choose: `--leave-out <kinds>` with `--minimal` as shorthand, or your two named flags, before I implement. (turn off recaps in /config)
+
+❯ wouldn't tier 3 just be 'xin cehck --include inputs'  then?.                  
+  --leave-out is a good idea. Not a fan of rsync style '--this flag is          
+  ten-other-flags', hm                                                          
+● Yes, that works, and it fits what check already does. A check reruns a job and
+  compares the result with the snapshot. For a fetch, "rerun" means download
+  again and compare with the pin. For an ingest or a reference, it means read
+  the source again and compare its OH with the snapshot's. So these become two
+  more kinds for --include, ingests and references, next to builds, netbuilds,
+  fetches and placed.
+
+  Check also already covers the case I was worried about: if the reviewer's data
+  is different, the jobs downstream get new recipes, and check skips them with
+  "its recipe isn't the one checked". A build would just run them. So xin check 
+  --include ingests,references on a clone without builds checks the data first
+  and then each job built from it, in one command.
+
+  On naming, I'll drop --minimal. --leave-out takes the same kind names as
+  check, so the two commands mirror each other:
+
+  xin store pruned-clone --leave-out builds,fetches  ../kit figures
+  xin check --include fetches                         # in the kit: downloads, 
+  then rebuilds and compares
+
+  I'll do --leave-out builds,netbuilds,fetches now, plus a fetch test.
+  ingests/references need the check side first, so I'll do them as a second
+  step. First the fetch test setup:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the change itself: the boolean becomes a set of recipe kinds (build,
+  netbuild, fetch).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The script stopped before writing anything, because cargo fmt had reformatted
+  that block. Let me see the current text.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿  ok
+  ⎿  Updated xin/xin-store/src/prune.rs +1 -6
+      261                              .map(|(id, _)| id.clone()),
+      262                      );
+      263                  }
+      264 -                if recipe                                     
+      265 -                    .as_ref()                                 
+      266 -                    .and_then(obj)                            
+      267 -                    .and_then(|r| str_of(r, "kind"))          
+      268 -                    == Some("build")                          
+      269 -                {                                             
+      264 +                if recipe.as_ref().and_then(obj).and_then(|r| 
+          +str_of(r, "kind")) == Some("build") {                         
+      265                      build_ihs.insert(*ih);
+      266                  }
+      267              }
+
+● Now the same rename script again:
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/prune.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-store/src/prune.rs +28 -24
+       7  //! references (D-62) stay references. Not copied: other snapsh
+          ots, bookmarks, clones,
+       8  //! checks, failed attempts, other attempts' records, project r
+          oots, caches.
+       9  //!
+      10 -//! A minimal clone leaves out the outputs of build jobs: their
+         - manifests, claims and                                         
+      11 -//! records come along, so a build in the clone runs them again
+         - and compares (D-144).                                         
+      10 +//! A clone can leave out the outputs of jobs of some kinds (bu
+         +ilds, netbuilds, fetches): their                               
+      11 +//! manifests, claims and records come along, so a build or che
+         +ck in the clone makes them again                               
+      12 +//! and compares (D-144).                                      
+      13 
+      14  use std::collections::{BTreeMap, BTreeSet};
+      15  use std::io;
+     ...
+      55      /// Nix GC root links made (Nix must be told of them: they 
+          are new paths).
+      56      pub nix_roots: usize,
+      57      pub exec_records: usize,
+      57 -    /// Build outputs left out (`minimal`): their manifests onl
+         -y. And their bytes.                                            
+      58 +    /// Job outputs left out (`leave_out`): their manifests onl
+         +y. And their bytes.                                            
+      59      pub left_out: usize,
+      60      pub left_out_bytes: u64,
+      61  }
+     ...
+      88      /// used. On failure, `dest` is removed again.
+      89      /// `targets`: what the clone is for (as `xin build` takes 
+          them), recorded as its
+      90      /// snapshot's targets, so that its view (`xin snapshot lin
+          k`) is what was cloned.
+      90 -    /// With `minimal`, the outputs of build jobs are left out 
+         -(D-144): only their manifests                                  
+      91 -    /// come along, unless a kept object needs them. Refused if
+         - any of the jobs has a                                         
+      92 -    /// conflict: the clone's build would stop there.          
+      91 +    /// `leave_out`: recipe kinds (`build`, `netbuild`, `fetch`
+         +) whose jobs' outputs are left                                 
+      92 +    /// out (D-144): only their manifests come along, unless a 
+         +kept object needs them. Refused                                
+      93 +    /// if any of those jobs has a conflict: the clone's build 
+         +would stop there.                                              
+      94      #[allow(clippy::too_many_arguments)]
+      95      pub fn pruned_clone(
+      96          &self,
+     ...
+      100          jobs: &BTreeSet<String>,
+      101          others: &[&Store],
+      102          ingest_references: bool,
+      102 -        minimal: bool,                                        
+      103 +        leave_out: &BTreeSet<&str>,                           
+      104      ) -> Result<Pruned> {
+      104 -        let mut plan = Plan::make(self, snap, jobs, others, mi
+          -nimal)?;                                                      
+      105 +        let mut plan = Plan::make(self, snap, jobs, others, le
+          +ave_out)?;                                                    
+      106          plan.ingest_references = ingest_references;
+     … +100 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/keep.rs +1 -1
+      228              .or_else(|| s.iter().position(|s| s.available(oh))
+           )
+      229      }
+      230 
+      231 -    /// The first store with `oh`'s manifest but maybe not the
+          - object: one a minimal clone                                  
+      231 +    /// The first store with `oh`'s manifest but maybe not the
+          + object: one a pruned clone                                   
+      232      /// left out (D-144). A pruned clone follows its reference
+           s all the same.
+      233      pub fn described(&self, oh: &Oh) -> Option<usize> {
+      234          self.stores
+  ⎿  Updated xin/xin-cli/src/store/mod.rs +8 -8
+      112          /// everything then. Their data must still be what the
+            build read.
+      113          #[arg(long)]
+      114          ingest_references: bool,
+      115 -        /// Leave out the outputs of build jobs: their records
+          -, results and manifests come                                  
+      116 -        /// along, their data doesn't. `xin build` in the clon
+          -e runs them again and compares                                
+      117 -        /// each with its result, so the clone checks that the
+          -y reproduce. Inputs, fetches and                              
+      118 -        /// netbuilds come along as always. Refused if a job's
+          - runs gave different outputs.                                 
+      119 -        #[arg(long)]                                          
+      120 -        minimal: bool,                                        
+      115 +        /// Leave out the outputs of these kinds of job: `buil
+          +ds`, `netbuilds`, `fetches`                                   
+      116 +        /// (repeatable or comma-separated). Their records, re
+          +sults and manifests come along,                               
+      117 +        /// their data doesn't: `xin build` or `xin check` in 
+          +the clone makes them again and                                
+      118 +        /// compares. Refused if a job's runs gave different o
+          +utputs.                                                       
+      119 +        #[arg(long, value_enum, value_delimiter = ',')]       
+      120 +        leave_out: Vec<pruned_clone::LeaveOut>,               
+      121      },
+      122      /// Where jobs' results are, compared with where the graph
+            wants them (`meta.store`).
+      123      #[command(subcommand)]
+     ...
+      182              targets,
+      183              snap,
+      184              ingest_references,
+      185 -            minimal,                                          
+      185 +            leave_out,                                        
+      186          } => {
+      187              let s = cx.open()?;
+      188              let snap = snapshot::resolve_given(&s, snap.as_der
+           ef())?;
+     ...
+      193                  &targets,
+      194                  snap.as_ref(),
+      195                  ingest_references,
+      196 -                minimal,                                      
+      196 +                &leave_out,                                   
+      197              )?;
+      198          }
+      199          StoreCmd::Locations(cmd) => return locations::run(cx,
+           cmd),
+  ⎿  Updated xin/xin-cli/src/store/pruned_clone.rs +26 -3
+      14  use crate::format::snap8;
+      15  use crate::snapshot::jobs;
+      16 
+      17 +/// Kinds of job whose outputs a clone can leave out (D-144); n
+         +amed as `xin check` names them.                                
+      18 +#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, cl
+         +ap::ValueEnum)]                                                
+      19 +pub enum LeaveOut {                                            
+      20 +    /// Build jobs                                             
+      21 +    Builds,                                                    
+      22 +    /// Netbuilds: made again, compared with their pin         
+      23 +    Netbuilds,                                                 
+      24 +    /// Fetches: downloaded again, compared with their pin     
+      25 +    Fetches,                                                   
+      26 +}                                                              
+      27 +                                                               
+      28 +impl LeaveOut {                                                
+      29 +    /// The kind in their recipes.                             
+      30 +    fn recipe_kind(self) -> &'static str {                     
+      31 +        match self {                                           
+      32 +            LeaveOut::Builds => "build",                       
+      33 +            LeaveOut::Netbuilds => "netbuild",                 
+      34 +            LeaveOut::Fetches => "fetch",                      
+      35 +        }                                                      
+      36 +    }                                                          
+      37 +}                                                              
+      38 +                                                               
+      39  /// Clone into `dest` what building `targets` (as `xin build` t
+          akes them; none: what a plain
+      40  /// build builds) needs in snapshot `given` (default: the lates
+          t build).
+      41  pub fn pruned_clone(
+     ...
+      45      targets: &[String],
+      46      given: Option<&Snap>,
+      47      ingest_references: bool,
+      26 -    minimal: bool,                                             
+      48 +    leave_out: &[LeaveOut],                                    
+      49  ) -> Res<()> {
+      50 +    let leave_out: BTreeSet<&str> = leave_out.iter().map(|k| k.
+         +recipe_kind()).collect();                                      
+      51      let snap = match given {
+      52          Some(s) => *s,
+      53          None => store
+     ...
+      89              &needed,
+      90              &others,
+     … +14 lines (ctrl+o to expand)
+
+● It builds. Before relying on recipe kinds, I'll confirm that netbuilds and
+  fetches store a recipe in d/ with kind netbuild / fetch.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Both confirmed. Now the tests: switch to --leave-out builds, and add one for
+  --leave-out builds,fetches. It downloads again from a file:// URL and is
+  refused when the served content changes.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/prune.rs'; s=open(p).read()…)
+  ⎿          FAIL [   0.385s] (1/7) xin-cli::prune a_clone_without_download
+     s_downloads_them_again_and_compares
+             PASS [   0.552s] (2/7) xin-cli::prune a_pruned_clone_needs_eve
+     … +26 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/prune.rs +68 -13
+      302      );
+      303  }
+      304 
+      305 -/// Make the minimal clone of `targets` the project's store (t
+          -he full one goes to `full/`),                                 
+      306 -/// and start without a result view.                          
+      307 -fn minimal_clone(dir: &Path, targets: &[&str]) -> String {    
+      308 -    let mut args = vec!["store", "pruned-clone", "--minimal", 
+          -"minimal"];                                                   
+      305 +/// Make a clone of `targets` that leaves out the outputs of `
+          +kinds` the project's store (the                               
+      306 +/// full one goes to `full/`), and start without a result view
+          +.                                                             
+      307 +fn clone_without(dir: &Path, kinds: &str, targets: &[&str]) ->
+          + String {                                                     
+      308 +    let mut args = vec!["store", "pruned-clone", "--leave-out"
+          +, kinds, "kit"];                                              
+      309      args.extend(targets);
+      310      let o = xin(dir, &args);
+      311      let out = text(&o);
+      312      assert!(o.status.success(), "{out}");
+      313      fs::rename(dir.join(".xin/store"), dir.join("full")).unwra
+           p();
+      314 -    fs::rename(dir.join("minimal"), dir.join(".xin/store")).un
+          -wrap();                                                       
+      314 +    fs::rename(dir.join("kit"), dir.join(".xin/store")).unwrap
+          +();                                                           
+      315      fs::remove_dir_all(dir.join("results")).unwrap();
+      316      out
+      317  }
+     ...
+      336  }
+      337 
+      338  #[test]
+      339 -fn a_build_in_a_minimal_clone_reproduces_its_results() {      
+      339 +fn a_build_in_a_clone_without_build_outputs_reproduces_them() 
+          +{                                                             
+      340      if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+      341          return;
+      342      }
+     ...
+      351      );
+      352      let o = xin(dir, &["build"]);
+      353      assert!(o.status.success(), "{}", text(&o));
+      354 -    let out = minimal_clone(dir, &["c"]);                     
+      354 +    let out = clone_without(dir, "builds", &["c"]);           
+      355      assert!(out.contains("2 job output(s) left out"), "{out}")
+           ;
+      356 
+      357      // The job outputs are manifests only; the inputs are ther
+           e.
+     ...
+      379      assert!(o.status.success(), "{}", text(&o));
+      380      assert!(manifest_of(dir, &output_of(dir, "c")).exists());
+      381 
+     … +95 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● The build of one target writes its view to results-use/, not results/. I'll
+  make the helper tolerate that.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/prune.rs'; s=open(p).read()…)
+  ⎿       Summary [   2.462s] 7 tests run: 7 passed, 0 skipped
+  ⎿  Updated xin/xin-cli/tests/prune.rs +3 -1
+      312      assert!(o.status.success(), "{out}");
+      313      fs::rename(dir.join(".xin/store"), dir.join("full")).unwra
+           p();
+      314      fs::rename(dir.join("kit"), dir.join(".xin/store")).unwrap
+           ();
+      315 -    fs::remove_dir_all(dir.join("results")).unwrap();         
+      315 +    if dir.join("results").exists() {                         
+      316 +        fs::remove_dir_all(dir.join("results")).unwrap();     
+      317 +    }                                                         
+      318      out
+      319  }
+      320 
+  ⎿  (timeout 10m)
+
+● All 7 pass. Let me look at what a reviewer actually sees when a download
+  doesn't match its pin.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That's clear: expected and got hashes, and use is skipped. Now the full suite,
+  clippy and the docs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  docs/design.md:562:  serialization. That keeps diffs minimal and makes
+      VCS merge conflicts rare and local.
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +32 -20
+      4383    still unchanged at their source`); the warning lists only t
+            hose whose source changed or is
+      4384    gone.
+      4385 
+      4386 -**D-144. A minimal pruned clone: what checking a build needs,
+           - without the build's outputs**                               
+      4387 -(implemented: `minimal` in `Store::pruned_clone`, `xin-store/
+           -src/prune.rs`; `Sources::described`                          
+      4388 -in `xin-store/src/keep.rs`; `xin store pruned-clone --minimal
+           -`; the tests in                                              
+      4389 -`xin-cli/tests/prune.rs`; refines D-100, uses D-1). A full pr
+           -uned clone hands over the results; a                         
+      4390 -minimal one hands over the claims, so that someone else can c
+           -heck them. `xin build` in it                                 
+      4391 -reproduces the results (or stops where they don't), with no s
+           -pecial mode: a claim whose outputs                           
+      4392 -aren't in `o/` is not a hit, the job runs, and its outputs ar
+           -e claimed against the existing claim                         
+      4393 -(D-93's "forgotten inputs are built again, which compares the
+           -m too").                                                     
+      4394 -- **Left out:** the outputs of the kept jobs whose recipe is 
+           -a `build` (placed ones included). Their                      
+      4395 -  manifest (with `.tree`) and `p/` entries are copied, so `xi
+           -n check diff` can name the files that                        
+      4396 -  differ, and the claim, recipe, execution record and logs as
+           - in any pruned clone.                                        
+      4397 -- **Kept:** everything that can't be made again by running a 
+           -recipe: ingested data, references                            
+      4398 -  (as references unless `--ingest-references`), fetch and net
+           -build outputs, `literal` outputs, Nix                        
+      4399 -  imports and archives, and the snapshot's own objects (graph
+           -, lock, sources). An object that is                          
+      4400 -  also one of these (an ingest with a job output's bytes) is 
+           -kept, as is anything a kept object                           
+      4401 -  references, so the clone still holds every object its objec
+           -ts reference.                                                
+      4402 -- **Refused with a conflict:** if any kept job's IH has a con
+           -flict marker, the clone's build would                        
+      4403 -  stop at it; the jobs must be made deterministic first. A fu
+           -ll clone still takes conflicts along.                        
+      4386 +**D-144. A pruned clone can leave out job outputs: what check
+           +ing a build needs, without the                               
+      4387 +build's outputs** (implemented: `leave_out` in `Store::pruned
+           +_clone`, `xin-store/src/prune.rs`;                           
+      4388 +`Sources::described` in `xin-store/src/keep.rs`; `xin store p
+           +runed-clone --leave-out <kinds>`;                            
+      4389 +the tests in `xin-cli/tests/prune.rs`; refines D-100, uses D-
+           +1). A full pruned clone hands over                           
+      4390 +the results; one that leaves out outputs hands over the claim
+           +s, so that someone else can check                            
+      4391 +them. `xin build` in it reproduces the results (or stops wher
+           +e they don't), with no special                               
+      4392 +mode: a claim whose outputs aren't in `o/` is not a hit, the 
+           +job runs, and its outputs are                                
+      4393 +claimed against the existing claim (D-93's "forgotten inputs 
+           +are built again, which compares                              
+      4394 +them too"); a pinned fetch whose object is gone is downloaded
+           + again and checked against its pin.                          
+      4395 +- **`--leave-out <kinds>`**, named as `xin check --include` n
+           +ames them, one question each:                                
+      4396 +  `builds` (do the jobs reproduce? the reviewer needs CPU), `
+           +netbuilds` and `fetches` (do the                             
+      4397 +  downloads still give their pins? the reviewer needs the net
+           +work and the sources still up).                              
+      4398 +  No shorthand for several kinds: each is a different questio
+           +n, so it is spelled out.                                     
+      4399 +- **Left out:** the outputs of the kept jobs whose recipe kin
+           +d is one of those (`build`, placed                           
+      4400 +  ones included; `netbuild`; `fetch`). Their manifest (with `
+           +.tree`) and `p/` entries are copied,                         
+      4401 +  so `xin check diff` can name the files that differ, and the
+           + claim, recipe, execution record and                         
+      4402 +  logs as in any pruned clone.                               
+      4403 +- **Kept:** everything else: ingested data, references (as re
+           +ferences unless                                              
+      4404 +  `--ingest-references`), `literal` outputs, Nix imports and 
+           +archives, the snapshot's own objects                         
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/publish.md +8 -4
+      47  ## A clone to check your results with
+      48 
+      49  A pruned clone hands over the results. To let someone check tha
+          t they reproduce, hand over the
+      50 -claims instead:                                                
+      50 +claims instead, and leave the outputs out:                     
+      51 
+      52  ```console
+      53 -$ xin store pruned-clone --minimal ../check-store figures      
+      53 +$ xin store pruned-clone --leave-out builds ../check-store figu
+         +res                                                            
+      54  ```
+      55 
+      56  It leaves out the outputs of build jobs and keeps everything el
+          se: the input data, the
+     ...
+      60  `CONFLICT`, where the build stops. Afterwards `xin check report
+          ` lists every job it ran as
+      61  reproduced, and the store holds everything, like a full clone.
+      62 
+      63 -A job whose runs already gave different outputs can't be in a m
+         -inimal clone: make it                                          
+      64 -deterministic first. Referenced data is a reference here too; `
+         ---ingest-references` puts it in.                               
+      63 +`--leave-out builds,fetches` leaves the downloads out too (`net
+         +builds` likewise): the build                                   
+      64 +downloads them again and checks each against its pin, so it als
+         +o tells whether the sources                                    
+      65 +still serve what you used.                                     
+      66 +                                                               
+      67 +A job whose runs already gave different outputs can't be left o
+         +ut: make it deterministic                                      
+      68 +first. Referenced data is a reference here too; `--ingest-refer
+         +ences` puts it in.                                             
+  ⎿  Updated docs/api_questions.md +1 -1
+      1169    next build blocked. `xin check report` and `xin check diff`
+             work without the objects, since
+      1170    they read claims, execution records and manifests; `xin sna
+            pshot link` leaves such a job out.
+      1171    So a pruned clone without the job outputs is something a pl
+            ain `xin build` checks:
+      1172 -  `xin store pruned-clone --minimal` makes one (D-144).      
+      1172 +  `xin store pruned-clone --leave-out builds` makes one (D-14
+           +4).                                                          
+      1173  - **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`look
+            up_wave`), `xin-store/src/store.rs`
+      1174    (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`re
+            sult`), `xin-graph/src/eval/mod.rs`
+      1175    (`Status::ok`), `xin-cli/tests/prune.rs`.
+  ⎿  Updated docs/content/reference/cli.md +10 -5
+      1351            Copy the data of references into the new store, as
+            ingested inputs: the store holds
+      1352            everything then. Their data must still be what the
+            build read
+      1353 
+      1354 -      --minimal                                              
+      1355 -          Leave out the outputs of build jobs: their records,
+           - results and manifests come along,                           
+      1356 -          their data doesn't. `xin build` in the clone runs t
+           -hem again and compares each with its                         
+      1357 -          result, so the clone checks that they reproduce. In
+           -puts, fetches and netbuilds come along                       
+      1358 -          as always. Refused if a job's runs gave different o
+           -utputs                                                       
+      1354 +      --leave-out <LEAVE_OUT>                                
+      1355 +          Leave out the outputs of these kinds of job: `build
+           +s`, `netbuilds`, `fetches` (repeatable                       
+      1356 +          or comma-separated). Their records, results and man
+           +ifests come along, their data doesn't:                       
+      1357 +          `xin build` or `xin check` in the clone makes them 
+           +again and compares. Refused if a job's                       
+      1358 +          runs gave different outputs                        
+      1359 
+      1360 +          Possible values:                                   
+      1361 +          - builds:    Build jobs                            
+      1362 +          - netbuilds: Netbuilds: made again, compared with t
+           +heir pin                                                     
+      1363 +          - fetches:   Fetches: downloaded again, compared wi
+           +th their pin                                                 
+      1364 +                                                             
+      1365        --no-status
+      1366            No status line at the bottom of the terminal (`buil
+            d`, `watch`, `check`)
+      1367 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Yes, tier 3 is just xin check --include ingests,references. A check already
+  reruns a job and compares the result with the snapshot. For an ingest or a
+  reference, rerunning means reading the source again and comparing its OH with
+  the snapshot's, the same way a fetch is downloaded again and compared with its
+  pin. Check also already handles the case where the reviewer's data is
+  different: the jobs downstream get new recipes, and check skips them with "its
+  recipe isn't the one checked", where a build would quietly build them fresh.
+
+  Done: --leave-out
+
+  --minimal is gone. In its place is xin store pruned-clone --leave-out <kinds>
+  with builds, netbuilds and fetches, repeatable or comma-separated. These are
+  the names xin check --include uses, and there's no shorthand for several
+  kinds.
+
+  - Netbuilds and fetches need no new code. A pinned fetch whose object is
+    missing is downloaded again and checked against its pin, and a netbuild
+    reruns against its pin. If the source now serves something else, the
+    reviewer sees the expected and actual hash, and the jobs that use it are
+    skipped.
+  - The refusal now applies to conflicts in any job whose outputs are left out.
+    The message is "Make them deterministic, or keep their outputs".
+  - A new test covers --leave-out builds,fetches: once the served file changes,
+    the build fails and nothing is built; once it's restored, the build
+    downloads, builds and reports "same output as before".
+
+  All 327 tests pass and clippy has no warnings. I rewrote D-144 to match,
+  including a "Next" item for ingests and references, updated how-to/publish.md
+  and api_questions.md, and regenerated the CLI reference. It's committed with
+  jj.
+
+  Next step, if you want it
+
+  1. Add ingests and references as kinds for xin check --include. A check would
+     read the source again (the stat cache makes that cheap) and compare its OH
+     with the snapshot's. A difference would be reported as "differs", like a
+     fetch that no longer matches its pin, not as a conflict.
+  2. Then add the same two kinds to --leave-out. A reviewer would bring their
+     own copy of the data, for example from a public archive, and xin check 
+     --include ingests,references in the clone checks it first and then rebuilds
+     everything from it.
+
+  Shall I do that?
+
+✻ Worked for 2m 40s · done 3:04 PM
+
+※ recap: You're building pruned clones that let others check your results; `pruned-clone --leave-out builds,netbuilds,fetches` is done, tested and committed. Next is adding ingests and references to `xin check --include` and then `--leave-out`, waiting on your go-ahead. (turn off recaps in /config)
+
+❯ do it                                                                         
+
+● This one touches check's internals, so I'll read how check plans its jobs and
+  how fetches are refetched before changing anything.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Check identifies everything by IH: the jobs to check, the evidence in x/<ih>/,
+  the report. Ingests and references have no IH. Let me see how the CLI side
+  picks jobs and reads the evidence.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Ingests and checks get identities and claims like netbuilds do, with a re-read
+  of the source as the check, and I'm looking at how leaves are evaluated and
+  where the check hooks into fetches next. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Next, where ingest leaves are spawned, and the ingest/reference APIs in the
+  store.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● I'm adding a store write that rehashes a source without the stat cache,
+  recording only the manifest so check diff can compare without copying data.
+  Next I'm checking how fetch writes its run record. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+● Now where the engine evaluates ingest and reference leaves, so check can hook
+  in the way it does for fetches:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● That's enough to start. The store side first, in xin-store/src/ingest.rs: the
+  rehash, the identity, and the run record. Let me check the Value helpers and
+  how put_exec_record returns its path.
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● I'll put the store side in a new module, xin-store/src/source_check.rs.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Write(xin/xin-store/src/source_check.rs)
+  ⎿  Wrote 121 lines to xin/xin-store/src/source_check.rs
+       1 //! Checking a source (D-144): is the data at an ingest's or a r
+         eference's path still what a
+       2 //! build read? It is hashed again from every file, the stat cac
+         he unused, and the answer is an
+       3 //! execution record, as a fetch downloaded again is: `ok`, or `
+         mismatch` with what was expected
+       4 //! and what was there. The records are keyed by an identity mad
+         e from the kind and the content
+       5 //! (as a netbuild's is, D-83): a source has no recipe of its ow
+         n.
+     … +116 lines (ctrl+o to expand)
+
+● Bash(sed -i 's/^pub mod shared;/pub mod shared;\npub mod source_check;/'
+      xin-store/src/lib.rs && sed -i 's/^pub use shared::{AttachedHit,
+      Attachment, ProjectRoot, op…)
+  ⎿      }
+
+         /// Encode arbitrary bytes: a plain string if valid UTF-8, otherwi
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/lib.rs +2
+      20  pub mod report;
+      21  pub mod seal;
+      22  pub mod shared;
+      23 +pub mod source_check;                                          
+      24  pub mod store;
+      25  pub mod tree;
+      26  pub mod walk;
+     ...
+      47  pub use report::{AsContext, Pass, Passed, Report, io_kind, pass
+          ed, passed_as};
+      48  pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTI
+          ME, ReadPolicy, ScanSpec};
+      49  pub use shared::{AttachedHit, Attachment, ProjectRoot, open_att
+          ached};
+      50 +pub use source_check::{SourceChecked, SourceKind, source_identi
+         +ty, source_ih};                                                
+      51  pub use store::{
+      52      ClaimOutcome, Committed, InitOptions, Partial, Producer, Re
+          alisation, Stage, Store, StoreError,
+      53  };
+
+● Bash(sed -i 's/use crate::hash::{Ih, Oh, TypedId};/use crate::hash::{Ih,
+      Oh};/' xin-store/src/source_check.rs; grep -rn "CheckJob {" --include=*.rs
+      . | grep -v targe…)
+  ⎿  xin-cli/src/check.rs:897:                            xin_graph::CheckJ
+     ob {
+     xin-graph/src/eval/check.rs:36:pub struct CheckJob {
+  ⎿  Updated xin/xin-store/src/source_check.rs +1 -1
+      10  use fs_err as fs;
+      11 
+      12  use crate::canon::Value;
+      13 -use crate::hash::{Ih, Oh, TypedId};                            
+      13 +use crate::hash::{Ih, Oh};                                     
+      14  use crate::ingest::scan;
+      15  use crate::report::Pass;
+      16  use crate::store::{Result, Store, hostname, manifest_value};
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The graph side is next: CheckJob now receives the snapshot's content, and a
+  matching source gets ingested or referenced, so the left-out object comes back
+  and is reported as Built with Same. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/check.rs'; s=open(p).read()…)
+  ⎿  121:    Differs {
+     122-        ih: Ih,
+     123-        before: BTreeMap<String, String>,
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/check.rs +62 -1
+       5  use std::collections::HashMap;
+       6 
+       7  use xin_sandbox::Ref;
+       8 -use xin_store::{ClaimOutcome, Ih, LockFile, Pass, Report, Store
+         -Error, passed_as};                                             
+       8 +use xin_store::{ClaimOutcome, Ih, LockFile, Oh, Pass, Report, S
+         +ourceKind, StoreError, passed_as};                             
+       9 
+      10  use super::build::Ready;
+      11  use super::engine::{Queued, Work};
+     ...
+      43      pub rank: u64,
+      44      /// Run with these CPUs instead of the declared ones (`--va
+          ry-cores`).
+      45      pub cpus: Option<Cpus>,
+      46 +    /// An ingest or reference: the content its snapshot read, 
+         +which its source must still                                    
+      47 +    /// hold (D-144).                                          
+      48 +    pub source: Option<Oh>,                                    
+      49  }
+      50 
+      51  /// Why `xin check` started a job with a prelude without a host
+           (D-91).
+     ...
+      183      }
+      184  }
+      185 
+      186 +/// Evaluate a leaf that isn't a fetch: an ingest or reference
+          + to check has its source hashed                               
+      187 +/// again (D-144).                                            
+      188 +pub(super) fn leaf(                                           
+      189 +    cx: &Context,                                             
+      190 +    lock: &mut LockFile,                                      
+      191 +    id: &str,                                                 
+      192 +    node: &Node,                                              
+      193 +    inputs: Option<std::collections::BTreeMap<String, xin_sand
+          +box::ExprInput>>,                                             
+      194 +) -> NodeResult {                                             
+      195 +    let (kind, path) = match node {                           
+      196 +        Node::Ingest { path } => (SourceKind::Ingest, path),  
+      197 +        Node::Reference { path } => (SourceKind::Reference, pa
+          +th),                                                          
+      198 +        _ => return eval_leaf(cx, lock, id, node, inputs),    
+      199 +    };                                                        
+      200 +    let Some((c, expected)) = cx                              
+      201 +        .check                                                
+      202 +        .and_then(|c| Some((c, c.jobs.get(id)?.source?)))     
+      203 +        .filter(|(c, _)| c.deadline.is_none_or(|d| std::time::
+          +Instant::now() < d))                                          
+      204 +    else {                                                    
+      205 +        return eval_leaf(cx, lock, id, node, inputs);         
+     … +41 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +1 -1
+      718              // Our own hashing, and the `nix` processes we sta
+           rt, stay on the granted CPU
+      719              // (affinity is inherited).
+      720              pin_thread(&cpus);
+      721 -            let result = eval_leaf(cx, &mut lock, &id, &node, 
+          -inputs);                                                      
+      721 +            let result = check::leaf(cx, &mut lock, &id, &node
+          +, inputs);                                                    
+      722              let _ = tx.send(Done::Leaf {
+      723                  task,
+      724                  id,
+
+● The graph side builds. Now the CLI: two new kinds, IHs and evidence for
+  sources, and the wording. First, how checked_line words a Differs:
+
+● Bash(sed -i '/^use super::leaf::eval_leaf;$/d' xin-graph/src/eval/engine.rs &&
+      sed -n 1084,1260p xin-cli/src/check.rs)
+  ⎿  fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outco
+     me, String) {
+         let q = xin_graph::shell_word(id);
+     … +174 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs -1
+      17  use super::build::{Built, Ready, build_task, job_objects, netbu
+          ild_pin_value};
+      18  use super::check::{self, CHECKED_COLD};
+      19  use super::estimates::{Estimates, reservation};
+      20 -use super::leaf::eval_leaf;                                    
+      20  use super::lookup::{lookup_wave, pin_netbuilds};
+      21  use super::run::{Run, supersede};
+      22  use super::transfers::{After, Transfers, remake_failure};
+
+● Now the CLI edits:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/check.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-cli/src/check.rs +115 -20
+      14  use fs_err as fs;
+      15  use petgraph::visit::{Dfs, Walker};
+      16  use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
+      17 -use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, Store, Value,
+         - passed};                                                      
+      17 +use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, SourceKind, S
+         +tore, Value, passed, source_ih};                               
+      18 
+      19  use clap::Subcommand;
+      20  use clap_complete::engine::ArgValueCompleter;
+     ...
+      73  #[derive(clap::Args, Clone)]
+      74  pub(crate) struct KindArgs {
+      75      /// Check these kinds of job too: `netbuilds`, `fetches` (t
+          heir result is what the network
+      76 -    /// gave), `builds`, `placed` (jobs whose outputs are in an
+         -other store). Repeatable or                                    
+      77 -    /// comma-separated. Default: builds and placed.           
+      76 +    /// gave), `ingests`, `references` (their data is read agai
+         +n), `builds`, `placed` (jobs whose                             
+      77 +    /// outputs are in another store). Repeatable or comma-sepa
+         +rated. Default: builds and placed.                             
+      78      #[arg(long, value_enum, value_delimiter = ',', value_name =
+           "KIND")]
+      79      include: Vec<Kind>,
+      80      /// Leave these kinds of job out (as for --include).
+     ...
+      257      Ok(Some(e))
+      258  }
+      259 
+      260 +/// The evidence for a source (D-144): the build's reading of 
+          +it, and the check runs recorded                               
+      261 +/// for `ih` since. Its data can be put right, so only the rea
+          +dings since the last that differed                            
+      262 +/// count: the last one decides whether it differs.           
+      263 +pub fn source_evidence(store: &Store, ih: &Ih, oh: &Oh) -> Res
+          +<Evidence> {                                                  
+      264 +    let mut e = Evidence {                                    
+      265 +        outputs: [("out".to_owned(), *oh)].into(),            
+      266 +        agree: 1,                                             
+      267 +        ..Evidence::default()                                 
+      268 +    };                                                        
+      269 +    for (_, r) in store.exec_records(ih).pass()? {            
+      270 +        let Value::Object(r) = r else { continue };           
+      271 +        match str_of(&r, "status") {                          
+      272 +            "ok" => {                                         
+      273 +                e.agree += 1;                                 
+      274 +                e.differ = 0;                                 
+      275 +                e.hosts.insert(str_of(&r, "host").to_owned());
+      276 +                if let Some(Value::Int(n)) = get(&r, "wall_ms"
+          +) {                                                           
+      277 +                    e.wall_ms = Some(*n as u64);              
+      278 +                }                                             
+     … +220 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/source_check.rs +2 -9
+      82          }
+      83          let ih = self.put_recipe(&source_identity(kind, expecte
+          d))?;
+      84          let (status, detail, outputs) = if got == *expected {
+      85 -            (                                                  
+      86 -                "ok",                                          
+      87 -                Value::Null,                                   
+      88 -                Value::object([("out", Value::id(got))]),      
+      89 -            )                                                  
+      85 +            ("ok", Value::Null, Value::object([("out", Value::i
+         +d(got))]))                                                     
+      86          } else {
+      87              (
+      88                  "mismatch",
+      93 -                Value::object([                                
+      94 -                    ("expected", Value::id(*expected)),        
+      95 -                    ("got", Value::id(got)),                   
+      96 -                ]),                                            
+      89 +                Value::object([("expected", Value::id(*expected
+         +)), ("got", Value::id(got))]),                                 
+      90                  Value::Null,
+      91              )
+      92          };
+
+● It compiles. xin check diff and xin check report each have their own lookups;
+  let me see how they find a job's evidence.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● check diff also needs a source path, since its kind, content, evidence and
+  mismatch records all feed into it. I'm checking tree_of next. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● It reads the manifest's .tree, so it works without the object. Now the diff
+  edits:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/check.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-cli/src/check.rs +38 -17
+      393 
+      394      /// An ingest or reference: its kind, and the content the 
+           build read (D-144).
+      395      fn source(&self, id: &str) -> Option<(SourceKind, Oh)> {
+      396 -        let kind = match self.graph.nodes.get(id)? {          
+      397 -            Node::Ingest { .. } => SourceKind::Ingest,        
+      398 -            Node::Reference { .. } => SourceKind::Reference,  
+      399 -            _ => return None,                                 
+      400 -        };                                                    
+      401 -        let out = match get(self.entries.get(id)?, "outputs")?
+          - {                                                            
+      402 -            Value::Object(o) => o.get("out")?,                
+      403 -            _ => return None,                                 
+      404 -        };                                                    
+      405 -        match out {                                           
+      406 -            Value::Str(s) => Some((kind, parse_id::<Oh>(s)?)),
+      396 +        match self.graph.nodes.get(id)? {                     
+      397 +            Node::Ingest { .. } | Node::Reference { .. } => en
+          +try_source(self.entries.get(id)?),                            
+      398              _ => None,
+      399          }
+      400      }
+     ...
+      1571              )
+      1572          })?,
+      1573      };
+      1583 -    let ih = parse_id::<Ih>(str_of(&entry, "ih"))            
+      1584 -        .with_context(|| format!("{job} has no recipe (state 
+           -{})", str_of(&entry, "state")))?;                            
+      1574 +    // An ingest or reference (D-144): checked by reading its
+           + data again.                                                 
+      1575 +    let source = entry_source(&entry);                       
+      1576 +    let ih = match source {                                  
+      1577 +        Some((kind, oh)) => source_ih(kind, &oh),            
+      1578 +        None => parse_id::<Ih>(str_of(&entry, "ih"))         
+      1579 +            .with_context(|| format!("{job} has no recipe (st
+           +ate {})", str_of(&entry, "state")))?,                        
+      1580 +    };                                                       
+      1581      // A placed job (D-43) is claimed in the store it is plac
+            ed in.
+      1582      let attached = match (str_of(&entry, "store"), project_of
+            (store_path)) {
+      1583          ("", _) | (_, None) => vec![],
+     ...
+      1593              .map(|(_, s)| s)
+      1594              .with_context(|| format!("{job}: its result is in
+             store {name}, which isn't open"))?,
+      1595      };
+      1600 -    let ev = evidence(store, claims, &ih)?                   
+      1601 -        .with_context(|| format!("{job} has no result in this
+           - store"))?;                                                  
+      1596 +    let ev = match source {                                  
+     … +48 lines (ctrl+o to expand)
+
+● It builds. Let me try it by hand on a small project.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Checks will now read sources every time, since a source reproduced once was
+  never re-read even though its data can change; I'll apply that to the check
+  step next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A changed file now shows as DIFFERS, check diff names it from the manifest,
+  and putting the data back returns it to same. Next I'll test the clone side
+  with --leave-out ingests,references, since those jobs have no IH and the store
+  must use the snapshot entry's state instead. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It builds. Now the reviewer's flow by hand: a kit without builds or ingests,
+  with the data supplied separately.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The reviewer's flow checks out: with no data the ingest fails and its
+  dependent job is skipped, and with the data in place all three come back same.
+  Next I'll test check.rs for the author's side and prune.rs for the reviewer's
+  side, wrong data first and then right. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 14 pass. Now the full suite and clippy.
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The report marks big as reproduced rather than differing. Since run records
+  sort randomly within the same second, I'll order them by start_ms instead. 
+  · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/check.rs'; s=open(p).read()…)
+  ⎿       Summary [   2.599s] 14 tests run: 14 passed, 0 skipped
+          Summary [   2.614s] 14 tests run: 14 passed, 0 skipped
+          Summary [   2.478s] 14 tests run: 14 passed, 0 skipped
+          Summary [   5.269s] 329 tests run: 329 passed, 2 skipped
+  ⎿  Updated xin/xin-cli/src/check.rs +15 -2
+      266          agree: 1,
+      267          ..Evidence::default()
+      268      };
+      269 -    for (_, r) in store.exec_records(ih).pass()? {            
+      270 -        let Value::Object(r) = r else { continue };           
+      269 +    // In the order they were read (record names have seconds 
+          +only).                                                        
+      270 +    let mut records: Vec<BTreeMap<String, Value>> = store     
+      271 +        .exec_records(ih)                                     
+      272 +        .pass()?                                              
+      273 +        .into_iter()                                          
+      274 +        .filter_map(|(_, r)| match r {                        
+      275 +            Value::Object(r) => Some(r),                      
+      276 +            _ => None,                                        
+      277 +        })                                                    
+      278 +        .collect();                                           
+      279 +    records.sort_by_key(|r| match get(r, "start_ms") {        
+      280 +        Some(Value::Int(t)) => *t,                            
+      281 +        _ => 0,                                               
+      282 +    });                                                       
+      283 +    for r in records {                                        
+      284          match str_of(&r, "status") {
+      285              "ok" => {
+      286                  e.agree += 1;
+  ⎿  (timeout 10m)
+
+● All 329 tests pass and clippy is clean. Now the docs: D-93 says ingests have
+  nothing to check, D-144's "Next" item is now done, and the how-to and CLI
+  reference need updating.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     docs/content/how-to/check-reproducibility.md |   5 +
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +27 -11
+      2925    that build evaluated. Which kinds: `--include`/`--exclude`
+            with `builds`, `placed`,
+      2926    `netbuilds`, `fetches` (repeatable or comma-separated). The
+             default is builds and placed
+      2927    builds; netbuilds and fetches only on request, as their res
+            ult is what the network gave, and
+      2928 -  so a difference there says more about a source than about t
+           -he project. `ingest`, `literal`                              
+      2929 -  and `nix` nodes run nothing to check (a Nix rebuild check i
+           -s for later).                                                
+      2928 +  so a difference there says more about a source than about t
+           +he project. `ingests` and                                    
+      2929 +  `references` too, on request: their data is read again (D-1
+           +44). `literal` and `nix` nodes have                          
+      2930 +  nothing to check (a Nix rebuild check is for later).       
+      2931    - *Placed jobs* (`meta.store`, D-43) are compared with thei
+            r claim in the store they are
+      2932      placed in; a rerun claims there, so a difference is a con
+            flict in that store. Their
+      2933      execution records are the project store's, as for any pla
+            ced build.
+     ...
+      4395  them too"); a pinned fetch whose object is gone is downloaded
+             again and checked against its pin.
+      4396  - **`--leave-out <kinds>`**, named as `xin check --include` n
+            ames them, one question each:
+      4397    `builds` (do the jobs reproduce? the reviewer needs CPU), `
+            netbuilds` and `fetches` (do the
+      4397 -  downloads still give their pins? the reviewer needs the net
+           -work and the sources still up).                              
+      4398 +  downloads still give their pins? the reviewer needs the net
+           +work and the sources still up),                              
+      4399 +  `ingests` and `references` (is the reviewer's copy of the d
+           +ata the one used? below).                                    
+      4400    No shorthand for several kinds: each is a different questio
+            n, so it is spelled out.
+      4401  - **Left out:** the outputs of the kept jobs whose recipe kin
+            d is one of those (`build`, placed
+      4400 -  ones included; `netbuild`; `fetch`). Their manifest (with `
+           -.tree`) and `p/` entries are copied,                         
+      4402 +  ones included; `netbuild`; `fetch`), or whose state is `ing
+           +ested` or `referenced`. Their manifest (with `.tree`) and `p/
+           +` entries are copied,                                        
+      4403    so `xin check diff` can name the files that differ, and the
+             claim, recipe, execution record and
+      4404    logs as in any pruned clone.
+      4403 -- **Kept:** everything else: ingested data, references (as re
+           -ferences unless                                              
+      4404 -  `--ingest-references`), `literal` outputs, Nix imports and 
+           -archives, the snapshot's own objects                         
+      4405 +- **Kept:** everything else: ingested data and references unl
+           +ess left out (references as                                  
+      4406 +  references unless `--ingest-references`), `literal` outputs
+           +, Nix imports and archives, the snapshot's own objects       
+      4407    (graph, lock, sources), the lock's pins, and the outputs of
+             kinds not left out. An object that
+      4408    is also one of these (an ingest with a job output's bytes)
+            is kept, as is anything a kept
+      4409    object references, so the clone still holds every object it
+            s objects reference.
+     ...
+      4417    leaves the same outputs out works. GC leaves the manifests
+            alone.
+      4418  - **The evidence comes along:** the claim's execution record
+            is the author's run; the
+      4419    reviewer's build adds one, so `xin check report` counts eve
+            ry job it ran as reproduced.
+      4418 -- **Next: the data itself** (`ingests`, `references`). They h
+           -ave no recipe and no pin, only                               
+      4419 -  their OH in the snapshot; a reviewer who brings other data 
+           -gets new IHs downstream, which a                             
+      4420 -  build builds fresh, unclaimed and unreported. So leaving th
+           -em out goes with `xin check                                  
+      4421 -  --include ingests,references`: read the sources again and c
+           -ompare their OHs with the                                    
+      4422 -  snapshot's, as a fetch is downloaded again (a check skips j
+           -obs whose recipe changed).                                   
+      4420 +- **The data itself** (`--leave-out ingests,references`): the
+           + reviewer brings it, put where the                           
+      4421 +  graph reads it. It has no recipe and no pin, only its OH in
+           + the snapshot, and a build can't                             
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/check-reproducibility.md +5
+      51  $ xin check --vary-cores        # run with another CPU count: c
+          atches results that depend on it
+      52  $ xin check --cold              # run jobs with a prelude witho
+          ut their fork host
+      53  $ xin check --include fetches   # download again and compare wi
+          th the pin
+      54 +$ xin check --include ingests,references   # read your data aga
+         +in: is it still what the build read?                           
+      55  ```
+      56 +                                                               
+      57 +Data is read again every time you ask, from every file, since i
+         +t can change at any time. A                                    
+      58 +difference isn't a conflict: put the data back, or build with t
+         +he new data. `xin check diff                                   
+      59 +<ingest>` names the files that differ.                         
+  ⎿  Updated docs/content/how-to/publish.md +7
+      64  downloads them again and checks each against its pin, so it als
+          o tells whether the sources
+      65  still serve what you used.
+      66 
+      67 +Large data you don't want to ship, say reads that are in a publ
+         +ic archive, can be left out                                    
+      68 +too: `--leave-out builds,ingests,references`. The reviewer down
+         +loads the data, puts it where                                  
+      69 +your graph reads it, and runs `xin check --include ingests,refe
+         +rences`: it reads the data,                                    
+      70 +compares it with what your build read (a file that differs is n
+         +amed), and then makes and                                      
+      71 +compares every job built from it. A plain `xin build` would bui
+         +ld from other data without a                                   
+      72 +word, since it has nothing to compare it with.                 
+      73 +                                                               
+      74  A job whose runs already gave different outputs can't be left o
+          ut: make it deterministic
+      75  first. Referenced data is a reference here too; `--ingest-refer
+          ences` puts it in.
+  ⎿  Updated docs/content/reference/cli.md +39 -27
+      576 
+      577        --include <KIND>
+      578            Check these kinds of job too: `netbuilds`, `fetches`
+            (their result is what the network
+      579 -          gave), `builds`, `placed` (jobs whose outputs are in
+          - another store). Repeatable or                                
+      580 -          comma-separated. Default: builds and placed         
+      579 +          gave), `ingests`, `references` (their data is read a
+          +gain), `builds`, `placed` (jobs whose                         
+      580 +          outputs are in another store). Repeatable or comma-s
+          +eparated. Default: builds and placed                          
+      581 
+      582            Possible values:
+      583 -          - builds:    Build jobs                             
+      584 -          - netbuilds: Netbuilds: their result is what the net
+          -work gave                                                     
+      585 -          - fetches:   Fetches: downloaded again, compared wit
+          -h their pin                                                   
+      586 -          - placed:    Jobs whose outputs are placed in anothe
+          -r store, of any kind                                          
+      583 +          - builds:     Build jobs                            
+      584 +          - netbuilds:  Netbuilds: their result is what the ne
+          +twork gave                                                    
+      585 +          - fetches:    Fetches: downloaded again, compared wi
+          +th their pin                                                  
+      586 +          - ingests:    Ingests: their data read again, compar
+          +ed with what the build read                                   
+      587 +          - references: References: their data read again, com
+          +pared with what the build read                                
+      588 +          - placed:     Jobs whose outputs are placed in anoth
+          +er store, of any kind                                         
+      589 
+      590        --exclude <KIND>
+      591            Leave these kinds of job out (as for --include)
+      592 
+      593            Possible values:
+      592 -          - builds:    Build jobs                             
+      593 -          - netbuilds: Netbuilds: their result is what the net
+          -work gave                                                     
+      594 -          - fetches:   Fetches: downloaded again, compared wit
+          -h their pin                                                   
+      595 -          - placed:    Jobs whose outputs are placed in anothe
+          -r store, of any kind                                          
+      594 +          - builds:     Build jobs                            
+      595 +          - netbuilds:  Netbuilds: their result is what the ne
+          +twork gave                                                    
+      596 +          - fetches:    Fetches: downloaded again, compared wi
+          +th their pin                                                  
+      597 +          - ingests:    Ingests: their data read again, compar
+          +ed with what the build read                                   
+      598 +          - references: References: their data read again, com
+          +pared with what the build read                                
+      599 +          - placed:     Jobs whose outputs are placed in anoth
+          +er store, of any kind                                         
+      600 
+      601    -j, --cores <CORES>
+      602            Use at most this many CPUs for builds (default: all
+           this process may use)
+     ...
+      640 
+      641        --include <KIND>
+      642            Check these kinds of job too: `netbuilds`, `fetches`
+            (their result is what the network
+     … +61 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  Parent commit (@-)      : ozlzznmp 1137e8d3 xin check --include ingest
+     s,references; pruned-clone --leave-out ingests,references (D-144)
+  ⎿  Updated docs/design.md +2 -2
+      4420  - **The data itself** (`--leave-out ingests,references`): the
+             reviewer brings it, put where the
+      4421    graph reads it. It has no recipe and no pin, only its OH in
+             the snapshot, and a build can't
+      4422    tell other data from the right one: it gives new IHs downst
+            ream, built fresh, unclaimed and
+      4423 -  unreported. So such a clone goes with `xin check --include 
+           -ingests,references`, which a check                           
+      4424 -  of the data and every job built from it in one go:         
+      4423 +  unreported. So such a clone goes with `xin check --include 
+           +ingests,references`, which checks                            
+      4424 +  the data and every job built from it in one go:            
+      4425    - *A check of a source* hashes it again from every file (th
+            e stat cache is not used) and
+      4426      compares the OH with the snapshot's. Same: it is taken in
+             as a build would (ingested, or the
+      4427      reference's stub made), and the check goes on. Other: `DI
+            FFERS`, no conflict (the data can be
+  ⎿  Updated docs/content/reference/store-layout.md +6
+      205  (`detail: {expected, got}`, sha256 hashes or commits); `check`
+            names the check session (D-93)
+      206  that downloaded it again, else `null`.
+      207 
+      208 +**Ingests and references** have no recipe, but `xin check --in
+          +clude ingests,references` (D-144)                             
+      209 +reads their data again: its records (`kind: ingest|reference`,
+          + `status: ok|mismatch`, `detail:                              
+      210 +{expected, got}`, `check`, `source`) are kept by the IH of `{v
+          +, kind, outputs: {out: oh}}`, whose                           
+      211 +recipe goes to `d/`. Content that differs gets its manifest in
+          + `m/` without an object, so                                   
+      212 +`xin check diff` can name the files.                          
+      213 +                                                              
+      214  ## Snapshots and history — `s/`, `refs/` (D-38)
+      215 
+      216  A **snapshot** is written when a graph arrives (every `xin bui
+           ld`, every version `xin watch`
+
+● I left a stray placeholder line in that commit message, so I'll fix it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both steps are in. You can leave the data out of a clone (--leave-out 
+  ingests,references), and xin check --include ingests,references checks the
+  data a reviewer brings, then every job built from it. All 329 tests pass,
+  clippy has no warnings, and it's committed with jj.
+
+  The reviewer's workflow
+
+  $ xin store pruned-clone --leave-out builds,ingests,references ../kit figures
+  # reviewer: project sources + kit as .xin/store, data put where the graph
+  reads it
+  $ xin check --include ingests,references
+  same      data  f2fb7485bac5
+  same      use   b4b6be6460a4
+
+  With other data:
+
+  DIFFERS   data  its data isn't what the build read: then out f2fb7485bac5, now
+  out 94b0165ea865
+  skipped   use: its input data differs
+
+  How a check of data works
+
+  - Reading: each file is hashed again, without the stat cache, and the result
+    is compared with the OH in the snapshot.
+    - If it matches, the data is ingested (or the reference linked) as a build
+      would. That puts a left-out object back, and the check moves on to the
+      jobs that use it.
+    - If it differs, it's a DIFFERS, not a conflict, since the data can be put
+      back. The jobs that use it are skipped.
+  - check diff names the files that differ (e.g. differs: b (4 B vs 12 B)). For
+    that, the check writes the new content's manifest but not its object, so
+    nothing gets copied into the store.
+  - Evidence: run records in x/ (ok or mismatch), filed under an IH made from
+    the content, the same way netbuilds work. The build's own reading counts as
+    the first, so one matching check makes the data "reproduced". After a
+    mismatch, only readings since then count.
+  - Data is read again every time you ask, even if it was reproduced before,
+    since it can change at any time. My first version skipped it once it was
+    reproduced, and missed a changed file.
+  - Not by default: reading terabytes should be something you ask for.
+  - Refused: --ingest-references together with --leave-out references.
+
+  Tests
+
+  - checks_read_ingested_and_referenced_data_again_on_request (tests/check.rs):
+    not checked by default; same; a changed reference is caught although it was
+    reproduced before; check diff names the file; check report counts it;
+    putting the data back makes it same again.
+  - a_clone_without_its_data_is_checked_against_the_data_brought
+    (tests/prune.rs): the refused flag pair; a kit with 4 outputs left out;
+    wrong data gives DIFFERS and the job that uses it is skipped; the right data
+    makes everything same, and the job's output is back with the right content.
+
+  A bug I fixed along the way
+
+  The test first failed only sometimes. Run records are named by the second they
+  were written, so two checks within one second came back in random order, and
+  "the last reading decides" picked the wrong one. Source evidence is now sorted
+  by the record's start_ms. I left check's other evidence as it is, because it
+  only counts runs and doesn't depend on their order.
+
+  Docs
+
+  - docs/design.md: the data section of D-144, and D-93's kinds.
+  - how-to/check-reproducibility.md: the new --include kinds.
+  - how-to/publish.md: leaving large public data out of a clone.
+  - reference/store-layout.md: the new run records.
+  - CLI reference: regenerated.
+
+  Still open
+
+  - A plain xin build with the wrong data still builds without a word, because
+    it has nothing to compare against. The docs tell reviewers to run check
+    first. A build could instead warn when a clone was made without its data;
+    say if you want that.
+  - Leaving out ingests also leaves out a base that is an ingest (busybox in the
+    tests). The reviewer's project sources have it, but it counts toward the
+    "left out" size, which looks odd.
+
+✻ Cooked for 6m 25s · done 3:22 PM
+
+※ recap: We're making pruned clones into reproduction kits, and `--leave-out` plus `xin check --include ingests,references` are now built, tested and committed. Next is your call: should a plain `xin build` warn in a clone made without its data?

@@ -488,3 +488,70 @@ fn a_kept_result_ingested_replaces_a_nondeterministic_job() {
         .status()
         .unwrap();
 }
+
+/// Ingests and references are checked on request (D-144): their data is read again, every
+/// time, and compared with what the build read. A difference is no conflict: put the data
+/// back, and it is the same again.
+#[test]
+fn checks_read_ingested_and_referenced_data_again_on_request() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("big")).unwrap();
+    fs::write(dir.join("big/a"), "a").unwrap();
+    fs::write(dir.join("big/b"), "b").unwrap();
+    project_with(
+        dir,
+        &[(
+            "use",
+            &[("r", "r1"), ("big", "big")],
+            "cat $in_r $in_big/a > f",
+            "",
+        )],
+        &[r#""big": {"kind": "reference", "drv": {"path": "big"}}"#.to_owned()],
+        "",
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // Not by default.
+    let o = xin(dir, &["check"]);
+    let out = text(&o);
+    assert!(!out.contains("same      r1"), "{out}");
+
+    let o = xin(dir, &["check", "--include", "ingests,references"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("same      r1") && out.contains("same      big"),
+        "{out}"
+    );
+
+    // Every time: a reference whose data changed differs, though it was the same before.
+    fs::write(dir.join("big/b"), "changed").unwrap();
+    let o = xin(dir, &["check", "--include", "ingests,references"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("DIFFERS   big  its data isn't what the build read"),
+        "{out}"
+    );
+    assert!(out.contains("same      r1"), "{out}");
+    let o = xin(dir, &["check", "diff", "big"]);
+    let out = text(&o);
+    assert!(out.contains("differs: b  (1 B vs 7 B)"), "{out}");
+    let o = xin(dir, &["check", "report", "--include", "references"]);
+    assert!(text(&o).contains("1 job differs:"), "{}", text(&o));
+
+    // Put back: the same again.
+    fs::write(dir.join("big/b"), "b").unwrap();
+    let o = xin(
+        dir,
+        &["check", "--include", "references", "--exclude", "builds"],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("same      big"), "{out}");
+}
