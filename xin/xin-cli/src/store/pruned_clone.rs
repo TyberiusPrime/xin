@@ -23,6 +23,7 @@ pub fn pruned_clone(
     targets: &[String],
     given: Option<&Snap>,
     ingest_references: bool,
+    minimal: bool,
 ) -> Res<()> {
     let snap = match given {
         Some(s) => *s,
@@ -58,7 +59,15 @@ pub fn pruned_clone(
     };
     let others: Vec<&Store> = attached.iter().map(|(_, s)| s).collect();
     let p = store
-        .pruned_clone(dest, &snap, targets, &needed, &others, ingest_references)
+        .pruned_clone(
+            dest,
+            &snap,
+            targets,
+            &needed,
+            &others,
+            ingest_references,
+            minimal,
+        )
         .pass()?;
     if p.nix_roots > 0 {
         // D-106: those paths stay in this host's Nix store only.
@@ -100,6 +109,13 @@ pub fn pruned_clone(
         },
         p.exec_records
     );
+    if minimal {
+        println!(
+            "  {} job output(s) left out, {}: `xin build` there makes them again and compares",
+            p.left_out,
+            human(p.left_out_bytes)
+        );
+    }
     if p.pins_before > 0 {
         println!(
             "  {} of {} lock pin(s){}",

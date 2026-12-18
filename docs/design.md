@@ -4382,3 +4382,31 @@ object, and listing it under a warning taught users to ignore the warning.
 - **Output:** `xin store gc` counts the collected ones (`ingested:  N unused object(s) deleted:
   still unchanged at their source`); the warning lists only those whose source changed or is
   gone.
+
+**D-144. A minimal pruned clone: what checking a build needs, without the build's outputs**
+(implemented: `minimal` in `Store::pruned_clone`, `xin-store/src/prune.rs`; `Sources::described`
+in `xin-store/src/keep.rs`; `xin store pruned-clone --minimal`; the tests in
+`xin-cli/tests/prune.rs`; refines D-100, uses D-1). A full pruned clone hands over the results; a
+minimal one hands over the claims, so that someone else can check them. `xin build` in it
+reproduces the results (or stops where they don't), with no special mode: a claim whose outputs
+aren't in `o/` is not a hit, the job runs, and its outputs are claimed against the existing claim
+(D-93's "forgotten inputs are built again, which compares them too").
+- **Left out:** the outputs of the kept jobs whose recipe is a `build` (placed ones included). Their
+  manifest (with `.tree`) and `p/` entries are copied, so `xin check diff` can name the files that
+  differ, and the claim, recipe, execution record and logs as in any pruned clone.
+- **Kept:** everything that can't be made again by running a recipe: ingested data, references
+  (as references unless `--ingest-references`), fetch and netbuild outputs, `literal` outputs, Nix
+  imports and archives, and the snapshot's own objects (graph, lock, sources). An object that is
+  also one of these (an ingest with a job output's bytes) is kept, as is anything a kept object
+  references, so the clone still holds every object its objects reference.
+- **Refused with a conflict:** if any kept job's IH has a conflict marker, the clone's build would
+  stop at it; the jobs must be made deterministic first. A full clone still takes conflicts along.
+- **The store's rule is relaxed by one case:** a manifest without its object, which was already
+  read as "absent" (`has_object` wants both) and which committing the object again repairs. A
+  pruned clone's closure walk follows such an object's references from its manifest; a full
+  clone of a minimal clone is refused (by job: "not in this store, only described"), a minimal
+  one of it works. GC leaves the manifests alone.
+- **The evidence comes along:** the claim's execution record is the author's run; the
+  reviewer's build adds one, so `xin check report` counts every job it ran as reproduced.
+- **Not done:** `xin job show` lists a left-out output's path without saying it is absent, and
+  `xin snapshot link` says "only on a remote?" for it.

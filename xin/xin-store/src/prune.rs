@@ -6,6 +6,9 @@
 //! these jobs, as HEAD. Objects are copied and sealed again (their hash is checked);
 //! references (D-62) stay references. Not copied: other snapshots, bookmarks, clones,
 //! checks, failed attempts, other attempts' records, project roots, caches.
+//!
+//! A minimal clone leaves out the outputs of build jobs: their manifests, claims and
+//! records come along, so a build in the clone runs them again and compares (D-144).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -51,6 +54,9 @@ pub struct Pruned {
     /// Nix GC root links made (Nix must be told of them: they are new paths).
     pub nix_roots: usize,
     pub exec_records: usize,
+    /// Build outputs left out (`minimal`): their manifests only. And their bytes.
+    pub left_out: usize,
+    pub left_out_bytes: u64,
 }
 
 /// Job states whose result is in the store (or in Nix).
@@ -81,6 +87,10 @@ impl Store {
     /// used. On failure, `dest` is removed again.
     /// `targets`: what the clone is for (as `xin build` takes them), recorded as its
     /// snapshot's targets, so that its view (`xin snapshot link`) is what was cloned.
+    /// With `minimal`, the outputs of build jobs are left out (D-144): only their manifests
+    /// come along, unless a kept object needs them. Refused if any of the jobs has a
+    /// conflict: the clone's build would stop there.
+    #[allow(clippy::too_many_arguments)]
     pub fn pruned_clone(
         &self,
         dest: &Path,
@@ -89,8 +99,9 @@ impl Store {
         jobs: &BTreeSet<String>,
         others: &[&Store],
         ingest_references: bool,
+        minimal: bool,
     ) -> Result<Pruned> {
-        let mut plan = Plan::make(self, snap, jobs, others)?;
+        let mut plan = Plan::make(self, snap, jobs, others, minimal)?;
         plan.ingest_references = ingest_references;
         plan.record.insert(
             "targets".into(),
@@ -130,6 +141,8 @@ struct Plan<'a> {
     ihs: BTreeSet<Ih>,
     /// Objects in copy order (what one needs comes first), each with its store.
     objects: Vec<(Oh, usize)>,
+    /// Objects of which only the manifest is copied (a minimal clone), each with its store.
+    left_out: Vec<(Oh, usize)>,
     nix: BTreeMap<NixPath, NixImport>,
     /// How archived Nix paths were made (D-106): their paths are in `nix`.
     archives: Vec<NixArchive>,
@@ -145,6 +158,7 @@ impl<'a> Plan<'a> {
         snap: &Snap,
         wanted: &BTreeSet<String>,
         others: &[&'a Store],
+        minimal: bool,
     ) -> Result<Plan<'a>> {
         let srcs: Vec<&Store> = std::iter::once(from)
             .chain(others.iter().copied())
@@ -184,7 +198,14 @@ impl<'a> Plan<'a> {
             ))));
         }
         // The snapshot's own objects: graph, source files. The locks are cut down below.
-        roots.objects.extend(snapshot_objects(m, false));
+        let own = snapshot_objects(m, false);
+        roots.objects.extend(own.iter().copied());
+        // A minimal clone: the outputs of build jobs may be left out; every other job's
+        // outputs and the snapshot's own objects stay.
+        let mut rebuildable: BTreeSet<Oh> = BTreeSet::new();
+        let mut stays: BTreeSet<Oh> = own.into_iter().collect();
+        let mut conflicted = Vec::new();
+        let mut build_ihs: BTreeSet<Ih> = BTreeSet::new();
 
         let mut records = BTreeSet::new();
         let mut pruned = Pruned {
@@ -203,6 +224,8 @@ impl<'a> Plan<'a> {
             nix_copied: 0,
             nix_roots: 0,
             exec_records: 0,
+            left_out: 0,
+            left_out_bytes: 0,
         };
         for ih in &ihs {
             let Some(si) = srcs.iter().position(|s| s.claim_path(ih).exists()) else {
@@ -226,8 +249,26 @@ impl<'a> Plan<'a> {
             for e in read_dir_names(&s.root().join(&alt))? {
                 records.insert((si, format!("{alt}/{e}")));
             }
-            if let Some(recipe) = s.recipe(ih)? {
-                roots.add(&recipe);
+            let recipe = s.recipe(ih)?;
+            if let Some(recipe) = &recipe {
+                roots.add(recipe);
+            }
+            if minimal {
+                if s.root().join(sharded("r", ih, ".conflict")).exists() {
+                    conflicted.extend(
+                        kept.iter()
+                            .filter(|(_, j)| obj(j).and_then(job_ih) == Some(*ih))
+                            .map(|(id, _)| id.clone()),
+                    );
+                }
+                if recipe
+                    .as_ref()
+                    .and_then(obj)
+                    .and_then(|r| str_of(r, "kind"))
+                    == Some("build")
+                {
+                    build_ihs.insert(*ih);
+                }
             }
             // The attempt that made the claim: its record and logs.
             let c = Value::decode_lenient(&fs::read(s.root().join(&claim)).pass()?).pass()?;
@@ -251,6 +292,35 @@ impl<'a> Plan<'a> {
                 }
                 records.insert((si, rel));
                 pruned.exec_records += 1;
+            }
+        }
+        if !conflicted.is_empty() {
+            return Err(Report::new(StoreError::Invalid(format!(
+                "a minimal clone can't hold a job whose runs gave different outputs: its build would stop there. \
+                 Make them deterministic, or clone without --minimal: {}",
+                conflicted.join(", ")
+            ))));
+        }
+        // The job that made each output, for errors.
+        let mut made_by: BTreeMap<Oh, String> = BTreeMap::new();
+        for (id, j) in kept.iter().filter_map(|(id, j)| Some((id, obj(j)?))) {
+            let outputs: Vec<Oh> = j
+                .get("outputs")
+                .and_then(obj)
+                .into_iter()
+                .flat_map(|o| o.values())
+                .filter_map(|v| match v {
+                    Value::Str(o) => Oh::parse(o).ok(),
+                    _ => None,
+                })
+                .collect();
+            for oh in &outputs {
+                made_by.entry(*oh).or_insert_with(|| id.clone());
+            }
+            if job_ih(j).is_some_and(|ih| build_ihs.contains(&ih)) {
+                rebuildable.extend(outputs);
+            } else {
+                stays.extend(outputs);
             }
         }
 
@@ -280,7 +350,10 @@ impl<'a> Plan<'a> {
         let mut src_of: BTreeMap<Oh, usize> = BTreeMap::new();
         let mut deps: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new();
         for oh in closure.objects {
-            let si = sources.find(&oh).ok_or(StoreError::MissingRef(oh))?;
+            let si = sources
+                .find(&oh)
+                .or_else(|| sources.described(&oh))
+                .ok_or(StoreError::MissingRef(oh))?;
             let mut d = srcs[si].refs(&oh)?;
             for p in srcs[si].nix_refs(&oh)? {
                 if let Some(NixImport {
@@ -298,6 +371,31 @@ impl<'a> Plan<'a> {
         let order = crate::walk::post_order(deps.keys().copied(), |oh| {
             Ok::<_, StoreError>(deps[oh].iter().copied())
         })?;
+        // Left out: build outputs no other job's output, nor anything copied, refers to.
+        let copied = crate::walk::post_order(
+            deps.keys()
+                .copied()
+                .filter(|oh| !rebuildable.contains(oh) || stays.contains(oh)),
+            |oh| Ok::<_, StoreError>(deps[oh].iter().copied()),
+        )?;
+        let copied: BTreeSet<Oh> = copied.into_iter().collect();
+        let (order, left_out): (Vec<Oh>, Vec<Oh>) =
+            order.into_iter().partition(|oh| copied.contains(oh));
+        // To copy, but only its manifest is here: a minimal clone's, not built again yet.
+        let absent: Vec<String> = order
+            .iter()
+            .filter(|oh| sources.find(oh).is_none())
+            .map(|oh| made_by.get(oh).map_or_else(|| oh.to_string(), Clone::clone))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !absent.is_empty() {
+            return Err(Report::new(StoreError::Invalid(format!(
+                "not in this store, only described (a minimal clone?): the outputs of {}. \
+                 `xin build` makes them again; or clone with --minimal",
+                absent.join(", ")
+            ))));
+        }
         let mut nix_links = BTreeSet::new();
         for s in &srcs {
             nix_links.extend(
@@ -377,6 +475,7 @@ impl<'a> Plan<'a> {
         pruned.nix_roots = nix_links.len();
         Ok(Plan {
             objects: order.into_iter().map(|oh| (oh, src_of[&oh])).collect(),
+            left_out: left_out.into_iter().map(|oh| (oh, src_of[&oh])).collect(),
             srcs,
             snap: *snap,
             time_ms,
@@ -402,6 +501,27 @@ impl<'a> Plan<'a> {
                 &fs::read(self.srcs[si].root().join(rel)).pass()?,
             )
             .map(drop)
+        };
+        let size = |s: &Store, oh: &Oh| -> Result<u64> {
+            Ok(match s.manifest(oh)?.get("size") {
+                Some(Value::Int(n)) => *n as u64,
+                _ => 0,
+            })
+        };
+        // What produced an object: the kept jobs, and where it was ingested from.
+        let producers = |oh: &Oh| -> Result<()> {
+            for (si, s) in self.srcs.iter().enumerate() {
+                let dir = sharded("p", oh, "");
+                for name in read_dir_names(&s.root().join(&dir))? {
+                    let keep = name.starts_with("ingest-")
+                        || crate::hash::Digest::from_hex(&name)
+                            .is_ok_and(|d| self.ihs.contains(&Ih::new(d)));
+                    if keep {
+                        copy_rel(si, &format!("{dir}/{name}"))?;
+                    }
+                }
+            }
+            Ok(())
         };
         // Nix imports first: committing an object checks that its Nix references are known.
         for rec in self.nix.values() {
@@ -461,22 +581,19 @@ impl<'a> Plan<'a> {
                 ))));
             }
             pruned.objects += 1;
-            pruned.bytes += match s.manifest(oh)?.get("size") {
-                Some(Value::Int(n)) => *n as u64,
-                _ => 0,
-            };
-            // What produced it: the kept jobs, and where it was ingested from.
-            for (si, s) in self.srcs.iter().enumerate() {
-                let dir = sharded("p", oh, "");
-                for name in read_dir_names(&s.root().join(&dir))? {
-                    let keep = name.starts_with("ingest-")
-                        || crate::hash::Digest::from_hex(&name)
-                            .is_ok_and(|d| self.ihs.contains(&Ih::new(d)));
-                    if keep {
-                        copy_rel(si, &format!("{dir}/{name}"))?;
-                    }
+            pruned.bytes += size(s, oh)?;
+            producers(oh)?;
+        }
+        // Left out: the manifest says what the object was; the claim, what made it.
+        for (oh, si) in &self.left_out {
+            for rel in [sharded("m", oh, ".tree"), sharded("m", oh, ".json")] {
+                if self.srcs[*si].root().join(&rel).exists() {
+                    copy_rel(*si, &rel)?;
                 }
             }
+            pruned.left_out += 1;
+            pruned.left_out_bytes += size(self.srcs[*si], oh)?;
+            producers(oh)?;
         }
         for (si, rel) in &self.records {
             copy_rel(*si, rel)?;

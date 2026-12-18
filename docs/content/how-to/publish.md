@@ -43,3 +43,22 @@ $ xin store pruned-clone ../paper-store figures --ingest-references
 ```
 
 The data must still be what the build read; if it changed, build again first.
+
+## A clone to check your results with
+
+A pruned clone hands over the results. To let someone check that they reproduce, hand over the
+claims instead:
+
+```console
+$ xin store pruned-clone --minimal ../check-store figures
+```
+
+It leaves out the outputs of build jobs and keeps everything else: the input data, the
+downloads, the tools, the recipes, the logs, and for each result its hashes, down to every
+file. With the clone as a project's store and the project's sources, `xin build figures` runs
+every job again and compares each output with the result: `same output as before`, or a
+`CONFLICT`, where the build stops. Afterwards `xin check report` lists every job it ran as
+reproduced, and the store holds everything, like a full clone.
+
+A job whose runs already gave different outputs can't be in a minimal clone: make it
+deterministic first. Referenced data is a reference here too; `--ingest-references` puts it in.

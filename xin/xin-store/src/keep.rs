@@ -228,6 +228,14 @@ impl<'a> Sources<'a> {
             .or_else(|| s.iter().position(|s| s.available(oh)))
     }
 
+    /// The first store with `oh`'s manifest but maybe not the object: one a minimal clone
+    /// left out (D-144). A pruned clone follows its references all the same.
+    pub fn described(&self, oh: &Oh) -> Option<usize> {
+        self.stores
+            .iter()
+            .position(|s| s.manifest_path(oh).exists())
+    }
+
     /// `p`'s import record, from the first store that has one.
     pub fn nix_import(&self, p: &NixPath) -> Result<Option<NixImport>> {
         if !self.strict {
@@ -256,7 +264,12 @@ impl<'a> Sources<'a> {
         let mut out = vec![];
         match item {
             Item::Object(oh) => {
-                let Some(i) = self.find(oh) else {
+                let found = self.find(oh);
+                let found = match self.strict {
+                    true => found.or_else(|| self.described(oh)),
+                    false => found,
+                };
+                let Some(i) = found else {
                     return match self.strict {
                         true => Err(Report::new(StoreError::MissingRef(*oh))),
                         false => Ok(out),

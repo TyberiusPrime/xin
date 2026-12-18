@@ -5,9 +5,7 @@
 
 mod common;
 
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{project, text, xin};
 use fs_err as fs;
@@ -304,42 +302,41 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     );
 }
 
-/// Move a pruned clone into place as the project's store, then take the outputs of `jobs`
-/// out of `o/`, keeping their manifests and claims: a store with what checking needs but
-/// not the data (the job outputs) itself.
-fn hollow(dir: &Path, clone: &str, jobs: &[&str]) {
+/// Make the minimal clone of `targets` the project's store (the full one goes to `full/`),
+/// and start without a result view.
+fn minimal_clone(dir: &Path, targets: &[&str]) -> String {
+    let mut args = vec!["store", "pruned-clone", "--minimal", "minimal"];
+    args.extend(targets);
+    let o = xin(dir, &args);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
     fs::rename(dir.join(".xin/store"), dir.join("full")).unwrap();
-    fs::rename(dir.join(clone), dir.join(".xin/store")).unwrap();
-    for job in jobs {
-        let o = xin(dir, &["job", "show", job]);
-        let out = text(&o);
-        assert!(o.status.success(), "{out}");
-        let line = out.lines().find(|l| l.starts_with("outputs ")).expect(&out);
-        let object = dir.join(line.split_whitespace().last().unwrap());
-        writable(&object);
-        fs::remove_dir_all(&object).unwrap();
-        let manifest = dir.join(".xin/store/m").join(
-            object
-                .strip_prefix(dir.join(".xin/store/o"))
-                .unwrap()
-                .with_extension("json"),
-        );
-        assert!(manifest.exists(), "{}", manifest.display());
-    }
+    fs::rename(dir.join("minimal"), dir.join(".xin/store")).unwrap();
+    fs::remove_dir_all(dir.join("results")).unwrap();
+    out
 }
 
-fn writable(path: &Path) {
-    let m = fs::symlink_metadata(path).unwrap();
-    if m.is_dir() {
-        fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
-        for e in fs::read_dir(path).unwrap() {
-            writable(&e.unwrap().path());
-        }
-    }
+/// The store path of `job`'s output (`xin job show`), relative to the project.
+fn output_of(dir: &Path, job: &str) -> PathBuf {
+    let o = xin(dir, &["job", "show", job]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let line = out.lines().find(|l| l.starts_with("outputs ")).expect(&out);
+    dir.join(line.split_whitespace().last().unwrap())
+}
+
+/// Its manifest, next to where the object would be.
+fn manifest_of(dir: &Path, object: &Path) -> PathBuf {
+    dir.join(".xin/store/m").join(
+        object
+            .strip_prefix(dir.join(".xin/store/o"))
+            .unwrap()
+            .with_extension("json"),
+    )
 }
 
 #[test]
-fn a_build_on_a_hollow_clone_reproduces_its_results() {
+fn a_build_in_a_minimal_clone_reproduces_its_results() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
     }
@@ -354,12 +351,17 @@ fn a_build_on_a_hollow_clone_reproduces_its_results() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let o = xin(dir, &["store", "pruned-clone", "pruned", "c"]);
-    assert!(o.status.success(), "{}", text(&o));
-    fs::remove_dir_all(dir.join("results")).unwrap();
-    hollow(dir, "pruned", &["a", "c"]);
+    let out = minimal_clone(dir, &["c"]);
+    assert!(out.contains("2 job output(s) left out"), "{out}");
 
-    // What reads only claims, records and manifests works without the data.
+    // The job outputs are manifests only; the inputs are there.
+    for job in ["a", "c"] {
+        let object = output_of(dir, job);
+        assert!(!object.exists(), "{job}: {}", object.display());
+        assert!(manifest_of(dir, &object).exists(), "{job}");
+    }
+
+    // What reads only results, records and manifests works without the data.
     let o = xin(dir, &["check", "report"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
@@ -375,6 +377,19 @@ fn a_build_on_a_hollow_clone_reproduces_its_results() {
     // GC leaves the manifests of what isn't there alone.
     let o = xin(dir, &["store", "gc"]);
     assert!(o.status.success(), "{}", text(&o));
+    assert!(manifest_of(dir, &output_of(dir, "c")).exists());
+
+    // It clones as a minimal clone again, not as a full one: the data isn't here.
+    let o = xin(dir, &["store", "pruned-clone", "--minimal", "again", "c"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["store", "pruned-clone", "full-again", "c"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("only described (a minimal clone?): the outputs of a, c"),
+        "{out}"
+    );
+    assert!(!dir.join("full-again").exists());
 
     // A plain build runs both jobs again, gets their results, and puts them back.
     let o = xin(dir, &["build"]);
@@ -402,6 +417,9 @@ fn a_build_on_a_hollow_clone_reproduces_its_results() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("2 reproduced before"), "{out}");
+    // Now it holds everything: a full clone works.
+    let o = xin(dir, &["store", "pruned-clone", "full-again", "c"]);
+    assert!(o.status.success(), "{}", text(&o));
 }
 
 #[test]
@@ -420,10 +438,7 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     );
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let o = xin(dir, &["store", "pruned-clone", "pruned", "after"]);
-    assert!(o.status.success(), "{}", text(&o));
-    fs::remove_dir_all(dir.join("results")).unwrap();
-    hollow(dir, "pruned", &["rand", "after"]);
+    minimal_clone(dir, &["after"]);
 
     // `rand` gives other bytes: a conflict. `after` must not run on them: they aren't
     // `rand`'s result, and a view of them would look like one.
@@ -444,4 +459,25 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("BLOCKED   rand"), "{out}");
+
+    // A minimal clone of a conflict would stop there: refused. A full one is not.
+    let o = xin(
+        dir,
+        &[
+            "store",
+            "pruned-clone",
+            "--minimal",
+            "again",
+            "--snap",
+            "HEAD~2",
+            "after",
+        ],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("Make them deterministic") && out.contains("rand"),
+        "{out}"
+    );
+    assert!(!dir.join("again").exists());
 }

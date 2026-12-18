@@ -1168,7 +1168,8 @@ Format per entry:
   the job's result. Until 2026-12 the build that found the conflict still ran them; only the
   next build blocked. `xin check report` and `xin check diff` work without the objects, since
   they read claims, execution records and manifests; `xin snapshot link` leaves such a job out.
-  So a pruned clone without the job outputs is something a plain `xin build` checks.
+  So a pruned clone without the job outputs is something a plain `xin build` checks:
+  `xin store pruned-clone --minimal` makes one (D-144).
 - **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`lookup_wave`), `xin-store/src/store.rs`
   (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`result`), `xin-graph/src/eval/mod.rs`
   (`Status::ok`), `xin-cli/tests/prune.rs`.
