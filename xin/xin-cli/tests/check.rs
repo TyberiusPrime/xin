@@ -128,7 +128,7 @@ fn checks_find_what_differs_and_remember_what_was_reproduced() {
     assert!(out.contains("files: \"xin check diff 'rand'\""), "{out}");
     // What uses a job that differs isn't checked: fixing that changes its recipe.
     assert!(
-        out.contains("skipped   after: its input rand differs"),
+        out.contains("skipped   after: its input rand is conflicted"),
         "{out}"
     );
     assert!(out.contains("3 same, 1 differ, 1 skipped"), "{out}");

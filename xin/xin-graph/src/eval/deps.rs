@@ -76,8 +76,9 @@ impl Sched {
                     Status::Built {
                         claim: ClaimOutcome::Conflict { .. },
                         ..
-                    }
-                    | Status::Differs { .. } => "differs",
+                    } => "conflicted",
+                    // Not a conflict: the network gave other content than the pin.
+                    Status::Differs { .. } => "differs",
                     Status::Blocked { .. } => "blocked",
                     Status::Skipped { .. } => "skipped",
                     _ => "did not succeed",
@@ -100,6 +101,8 @@ impl Sched {
                 let verb = match (*state, ds.len()) {
                     ("blocked", 1) => "is blocked",
                     ("blocked", _) => "are blocked",
+                    ("conflicted", 1) => "is conflicted",
+                    ("conflicted", _) => "are conflicted",
                     ("skipped", 1) => "was skipped",
                     ("differs", 1) => "differs",
                     ("differs", _) => "differ",

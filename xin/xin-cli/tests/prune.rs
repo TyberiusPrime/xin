@@ -432,7 +432,7 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("CONFLICT"), "{out}");
     assert!(
-        out.contains("skipped   after: its input rand differs"),
+        out.contains("skipped   after: its input rand is conflicted"),
         "{out}"
     );
     assert!(!dir.join("results").exists(), "{out}");
