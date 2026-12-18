@@ -4268,3 +4268,39 @@ build.
 - Not: sending each read the moment it is asked. The program's own time is short next to the
   builds; sending when it waits keeps one graph check per batch, and the reads of one step go
   together.
+
+**D-140. Text with nodes is written by a job: `build_text`, `Builder.script`, `symlink_join`**
+(implemented: `xin-py/py/xin/_write.py`; the tests `build_text_writes_paths_relative_to_the_file`,
+`scripts_find_their_interpreter_from_where_they_are`, `symlink_join_merges_trees`; refines D-9,
+D-85). A literal can't hold a node (D-85): nothing runs, so there is no path to write. Nix's
+`writeText` can, because a store path is absolute and fixed; xin's references are relative
+(D-9.2), so a node's path in a file depends on where the file is. These helpers are small jobs
+(shell, with a `base`) that write the files in the sandbox, where the paths are known.
+- **A node in the text is its path relative to the file it is written into** (D-9.2): for
+  `out/etc/x.conf`, `../../../<sh>/<oh>`. The reference scan records it, so the object travels
+  with the file (runtime closure) and the path holds in every store and every sandbox. A Nix node
+  is its absolute `/nix/store/…` path (D-9.3). A reader that resolves paths against its working
+  directory instead of the file's gets them wrong: the docs say so.
+- **`xin.build_text(id, text | {path: text}, executable=, base=)`:** the arguments of `literal`.
+  In a t-string a node, an output or a `.path()` is a path as above; a one-file literal is its
+  file; other values are text (format spec, conversion), and indentation is stripped. A list of
+  nodes has no single path: an error. The text may be a file (a node, e.g. an ingested template):
+  copied as it is. Not: substituting placeholders in a file at the definition level
+  (`replaceVars`); that is the reading job's business, as Nix's `substituteInPlace` is a shell
+  helper.
+- **`Builder.script(id, text, name=, path=, base=)`:** an executable `bin/<name>` that runs
+  `text` with the builder's interpreter (`/bin/sh` for `with_base`), usable in `path=[…]`. A
+  shebang can't name an interpreter by a relative path (the kernel resolves it against the
+  working directory), so `bin/<name>` is a `/bin/sh` launcher (D-9.4) that finds itself
+  (`readlink -f "$0"`), puts `path=`'s tools on `PATH` and runs the interpreter on
+  `bin/.<name>-wrapped` (Nix's `wrapProgram` naming). In the script's text a node is an
+  expression of its language that resolves the relative path against the script's own location
+  (`_xin_p("…")` in Python, `.xin_p("…")` in R, defined at its top). Running it needs
+  `readlink` and `dirname` on the caller's `PATH` (any base has them).
+- **`xin.symlink_join(id, [nodes] | {place: node}, base=)`** (Nix's `symlinkJoin` and
+  `linkFarm`): one tree of relative symlinks. Each node's files are linked at their paths under
+  its place (`""`: the root; a list puts all at the root); a file node is linked at its place.
+  On a clash the first wins, as on `PATH`. For one `path=` entry holding several tools, or a
+  config next to data for a tool that wants one directory.
+- **The base needs** `sh`, `printf`, `mkdir`, `cp`, `chmod`, `find`, `sed` and `ln` (busybox
+  or coreutils).

@@ -101,7 +101,7 @@ def all_names(init: ast.Module) -> list[str]:
 
 
 def find(mods: dict[str, ast.Module], name: str) -> ast.AST | None:
-    for mod in ("__init__", "_core", "_nix", "_io"):
+    for mod in ("__init__", "_core", "_nix", "_io", "_write"):
         for node in mods[mod].body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
                 return node
@@ -186,7 +186,7 @@ def is_public_method(node: ast.AST) -> bool:
 
 
 GROUPS: list[tuple[str, str, list[str]]] = [
-    ("Nodes", "Each declares one node of the graph and returns it.", ["ingest", "reference", "fetch", "literal", "nix", "flake", "follow", "build", "netbuild", "with_base", "node"]),
+    ("Nodes", "Each declares one node of the graph and returns it.", ["ingest", "reference", "fetch", "literal", "build_text", "symlink_join", "nix", "flake", "follow", "build", "netbuild", "with_base", "node"]),
     ("Structure", "Prefixes, changing many nodes at once, exports, code, stores.", ["under", "tree", "export", "unexport", "exports", "use", "store", "remote", "CALLER"]),
     ("Reading outputs", "Awaited in `async def main()`: the graph can depend on data.", ["read", "read_text", "read_tsv", "read_csv", "read_json", "read_toml", "ls", "lines"]),
 ]

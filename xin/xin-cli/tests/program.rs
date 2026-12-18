@@ -1299,6 +1299,207 @@ sh.build("explicit", script=t"ls $in_p", inputs={"p": pyproject})
     }
 }
 
+/// A project with a busybox base (`base/`, the applets the D-140 helpers need) and `data/a.txt`.
+fn write_project(dir: &Path, program: &str) {
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in [
+        "sh", "echo", "cat", "printf", "mkdir", "cp", "chmod", "find", "sed", "ln", "readlink",
+        "dirname",
+    ] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::create_dir_all(dir.join("data")).unwrap();
+    fs::write(dir.join("data/a.txt"), "A\n").unwrap();
+    fs::write(dir.join("xinfile.py"), program).unwrap();
+}
+
+/// D-140: `build_text` writes a node as its path relative to the file it is in, so the path
+/// holds in a job that uses the file (the node comes along, as a runtime reference) and in the
+/// store outside the sandbox.
+#[test]
+fn build_text_writes_paths_relative_to_the_file() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("data")
+one = xin.literal("one.txt", "1\n")
+n = 7
+cfg = sh.build_text("cfg", {
+    "top.txt": t"""
+        data: {data}
+        file: {data / "a.txt"}
+        one: {one}
+        n: {n:03d} {"it's"!r}
+          indented
+        """,
+    "etc/deep/x.txt": t"{data}/a.txt",
+    "copy.txt": one,
+}, export=True)
+sh.build("use", script=t"""
+    d={cfg}/etc/deep
+    cat "$d/$(cat $d/x.txt)" {cfg}/copy.txt > out.txt
+    """, export=True)
+"##,
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/use/out.txt")).unwrap(),
+        "A\n1\n"
+    );
+    let top = fs::read_to_string(dir.join("xin-results/cfg/top.txt")).unwrap();
+    let lines: Vec<&str> = top.lines().collect();
+    assert_eq!(lines.len(), 5, "{top}");
+    assert!(
+        lines[0].starts_with("data: ../../") && !lines[0].contains("$"),
+        "{top}"
+    );
+    assert!(
+        lines[1].starts_with("file: ../../") && lines[1].ends_with("/a.txt"),
+        "{top}"
+    );
+    assert!(
+        lines[2].starts_with("one: ../../") && lines[2].ends_with("/one.txt"),
+        "{top}"
+    );
+    assert_eq!(lines[3], "n: 007 \"it's\"", "{top}");
+    assert_eq!(lines[4], "  indented", "{top}");
+
+    // Outside the sandbox, from where the file is.
+    let deep = fs::canonicalize(dir.join("xin-results/cfg/etc/deep")).unwrap();
+    let rel = fs::read_to_string(deep.join("x.txt")).unwrap();
+    let rel = rel.trim_end();
+    assert!(rel.starts_with("../../../../"), "{rel}");
+    assert_eq!(fs::read_to_string(deep.join(rel)).unwrap(), "A\n");
+
+    for (program, want) in [
+        (
+            "d = [xin.ingest(\"data\")]\nxin.build_text(\"e\", t\"{d}\", base=xin.ingest(\"base\"))",
+            "e: e: {d} isn't one node",
+        ),
+        (
+            "xin.build_text(\"e\", {\"../x\": \"\"}, base=xin.ingest(\"base\"))",
+            "'../x' isn't a relative path",
+        ),
+        (
+            "d = xin.ingest(\"data\")\nxin.literal(\"e\", t\"{d}\")",
+            "xin.build_text writes text with nodes in it",
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{program}: {}",
+            text(&o)
+        );
+    }
+}
+
+/// D-140: `Builder.script` makes `bin/<name>`, a launcher that finds itself and runs the
+/// interpreter on the script, with `path=`'s tools on `PATH`; nodes in the script resolve
+/// against the script's own location, whatever the working directory.
+#[test]
+fn scripts_find_their_interpreter_from_where_they_are() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("data")
+greet = sh.build_text("greet", {"bin/greet": "#!/bin/sh\necho greeted\n"}, executable=["bin/greet"])
+qc = sh.script("tools/qc", t"""
+    cat {data / "a.txt"}
+    greet
+    echo "$1"
+    """, path=[greet], export=True)
+sh.build("run", script=t"""
+    qc one > out.txt
+    q=$(readlink -f {qc / "bin/qc"})
+    mkdir sub
+    cd sub
+    "$q" two >> ../out.txt
+    """, path=[qc], export=True)
+py = sh.builder(xin.ingest("data"), "a.txt", lang="python")
+py.script("tools/pyqc", t"print(open({data / 'a.txt'}).read())", name="pyqc", export=True)
+"##,
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/run/out.txt")).unwrap(),
+        "A\ngreeted\none\nA\ngreeted\ntwo\n"
+    );
+    let launcher = fs::read_to_string(dir.join("xin-results/tools/qc/bin/qc")).unwrap();
+    assert!(launcher.starts_with("#!/bin/sh\n"), "{launcher}");
+    assert!(
+        launcher.contains(r#"exec /bin/sh "$_xin_here/.qc-wrapped" "$@""#),
+        "{launcher}"
+    );
+    let py = fs::read_to_string(dir.join("xin-results/tools/pyqc/bin/.pyqc-wrapped")).unwrap();
+    assert!(py.starts_with("import os as _xin_os\n"), "{py}");
+    assert!(
+        py.contains(r#"print(open(_xin_p("../../../"#) && py.contains(r#"/a.txt")).read())"#),
+        "{py}"
+    );
+    let launcher = fs::read_to_string(dir.join("xin-results/tools/pyqc/bin/pyqc")).unwrap();
+    assert!(
+        launcher.contains(r#"exec "$(_xin_p '../../../"#),
+        "{launcher}"
+    );
+}
+
+/// D-140: `symlink_join` links each node's files under its place, relative links, first wins.
+#[test]
+fn symlink_join_merges_trees() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        r##"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+data = xin.ingest("data")
+a = sh.build_text("a", {"bin/x": "a-x\n", "share/a": "a\n"})
+b = sh.build_text("b", {"bin/x": "b-x\n", "bin/y": "b-y\n"})
+both = sh.symlink_join("both", [a, b], export=True)
+farm = sh.symlink_join("farm", {"": a, "cfg/one.txt": xin.literal("one.txt", "1\n"), "d": data}, export=True)
+sh.build("use", script=t"cat {both}/bin/x {both}/bin/y {both}/share/a {farm}/cfg/one.txt {farm}/d/a.txt {farm}/bin/x > out.txt", export=True)
+"##,
+    );
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("xin-results/use/out.txt")).unwrap(),
+        "a-x\nb-y\na\n1\nA\na-x\n"
+    );
+    let farm = fs::canonicalize(dir.join("xin-results/farm")).unwrap();
+    let link = fs::read_link(farm.join("d/a.txt")).unwrap();
+    assert!(link.to_str().unwrap().starts_with("../../../"), "{link:?}");
+    assert_eq!(fs::read_to_string(farm.join("d/a.txt")).unwrap(), "A\n");
+}
+
 /// A plain-string script is used as written: no substitution, no de-indenting; in a builder's
 /// language too. A node in an f-string is still caught.
 #[test]

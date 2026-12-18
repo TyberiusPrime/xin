@@ -633,6 +633,77 @@ class Builder:
 
         return _build(id, given, export, self if self.program is not None else None, kind="netbuild")
 
+    def script(
+        self,
+        id: str,
+        text: str | Template | Node | Output,
+        *,
+        name: str | None = None,
+        path: Node | Output | Sequence[Node | Output] | None = None,
+        base: Ref | Caller | None = None,
+        export: Export = False,
+    ) -> Node:
+        """A program: `text` in this builder's language, as an executable `bin/<name>` (`name`:
+        the job id's last segment) to put on a job's `PATH` (`path=[qc]`) or call by its path
+        (`{qc / "bin/qc"}`). As Nix's `writeScript`, but its text may hold nodes.
+
+        ```python
+        py = python.builder("bin/python3", base=b)
+        qc = py.script("tools/qc", t'''
+            import sys
+            ref = {genome / "hg38.fa"}
+            ...
+            ''', path=[samtools])
+        ```
+
+        In the text, a node is an expression of the language for its path, wherever the script
+        is: `_xin_p("../../<sh>/<oh>/hg38.fa")` in Python (`.xin_p(…)` in R, `_xin_p(…)` in
+        Perl, `"$(_xin_p …)"` in shell), the path relative to the script, resolved against its
+        own location by a helper defined at its top. A Nix node is its absolute path. Other
+        values are inserted as text, and indentation is stripped, as in a job's script. The
+        text may also be a file (a node), used as it is.
+
+        `bin/<name>` is a small `/bin/sh` launcher: it finds itself, puts `path=`'s tools on
+        `PATH` (before the caller's) and runs this builder's interpreter (a `with_base`
+        builder: `/bin/sh`) on the script, `bin/.<name>-wrapped`, with its arguments. A shebang
+        can't do it: it can't name the interpreter by a path relative to the script. The
+        script, its interpreter and its tools go wherever it is used; the caller needs
+        `readlink` and `dirname`.
+
+        `base`: the base of the job that writes it (default: this builder's)."""
+        from ._write import script_for
+
+        return script_for(self, id, text, name=name, path=path, base=base, export=export)
+
+    def build_text(
+        self,
+        id: str,
+        text: str | Template | Node | Output | Mapping[str, str | Template | Node | Output],
+        *,
+        filename: str | None = None,
+        executable: bool | Sequence[str] = False,
+        base: Ref | Caller | None = None,
+        export: Export = False,
+    ) -> Node:
+        """`xin.build_text` with this builder's base."""
+        from ._write import build_text
+
+        b = base if base is not None else self.base
+        return build_text(id, text, filename=filename, executable=executable, base=b, export=export)
+
+    def symlink_join(
+        self,
+        id: str,
+        nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
+        *,
+        base: Ref | Caller | None = None,
+        export: Export = False,
+    ) -> Node:
+        """`xin.symlink_join` with this builder's base."""
+        from ._write import symlink_join
+
+        return symlink_join(id, nodes, base=base if base is not None else self.base, export=export)
+
     def builder(self, of: Node | Output, sub: str, *, lang: str | None = None) -> Builder:
         """Another builder with this one's base: `sh.builder(python, "bin/python3")`."""
         return Builder(SubPath(of, sub), lang, self.base)
@@ -1738,7 +1809,8 @@ def render_text(t: Template, at: str) -> str:
         if isinstance(v, _XIN_VALUES) or _is_ref(v) or _holds_xin(v):
             raise XinError(
                 f"{at}: {{{item.expression}}} is a node: a literal is plain text, and a node's path differs "
-                "per run; pass the node as an input of the job and use its path there"
+                "per run; xin.build_text writes text with nodes in it (a job, so their paths are known), or pass "
+                "the node to the job that reads the file and use its path there"
             )
         conv = {"r": repr, "s": str, "a": ascii}.get(item.conversion or "", lambda x: x)
         parts.append(f"\x00{len(subst)}\x00")

@@ -163,8 +163,8 @@ spec = xin.literal("py/spec", {
 **The text**: a plain `str` is written as it is. A t-string is treated like a script's:
 values are inserted as text (format spec and conversion as in an f-string), and common
 indentation is stripped. A node in it is an error: a literal runs nothing, so a node has
-no path to write. Write a placeholder and substitute it in the job that reads the file:
-`sed "s|@TOOL@|{tool}|" {cfg} > cfg.yaml`.
+no path to write. `xin.build_text` takes the same arguments and writes the text in a job,
+where a node's path is known.
 
 `executable`: `True` (one file only), or the list of paths that get the executable bit.
 
@@ -178,6 +178,85 @@ no path to write. Write a placeholder and substitute it in the job that reads th
 - In `inputs=` and Nix expressions it is **always the directory**, one file or several:
   inputs are whole store objects, never a path inside one. Add the file name yourself:
   `"$in_cfg/cfg.toml"` in a script, `"${inputs.cfg}/cfg.toml"` in Nix.
+
+### `xin.build_text` {#build_text}
+
+```python
+def build_text(
+    id: str,
+    text: str | Template | Node | Output | Mapping[str, str | Template | Node | Output],
+    *,
+    filename: str | None = None,
+    executable: bool | Sequence[str] = False,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> Node
+```
+
+Files whose text names other nodes: a config that points at a tool or a reference, a
+sample sheet with the paths of the data. A job writes them (in the sandbox, with `base`'s
+shell), so unlike `xin.literal` the text may hold nodes.
+
+It takes what `xin.literal` takes: one file, named after the job id's last segment or
+`filename=`, or a dict from path to text for several. Its output is a directory holding
+them.
+
+```python
+cfg = sh.build_text("qc/cfg.yaml", t'''
+    reference: {genome / "hg38.fa"}
+    aligner: {bwa}/bin/bwa
+    threads: {threads}
+    ''')
+```
+
+**A node in the text is its path relative to the file it is written into**: here
+`../../<sh>/<oh>/hg38.fa`. That path holds wherever the file is, in any store or sandbox,
+and the node goes with the file: whoever uses `cfg` gets `genome` and `bwa` too. A Nix node
+is its absolute `/nix/store/…` path. Mind the reader: a tool that resolves paths in its
+config against the file's directory gets them right; one that resolves them against its
+working directory doesn't.
+
+Other values are inserted as text (format spec and conversion as in an f-string), and
+indentation is stripped, as in a literal. A node, an output, a `.path()` or a one-file
+literal (its file) are paths; a list of nodes is an error (it has no single path).
+
+The text may also be a file (a node: `xin.ingest("templates/cfg.yaml")`), copied as it is;
+nothing in it is substituted. To fill in a template file, do it in the job that reads it
+(`sed "s|@REF@|{genome}|" {template} > cfg.yaml`).
+
+`executable`: `True` for the one file, or the paths of the files that get the executable bit.
+`base`: the base environment of the job, as `xin.build`'s (`sh.build_text` binds it); it
+needs `sh`, `printf`, `mkdir`, `cp` and `chmod`.
+
+### `xin.symlink_join` {#symlink_join}
+
+```python
+def symlink_join(
+    id: str,
+    nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
+    *,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> Node
+```
+
+One tree of symlinks into several nodes, as Nix's `symlinkJoin` and `linkFarm`: several
+tools as one `path=` entry, or a config next to the data for a tool that wants one
+directory.
+
+```python
+tools = sh.symlink_join("tools", [samtools, bwa, qc])
+run = sh.symlink_join("run/a", {"": reads, "config.yaml": cfg, "ref": genome})
+```
+
+A list links every file of each node at its own path in the tree. A dict puts each node's
+files under its place (`""`: the root); a node that is one file (a one-file literal, a
+`.path()` to a file) is linked at its place. Directories are made as needed; when two nodes
+have the same file, the first one wins, as on `PATH`.
+
+The links are relative (`../../<sh>/<oh>/bin/samtools`; Nix paths absolute), so the tree
+holds in any store, and the nodes go with it. `base`: as `xin.build`'s (`sh.symlink_join`
+binds it); it needs `sh`, `find`, `sed`, `mkdir` and `ln`.
 
 ### `xin.nix` {#nix}
 
@@ -722,6 +801,73 @@ def Builder.netbuild(
 
 `xin.netbuild` with this builder's language and base: a job with network, identified by
 its one output (`out`), which is pinned in `xin.lock` on first run.
+
+```python
+def Builder.script(
+    id: str,
+    text: str | Template | Node | Output,
+    *,
+    name: str | None = None,
+    path: Node | Output | Sequence[Node | Output] | None = None,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> Node
+```
+
+A program: `text` in this builder's language, as an executable `bin/<name>` (`name`:
+the job id's last segment) to put on a job's `PATH` (`path=[qc]`) or call by its path
+(`{qc / "bin/qc"}`). As Nix's `writeScript`, but its text may hold nodes.
+
+```python
+py = python.builder("bin/python3", base=b)
+qc = py.script("tools/qc", t'''
+    import sys
+    ref = {genome / "hg38.fa"}
+    ...
+    ''', path=[samtools])
+```
+
+In the text, a node is an expression of the language for its path, wherever the script
+is: `_xin_p("../../<sh>/<oh>/hg38.fa")` in Python (`.xin_p(…)` in R, `_xin_p(…)` in
+Perl, `"$(_xin_p …)"` in shell), the path relative to the script, resolved against its
+own location by a helper defined at its top. A Nix node is its absolute path. Other
+values are inserted as text, and indentation is stripped, as in a job's script. The
+text may also be a file (a node), used as it is.
+
+`bin/<name>` is a small `/bin/sh` launcher: it finds itself, puts `path=`'s tools on
+`PATH` (before the caller's) and runs this builder's interpreter (a `with_base`
+builder: `/bin/sh`) on the script, `bin/.<name>-wrapped`, with its arguments. A shebang
+can't do it: it can't name the interpreter by a path relative to the script. The
+script, its interpreter and its tools go wherever it is used; the caller needs
+`readlink` and `dirname`.
+
+`base`: the base of the job that writes it (default: this builder's).
+
+```python
+def Builder.build_text(
+    id: str,
+    text: str | Template | Node | Output | Mapping[str, str | Template | Node | Output],
+    *,
+    filename: str | None = None,
+    executable: bool | Sequence[str] = False,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> Node
+```
+
+`xin.build_text` with this builder's base.
+
+```python
+def Builder.symlink_join(
+    id: str,
+    nodes: Sequence[Node | Output | SubPath] | Mapping[str, Node | Output | SubPath],
+    *,
+    base: Ref | Caller | None = None,
+    export: Export = False,
+) -> Node
+```
+
+`xin.symlink_join` with this builder's base.
 
 ```python
 def Builder.builder(of: Node | Output, sub: str, *, lang: str | None = None) -> Builder

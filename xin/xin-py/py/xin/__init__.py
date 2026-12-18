@@ -85,6 +85,7 @@ from ._core import (
 )
 from ._io import lines, ls, read_csv, read_json, read_text, read_toml, read_tsv
 from ._nix import Flake, NixValue, Packages
+from ._write import build_text, symlink_join
 
 __all__ = [
     "CALLER",
@@ -113,6 +114,7 @@ __all__ = [
     "Tree",
     "XinError",
     "build",
+    "build_text",
     "configure_fetch",
     "editor",
     "export",
@@ -138,6 +140,7 @@ __all__ = [
     "retention",
     "secret",
     "store",
+    "symlink_join",
     "tree",
     "under",
     "unexport",
@@ -346,8 +349,8 @@ def literal(
     **The text**: a plain `str` is written as it is. A t-string is treated like a script's:
     values are inserted as text (format spec and conversion as in an f-string), and common
     indentation is stripped. A node in it is an error: a literal runs nothing, so a node has
-    no path to write. Write a placeholder and substitute it in the job that reads the file:
-    `sed "s|@TOOL@|{tool}|" {cfg} > cfg.yaml`.
+    no path to write. `xin.build_text` takes the same arguments and writes the text in a job,
+    where a node's path is known.
 
     `executable`: `True` (one file only), or the list of paths that get the executable bit.
 
