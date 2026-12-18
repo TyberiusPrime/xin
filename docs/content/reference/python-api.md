@@ -133,21 +133,51 @@ def literal(
 ) -> Node
 ```
 
-Files whose text is part of the graph: a `pyproject.toml` made from a package list, a
-config, a sample sheet. Its output is a directory holding them.
+Small files written from text in the program: a `pyproject.toml` made from a package
+list, a config, a sample sheet. Nothing runs; the text is stored in the graph, so this is
+for small files (data is ingested).
 
-One file: `pyproject = xin.literal("pyproject.toml", text)`; the file is named after the
-job id's last segment, or `filename=` (for a name that isn't a valid job id, or another
-id). Several: `xin.literal("py/spec", {"pyproject.toml": text, "src/env/__init__.py": ""})`.
+The output is always a directory, with one file or several in it. A store object is named
+by its hash, so a file on its own would lose its name.
 
-A plain string is written as it is; a t-string has its values inserted as text and its
-indentation stripped, as a script does (no nodes: give them to the job that reads the file).
-`executable`: `True` for the one file, or the paths of the files that get the executable bit.
+**One file**: pass the text. The file is named after the job id's last segment:
 
-In a script, a literal with one file is that file: `cp {pyproject} .` copies
-`pyproject.toml`. A literal with several files is the directory (`{spec.path("a.txt")}`).
-In `inputs=` and Nix expressions it is always the directory. The text goes into the graph:
-for small files; data is ingested.
+```python
+pyproject = xin.literal("pyproject.toml", text)  # pyproject.toml
+sheet = xin.literal("qc/sheet", text, filename="sample sheet.csv")  # sample sheet.csv
+```
+
+`filename=` names it otherwise: for a name that can't be a job id segment (spaces, `@`),
+or to choose the id freely.
+
+**Several files**: pass a dict from path to text. The paths are relative and `/`-separated;
+directories are created as needed:
+
+```python
+spec = xin.literal("py/spec", {
+    "pyproject.toml": pyproject_text,
+    "src/env/__init__.py": "",
+})
+```
+
+**The text**: a plain `str` is written as it is. A t-string is treated like a script's:
+values are inserted as text (format spec and conversion as in an f-string), and common
+indentation is stripped. A node in it is an error: a literal runs nothing, so a node has
+no path to write. Write a placeholder and substitute it in the job that reads the file:
+`sed "s|@TOOL@|{tool}|" {cfg} > cfg.yaml`.
+
+`executable`: `True` (one file only), or the list of paths that get the executable bit.
+
+**Using it**: what a literal stands for depends on where it is used.
+
+- In a script, `args=` and reads, a literal with **one** file is that file:
+  `cp {pyproject} .` copies `pyproject.toml`, and `await xin.read_toml(pyproject)` reads
+  it.
+- A literal with **several** files is the directory there: `{spec}` is the directory, and
+  `{spec.path("src/env/__init__.py")}` a file in it.
+- In `inputs=` and Nix expressions it is **always the directory**, one file or several:
+  inputs are whole store objects, never a path inside one. Add the file name yourself:
+  `"$in_cfg/cfg.toml"` in a script, `"${inputs.cfg}/cfg.toml"` in Nix.
 
 ### `xin.nix` {#nix}
 

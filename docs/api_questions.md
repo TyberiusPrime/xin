@@ -1094,3 +1094,18 @@ Format per entry:
   `xin-py/py/xin/__init__.py` (`_check`), `xin-py/src/lib.rs` (`Parent::serve`, `asked`,
   `settled`), `xin-cli/src/build.rs` (`Rounds::serve_reads`), `xin-cli/src/program.rs`
   (`Builds::children`).
+
+## What "a literal with several files" is, and why `inputs=` gets the directory
+
+- **Q:** What is "a literal with several files"? And why is a one-file literal the file in a
+  script but the directory in `inputs=` and Nix expressions?
+- **A:** A literal's output is always a directory, even for one file: a store object is named
+  by its hash, so a lone file would lose its name (`pyproject.toml`). Passing a dict gives
+  several files in that one directory, for when a job needs a small tree:
+  `xin.literal("py/spec", {"pyproject.toml": t, "src/env/__init__.py": ""})`.
+  With one file, scripts, `args=` and reads take a shortcut: `{pyproject}` renders as
+  `$in_pyproject/pyproject.toml`. `inputs=` and Nix expressions don't render text. They name
+  store objects, which are mounted (or put in Nix's store) as a whole, and a path inside an
+  object can't be an input (`.path()` is refused there too). So they get the directory, and
+  the script or Nix code adds the file name: `"$in_cfg/cfg.toml"`, `"${inputs.cfg}/cfg.toml"`.
+- **Refs:** D-85; `xin-py/py/xin/_core.py` (`literal_file`, `_one_file`, `_ref`).
