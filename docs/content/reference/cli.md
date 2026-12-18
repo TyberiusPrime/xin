@@ -1506,8 +1506,9 @@ Options:
 ```text
 Repair the project after it or one of its stores moved.
 
-Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the project's
-roots there. (A moved store: fix its path in the graph first.)
+Re-registers Nix GC roots, points glue stubs at the graph's `stores`, refreshes the project's roots
+there, and points the result views' broken links at their targets again. (A moved store: fix its
+path in the graph first.)
 
 Usage: xin store attach [OPTIONS]
 

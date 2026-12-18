@@ -4202,3 +4202,22 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-17~~ Out of scope: cluster nodes without systemd/cgroup delegation (a getrusage + affinity
   tier, SLURM integration).
 - ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).
+
+**D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
+`xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
+D-73). View links are relative between canonical paths, so those that lead out of the project
+(a project store that is a symlink to another disk, a shared store, referenced data elsewhere)
+broke when the project moved, and stayed broken after `attach` until the next build of each
+export; views that no build writes again (`xin-results@<name>/`) stayed broken.
+- **Only broken relative links are touched:** one that resolves is left alone, also when it
+  points into a store; absolute links (`/nix/store`) are not the project's to move.
+- **A link into a store names its object** (`…/o/<sh>/<hex>`, as `object_of` reads it): the object
+  is looked up in the project store, then the attached ones, and linked as a build would link it.
+- **A link to referenced data names no object.** The project store's references (`ext/`) record
+  each one's absolute path; the link's path without its leading `..` must be the end of exactly
+  one of them that exists. Otherwise, or with no such object, the link is left and listed: the
+  next build of its export rewrites it.
+- Not: re-assembling views from snapshots. It would need the snapshot each view came from
+  (`-live` views have none), and would remove links that resolve but whose source can't be
+  re-resolved (an in-project reference's stub still names the old path until the next build).
+

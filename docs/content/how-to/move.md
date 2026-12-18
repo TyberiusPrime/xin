@@ -45,16 +45,16 @@ $ xin store attach
 
 ## What isn't updated
 
-`xin store attach` repairs xin's own links to stores and Nix. It doesn't change your program or
-links you made yourself, and some links are only rewritten by the next build.
+`xin store attach` repairs xin's own links: to stores, to Nix, and the result views. It doesn't
+change your program, or links you made yourself.
 
 **Paths in the program.** `xin.ingest` and `xin.reference` paths are kept as written:
 relative to the project root, or absolute. After a move:
 
 - A relative path inside the project (`data/a.tsv`) moves with it. Nothing to do.
 - A relative path that leaves the project (`../shared-data/a.tsv`) now points next to the
-  project's *new* place. Move that data along, or change the path. Until then, the node fails
-  with `… does not exist`, and so does everything that uses it.
+  project's *new* place. Move that data along, or change the path. Until then, the program
+  stops where it declares the node, with the path and what it points at.
 - An absolute path (`/data/hg38.fa`) still points where it did. That's fine when only the
   project moved, and wrong when the data moved too.
 
@@ -68,12 +68,10 @@ another disk or code linked in for `xin.use`, is left alone. Give such links abs
 or fix them after the move: a relative target that leaves the project breaks when the project
 moves.
 
-**Result views whose store is elsewhere.** The links in `xin-results*/` are relative. Those
-into the project store under `.xin/store` move with the project. But when `.xin/store` is a
-symlink to another disk, or the results come from a shared store, the links lead out of the
-project and break when it moves. `xin store attach` doesn't rewrite them. The next `xin build`
-of an export rewrites that export's view, so build each export you look at
-(`xin build`, `xin build <export>`).
+**Result views.** The links in `xin-results*/` are relative. When they lead out of the project
+(`.xin/store` on another disk, a shared store, referenced data elsewhere), the move breaks
+them, and `xin store attach` points them at their targets again. A link it can't place is
+listed; the next `xin build` of that export rewrites it.
 
 ## A store of an older format
 

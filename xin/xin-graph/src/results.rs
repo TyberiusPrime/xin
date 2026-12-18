@@ -408,6 +408,66 @@ pub fn project_root(store: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
+/// What [`repair_views`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Repaired {
+    /// Broken links pointed at their target again.
+    pub fixed: usize,
+    /// Broken links whose target wasn't found: the next build of their view rewrites them.
+    pub left: Vec<PathBuf>,
+}
+
+/// After the project (or a store) moved, point the views' broken relative links at their
+/// targets again (D-138). A link into a store names its object (`…/o/<sh>/<hex>`): it is
+/// found in `stores`, in order. A link to referenced data names no object: it is the one of
+/// `references` (absolute, as the project store records them) whose path ends as the link's
+/// does, if exactly one that exists does. Links that resolve, and absolute ones, aren't touched.
+pub fn repair_views(
+    root: &Path,
+    stores: &[&Store],
+    references: &[PathBuf],
+) -> io::Result<Repaired> {
+    let mut out = Repaired::default();
+    let mut links = Vec::new();
+    for d in view_dirs(root)? {
+        collect_links(&d, &mut links)?;
+    }
+    for link in links {
+        let target = fs::read_link(&link)?;
+        if target.is_absolute() || fs::metadata(&link).is_ok() {
+            continue;
+        }
+        let to = match object_of(&target) {
+            Some(oh) => stores
+                .iter()
+                .find(|s| s.available(&oh))
+                .and_then(|s| fs::canonicalize(s.object_path(&oh)).ok()),
+            None => {
+                let tail: PathBuf = target
+                    .components()
+                    .skip_while(|c| matches!(c, Component::ParentDir | Component::CurDir))
+                    .collect();
+                let mut found = references
+                    .iter()
+                    .filter(|p| !tail.as_os_str().is_empty() && p.ends_with(&tail) && p.exists());
+                match (found.next(), found.next()) {
+                    (Some(p), None) => fs::canonicalize(p).ok(),
+                    _ => None,
+                }
+            }
+        };
+        let Some(to) = to else {
+            out.left.push(link);
+            continue;
+        };
+        let parent = fs::canonicalize(link.parent().expect("below a view"))?;
+        remove_link(&link)?;
+        fs_err::os::unix::fs::symlink(relative_to(&to, &parent), &link)?;
+        out.fixed += 1;
+    }
+    Ok(out)
+}
+
 /// The objects the project's views link to (GC roots, D-41, D-55).
 pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
     let mut links = Vec::new();
@@ -568,6 +628,63 @@ mod tests {
         );
         assert_eq!(crate::format::view_name("qc"), "xin-results-qc");
         assert_eq!(crate::format::view_name("default"), "xin-results");
+    }
+
+    /// D-138: after a move, broken links into a store outside the project and to referenced
+    /// data are pointed at their targets again; what resolves is left alone.
+    #[test]
+    fn repair_views_after_a_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = fs::canonicalize(tmp.path()).unwrap();
+        let (old, new) = (t.join("a/proj"), t.join("b/deeper/proj"));
+        let store = Store::init(&t.join("disk/store"), Default::default()).unwrap();
+        fs::create_dir_all(t.join("raw/run7")).unwrap();
+        fs::write(t.join("raw/run7/r.fq"), "reads").unwrap();
+        fs::create_dir_all(old.join("data")).unwrap();
+        fs::write(old.join("data/a.tsv"), "a").unwrap();
+        let (oh, _) = store.ingest_from(&old.join("data/a.tsv"), &[]).unwrap();
+        let obj = fs::canonicalize(store.object_path(&oh)).unwrap();
+
+        // The views as a build at `old` made them: relative links from there.
+        let view = old.join("xin-results");
+        fs::create_dir_all(view.join("data")).unwrap();
+        let link = |at: &str, to: &Path| {
+            let l = view.join(at);
+            let rel = relative_to(to, &fs::canonicalize(l.parent().unwrap()).unwrap());
+            fs_err::os::unix::fs::symlink(rel, l).unwrap();
+        };
+        link("data/a.tsv", &obj);
+        link("run7", &t.join("raw/run7"));
+        link("local", &old.join("data/a.tsv"));
+        fs_err::os::unix::fs::symlink("../nowhere/o/ab/cd", view.join("lost")).unwrap();
+        fs_err::os::unix::fs::symlink("/nix/store/x-gone", view.join("nix")).unwrap();
+
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::rename(&old, &new).unwrap();
+        let view = new.join("xin-results");
+        assert!(
+            fs::metadata(view.join("data/a.tsv")).is_err(),
+            "broken by the move"
+        );
+
+        let refs = [t.join("raw/run7"), t.join("raw/other")];
+        let r = repair_views(&new, &[&store], &refs).unwrap();
+        assert_eq!(r.fixed, 2);
+        assert_eq!(r.left, [view.join("lost")]);
+        assert_eq!(fs::read_to_string(view.join("data/a.tsv")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(view.join("run7/r.fq")).unwrap(), "reads");
+        // Inside the project: it moved along, and stays as it was.
+        assert_eq!(
+            fs::read_link(view.join("local")).unwrap(),
+            Path::new("../data/a.tsv")
+        );
+        assert_eq!(
+            fs::read_link(view.join("nix")).unwrap(),
+            Path::new("/nix/store/x-gone")
+        );
+        // Nothing more to do the second time.
+        let again = repair_views(&new, &[&store], &refs).unwrap();
+        assert_eq!(again.fixed, 0);
     }
 
     #[test]

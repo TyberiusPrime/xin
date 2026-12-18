@@ -122,8 +122,9 @@ pub(crate) enum StoreCmd {
     // D-73
     /// Repair the project after it or one of its stores moved.
     ///
-    /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, and refreshes the
-    /// project's roots there. (A moved store: fix its path in the graph first.)
+    /// Re-registers Nix GC roots, points glue stubs at the graph's `stores`, refreshes the
+    /// project's roots there, and points the result views' broken links at their targets again.
+    /// (A moved store: fix its path in the graph first.)
     Attach,
     /// Convert a store of an older format to this one (at PATH, or at --store).
     ///
@@ -340,9 +341,9 @@ fn rm(path: &std::path::Path, yes: bool, force: bool) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `xin store attach` (D-42, D-73): after the project or an attached store moved, re-register the Nix
-/// GC roots of every store we can write, point broken glue stubs at the attached stores
-/// that have their objects, and refresh the project's roots.
+/// `xin store attach` (D-42, D-73, D-138): after the project or an attached store moved, re-register
+/// the Nix GC roots of every store we can write, point broken glue stubs at the attached stores
+/// that have their objects, refresh the project's roots, and repair the result views' links.
 fn attach(cx: &Ctx) -> Res<()> {
     let store = cx.open()?;
     let project = cx.project()?;
@@ -365,5 +366,23 @@ fn attach(cx: &Ctx) -> Res<()> {
         }
     }
     project.refresh_roots(&store, &attached);
+    let stores: Vec<&Store> = std::iter::once(&store)
+        .chain(attached.iter().map(|(_, s)| s))
+        .collect();
+    let references: Vec<_> = store.references().pass()?.into_values().collect();
+    let r = xin_graph::results::repair_views(&project.root, &stores, &references).pass()?;
+    if r.fixed > 0 {
+        println!("repaired {} result link(s)", r.fixed);
+    }
+    if !r.left.is_empty() {
+        println!(
+            "{} result link(s) still point nowhere; building their export again rewrites them:",
+            r.left.len()
+        );
+        for l in &r.left {
+            let shown = l.strip_prefix(&project.root).unwrap_or(l);
+            println!("  {}", shown.display());
+        }
+    }
     Ok(())
 }
