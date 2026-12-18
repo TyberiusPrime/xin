@@ -9,6 +9,10 @@ bookCollapseSection: true
 Recipes for one task each. They assume you know the basics from the
 [tutorials](../tutorials/); the [reference](../reference/) has every option.
 
+In their examples, `sh` is a builder with a base bound, as the
+[first tutorial](../tutorials/first-pipeline/) makes it (`sh = xin.with_base(base)`), and
+[Use tools from Nix](nix-tools/#the-base-environment) shows how to make the base.
+
 **Getting going**
 - [Set up a machine](install/)
 - [Start a project](start-project/)

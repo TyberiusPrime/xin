@@ -18,6 +18,24 @@ Pin a commit. A branch (`nixos-unstable`) is resolved on first use and the resul
 in `xin.lock`, so it doesn't move on its own either, but the graph then doesn't say which
 commit it is.
 
+## The base environment
+
+Every build names a *base*: it provides `/bin/sh` and the end of the job's `PATH`. Make one
+from nixpkgs and bind it once:
+
+```python
+base = nixpkgs.expr(
+    "/tools/base",
+    'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnused ]; }',
+)
+sh = xin.with_base(base)
+reads = xin.ingest("data/reads.fq")
+sh.build("count", script=t"wc -l < {reads} > n.txt")
+```
+
+Keep the base small (a shell and the core utilities) and give jobs their tools with `path=`.
+Changing the base rebuilds every job that uses it. The examples below use this `sh`.
+
 ## One package
 
 ```python
@@ -32,6 +50,7 @@ several, `"openssl^out,dev"`. Nix tells you when it's needed.
 Give the package to a job:
 
 ```python
+bam = xin.ingest("data/aligned.bam")
 sh.build("sorted", script=t"samtools sort -o sorted.bam {bam}", path=[samtools])
 ```
 
@@ -44,10 +63,6 @@ Use a Nix expression over the package set:
 
 ```python
 py = nixpkgs.expr("/tools/python", "pkgs: pkgs.python3.withPackages (ps: [ ps.numpy ps.pandas ])")
-base = nixpkgs.expr(
-    "/tools/base",
-    'pkgs: pkgs.buildEnv { name = "base"; paths = with pkgs; [ bash coreutils gawk gnused ]; }',
-)
 ```
 
 The expression is a function of the package set. Python values go into it with a t-string;
@@ -57,19 +72,6 @@ Nix's own braces are doubled:
 pkgs_list = ["numpy", "scipy"]
 py = nixpkgs.expr("/tools/python", t"pkgs: pkgs.python3.withPackages (ps: map (n: ps.${{n}}) {pkgs_list})")
 ```
-
-## The base environment
-
-Every build names a *base*: it provides `/bin/sh` and the end of the job's `PATH`. Bind it
-once:
-
-```python
-sh = xin.with_base(base)
-sh.build("count", script=t"wc -l < {reads} > n.txt")
-```
-
-Keep the base small (a shell and the core utilities) and give jobs their tools with `path=`.
-Changing the base rebuilds every job that uses it.
 
 ## Python or R packages of a given date
 
