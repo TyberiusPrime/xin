@@ -306,8 +306,9 @@ Usage: xin job show [OPTIONS] <JOB>
 
 Arguments:
   <JOB>
-          A job id, or a path into the store (in `results/` or any other result view): the job that
-          has it as an output
+          A job id; a path into the store (in `results/` or any other result view) or an object's
+          hash (`oh_…`): the job that has it as an output; or a job's hash (`ih_…`, or bare hex for
+          either), as the snapshot it was found in had it
 
 Options:
       --snap <SNAP>
@@ -483,8 +484,9 @@ Usage: xin job history [OPTIONS] <JOB>
 
 Arguments:
   <JOB>
-          A job id, a glob, or a path into the store (in `results/` or any other result view): the
-          job that has it as an output
+          A job id, a glob, a path into the store (in `results/` or any other result view) or an
+          object's hash (`oh_…`): the job that has it as an output; or a job's hash (`ih_…`, or bare
+          hex for either)
 
 Options:
   -n, --limit <LIMIT>

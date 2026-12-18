@@ -157,19 +157,32 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap
         return Ok(Target::Object(oh));
     }
 
+    match hash_prefix(store, what) {
+        Some(id) => Ok(match id? {
+            id if id.kind == HashKind::Oh => Target::Object(Oh::new(id.digest)),
+            id => Target::Job(Ih::new(id.digest)),
+        }),
+        None => Err(err!(
+            "{what:?}: not a job, not a path into the store (in {} or another result view) and \
+             not a hash prefix (≥ 4 hex characters). Failed jobs have no result; use the ih \
+             from `xin build` or `xin failed list`{}",
+            results.display(),
+            crate::snapshot::did_you_mean(store, job, snap)
+        )),
+    }
+}
+
+/// `what` as a hash prefix of an object or a job: `oh_…`, `ih_…`, or bare hex (≥ 4
+/// characters). `None` when it isn't shaped like one; an error when nothing in the store
+/// matches, or more than one thing does.
+pub(crate) fn hash_prefix(store: &Store, what: &str) -> Option<Res<Id>> {
     let (kinds, prefix): (&[HashKind], &str) = match what.split_once('_') {
         Some(("oh", p)) => (&[HashKind::Oh], p),
         Some(("ih", p)) => (&[HashKind::Ih], p),
         _ => (&[HashKind::Oh, HashKind::Ih], what),
     };
     if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(err!(
-            "{what:?}: not a job, not a path into the store (in {} or another result view) and \
-             not a hash prefix (≥ 4 hex characters). Failed jobs have no result; use the ih \
-             from `xin build` or `xin failed list`{}",
-            results.display(),
-            crate::snapshot::did_you_mean(store, job, snap)
-        ));
+        return None;
     }
     let prefix = prefix.to_ascii_lowercase();
     let mut found = Vec::new();
@@ -190,12 +203,9 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap
             }
         }
     }
-    match &found[..] {
+    Some(match &found[..] {
         [] => Err(err!("nothing in the store matches {what:?}")),
-        [id] => Ok(match id.kind {
-            HashKind::Oh => Target::Object(Oh::new(id.digest)),
-            _ => Target::Job(Ih::new(id.digest)),
-        }),
+        [id] => Ok(*id),
         many => Err(err!(
             "{what:?} is ambiguous: {}",
             many.iter()
@@ -203,7 +213,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
-    }
+    })
 }
 
 /// The object a path points into, following its links: `what` as given (relative to the current
@@ -219,23 +229,41 @@ pub(crate) fn path_object(results: &Path, what: &str) -> Option<Oh> {
         })
 }
 
-/// What a path into the store given for a job id is.
+/// What a path into the store or a hash given for a job id is.
 pub(crate) enum PathIs {
-    /// Output `output` of job `job` (its latest appearance).
-    Output { job: String, output: String },
+    /// Output `output` of job `job`, in snapshot `snap` (the latest that has it).
+    Output {
+        job: String,
+        output: String,
+        snap: Snap,
+    },
+    /// Job `job` as it was in snapshot `snap` (the latest with that ih).
+    Job { job: String, snap: Snap },
     /// One of a snapshot's own objects, not a job's output.
     Snapshot(SnapshotPart),
 }
 
 /// For commands that take a job id: when `what` is not a job of the history (nor a glob) but a
-/// path into the store, what it is: the output of a job (its latest appearance), or one of a
-/// snapshot's own objects. `None` when `what` is to be taken as a job id.
+/// path into the store, or an object's or job's hash (`oh_…`, `ih_…`, a hex prefix), what it
+/// is: a job's output, a job, or one of a snapshot's own objects. `None` when `what` is to be
+/// taken as a job id.
 pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Option<PathIs>> {
     if xin_graph::glob::is_glob(what) || crate::snapshot::latest_job(store, what)?.is_some() {
         return Ok(None);
     }
-    let Some(oh) = path_object(results, what) else {
-        return Ok(None);
+    let oh = match path_object(results, what) {
+        Some(oh) => oh,
+        None => match hash_prefix(store, what) {
+            // Bare hex that matches nothing is taken as a job id: its error says so.
+            None => return Ok(None),
+            Some(Err(_)) if !what.starts_with("oh_") && !what.starts_with("ih_") => {
+                return Ok(None);
+            }
+            Some(id) => match id? {
+                id if id.kind == HashKind::Oh => Oh::new(id.digest),
+                id => return job_of_ih(store, what, &Ih::new(id.digest)).map(Some),
+            },
+        },
     };
     let mut seen = std::collections::BTreeSet::new();
     for e in store.history().pass()?.iter().rev() {
@@ -256,6 +284,7 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
                     return Ok(Some(PathIs::Output {
                         job: id.clone(),
                         output: name.clone(),
+                        snap: e.snap,
                     }));
                 }
             }
@@ -267,6 +296,33 @@ pub(crate) fn job_of_path(store: &Store, results: &Path, what: &str) -> Res<Opti
     Err(err!(
         "{what} is object oh_{}, but no job in the history has it as an output",
         short(&oh)
+    ))
+}
+
+/// The job with ih `ih`, as the latest snapshot that has it records it.
+fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs> {
+    let mut seen = std::collections::BTreeSet::new();
+    for e in store.history().pass()?.iter().rev() {
+        if !seen.insert(e.snap) {
+            continue;
+        }
+        let Ok((_, jobs)) = crate::snapshot::jobs(store, &e.snap) else {
+            continue;
+        };
+        for (id, j) in &jobs {
+            if let Some(Value::Str(s)) = j.get("ih")
+                && crate::snapshot::parse_id::<Ih>(s) == Some(*ih)
+            {
+                return Ok(PathIs::Job {
+                    job: id.clone(),
+                    snap: e.snap,
+                });
+            }
+        }
+    }
+    Err(err!(
+        "{what} is job ih_{}, but no snapshot in the history has it (`xin job log {what}` shows its runs)",
+        short(ih)
     ))
 }
 

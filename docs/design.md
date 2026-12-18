@@ -4463,6 +4463,9 @@ store, and in no snapshot. `xin job show`, `xin job history` and
 - **No snapshot, no record:** a program that fails or is stopped (Ctrl-C while it runs) writes
   no graph and so no snapshot, as before; its jobs' runs are in `x/`. Ctrl-C once the program is
   done stops the build, whose snapshot records them as above.
+- `xin job show` and `xin job history` take what `xin job log` takes: a path into the store,
+  `oh_…`, `ih_…` or a bare hex prefix (one that matches nothing is taken as a job id). `job
+  show` shows the job as the snapshot it was found in had it, not as its latest version.
 - `xin job show` takes a path into the store too, as `xin job history` does. A path to one of
   a snapshot's own objects (its graph, `xin.lock` before or after, a file the program was made
   from) is no error: `job show`, `job history` and `job log` say what it is in `job show`'s

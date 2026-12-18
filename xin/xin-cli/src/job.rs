@@ -27,8 +27,9 @@ pub(crate) enum JobCmd {
     /// what it used, and its script. Objects are shown as paths into the store. `xin job log
     /// <job> --list` lists all runs.
     Show {
-        /// A job id, or a path into the store (in `results/` or any other result view): the
-        /// job that has it as an output.
+        /// A job id; a path into the store (in `results/` or any other result view) or an
+        /// object's hash (`oh_…`): the job that has it as an output; or a job's hash (`ih_…`,
+        /// or bare hex for either), as the snapshot it was found in had it.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// Look it up in this snapshot instead of the latest one that has it.
@@ -107,8 +108,9 @@ pub(crate) enum JobCmd {
     ///
     /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
-        /// A job id, a glob, or a path into the store (in `results/` or any other result
-        /// view): the job that has it as an output.
+        /// A job id, a glob, a path into the store (in `results/` or any other result view) or
+        /// an object's hash (`oh_…`): the job that has it as an output; or a job's hash
+        /// (`ih_…`, or bare hex for either).
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,
         /// How many snapshots to look at.
@@ -134,10 +136,19 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                 (_, true) => ShowAs::Json,
                 _ => ShowAs::Text,
             };
-            let job = match log::job_of_path(&s, results, &job)? {
-                Some(log::PathIs::Output { job: id, output }) => {
+            let given = resolve_given(&s, snap.as_deref())?;
+            let (job, found_in) = match log::job_of_path(&s, results, &job)? {
+                Some(log::PathIs::Output {
+                    job: id,
+                    output,
+                    snap,
+                }) => {
                     eprintln!("{job}: output {output} of job {id}");
-                    id
+                    (id, Some(snap))
+                }
+                Some(log::PathIs::Job { job: id, snap }) => {
+                    eprintln!("{job}: job {id}");
+                    (id, Some(snap))
                 }
                 // Not a job's: what it is, in a job's place.
                 Some(log::PathIs::Snapshot(part)) => {
@@ -154,10 +165,10 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
                     }
                     return Ok(ExitCode::SUCCESS);
                 }
-                None => job,
+                None => (job, None),
             };
-            let snap = resolve_given(&s, snap.as_deref())?;
-            show(&s, &job, snap.as_ref(), how)?;
+            // As it was where the object or hash was found, unless a snapshot is given.
+            show(&s, &job, given.or(found_in).as_ref(), how)?;
             true
         }
         JobCmd::Log {
@@ -200,8 +211,14 @@ pub(crate) fn run(cx: &Ctx, cmd: JobCmd) -> Res<ExitCode> {
         JobCmd::History { job, limit } => {
             let s = cx.open()?;
             let job = match log::job_of_path(&s, results, &job)? {
-                Some(log::PathIs::Output { job: id, output }) => {
+                Some(log::PathIs::Output {
+                    job: id, output, ..
+                }) => {
                     eprintln!("{job}: output {output} of job {id}");
+                    id
+                }
+                Some(log::PathIs::Job { job: id, .. }) => {
+                    eprintln!("{job}: job {id}");
                     id
                 }
                 // Not a job's: no history of its own, but what it is.

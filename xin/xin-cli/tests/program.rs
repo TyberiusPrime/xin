@@ -1947,6 +1947,24 @@ async def main() -> None:
         o.status.success() && out.contains("\nis       the graph of snapshot "),
         "{out}"
     );
+    // The same by hash, as `xin job log` takes it.
+    let o = xin(&dir, &["job", "show", graph]);
+    assert!(
+        o.status.success() && text(&o).contains("\nis       the graph of snapshot "),
+        "{}",
+        text(&o)
+    );
+    let Some(xin_store::Value::Str(f_ih)) = f.get("ih") else {
+        panic!("no ih")
+    };
+    for given in [oh.as_str(), &oh[..10], f_ih.as_str(), &f_ih[3..11]] {
+        let o = xin(&dir, &["job", "show", given]);
+        let out = text(&o);
+        assert!(
+            o.status.success() && out.contains("job      f\n"),
+            "{given}: {out}"
+        );
+    }
     // A fetch shows where it came from, as a job does its recipe.
     let o = xin(&dir, &["job", "show", "f"]);
     let out = text(&o);
