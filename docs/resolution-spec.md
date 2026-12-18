@@ -1,0 +1,364 @@
+# Resolution: a specification of the evaluator's semantics
+
+Status: draft (D-146: decided, not implemented). Prose and pseudocode. It is the reference that tests, the simulator and
+the fuzzer check the evaluator against, and the source of a machine-checked model later.
+
+Part I specifies the evaluator **as implemented** (`xin-graph/src/eval/`), abstracted from
+I/O. Part II lists where the code diverges from Part I or is suspected to. Part III specifies
+the change D-146 decides: identity first, bytes on demand. Part IV says what a test scenario must
+be able to express.
+
+**In scope:** waves of lookups over the store tiers (D-47), attached stores (D-42), remotes
+and their downloads (D-50), ephemeral jobs (D-115), skipping and blocking (D-22), netbuild pins
+(D-83), new versions while running (D-53).
+**Out of scope:** interrupt and drain (D-122), reproducibility checks (D-93), fork hosts
+(D-91), admission and priorities (D-46: abstracted as *queued → running*), traces (D-57), the
+Nix node's own resolution (taken as a leaf that gives a path), IFD (D-59: for the evaluator,
+a round is a new version).
+
+---
+
+## Part I. The evaluator as implemented
+
+### 1. The world
+
+The evaluator acts on a world it doesn't control. A scenario fixes the world. The
+evaluator only observes it through these operations.
+
+```
+Tier       = Project | Attached(name) | Remote(name)
+tiers      : [Project, Attached(a1)…, Remote(r1)…]          -- lookup order (D-12, D-50)
+
+real[t]    : IH ⇀ { outputs: name → OH, conflicted: bool }  -- realisations of tier t
+has[t]     : set OH                                         -- objects tier t holds
+refs       : OH → set OH                                    -- runtime closure edges (manifests)
+up[r]      : time → bool                                    -- a remote answers, or is down
+download(r, oh) → ok | fail                                 -- may fail even if up
+run(node, inputs) → outputs | fail                          -- the executor
+leaf(node) → value | fail                                   -- ingest, literal, reference, nix, fetch
+```
+
+- `closure(S)` is the reflexive-transitive closure of `S` over `refs`.
+- **Commit order (assumption A-1):** an object is in `has[t]` only with its closure
+  (references are committed first, §4.10). Glue (D-42) counts: `available(oh)` in the
+  project store is `oh ∈ has[Project] ∪ glued`.
+- **Determinism (assumption A-2, D-4/D-93):** `run` should be a function of the IH. A
+  scenario may break that on purpose; the evaluator must then report a conflict, never
+  silently use either result.
+- A remote lookup answers, per hit, the realisation and `objects`: the closure of the hit's
+  outputs, each with its `refs` (D-48). **Remote claims count only if signed by a trusted
+  key**; the model treats an untrusted claim as absent.
+
+### 2. The graph and a version
+
+```
+Node     = Build{deps, outputs, ephemeral, net, expect?} | Leaf{kind, deps}
+deps(n)  : set node                       -- via inputs and base, `job:output` references
+order    : topological order of the targets and what they need (by job id)
+wanted   = targets, or else the sinks of `order`                     (run.rs `wanted`)
+linked   : nodes the result view links (given with the version)
+lazy     = { n ∈ Build | n.ephemeral ∧ ¬n.net ∧ n ∉ linked
+                       ∧ users(n) ≠ ∅ ∧ ∀u ∈ users(n): u is Build }  (run.rs `lazy`)
+```
+
+`IH(n)` is the hash of `n`'s recipe with every dependency replaced by its *value* (`name → OH`
+or Nix path). It is defined only once every dependency has a value: hence the waves.
+
+### 3. State of one version
+
+```
+phase[n] ∈ Waiting(k)          -- k dependencies without a status
+         | Deciding(IH)        -- in `lookups`: the next wave asks the tiers
+         | Fetching            -- a leaf queued or running
+         | NeedsObjects(S, after)  -- in Transfers.pending: waits for S ⊆ OH
+         | Queued | Running
+         | Settled(status, value?)
+value[n] : name → Ref          -- present iff n settled successfully (`Sched::values`)
+
+sources  : OH → [remote]       -- remotes that announced the object (kept across versions)
+tried    : OH → index          -- the download of OH: which source is tried
+makers   : OH → Build          -- objects a lazy job can make again (kept across versions)
+making   : set node            -- lazy jobs asked to run again, this version
+waiters  : OH → [node]
+```
+
+### 4. Transitions
+
+The engine is one loop. Each turn applies T1–T5 until nothing changes, then blocks for one
+event (E1–E5) and applies everything that has arrived. **The only nondeterminism is the order of
+events and what the world answers.** The engine's own choices are a function of its state.
+
+```
+T1 start(n)  when phase[n] = Waiting(0):
+     if ∃d ∈ deps(n): value[d] undefined  → Settled(Skipped(why), –)       (deps.rs `start`)
+     elif n is Build                      → Deciding(IH(n))
+     else                                 → Fetching
+
+T2 wave()  when some nodes are Deciding:  W = all of them, taken together  (engine `look_up`)
+     -- netbuilds (D-83): pinned → IH := ih_of(pin); unpinned → miss, no lookup
+     L  = real[Project] on W
+     usable(n) = L[n] defined ∧ (L[n].conflicted
+                                 ∨ (names match ∧ outputs ⊆ available))
+     R0 = { n ∈ W | ¬usable(n) }
+     for each attached a, in order, while R0 ≠ ∅:  E_a = real[a] on R0;  R0 -= E_a
+     for each remote r, in order, while R0 ≠ ∅:
+         if ¬up[r]: soft_miss(r, R0 at the end); continue
+         H_r = real[r] on R0 (signed);  sources[oh] += r for oh in its `objects`;  R0 -= H_r
+     for each n in W, the first rule that applies:
+         a. L[n].conflicted                                     → hit Blocked
+         b. usable(n)                                           → hit Cached(local)
+         c. n ∈ ⋃E_a: first attached a with real[a][n]:
+              conflicted → hit Blocked
+              names match ∧ outputs ⊆ has[a] → glue closure; hit Cached(a)
+              otherwise → MISS                                   -- see O-3
+         d. n ∈ H_r (first r):  conflicted → hit Blocked
+                                names match → hit Cached(r)      -- no bytes yet
+         e. n ∈ lazy ∧ L[n] defined ∧ names match → hit Cached(local);
+              makers[oh] := n for its outputs                    -- D-115
+         f. otherwise → MISS
+     after the wave, go back to T1 (hits may make nodes ready) before T3.
+
+T3 decided(n, hit)                                              (engine `decided`)
+     hit = Blocked               → Settled(Blocked)
+     hit = Cached(…) with outputs O:
+         if n ∈ wanted ∧ n ∉ lazy: need(n, Finish, O \ available)
+         else Settled(Cached, value = O)
+     MISS                        → queue_build(n)
+
+T4 queue_build(n):  need(n, Run, inputs(n) \ available)      -- inputs: base + inputs, objects only
+
+   need(n, after, M):                                            (Transfers::need)
+     M := { oh ∈ M | oh ∈ sources ∨ oh ∈ makers }                -- others are dropped, O-4
+     if M = ∅: proceed(n, after)
+     for oh ∈ M:
+         if oh ∉ sources:              -- a lazy job makes it again
+             m = makers[oh]; if m ∉ making: making += m; queue_build(m as remake for n)
+         elif oh ∉ tried: tried[oh] := 0; enqueue download(sources[oh][0], oh)
+         waiters[oh] += n
+     phase[n] := NeedsObjects(M, after)
+
+   proceed(n, Run)    → Queued, later Running (admission, abstracted)
+   proceed(n, Finish(s, v)) → Settled(s, v)
+
+T5 settle(n, s, v): record; for each user u of n: k(u) -= 1    -- then T1 for u at 0
+```
+
+Events:
+
+```
+E1 leaf n ended:   ok v   → Settled(Fetched|Ingested|…, v);  fail → Settled(Failed)
+E2 build n ended:  ok O   → claim IH(n) → O in the project store (first claim wins, D-4)
+                             conflict → Settled(Built{conflict}) with no value
+                             else     → Settled(Built, O)
+                   fail   → Settled(Failed)
+E3 remake m ended (for expected outputs X):                       (engine `remade`)
+     if ok: status[m] := Built{again_for}     -- overwrites the settled Cached, O-2
+     for oh ∈ X: oh available → arrived(oh) else failed(oh, why)
+E4 download(r, oh) ended:
+     ok   → arrived(oh): drop oh from each waiter's M; at M = ∅ proceed(waiter)
+     fail → next source of sources[oh] after tried[oh]: enqueue there
+            none left → every waiter of oh: Settled(Failed(why))
+     a store error stops the evaluation
+E5 a new version v' arrives → §5
+```
+
+A version is **done** when every node of `order` is `Settled`; it is then reported once.
+
+### 5. A new version (D-53)
+
+```
+kept = ∅
+for n in order(v'):            -- topological, so deps are decided first
+    if n ∈ order(v) ∧ same_recipe(n) ∧ deps(n) ⊆ kept ∧ n ∉ changed ∧ ¬trace_turned_on(n):
+        kept += n
+running tasks of kept nodes move to v' (their results settle in v'); others are cancelled
+for n ∈ kept with an ok status in v: settle in v' as from the store
+     (Built → Cached, Ingested(copied) → Ingested(cached), Fetched → Fetched(cached), …)
+queue, fetch queue: cleared
+Transfers: pending, waiters, making, to_make cleared; downloads go on;
+           sources, tried, makers KEPT
+lock: reloaded (D-108)
+```
+
+### 6. Properties
+
+The properties are what tests and the fuzzer assert on every run. They must be checkable from a trace of
+events and the final evaluation.
+
+**Safety**
+
+- **I-1 (inputs present):** a build is admitted to run only when `closure(inputs(n)) ⊆
+  available`. (By A-1, `inputs ⊆ available` suffices.)
+- **I-2 (no needless bytes):** an object is downloaded only if it is in the closure of the
+  outputs of a wanted, non-lazy hit, or of the inputs of a build that runs (a miss or a
+  remake). Above all, a chain of remote hits downloads only its end.
+- **I-3 (once):** within one version, each object is downloaded at most once per remote it
+  was tried at, and each lazy job is remade at most once.
+- **I-4 (skip is exact):** `Skipped` nodes are exactly the nodes with a dependency that has no
+  value, and their reason names those dependencies.
+- **I-5 (conflicts stop):** no node gets a value computed from the outputs of a `Blocked` node
+  or of a `Built{conflict}`.
+- **I-6 (lookups are batched):** within one wave, each tier gets at most one `lookup_many`,
+  and the attached and remote tiers are asked only for the earlier tiers' misses.
+- **I-7 (soft misses are reported):** every node that missed everywhere while a remote was
+  down is listed in that remote's soft misses.
+- **I-8 (a settled status is final)**, except for E3 (O-2).
+- **I-9 (claims):** every `Built` writes a claim; no `Cached(r)` from a remote writes one, but
+  it stores the recipe.
+
+**Liveness**
+
+- **L-1 (every version ends):** if no new version arrives, the current one is eventually
+  done. Every node in `NeedsObjects` waits only for objects with a running or queued download
+  or remake. Equivalently: *idle ∧ nothing queued ⇒ done.*
+- **L-2 (superseded versions end):** each version is reported exactly once, as done or as
+  superseded.
+
+**Confluence**
+
+- **C-1:** for a fixed world in which every remote stays up and no download fails, the final
+  `(job id → state, outputs)` doesn't depend on the order of events. The exceptions are `from`
+  (which tier an equal hit came from) and timing.
+- **C-2 (version equivalence):** evaluating `v` then `v'` with `v'` arriving at any moment
+  gives, for `v'`, the same `(job id → ok?, outputs)` as evaluating `v'` alone on the store
+  `v` left. (Statuses may differ: `built` vs `cached`.)
+
+---
+
+## Part II. Divergences, found by reading
+
+These are not yet confirmed by a test. Each is the first scenario to write.
+
+- **O-1 (hang, then panic): a failed remake leaves `making` set.** E is lazy and collected,
+  and B1 and B2 both miss and need E's output. B1 needs it first: E is remade and fails (or
+  gives other bytes). B1 fails. B2 becomes ready later (it also waits on a slow X). `need`
+  then finds `makers[oh]` but `E ∈ making`, so it only adds a waiter, and nothing will ever
+  call `arrived` or `failed` for that object. The engine is idle with nothing queued
+  (`Transfers::idle` doesn't count `pending`). `xin build` leaves the loop without reporting the
+  version, and `evaluate_with`'s `expect("one version, evaluated")` panics. `xin watch` never
+  reports it. This breaks L-1.
+- **O-2 (a settled status changes):** E3 replaces E's `Cached` with `Built{…}` after E's users
+  started with E's value. This is intended (D-115), but it is the only exception to I-8, so it must
+  stay explicit. When the remake conflicts, users that already settled keep their results.
+- **O-3 (an attached realisation hides the remote):** a realisation in an attached store
+  whose objects are gone (or whose output names differ) removes the node from `R0`. The
+  remotes are not asked for it, and rule c gives a MISS: the job runs although a remote has it.
+  The same applies to a lazy job (rule e is never reached).
+- **O-4 (unsourced objects are dropped):** `need` silently drops missing objects that have
+  neither a source nor a maker, and the job goes on. This is safe only under A-1 and only if
+  every missing input really is announced by a remote or made by a lazy job. A violation
+  turns into a build failure at mount time, with an unhelpful message.
+- **O-5 (`makers` outlives its version):** `makers` holds `Ready`s of earlier versions. A
+  remake started from one indexes `run.priority[id]` and `graph.nodes[id]` of the current
+  version (`queue_build`) and panics if that job is gone. This needs an object that is still
+  needed in a later version that no longer has its maker (e.g. a literal `oh_…` reference).
+- **O-6 (a pinned fetch never asks the remotes):** `fetch_from` looks at the project and
+  attached stores only. A pinned fetch whose object is gone downloads from upstream, even
+  when a remote has the realisation and nothing downstream needs the bytes. (Part III.)
+
+---
+
+## Part III. Decided: identity first, bytes on demand (D-146)
+
+### The gap
+
+Resolution answers two questions per node, and today the answers are tied together:
+
+1. **Identity:** what are the node's output OHs? This is needed by everything downstream, to compute
+   its IH.
+2. **Bytes:** must those objects be here? This is needed only for (a) the outputs of wanted
+   nodes, (b) the inputs of a node that runs, and (c) the closure of both.
+
+A lookup counts a *local* realisation only if its objects are present (`usable`). Remote hits
+alone (and D-115's lazy jobs) separate the two questions. So a job whose outputs were
+collected runs again even if nothing will read them, and a pinned fetch whose object is gone
+downloads again. The evaluator needs the **identity of everything** in the targets' input
+tree, but the **bytes only of the minimal build closure** (the nodes that must run) **plus
+the wanted outputs, with their runtime closures**.
+
+### The rule
+
+```
+known(n)   : n's outputs are known: a realisation in any tier, its objects present or not
+             (a local one included: GC'd outputs don't make a job run again), a pinned
+             fetch's realisation, or n ran.
+demand     : set OH, grows monotonically during a version:
+             seeds:  closure(outputs(n)) for n ∈ wanted
+             grows:  closure(inputs(n)) when n must run (miss, or made again)
+source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: download first):
+               an attached store has it      → glue           (free)
+               a remote announced it         → download       (D-50; a remote that is down
+                                                               is skipped)
+               its producer is known locally → run it again   (a remake; a pinned fetch
+                                                               downloads from upstream,
+                                                               checked against its pin)
+               none                          → the nodes that need it fail, naming it
+```
+
+- **Closures are known without the bytes (Q-21):** GC keeps the manifest of an object it
+  collects, and removes the object only. `xin store prune` (D-105) removes the manifests of
+  absent objects that no kept snapshot needs. So `refs` and sizes of a collected object are
+  known locally, as a remote's lookup answer gives them for its objects. `closure` in
+  `demand` is computed before any byte arrives, and the downloads and remakes of a whole
+  closure are planned at once. A manifest without its object is what a pruned clone (D-144)
+  already holds. `has_object`/`available` require both (they already do), so a kept
+  manifest never passes for a present object.
+- **Remakes recurse:** making a producer again puts its inputs into `demand`. A node that
+  was *known, bytes not needed* turns into *known, bytes needed*, from a remote or by
+  running again. This is the general case of D-115. D-115's `lazy` becomes the default for
+  every build. `ephemeral` keeps only its GC meaning (its outputs are no root).
+- **Fetches get the remote tier:** a pinned fetch has its IH before downloading. It is
+  looked up in the waves like a build, and a hit gives its OH without bytes. An unpinned fetch
+  must download (its identity is its content).
+- **Nix nodes stay as they are:** they are resolved (realised) eagerly. D-50's argument that
+  remote results need no Nix transfer relies on that.
+- **A remake that differs is a conflict (D-4):** the producer is `Blocked`, and every node
+  waiting for those objects, now or later in the version, fails and says why. A source that
+  failed is remembered per object for the version, so no later waiter can wait forever
+  (fixes O-1 by construction).
+- **Demand is per version.** A new version starts again from its own wanted set. Downloads
+  and remakes in flight go on and settle into the store.
+- **State `known` (Q-22):** a resolved node whose outputs are not all here when the version is
+  reported is `known`, not `cached`. The state is that of the version's end: a node
+  that settled as known and was then downloaded or made again for a job that ran reports
+  `cached` (or `built`, again for that job, as D-115 says). Snapshots record `known`.
+  `Status::ok` holds for it: its users run.
+
+### What changes in Part I
+
+- T2 rule b becomes *L[n] defined ∧ names match* (objects not required). Rule e disappears.
+  Rule c falls through to the remotes when the attached store lacks the objects (fixes O-3).
+- `makers` holds every locally known producer whose outputs aren't available, per version
+  (fixes O-5).
+- T3: a hit's outputs enter `demand` only if the node is wanted.
+- I-2 becomes: **an object is materialized only if it is in `demand`.**
+- New liveness property L-3: every object in `demand \ available` has a source in progress,
+  or its waiters have failed.
+- The store: `Store::trash` (GC's first phase) keeps the manifest and its tree file; prune
+  removes those of absent objects. `xin store forget` (D-92) keeps them too;
+  `xin store forget --include-manifests` removes them. A shared store's GC keeps its
+  manifests as well; only pruning that store removes them.
+
+---
+
+## Part IV. What a scenario must express
+
+A scenario is a world (§1), a graph (§2) and a script of the world's behaviour over the run.
+The simulator runs the real engine against it with a seeded order of events. Each run
+checks the properties of §6. Equal scenarios with different seeds check C-1. A scenario must
+be able to say:
+
+- the graph: nodes, kinds, dependencies, outputs, `ephemeral`, `net`, targets, linked;
+- per tier: realisations (with outputs, or conflicted), objects present, `refs`;
+- the remotes: which keys sign, when a remote is down (after its k-th lookup, during an
+  interval), which downloads fail (by object and attempt);
+- the executor: per node, ok with outputs (deterministic) or with different outputs per run,
+  or a failure, and a relative duration (to shape the interleaving);
+- leaves: their value or failure, pinned or not;
+- versions: a new graph after event k, with `changed`;
+- expectations: per job, state and outputs; downloaded objects; runs; soft misses; and the
+  properties that must hold (all, by default).
+
+The fuzzer generates scenarios from small worlds (≤ 8 nodes, ≤ 2 attached, ≤ 2 remotes,
+≤ 2 versions). That is where most protocol bugs show up, and shrinking keeps failing cases
+readable.

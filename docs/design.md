@@ -4215,6 +4215,11 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
   again (D-16, D-65): a global switch by name, where the caller can't pick per library and a
   library can't take its flake from the caller (as `xin.CALLER` does for the base). Open:
   whether a library's flakes should be passed in like its base rather than matched by name.
+- ~~Q-20~~ A demanded object that is both on a remote and makeable again is downloaded first
+  (D-146).
+- ~~Q-21~~ GC keeps the manifests of the objects it collects; `xin store prune` removes those of
+  absent objects no kept snapshot needs (D-146).
+- ~~Q-22~~ A node whose outputs are known but not here at the version's end is `known` (D-146).
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
@@ -4474,3 +4479,37 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   fetch) shows what it has instead of failing for want of a script: state, trace, exports, ih
   and recipe if any, `from` (a fetch's URL, an ingest's path), `nix` (a Nix path), outputs and
   its latest run. `--script` still says it has none.
+
+**D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided,
+not implemented; spec: `docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
+for waves, tiers, downloads, ephemeral remakes and new versions were spread over many
+decisions and barely tested: `lookup.rs`, `engine.rs` and `run.rs` have no unit tests, and
+remotes have one integration test.
+- **A specification first** (`docs/resolution-spec.md`): the world, a version's state, the
+  transitions, and the properties every run must have (safety, liveness, confluence over the
+  order of events). Interrupt and drain are out of scope; new versions are in.
+- **Then seams and a simulator:** the evaluator reaches the stores, remotes and executors
+  through small traits, so a deterministic simulator can run the real engine against a
+  scripted world with a seeded order of events. Scenarios written in a small language serve
+  both as regression tests and as the fuzzer's input. A model checked by a tool (Quint or
+  TLA+) only if the prose shows enough subtle interleavings to justify it.
+- **Identity first, bytes on demand:** a node is resolved once its outputs' OHs are known,
+  from a realisation in any tier, whether or not its objects are present. Bytes are demanded
+  only for wanted outputs and the inputs of nodes that run, each with its closure; a
+  demanded object comes from an attached store, a remote, or its producer run again (a
+  pinned fetch: downloaded again, checked against its pin). Remakes recurse, so a node known
+  without its bytes can come to need them. D-115's ephemeral remakes become the general case;
+  `ephemeral` keeps its GC meaning. Pinned fetches get the remote tier. Nix nodes stay eager.
+- **A local realisation counts whether or not its objects are here:** outputs GC collected
+  don't make a job run again; they are made again (or downloaded) only when demanded.
+- **Download before remake** (Q-20): a demanded object a remote announced is downloaded;
+  its producer runs again only when no remote has it (or the remote is down).
+- **GC keeps manifests** (Q-21): collecting an object removes the object, not its manifest,
+  so a collected object's `refs` and sizes stay known and a closure can be planned before
+  its bytes arrive. `xin store prune` (D-105) removes the manifests of absent objects that no
+  kept snapshot needs. A manifest without its object is what a pruned clone holds already
+  (D-144); `has_object` requires both. `xin store forget` (D-92) keeps manifests too;
+  `--include-manifests` removes them. A shared store's GC keeps them; only a prune of that
+  store removes them.
+- **State `known`** (Q-22): a node resolved without its outputs here at the version's end;
+  it counts as a success. Snapshots record it.
