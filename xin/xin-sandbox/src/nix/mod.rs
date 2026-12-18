@@ -110,6 +110,9 @@ pub struct NixSpec {
     /// Store objects (or Nix paths) the expression gets as `inputs.<name>` (D-87), as a
     /// plain expression's inputs (D-84). Only with `Select::Expr`.
     pub inputs: BTreeMap<String, ExprInput>,
+    /// The flake's own inputs replaced (D-141): input path (`nixpkgs`, `utils/nixpkgs`) →
+    /// flake reference, as written; locked when resolved, as the flake itself.
+    pub overrides: BTreeMap<String, String>,
 }
 
 impl NixSpec {
@@ -119,6 +122,7 @@ impl NixSpec {
             select: Select::Attr(attr.map(str::to_owned)),
             dir: None,
             inputs: BTreeMap::new(),
+            overrides: BTreeMap::new(),
         }
     }
 
@@ -128,6 +132,7 @@ impl NixSpec {
             select: Select::Expr(expr.to_owned()),
             dir: None,
             inputs: BTreeMap::new(),
+            overrides: BTreeMap::new(),
         }
     }
 
@@ -142,6 +147,9 @@ impl NixSpec {
             /// Only when there are some: the keys of flake nodes without inputs stay as they were.
             #[serde(skip_serializing_if = "BTreeMap::is_empty")]
             inputs: &'a BTreeMap<String, ExprInput>,
+            /// Likewise (D-141).
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            override_inputs: &'a BTreeMap<String, String>,
         }
         to_value(&Key {
             kind: "nix",
@@ -149,36 +157,79 @@ impl NixSpec {
             select: &self.select,
             system: PLATFORM,
             inputs: &self.inputs,
+            override_inputs: &self.overrides,
         })
         .expect("a key is plain data")
     }
 
-    /// A Nix command over the selection from the flake locked as `locked`: `args`, then
-    /// the installable.
-    pub(crate) fn command(&self, store: &Store, locked: &str, args: &[&str]) -> Result<Command> {
+    /// A Nix command over the selection from the flake locked as `locked`, its inputs
+    /// overridden by `overrides` (locked): `args`, then the installable. With overrides, an
+    /// expression reads the flake through a wrapper flake in a temporary directory, which
+    /// the command holds: keep it until the command has run.
+    pub(crate) fn command(
+        &self,
+        store: &Store,
+        locked: &str,
+        overrides: &BTreeMap<String, String>,
+        args: &[&str],
+    ) -> Result<NixCommand> {
         let mut cmd = run::nix_cmd();
         if let Some(d) = &self.dir {
             cmd.current_dir(d);
         }
         cmd.args(args).arg("--no-update-lock-file");
         let inputs = input_attrs(store, &self.inputs)?;
-        run::installable(&mut cmd, locked, &self.select, &inputs);
-        Ok(cmd)
+        let wrapper = match (&self.select, overrides.is_empty()) {
+            (Select::Expr(_), false) => Some(run::wrapper_flake(locked, overrides)?),
+            _ => None,
+        };
+        let url = wrapper.as_ref().map(|(_, u)| u.as_str());
+        run::installable(&mut cmd, locked, overrides, url, &self.select, &inputs);
+        Ok(NixCommand {
+            cmd,
+            _wrapper: wrapper.map(|(d, _)| d),
+        })
     }
 
     /// Evaluate and build the selection from the locked flake; the output paths.
-    pub(crate) fn build(&self, store: &Store, locked: &str) -> Result<Vec<NixPath>> {
-        run::build_json(&mut self.command(store, locked, &["build", "--no-link", "--json"])?)
+    pub(crate) fn build(
+        &self,
+        store: &Store,
+        locked: &str,
+        overrides: &BTreeMap<String, String>,
+    ) -> Result<Vec<NixPath>> {
+        let mut c = self.command(store, locked, overrides, &["build", "--no-link", "--json"])?;
+        run::build_json(&mut c.cmd)
     }
 
     /// A local flake is re-checked on every resolve: editing it (or its `flake.lock`)
-    /// changes its NAR hash. Remote refs stay pinned until the lock entry is updated.
+    /// changes its NAR hash. Remote refs stay pinned until the lock entry is updated. A
+    /// flake with a local input override is local too (D-141).
     pub fn is_local(&self) -> bool {
-        let f = self.flake.as_str();
-        ["path:", "git+file:", "file:", "/", "."]
-            .iter()
-            .any(|p| f.starts_with(p))
+        is_local_ref(&self.flake) || self.overrides.values().any(|u| is_local_ref(u))
     }
+}
+
+/// A Nix command, and what it reads that must last as long as it runs (a wrapper flake).
+pub(crate) struct NixCommand {
+    pub cmd: Command,
+    _wrapper: Option<tempfile::TempDir>,
+}
+
+impl From<Command> for NixCommand {
+    fn from(cmd: Command) -> Self {
+        NixCommand {
+            cmd,
+            _wrapper: None,
+        }
+    }
+}
+
+/// Is this flake reference in the local file system (re-read on every resolve)?
+fn is_local_ref(f: &str) -> bool {
+    ["path:", "git+file:", "file:", "/", "."]
+        .iter()
+        .any(|p| f.starts_with(p))
 }
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
@@ -321,6 +372,7 @@ pub fn resolve_expr(
         paths,
         locked: String::new(),
         source_nar_hash: String::new(),
+        overrides: BTreeMap::new(),
         how,
     })
 }
@@ -361,6 +413,8 @@ pub struct Resolved {
     pub locked: String,
     /// NAR hash of the flake's source (covers its `flake.lock`; empty for an expression).
     pub source_nar_hash: String,
+    /// The flake's overridden inputs, locked (D-141): input path → locked URL.
+    pub overrides: BTreeMap<String, String>,
     pub how: How,
 }
 
@@ -376,7 +430,8 @@ pub fn resolve(
     let key = spec.value();
     let pinned = lock.get(&key).map(|e| parse_pin(&e.pin)).transpose()?;
     store.protect(input_objects(&spec.inputs)).pass()?;
-    let build = |locked: &str| spec.build(store, locked);
+    let build =
+        |locked: &str, overrides: &BTreeMap<String, String>| spec.build(store, locked, overrides);
 
     let resolved = match pinned {
         Some(p) if !spec.is_local() => Resolved {
@@ -387,16 +442,23 @@ pub fn resolve(
             // Pinning a remote flake asks upstream, not Nix's cache of recent downloads; a
             // local one is read where it is.
             let (url, nar_hash) =
-                run::flake_metadata(spec.dir.as_deref(), &spec.flake, !spec.is_local())?;
+                run::flake_metadata(spec.dir.as_deref(), &spec.flake, !is_local_ref(&spec.flake))?;
+            // D-141: each override is locked as the flake is.
+            let mut overrides = BTreeMap::new();
+            for (path, r) in &spec.overrides {
+                let (locked, _) = run::flake_metadata(spec.dir.as_deref(), r, !is_local_ref(r))?;
+                overrides.insert(path.clone(), locked);
+            }
             match pinned {
-                Some(p) if p.source_nar_hash == nar_hash => Resolved {
+                Some(p) if p.source_nar_hash == nar_hash && p.overrides == overrides => Resolved {
                     how: How::Unchanged,
                     ..p
                 },
                 _ => Resolved {
-                    paths: build(&url)?,
+                    paths: build(&url, &overrides)?,
                     locked: url,
                     source_nar_hash: nar_hash,
+                    overrides,
                     how: How::Resolved,
                 },
             }
@@ -405,7 +467,7 @@ pub fn resolve(
     // A pin is only a record of what Nix said; make sure the paths really exist (they
     // may have been garbage-collected) by building the locked flake again.
     if resolved.how != How::Resolved && !resolved.paths.iter().all(|p| present(store, p)) {
-        let got = build(&resolved.locked)?;
+        let got = build(&resolved.locked, &resolved.overrides)?;
         if got != resolved.paths {
             return Err(Report::new(NixError::PinMismatch {
                 flake: spec.flake.clone(),
@@ -424,6 +486,9 @@ pub fn resolve(
 struct Pin {
     locked: String,
     source_nar_hash: String,
+    /// D-141: only when there are some, so other pins stay as they were.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    overrides: BTreeMap<String, String>,
     paths: Vec<NixPath>,
 }
 
@@ -431,6 +496,7 @@ fn pin_value(r: &Resolved) -> Value {
     to_value(&Pin {
         locked: r.locked.clone(),
         source_nar_hash: r.source_nar_hash.clone(),
+        overrides: r.overrides.clone(),
         paths: r.paths.clone(),
     })
     .expect("a pin is plain data")
@@ -442,6 +508,7 @@ pub(crate) fn parse_pin(v: &Value) -> Result<Resolved> {
         paths: p.paths,
         locked: p.locked,
         source_nar_hash: p.source_nar_hash,
+        overrides: p.overrides,
         how: How::Pinned,
     })
 }

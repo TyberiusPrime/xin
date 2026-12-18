@@ -798,6 +798,117 @@ fn nix_job(e: &Env, script: &str, tools: &[(&str, &NixPath)]) -> BuildJob {
     job
 }
 
+/// A flake with one input, `dep` (a flake giving `msg`), and a package `default` whose
+/// output is `dep`'s message; locked against `dep_url`.
+fn flake_with_dep(dir: &Path, dep_url: &str) -> String {
+    let bb = PathBuf::from(std::env::var("XIN_BOOTSTRAP").unwrap());
+    let bb = bb.parent().unwrap().parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.bb = {{ url = "path:{bb}"; flake = false; }};
+  inputs.dep.url = "{dep_url}";
+  outputs = {{ self, bb, dep }}: {{
+    packages.x86_64-linux.default = derivation {{
+      name = "said"; system = "x86_64-linux"; builder = "${{bb}}/bin/busybox";
+      args = [ "sh" "-c" "echo ${{dep.msg}} > $out" ];
+    }};
+  }};
+}}
+"#,
+            bb = bb.display()
+        ),
+    )
+    .unwrap();
+    let flake = format!("path:{}", dir.display());
+    let st = Command::new("nix")
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "lock",
+            &flake,
+        ])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    flake
+}
+
+/// A flake giving only `msg`.
+fn msg_flake(dir: &Path, msg: &str) -> String {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("flake.nix"),
+        format!("{{ outputs = _: {{ msg = \"{msg}\"; }}; }}\n"),
+    )
+    .unwrap();
+    format!("path:{}", dir.display())
+}
+
+/// D-141: a flake's own input replaced, as `--override-input` does: for an attribute, and for
+/// an expression (read through a wrapper flake, since `builtins.getFlake` takes no overrides).
+/// The override is locked and pinned; another override is another pin.
+#[test]
+fn nix_flake_input_overrides() {
+    if !nix_ok("nix_flake_input_overrides") || !scoped("nix_flake_input_overrides") {
+        return;
+    }
+    let e = env();
+    let tmp = e._tmp.path();
+    let b1 = msg_flake(&tmp.join("b1"), "from-b1");
+    let b2 = msg_flake(&tmp.join("b2"), "from-b2");
+    let flake = flake_with_dep(&tmp.join("a"), &b1);
+    let mut lock = LockFile::load(&tmp.join("xin.lock")).unwrap();
+    let said = |r: &Resolved| fs::read_to_string(r.paths[0].as_path()).unwrap();
+
+    let plain = resolve(&e.store, &mut lock, &NixSpec::attr(&flake, None), None).unwrap();
+    assert_eq!(said(&plain), "from-b1\n");
+    assert!(plain.overrides.is_empty());
+
+    let overridden = BTreeMap::from([("dep".to_owned(), b2.clone())]);
+    let attr = NixSpec {
+        overrides: overridden.clone(),
+        ..NixSpec::attr(&flake, None)
+    };
+    let r = resolve(&e.store, &mut lock, &attr, None).unwrap();
+    assert_eq!(said(&r), "from-b2\n");
+    assert_eq!(r.how, How::Resolved);
+    let locked = &r.overrides["dep"];
+    assert!(
+        locked.starts_with(&b2) && locked.contains("narHash="),
+        "{locked}"
+    );
+    assert_ne!(attr.value(), NixSpec::attr(&flake, None).value());
+
+    let expr = NixSpec {
+        overrides: overridden.clone(),
+        ..NixSpec::expr(&flake, "pkgs: pkgs.default")
+    };
+    let r = resolve(&e.store, &mut lock, &expr, None).unwrap();
+    assert_eq!(said(&r), "from-b2\n");
+    let fi = NixSpec {
+        overrides: overridden,
+        ..NixSpec::expr(&flake, "_: builtins.toFile \"m\" f.inputs.dep.msg")
+    };
+    let r = resolve(&e.store, &mut lock, &fi, None).unwrap();
+    assert_eq!(fs::read_to_string(r.paths[0].as_path()).unwrap(), "from-b2");
+
+    // Local, so read again: the same override is unchanged; an edit of it is seen.
+    assert_eq!(
+        resolve(&e.store, &mut lock, &attr, None).unwrap().how,
+        How::Unchanged
+    );
+    msg_flake(&tmp.join("b2"), "from-b2-edited");
+    let r = resolve(&e.store, &mut lock, &attr, None).unwrap();
+    assert_eq!(
+        (said(&r).as_str(), r.how),
+        ("from-b2-edited\n", How::Resolved)
+    );
+}
+
 #[test]
 fn nix_tool_on_path_with_its_closure_only() {
     if !nix_ok("nix_tool_on_path_with_its_closure_only")

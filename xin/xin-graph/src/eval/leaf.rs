@@ -94,12 +94,18 @@ pub(super) fn eval_leaf(
                 )),
             }
         }
-        Node::Nix { flake, select, .. } => {
+        Node::Nix {
+            flake,
+            select,
+            override_inputs,
+            ..
+        } => {
             let spec = NixSpec {
                 flake: flake.clone(),
                 select: select.clone(),
                 dir: Some(cx.root.to_owned()),
                 inputs: inputs.unwrap_or_default(),
+                overrides: override_inputs.clone(),
             };
             match xin_sandbox::resolve(cx.store, lock, &spec, Some(id)) {
                 Ok(r) => match <[NixPath; 1]>::try_from(r.paths) {

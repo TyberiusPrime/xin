@@ -101,6 +101,22 @@ aligner = tools.pkg("aligner")
 local = xin.nix("/tools/mine", flake="path:./nix/mytool")     # a flake in the project
 ```
 
+## Replace a flake's own inputs
+
+A flake pins its inputs in its `flake.lock`; `labtools` may be built from a nixpkgs other than
+yours. Replace one, as Nix's `--override-input` does:
+
+```python
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<commit>")
+tools = xin.flake("labtools", "github:ourlab/tools/<commit>",
+                  override_inputs={"nixpkgs": nixpkgs})
+```
+
+`labtools`' packages are then built from your nixpkgs (and shared with yours), and so is
+every input of it that follows its nixpkgs. The value is a flake declared here (its url, also
+after `xin.follow`) or a url; an input of an input is `"utils/nixpkgs"`. The flake may not
+work with another revision of its input: that's the choice you make here.
+
 ## One nixpkgs for all libraries
 
 A library pins its own nixpkgs (`xin.flake("nixpkgs", …)`). To make every flake of that name
@@ -113,7 +129,8 @@ xin.follow("nixpkgs", "github:NixOS/nixpkgs/<commit>")
 This changes the `xin.flake("nixpkgs", …)` calls, the project's and every library's, and
 nothing on the Nix side: a flake's own inputs stay as its `flake.lock` pins them. A
 `xin.flake("labtools", …)` whose packages are built from its own nixpkgs keeps building them
-from that one, whatever `nixpkgs` follows.
+from that one, whatever `nixpkgs` follows, unless it overrides that input with your
+`nixpkgs` flake ([above](#replace-a-flakes-own-inputs)): then it follows too.
 
 ## A package's version in the program
 

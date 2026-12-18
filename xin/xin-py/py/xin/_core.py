@@ -993,7 +993,7 @@ class State:
 
     # named flakes (D-64)
 
-    def flake(self, name: str, url: str, stack: Stack) -> Flake:
+    def flake(self, name: str, url: str, stack: Stack, override_inputs: Mapping[str, str | Flake] | None = None) -> Flake:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._+-]+", name):  # pyright: ignore[reportUnnecessaryIsInstance]
             word = re.sub(r"[^A-Za-z0-9._+-]+", "-", name.rsplit("/", 1)[-1]).strip("-") if isinstance(name, str) else ""  # pyright: ignore[reportUnnecessaryIsInstance]
             word = word or "nixpkgs"
@@ -1007,7 +1007,24 @@ class State:
             )
         if not isinstance(url, str) or not url:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise XinError(f"xin.flake({name!r}, {url!r}): the second argument is a flake url, like 'github:NixOS/nixpkgs/<rev>' or './flakes/{name}'\n{where(stack, 'declared')}")
-        f = Flake(name, url, stack)
+        overrides: list[tuple[str, str | Flake]] = []
+        for path, r in sorted((override_inputs or {}).items()):
+            at = f"xin.flake({name!r}, …, override_inputs={{{path!r}: …}})"
+            if not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", path):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(
+                    f"{at}: an input path is the input's name in the flake's flake.nix (`nixpkgs`), or a path "
+                    f"into an input's own inputs (`utils/nixpkgs`)\n{where(stack, 'declared')}"
+                )
+            if isinstance(r, Flake):
+                if r.override_inputs:
+                    raise XinError(
+                        f"{at}: {r!r} has inputs overridden itself; Nix replaces an input by a flake reference only, "
+                        f"so give the inner override here: override_inputs={{'{path}/<input>': …}}\n{where(stack, 'declared')}"
+                    )
+            elif not isinstance(r, str) or not r:  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise XinError(f"{at}: a flake url, or a flake (xin.flake), not {r!r}\n{where(stack, 'declared')}")
+            overrides.append((path, r))
+        f = Flake(name, url, stack, tuple(overrides))
         pins = self.flakes.setdefault(name, [])
         for old in pins:
             if old == f:
@@ -1096,6 +1113,11 @@ class State:
         follow = self.follows.get(f.name)
         return follow[0] if follow else f.url
 
+    def flake_overrides(self, f: Flake) -> dict[str, str]:
+        """A flake's overridden inputs as the graph has them (D-141): a flake given as one is
+        its url, after `follow`."""
+        return {p: self.flake_url(r) if isinstance(r, Flake) else r for p, r in f.override_inputs}
+
     def follow(self, name: str, url: str, stack: Stack) -> None:
         if (old := self.follows.get(name)) is not None:
             if old[0] != url:
@@ -1103,15 +1125,19 @@ class State:
                     f"xin.follow({name!r}): two urls\n  {old[0]}\n{where(old[1], 'followed')}\n  {url}\n{where(stack, 'followed')}"
                 )
             return
-        for id, (_, rstack) in self.frozen.items():
-            f = self.nodes[id].fields.get("flake")
-            if isinstance(f, Flake) and f.name == name and self.flake_url(f) != url:
+        self.follows[name] = (url, stack)
+        self.cache.clear()
+        # A node already read must come out the same: its flake, or a flake it overrides an
+        # input with (D-141), may have this name.
+        for id, (emitted, rstack) in self.frozen.items():
+            n = self.nodes[id]
+            if n.kind == "nix" and emit(n, self.effective(n)) != emitted:
+                del self.follows[name]
+                self.cache.clear()
                 raise XinError(
                     f"xin.follow({name!r}) would change {id}, which the program read before: what it read came "
                     f"from the old url, so follow before the first read\n{where(rstack, 'read')}\n{where(stack, 'followed')}"
                 )
-        self.follows[name] = (url, stack)
-        self.cache.clear()
 
     def flake_warnings(self) -> list[str]:
         out: list[str] = []
@@ -1364,6 +1390,8 @@ def _drv(kind: str) -> tuple[str, ...]:
 def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     if n.kind not in BUILDS:
         drv = {k: STATE.flake_url(v) if isinstance(v, Flake) else v for k, v in sorted(vals.items())}
+        if isinstance(f := vals.get("flake"), Flake) and f.override_inputs:
+            drv["override_inputs"] = STATE.flake_overrides(f)
         return {"kind": n.kind, "drv": drv}
     drv = {k: vals[k] for k in _drv(n.kind) if k in vals}
     meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}

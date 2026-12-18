@@ -4202,15 +4202,12 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-17~~ Out of scope: cluster nodes without systemd/cgroup delegation (a getrusage + affinity
   tier, SLURM integration).
 - ~~Q-18~~ No finder of our own: the shells' Tab completion, asking `xin` (D-96).
-- **Q-19. Overriding a flake's inputs, and who decides a library's flakes.** `xin.follow`
-  (D-64) rewrites the url of every `xin.flake` of a name and nothing else: a flake's own inputs
-  (its `flake.lock`) aren't touched, so `labtools` still builds from its own nixpkgs. Overrides
-  per flake belong in `xin.flake` (its inputs, as Nix's `--override-input` /
-  `inputs.x.inputs.nixpkgs.follows`), not in `follow`. And `follow` itself is the base
-  composition problem again (D-16, D-65): a global switch by name, where the caller can't pick
-  per library and a library can't take its flake from the caller (as `xin.CALLER` does for
-  the base). Open: the form of input overrides in `xin.flake`, and whether a library's flakes
-  should be passed in like its base rather than matched by name.
+- **Q-19. Who decides a library's flakes.** `xin.follow` (D-64) rewrites the url of every
+  `xin.flake` of a name and nothing else; a flake's own inputs are overridden per flake in
+  `xin.flake(…, override_inputs=)` (D-141). `follow` itself is the base composition problem
+  again (D-16, D-65): a global switch by name, where the caller can't pick per library and a
+  library can't take its flake from the caller (as `xin.CALLER` does for the base). Open:
+  whether a library's flakes should be passed in like its base rather than matched by name.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
@@ -4313,3 +4310,39 @@ D-85). A literal can't hold a node (D-85): nothing runs, so there is no path to 
   config next to data for a tool that wants one directory.
 - **The base needs** `sh`, `printf`, `mkdir`, `cp`, `chmod`, `find`, `sed` and `ln` (busybox
   or coreutils).
+
+**D-141. A flake's own inputs are overridden in `xin.flake`** (implemented: `override_inputs`
+in `xin-py/py/xin/_nix.py` and `State.flake` in `_core.py`, `parse_override_inputs` in
+`xin-graph/src/format.rs`, `NixSpec::overrides`, `run::installable` and `run::wrapper_flake` in
+`xin-sandbox/src/nix/`; the tests `nix_flake_input_overrides`, `flake_input_overrides`; refines
+D-35, D-64, D-87; Q-19's first half). A flake pins its inputs in its `flake.lock`, so a
+library's `labtools` builds from its own nixpkgs whatever the project's is, and `follow`
+(D-64) can't change that: it only rewrites `xin.flake` urls. Nix's answer is
+`--override-input` (`inputs.x.inputs.nixpkgs.follows` in a `flake.nix`); per flake, so it
+belongs to the flake's declaration, not to `follow`.
+- **Python:** `xin.flake(name, url, override_inputs={"nixpkgs": nixpkgs, "utils/nixpkgs":
+  "github:…"})`: input path → a url, or a flake declared with `xin.flake` (its url after
+  `follow`, so following `nixpkgs` moves `labtools`' nixpkgs too). A flake with overrides of
+  its own can't be one (Nix replaces an input by a reference): the error says to write the
+  inner path. The overrides are part of the flake's identity: the same url with other
+  overrides is another pin, and the several-pins warning counts it.
+- **Graph:** `override_inputs: {path: ref}` in a flake `nix` node's `drv`, only with `flake`.
+  Paths are `/`-separated input names (`[A-Za-z0-9_-]`).
+- **Lock:** the key has the overrides as written (only when there are some: other keys stay);
+  the pin has each locked (`nix flake metadata`, as the flake), `overrides: {path: locked
+  url}`. A local override makes the node local (re-checked each build; an edit re-pins). A
+  pinned remote node is rebuilt from the locked urls.
+- **Evaluation:** an attribute is `nix build <locked>#<attr> --override-input <path> <url>`
+  (with `--no-update-lock-file`, which Nix allows with overrides). An expression reads the
+  flake with `builtins.getFlake`, which takes no overrides and silently ignores the flag, so
+  it reads it through a **wrapper flake**: a temporary directory with
+  `inputs.target.url = <locked>; inputs.target.inputs.<path…>.url = <locked override>;`, locked
+  by `nix flake lock`, then `f = (builtins.getFlake <wrapper, locked>).inputs.target`. Nix
+  computes the override and what `follows` it, and `f` is the whole flake as overridden
+  (`f.inputs.nixpkgs`, `f.outPath`). D-84 called a wrapper a detour for plain expressions; here
+  it is the only way to get Nix's own locking. Not: `nix eval <locked>#. --apply`, which takes
+  overrides but gives only the outputs (no `outPath`, `inputs`) and no build.
+- **Archive** (D-106): `nix flake archive` and the re-evaluation take the same overrides, so
+  the overridden inputs' sources are archived.
+- **Not:** overriding a flake's inputs by `follow`. `follow` stays the global switch by name
+  (Q-19).

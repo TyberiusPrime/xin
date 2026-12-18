@@ -302,7 +302,12 @@ package set: sources xin fetched (and pinned) for the flake's functions, e.g.
 ### `xin.flake` {#flake}
 
 ```python
-def flake(name: str, url: str) -> Flake
+def flake(
+    name: str,
+    url: str,
+    *,
+    override_inputs: Mapping[str, str | Flake] | None = None,
+) -> Flake
 ```
 
 A named flake with this pin: `nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")`.
@@ -312,6 +317,24 @@ configured with `nixpkgs.with_(under="/unfree", allow_unfree=True, overlays=[…
 `name` isn't a job id but the key `xin.follow` matches: one word. A library pins its own this way and
 works on its own; the project can make every flake of a name one with `xin.follow`.
 One name with several pins (and no `follow`) is a warning.
+
+`override_inputs` replaces the flake's own inputs, those its `flake.lock` pins, as Nix's
+`--override-input` does: input path → a flake url, or a flake declared here (its url, after
+`xin.follow`):
+
+```python
+nixpkgs = xin.flake("nixpkgs", "github:NixOS/nixpkgs/<rev>")
+labtools = xin.flake("labtools", "github:ourlab/tools/<rev>",
+                     override_inputs={"nixpkgs": nixpkgs})
+```
+
+`labtools`' packages are then built from this nixpkgs, and so is every input of it that
+`follows` its nixpkgs. An input path is the input's name in the flake's `flake.nix`, or a
+path into an input's own inputs (`"utils/nixpkgs"`). A url is pinned as the flake is: a
+branch is resolved on first use and kept in `xin.lock`. The overrides are part of the pin:
+the same flake with other overrides is another pin, with its own packages.
+
+In an `expr`, `f` is the flake with its inputs replaced (`f.inputs.nixpkgs` too).
 
 ### `xin.follow` {#follow}
 
@@ -932,6 +955,7 @@ project's `xin.follow(name, url)` replaces `url` for every flake of that name.
 
 - `name: str`: The name `xin.follow` matches.
 - `url: str`: The pin of whoever declared it (a library's own, unless the project follows).
+- `override_inputs: tuple[tuple[str, str | Flake], ...]`: The flake's own inputs replaced (D-141), by input path, sorted.
 
 ```python
 def Flake.pkg(

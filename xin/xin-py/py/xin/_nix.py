@@ -35,23 +35,33 @@ class Flake:
     """A named flake, from `xin.flake(name, url)`: use it as `xin.nix(…, flake=)`. The
     project's `xin.follow(name, url)` replaces `url` for every flake of that name."""
 
-    __slots__ = ("name", "stack", "url")
+    __slots__ = ("name", "override_inputs", "stack", "url")
     name: str
     """The name `xin.follow` matches."""
     url: str
     """The pin of whoever declared it (a library's own, unless the project follows)."""
+    override_inputs: tuple[tuple[str, str | Flake], ...]
+    """The flake's own inputs replaced (D-141), by input path, sorted."""
 
-    def __init__(self, name: str, url: str, stack: Stack) -> None:
-        self.name, self.url, self.stack = name, url, stack
+    def __init__(
+        self, name: str, url: str, stack: Stack, override_inputs: tuple[tuple[str, str | Flake], ...] = ()
+    ) -> None:
+        self.name, self.url, self.stack, self.override_inputs = name, url, stack, override_inputs
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Flake) and (other.name, other.url) == (self.name, self.url)
+        return isinstance(other, Flake) and (other.name, other.url, other.override_inputs) == (
+            self.name,
+            self.url,
+            self.override_inputs,
+        )
 
     def __hash__(self) -> int:
-        return hash((self.name, self.url))
+        return hash((self.name, self.url, self.override_inputs))
 
     def __repr__(self) -> str:
-        return f"flake({self.name!r}, {self.url!r})"
+        if not self.override_inputs:
+            return f"flake({self.name!r}, {self.url!r})"
+        return f"flake({self.name!r}, {self.url!r}, override_inputs={dict(self.override_inputs)!r})"
 
     def pkg(self, attr: str | None = None, *, id: str | None = None, export: Export = False) -> Node:
         """One package of the flake: `nixpkgs.pkg("python3")`, under `/<flake name>/` (here

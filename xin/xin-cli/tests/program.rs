@@ -1500,6 +1500,68 @@ sh.build("use", script=t"cat {both}/bin/x {both}/bin/y {both}/share/a {farm}/cfg
     assert_eq!(fs::read_to_string(farm.join("d/a.txt")).unwrap(), "A\n");
 }
 
+/// D-141: `xin.flake(…, override_inputs=)` goes into each of its nodes as `override_inputs`;
+/// a flake given as an override is its url after `follow`, also a `follow` declared later.
+#[test]
+fn flake_input_overrides() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("xinfile.py"),
+        r##"import xin
+
+np = xin.flake("nixpkgs", "github:NixOS/nixpkgs/aaa")
+lt = xin.flake("labtools", "github:lab/tools/bbb",
+               override_inputs={"nixpkgs": np, "utils/nixpkgs": "github:x/y"})
+lt.pkg("tool")
+np.pkg("hello")
+xin.follow("nixpkgs", "github:NixOS/nixpkgs/ccc")
+"##,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    assert!(
+        graph.contains(
+            r#""flake": "github:lab/tools/bbb",
+        "override_inputs": {
+          "nixpkgs": "github:NixOS/nixpkgs/ccc",
+          "utils/nixpkgs": "github:x/y"
+        }"#
+        ),
+        "{graph}"
+    );
+    assert_eq!(graph.matches("override_inputs").count(), 1, "{graph}");
+
+    for (program, want) in [
+        (
+            "xin.flake(\"t\", \"github:a/b\", override_inputs={\"../x\": \"github:c/d\"}).pkg(\"x\")",
+            "an input path is the input's name",
+        ),
+        (
+            "a = xin.flake(\"a\", \"github:a/b\", override_inputs={\"x\": \"github:c/d\"})\n\
+             xin.flake(\"t\", \"github:a/b\", override_inputs={\"a\": a}).pkg(\"x\")",
+            "has inputs overridden itself",
+        ),
+        (
+            "xin.flake(\"t\", \"github:a/b\", override_inputs={\"x\": 3}).pkg(\"x\")",
+            "a flake url, or a flake (xin.flake), not 3",
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(dir, &["eval"]);
+        assert!(
+            !o.status.success() && text(&o).contains(want),
+            "{program}: {}",
+            text(&o)
+        );
+    }
+}
+
 /// A plain-string script is used as written: no substitution, no de-indenting; in a builder's
 /// language too. A node in an f-string is still caught.
 #[test]

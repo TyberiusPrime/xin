@@ -172,10 +172,15 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
 - `inputs` (optional, with `expr` only; D-87): name → one reference, as below. The expression
   sees them as `inputs.<name>` (locked trees in the Nix store), next to `f`:
   `"pkgs: f.buildTool { src = inputs.src; }"`. The node runs once they are done.
+- `override_inputs` (optional; D-141): input path → flake reference, replacing the flake's own
+  inputs as `--override-input` does: `{"nixpkgs": "github:NixOS/nixpkgs/<rev>"}`. A path is an
+  input's name in the flake's `flake.nix`, or `/` into an input's own inputs
+  (`utils/nixpkgs`). Each is locked when the node is pinned; in an `expr`, `f` is the flake
+  with them in place.
 - It must select exactly one store path. Output: `out`, the absolute store path.
-- The result is pinned in `xin.lock`, keyed with the inputs' hashes when there are some. Remote
-  flakes stay pinned. Local flakes are re-checked on each build, and editing them (or their
-  `flake.lock`) re-pins.
+- The result is pinned in `xin.lock`, keyed with the inputs' hashes when there are some (and the
+  overrides as written). Remote flakes stay pinned. Local flakes, and flakes with a local
+  override, are re-checked on each build, and editing them (or their `flake.lock`) re-pins.
 
 **Without a flake: an expression over store objects (D-84).**
 ```json

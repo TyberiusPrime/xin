@@ -223,6 +223,8 @@ pub enum Node {
         flake: String,
         select: Select,
         inputs: BTreeMap<String, RefExpr>,
+        /// The flake's own inputs replaced (D-141): input path → flake reference.
+        override_inputs: BTreeMap<String, String>,
     },
     /// Files whose text is in the graph (D-85): path → (text, executable). Output: `out`, a
     /// directory.
@@ -767,6 +769,8 @@ struct NixDrv {
     expr: Option<String>,
     #[serde(default)]
     inputs: BTreeMap<String, String>,
+    #[serde(default)]
+    override_inputs: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -1498,6 +1502,12 @@ fn parse_node(
                     let Some(expr) = d.expr else {
                         return invalid(at("expr"), "required without a `flake`");
                     };
+                    if !d.override_inputs.is_empty() {
+                        return invalid(
+                            at("override_inputs"),
+                            "only with a `flake`: they replace the flake's own inputs",
+                        );
+                    }
                     Node::NixExpr {
                         expr,
                         inputs: parse_nix_inputs(id, d.inputs)?,
@@ -1522,6 +1532,7 @@ fn parse_node(
                         flake,
                         select,
                         inputs: parse_nix_inputs(id, d.inputs)?,
+                        override_inputs: parse_override_inputs(id, d.override_inputs)?,
                     }
                 }
             }
@@ -1616,6 +1627,32 @@ fn parse_nix_inputs(id: &str, raw: BTreeMap<String, String>) -> Result<BTreeMap<
         inputs.insert(name, parse_ref(&at, &r)?);
     }
     Ok(inputs)
+}
+
+/// A flake node's `override_inputs` (D-141): input paths (`nixpkgs`, `utils/nixpkgs`: names
+/// as in a `flake.nix`, `/` into an input's own inputs) → flake references.
+fn parse_override_inputs(
+    id: &str,
+    raw: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    for (path, r) in &raw {
+        let at = format!("{id}.drv.override_inputs.{path}");
+        let seg_ok = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        if !path.split('/').all(seg_ok) {
+            return invalid(
+                at,
+                "an input path is `/`-separated input names (letters, digits, _ and -): `nixpkgs`, `utils/nixpkgs`",
+            );
+        }
+        if r.is_empty() {
+            return invalid(at, "a flake reference, like `github:NixOS/nixpkgs/<rev>`");
+        }
+    }
+    Ok(raw)
 }
 
 /// A literal's `files` and `executable` (D-85).
@@ -2317,6 +2354,11 @@ mod tests {
             r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":null}}"#,
         )
         .unwrap();
+        ok(
+            "t",
+            r#"{"kind":"nix","drv":{"flake":"f","override_inputs":{"nixpkgs":"g","utils/nixpkgs":"h"}}}"#,
+        )
+        .unwrap();
         let errors = [
             ok("a//b", r#"{"kind":"build","drv":{"script":"x"}}"#),
             ok("a", r#"{"kind":"build","drv":{"scirpt":"x"}}"#),
@@ -2330,6 +2372,14 @@ mod tests {
                 r#"{"kind":"nix","drv":{"flake":"f","attr":"a","expr":"e"}}"#,
             ),
             ok("k", r#"{"kind":"nope","drv":{}}"#),
+            ok(
+                "t",
+                r#"{"kind":"nix","drv":{"flake":"f","override_inputs":{"a//b":"g"}}}"#,
+            ),
+            ok(
+                "t",
+                r#"{"kind":"nix","drv":{"expr":"e","override_inputs":{"a":"g"}}}"#,
+            ),
         ];
         let errors: Vec<String> = errors.into_iter().map(|e| e.unwrap_err()).collect();
         insta::assert_snapshot!(errors.join("\n"), @r#"
@@ -2339,6 +2389,8 @@ mod tests {
         f.drv: needs exactly one of `url` and `git`
         t: `attr` and `expr` are mutually exclusive
         k.kind: unknown kind "nope" (build, fetch, ingest, literal, netbuild, nix, reference)
+        t.drv.override_inputs.a//b: an input path is `/`-separated input names (letters, digits, _ and -): `nixpkgs`, `utils/nixpkgs`
+        t.drv.override_inputs: only with a `flake`: they replace the flake's own inputs
         "#);
     }
 
@@ -2357,7 +2409,7 @@ mod tests {
         ingest: drv path | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace hosts
-        nix: drv flake attr expr inputs | meta 
+        nix: drv flake attr expr inputs override_inputs | meta 
         reference: drv path | meta 
         ");
         assert_eq!(resource_fields(), ["cpus", "memory", "pids", "walltime"]);

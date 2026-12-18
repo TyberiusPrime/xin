@@ -13,7 +13,9 @@ use xin_store::{
     Id, LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value,
 };
 
-use super::{ExprInput, ExprSpec, NixError, NixSpec, Select, parse_paths, parse_pin, run};
+use super::{
+    ExprInput, ExprSpec, NixCommand, NixError, NixSpec, Select, parse_paths, parse_pin, run,
+};
 
 type Result<T, E = Report<NixError>> = std::result::Result<T, E>;
 
@@ -28,25 +30,37 @@ pub struct Pinned {
 
 #[derive(Clone, Debug)]
 pub enum PinnedNode {
-    /// A flake node (D-35), with its locked URL.
-    Flake { spec: NixSpec, locked: String },
+    /// A flake node (D-35), with its locked URL and its overridden inputs, locked (D-141).
+    Flake {
+        spec: NixSpec,
+        locked: String,
+        overrides: BTreeMap<String, String>,
+    },
     /// A plain expression (D-84).
     Expr(ExprSpec),
 }
 
 impl PinnedNode {
     /// A Nix command over the node, as pinned: `args`, then the installable or expression.
-    fn command(&self, store: &Store, args: &[&str]) -> Result<Command> {
+    fn command(&self, store: &Store, args: &[&str]) -> Result<NixCommand> {
         match self {
-            PinnedNode::Flake { spec, locked } => spec.command(store, locked, args),
-            PinnedNode::Expr(spec) => spec.command(store, args),
+            PinnedNode::Flake {
+                spec,
+                locked,
+                overrides,
+            } => spec.command(store, locked, overrides, args),
+            PinnedNode::Expr(spec) => Ok(spec.command(store, args)?.into()),
         }
     }
 
     /// Evaluate and build the node, as pinned; the output paths.
     fn build(&self, store: &Store) -> Result<Vec<NixPath>> {
         match self {
-            PinnedNode::Flake { spec, locked } => spec.build(store, locked),
+            PinnedNode::Flake {
+                spec,
+                locked,
+                overrides,
+            } => spec.build(store, locked, overrides),
             PinnedNode::Expr(spec) => spec.build(store),
         }
     }
@@ -82,6 +96,8 @@ struct LockedSpec {
     flake: Option<String>,
     attr: Option<String>,
     expr: Option<String>,
+    #[serde(default)]
+    override_inputs: BTreeMap<String, String>,
 }
 
 /// The `nix` nodes pinned in `lock`, those used by one of `jobs` if any are given.
@@ -114,8 +130,10 @@ pub fn pinned_nodes(lock: &LockFile, dir: &Path, jobs: &[String]) -> Result<Vec<
                         select,
                         dir: Some(dir.to_owned()),
                         inputs: k.inputs,
+                        overrides: k.override_inputs,
                     },
                     locked: pin.locked,
+                    overrides: pin.overrides,
                 }
             }
             None => PinnedNode::Expr(ExprSpec {
@@ -177,7 +195,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     }
     // 1. The derivations (re-created if Nix collected them or never had them).
     let mut eval = node.node.command(store, &["path-info", "--derivation"])?;
-    let drvs: Vec<NixPath> = run::paths(&mut eval)?
+    let drvs: Vec<NixPath> = run::paths(&mut eval.cmd)?
         .into_iter()
         .filter(NixPath::is_drv)
         .collect();
@@ -237,7 +255,11 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
     // 4. What evaluation read.
     let mut sources: BTreeMap<String, NixPath> = BTreeMap::new();
     let inputs = match &node.node {
-        PinnedNode::Flake { spec, locked } => {
+        PinnedNode::Flake {
+            spec,
+            locked,
+            overrides,
+        } => {
             let mut cmd = run::nix_cmd();
             if let Some(d) = &spec.dir {
                 cmd.current_dir(d);
@@ -249,6 +271,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
                 "--no-update-lock-file",
                 locked,
             ]);
+            run::override_args(&mut cmd, overrides);
             flake_sources(&run::json(&mut cmd)?, "", &mut sources).map_err(|why| {
                 NixError::Parse {
                     cmd: run::describe(&cmd),

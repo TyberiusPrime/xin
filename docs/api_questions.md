@@ -1119,6 +1119,20 @@ Format per entry:
   (also before the `follow`, as long as nothing was read from it yet). There is no way to make
   one library follow and another not; a library that must keep its own pin uses another name.
   It doesn't reach into a flake's own inputs either: a flake `xin.flake("labtools", …)` whose
-  `flake.lock` pins its own nixpkgs keeps that one (xin passes no `--override-input`). Only flakes
-  declared with `xin.flake` follow.
-- **Refs:** D-64, Q-19; `xin-py/py/xin/_core.py` (`State.follow`, `State.flake_url`).
+  `flake.lock` pins its own nixpkgs keeps that one. Only flakes declared with `xin.flake`
+  follow. To replace a flake's own input, override it where the flake
+  is declared: `xin.flake("labtools", url, override_inputs={"nixpkgs": nixpkgs})`; with the
+  `nixpkgs` flake as the value, following `nixpkgs` moves it too.
+- **Refs:** D-64, D-141, Q-19; `xin-py/py/xin/_core.py` (`State.follow`, `State.flake_url`).
+
+## Are nodes no export needs left out?
+
+- **Q:** Do we prune nodes that don't end up in the closure of the export being built?
+- **A:** From the build, yes; from the graph, no. `xin.json` has every node the program
+  declared. A build runs only what its target needs: `Graph::target` gives the export's jobs
+  and what they depend on, and the evaluation walks only from those (`topo_order` with
+  targets), so other nodes aren't resolved, fetched, evaluated by Nix or run. But they are
+  still checked, since the whole graph is: a missing base, an unknown store, a cycle or a
+  missing ingest path in a node nothing exports still fails the program.
+- **Refs:** D-61; `xin-graph/src/format.rs` (`Graph::target`, `topo_order`),
+  `xin-graph/src/eval/run.rs`, `xin-py/py/xin/_core.py` (`State.resolve`, `State.graph`).

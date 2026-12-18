@@ -1,8 +1,11 @@
 //! Running Nix (D-35): the commands, their errors as a job shows them, and what their
 //! output means. Every `nix` and `nix-store` call of xin goes through [`run`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+
+use fs_err as fs;
 
 use xin_store::{ImportMode, NixImport, NixPath, Report, Value};
 
@@ -228,24 +231,85 @@ pub(crate) fn nix_string(s: &str) -> String {
     out
 }
 
+/// `--override-input <path> <url>` for each overridden input of the flake (D-141).
+pub(crate) fn override_args(cmd: &mut Command, overrides: &BTreeMap<String, String>) {
+    for (path, url) in overrides {
+        cmd.args(["--override-input", path, url]);
+    }
+}
+
 /// The selection from the locked flake as the installable arguments of a Nix command.
-pub(crate) fn installable(cmd: &mut Command, locked: &str, select: &Select, inputs: &str) {
+/// `overrides`: the flake's overridden inputs, locked. An attribute takes them as
+/// `--override-input`; an expression reads the flake with `builtins.getFlake`, which ignores
+/// that flag, so it reads it through `wrapper` instead: a flake whose one input is this one,
+/// with its inputs overridden ([`wrapper_flake`]).
+pub(crate) fn installable(
+    cmd: &mut Command,
+    locked: &str,
+    overrides: &BTreeMap<String, String>,
+    wrapper: Option<&str>,
+    select: &Select,
+    inputs: &str,
+) {
     match select {
         Select::Attr(None) => {
             cmd.arg(locked);
+            override_args(cmd, overrides);
         }
         Select::Attr(Some(a)) => {
             cmd.arg(format!("{locked}#{a}"));
+            override_args(cmd, overrides);
         }
         Select::Expr(e) => {
+            let flake = match wrapper {
+                Some(w) => format!("(builtins.getFlake {}).inputs.target", nix_string(w)),
+                None => format!("builtins.getFlake {}", nix_string(locked)),
+            };
             let expr = format!(
-                "let f = builtins.getFlake {url}; inputs = {{ {inputs}}}; s = {sys}; pkgs = f.legacyPackages.${{s}} or f.packages.${{s}}; in ({e}) pkgs",
-                url = nix_string(locked),
+                "let f = {flake}; inputs = {{ {inputs}}}; s = {sys}; pkgs = f.legacyPackages.${{s}} or f.packages.${{s}}; in ({e}) pkgs",
                 sys = nix_string(PLATFORM),
             );
             cmd.args(["--expr", &expr]);
         }
     }
+}
+
+/// A flake whose one input, `target`, is the flake `locked` with `overrides` (input path →
+/// locked URL) in place of its own inputs, locked by Nix in a temporary directory: its
+/// `inputs.target` is the flake as `--override-input` would give it, with its inputs (and
+/// what `follows` them) replaced. The directory must outlive the commands that read it; the
+/// returned URL is locked (`path:…?narHash=…`), so pure evaluation takes it.
+pub(crate) fn wrapper_flake(
+    locked: &str,
+    overrides: &BTreeMap<String, String>,
+) -> Result<(tempfile::TempDir, String)> {
+    let io = |what: &str| {
+        let what = what.to_owned();
+        move |source| Report::new(NixError::Spawn { cmd: what, source })
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("xin-flake-")
+        .tempdir()
+        .map_err(io("creating a wrapper flake's directory"))?;
+    let mut text = format!("{{\n  inputs.target.url = {};\n", nix_string(locked));
+    for (path, url) in overrides {
+        let attr: String = path
+            .split('/')
+            .map(|seg| format!(".inputs.{}", nix_string(seg)))
+            .collect();
+        text.push_str(&format!(
+            "  inputs.target{attr}.url = {};\n",
+            nix_string(url)
+        ));
+    }
+    text.push_str("  outputs = _: { };\n}\n");
+    fs::write(dir.path().join("flake.nix"), text).map_err(io("writing a wrapper flake"))?;
+    let url = format!("path:{}", dir.path().display());
+    let mut cmd = nix_cmd();
+    cmd.args(["flake", "lock", &url]);
+    run(&mut cmd)?;
+    let (locked, _) = flake_metadata(None, &url, false)?;
+    Ok((dir, locked))
 }
 
 /// Run `nix build --json …`; the output paths.
