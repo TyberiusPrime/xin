@@ -11,7 +11,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 
 use serde::Serialize;
-use xin_store::{ClaimOutcome, Id, NixPath, Pass, Passed, Report, Store, Value, to_value};
+use xin_store::{ClaimOutcome, Ih, NixPath, Oh, Pass, Passed, Report, Store, Value, to_value};
 
 use crate::nix::NixError;
 
@@ -47,15 +47,15 @@ pub struct Copied {
 pub fn copy_result(
     project: &Store,
     to: &Store,
-    ih: &Id,
-    outputs: &BTreeMap<String, Id>,
+    ih: &Ih,
+    outputs: &BTreeMap<String, Oh>,
     job_id: Option<&str>,
     from: Option<&str>,
     to_name: Option<&str>,
 ) -> Result<Copied> {
     let start = Timestamp::now();
     let t0 = Instant::now();
-    let outs: Vec<Id> = outputs.values().copied().collect();
+    let outs: Vec<Oh> = outputs.values().copied().collect();
     for oh in &outs {
         if !project.available(oh) {
             return Err(Report::new(PlaceError::Invalid(format!(
@@ -109,7 +109,7 @@ pub fn copy_result(
 
 #[allow(clippy::too_many_arguments)]
 fn copy_record(
-    ih: &Id,
+    ih: &Ih,
     job_id: Option<&str>,
     from: Option<&str>,
     to_name: Option<&str>,
@@ -117,12 +117,12 @@ fn copy_record(
     objects: usize,
     start: Timestamp,
     wall_ms: u128,
-    outputs: &BTreeMap<String, Id>,
+    outputs: &BTreeMap<String, Oh>,
 ) -> Value {
     #[derive(Serialize)]
     struct Record<'a> {
         v: u32,
-        ih: &'a Id,
+        ih: &'a Ih,
         kind: &'a str,
         job_id: Option<&'a str>,
         from: Option<&'a str>,
@@ -134,7 +134,7 @@ fn copy_record(
         status: &'a str,
         detail: Option<&'a str>,
         xin: &'a str,
-        outputs: &'a BTreeMap<String, Id>,
+        outputs: &'a BTreeMap<String, Oh>,
     }
     to_value(&Record {
         v: 1,

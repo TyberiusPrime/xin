@@ -7,25 +7,25 @@ use std::io::Write;
 use std::path::Path;
 
 use fs_err as fs;
-use xin_store::{Digest, HashKind, Id, Pass, Producer, Store, Value};
+use xin_store::{Digest, HashKind, Id, Ih, Log, Oh, Pass, Producer, Snap, Store, Value};
 
 use crate::Res;
 
 /// What the user asked about.
 pub(crate) enum Target {
-    Object(Id),
-    Job(Id),
+    Object(Oh),
+    Job(Ih),
     /// An ingest node (or a reference, D-62): its object, and when the build that last
     /// ingested (checked) it ran.
     Ingested {
-        oh: Id,
-        snap: Id,
+        oh: Oh,
+        snap: Snap,
         time_ms: i64,
         changed: bool,
         reference: bool,
     },
     /// The fork hosts of an id (D-91): their identities.
-    Hosts(Vec<Id>),
+    Hosts(Vec<Ih>),
     /// A nix node: the store path Nix provided (built or substituted by Nix, not by xin).
     Nix {
         job: String,
@@ -49,7 +49,7 @@ fn nix_log(store: &Store, path: &str) -> Option<(Vec<u8>, String)> {
 
 /// `job[:output]` (its latest appearance in the history, or in snapshot `snap`), a path in the
 /// result view `results`, or a hex prefix of an OH or IH (optionally `oh_`/`ih_`-prefixed).
-pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>) -> Res<Target> {
+pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap>) -> Res<Target> {
     let (job, output) = what.split_once(':').unwrap_or((what, "out"));
     // A job id: its latest appearance in the history (failed runs included), or its entry in
     // the snapshot asked for.
@@ -86,7 +86,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             Some(state @ ("ingested" | "referenced")) => {
                 let oh = match j.get("outputs") {
                     Some(Value::Object(o)) => match o.get("out") {
-                        Some(Value::Str(oh)) => Id::parse_as(HashKind::Oh, oh).pass()?,
+                        Some(Value::Str(oh)) => Oh::parse(oh).pass()?,
                         _ => return Err(err!("{job}: snapshot entry without an output")),
                     },
                     _ => return Err(err!("{job}: snapshot entry without an output")),
@@ -111,13 +111,13 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
             _ => {}
         }
         if !what.contains(':')
-            && let Some(ih) = get("ih").and_then(|s| crate::snapshot::parse_id(HashKind::Ih, &s))
+            && let Some(ih) = get("ih").and_then(|s| crate::snapshot::parse_id::<Ih>(&s))
         {
             return Ok(Target::Job(ih));
         }
         if let Some(Value::Object(outs)) = j.get("outputs") {
             return match outs.get(output) {
-                Some(Value::Str(oh)) => Ok(Target::Object(Id::parse_as(HashKind::Oh, oh).pass()?)),
+                Some(Value::Str(oh)) => Ok(Target::Object(Oh::parse(oh).pass()?)),
                 _ => Err(err!(
                     "{job} has no output {output:?}; pick one with {job}:<output> ({})",
                     outs.keys().cloned().collect::<Vec<_>>().join(", ")
@@ -192,8 +192,10 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
     }
     match &found[..] {
         [] => Err(err!("nothing in the store matches {what:?}")),
-        [id] if id.kind == HashKind::Oh => Ok(Target::Object(*id)),
-        [id] => Ok(Target::Job(*id)),
+        [id] => Ok(match id.kind {
+            HashKind::Oh => Target::Object(Oh::new(id.digest)),
+            _ => Target::Job(Ih::new(id.digest)),
+        }),
         many => Err(err!(
             "{what:?} is ambiguous: {}",
             many.iter()
@@ -207,7 +209,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Id>)
 /// The object a path points into, following its links: `what` as given (relative to the current
 /// directory: any result view, `xin-results-<export>/…`, `xin-results@<snap>/…`, or a path into a
 /// store), else `what` inside the default view `results`. A path inside an object counts too.
-pub(crate) fn path_object(results: &Path, what: &str) -> Option<Id> {
+pub(crate) fn path_object(results: &Path, what: &str) -> Option<Oh> {
     [Path::new(what).to_path_buf(), results.join(what)]
         .iter()
         .find_map(|p| {
@@ -245,7 +247,7 @@ pub(crate) fn job_of_path(
             };
             for (name, v) in outs {
                 if let Value::Str(s) = v
-                    && crate::snapshot::parse_id(HashKind::Oh, s) == Some(oh)
+                    && crate::snapshot::parse_id::<Oh>(s) == Some(oh)
                 {
                     return Ok(Some((id.clone(), name.clone())));
                 }
@@ -347,7 +349,7 @@ fn usage_detail(rec: &BTreeMap<String, Value>) -> Option<String> {
 
 /// Every IH job `job` had in the snapshots of the history, in the order they first appear.
 /// A renamed job (D-95) starts over: the old id's runs are under the old id.
-fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
+fn versions(store: &Store, job: &str) -> Res<Vec<Ih>> {
     let mut seen = std::collections::BTreeSet::new();
     let mut ihs = Vec::new();
     for e in store.history().pass()? {
@@ -358,7 +360,7 @@ fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
             continue;
         };
         if let Some(Value::Str(ih)) = jobs.get(job).and_then(|j| j.get("ih"))
-            && let Some(ih) = crate::snapshot::parse_id(HashKind::Ih, ih)
+            && let Some(ih) = crate::snapshot::parse_id::<Ih>(ih)
             && !ihs.contains(&ih)
         {
             ihs.push(ih);
@@ -368,7 +370,7 @@ fn versions(store: &Store, job: &str) -> Res<Vec<Id>> {
 }
 
 struct Run {
-    ih: Id,
+    ih: Ih,
     rel: String,
     rec: BTreeMap<String, Value>,
 }
@@ -387,16 +389,16 @@ impl Run {
             _ => String::new(),
         }
     }
-    fn log(&self, which: &str) -> Option<Id> {
+    fn log(&self, which: &str) -> Option<Log> {
         let Some(Value::Object(logs)) = self.rec.get("logs") else {
             return None;
         };
         match logs.get(which) {
-            Some(Value::Str(s)) => Id::parse_as(HashKind::Log, s).ok(),
+            Some(Value::Str(s)) => Log::parse(s).ok(),
             _ => None,
         }
     }
-    fn produced(&self, oh: &Id) -> bool {
+    fn produced(&self, oh: &Oh) -> bool {
         matches!(self.rec.get("outputs"), Some(Value::Object(m)) if m.values().any(|v| *v == Value::id(*oh)))
     }
 }
@@ -412,7 +414,7 @@ pub fn log(
     store: &Store,
     results: &Path,
     what: &str,
-    snap: Option<&Id>,
+    snap: Option<&Snap>,
     streams: &[&str],
     list_only: bool,
     all: bool,
@@ -725,7 +727,7 @@ pub(crate) fn log_tail(store: &Store, record: &str, which: &str, n: usize) -> Op
     let Some(Value::Str(id)) = logs.get(which) else {
         return None;
     };
-    let f = fs::File::open(store.log_path(&Id::parse_as(HashKind::Log, id).ok()?)).ok()?;
+    let f = fs::File::open(store.log_path(&Log::parse(id).ok()?)).ok()?;
     let dec = &mut zstd::Decoder::new(f).ok()?;
     let mut buf = [0u8; WINDOW];
     let mut pos = 0;

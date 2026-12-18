@@ -12,7 +12,7 @@ use fs_err as fs;
 use xin_remote::push::{receive, send};
 use xin_remote::{PushJob, Pushed, Remote, SecretKey, Server};
 use xin_store::{
-    Digest, HashKind, Id, ImportMode, InitOptions, NixImport, NixPath, ScanSpec, Store, Value,
+    Digest, Ih, ImportMode, InitOptions, NixImport, NixPath, Oh, ScanSpec, Store, Value,
 };
 
 fn push(from: &Store, to: &Store, jobs: &[PushJob]) -> Pushed {
@@ -71,8 +71,8 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     let st = project.stage().unwrap();
     fs::write(st.payload(), text).unwrap();
     let b = project.commit(&st, &scan).unwrap().oh;
-    let ih = Id::new(HashKind::Ih, Digest::of(b"job"));
-    let outputs: BTreeMap<String, Id> = [("out".to_owned(), b)].into();
+    let ih = Ih::new(Digest::of(b"job"));
+    let outputs: BTreeMap<String, Oh> = [("out".to_owned(), b)].into();
     project.claim(&ih, &outputs, None).unwrap();
     let jobs = [PushJob {
         job: "report".into(),
@@ -125,7 +125,7 @@ fn push_copies_the_closure_nix_paths_and_claims() {
     assert_eq!(again.claims, [("report".to_owned(), "same".to_owned())]);
 
     // A job whose output isn't here is refused before anything is sent.
-    let gone = Id::new(HashKind::Oh, Digest::of(b"gone"));
+    let gone = Oh::new(Digest::of(b"gone"));
     let (r1, w1) = std::io::pipe().unwrap();
     let (r2, w2) = std::io::pipe().unwrap();
     let bad = [PushJob {

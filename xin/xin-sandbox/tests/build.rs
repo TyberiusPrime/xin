@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use xin_sandbox::*;
-use xin_store::{ClaimOutcome, Id, InitOptions, LockFile, NixPath, Store, Value};
+use xin_store::{ClaimOutcome, InitOptions, LockFile, Log, NixPath, Oh, Store, Value};
 
 /// Returns true if the caller should run the test body (we are inside a scope).
 fn scoped(name: &str) -> bool {
@@ -50,7 +50,7 @@ struct Env {
     _tmp: tempfile::TempDir,
     store: Store,
     sup: Supervisor,
-    base: Id,
+    base: Oh,
 }
 
 fn env() -> Env {
@@ -82,7 +82,7 @@ fn with_args(script: &str, args: impl IntoIterator<Item = Vec<u8>>) -> Vec<Vec<u
         .collect()
 }
 
-fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJob {
+fn sh(e: &Env, script: &str, inputs: &[(&str, Oh)], outputs: &[&str]) -> BuildJob {
     BuildJob {
         base: e.base.into(),
         argv: vec![
@@ -104,18 +104,18 @@ fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[&str]) -> BuildJo
     }
 }
 
-fn built(o: &Outcome) -> (&BTreeMap<String, Id>, &ClaimOutcome) {
+fn built(o: &Outcome) -> (&BTreeMap<String, Oh>, &ClaimOutcome) {
     match &o.status {
         Status::Built { outputs, claim } => (outputs, claim),
         Status::Failed(f) => panic!("build failed: {f:?} (record {})", o.record),
     }
 }
 
-fn read_out(e: &Env, oh: &Id, file: &str) -> String {
+fn read_out(e: &Env, oh: &Oh, file: &str) -> String {
     fs::read_to_string(e.store.object_path(oh).join(file)).unwrap()
 }
 
-fn log(e: &Env, id: &Id) -> String {
+fn log(e: &Env, id: &Log) -> String {
     e.store.read_log(id).unwrap()
 }
 
@@ -367,7 +367,7 @@ fn list_and_labelled_inputs() {
         "labelled inputs in label order"
     );
     assert_eq!(read_out(&e, &out, "labels"), "s1 s2\n");
-    let rel = |id: Id| {
+    let rel = |id: Oh| {
         format!(
             "{{\"kind\":\"xin\",\"path\":\"../../{}\"}}",
             id.digest.sharded_path()
@@ -1231,7 +1231,7 @@ seen = {
 with open('seen.json', 'w') as f:
     f.write(json.dumps(seen, indent=1, sort_keys=True).replace(ROOT, '<root>'))
 "#;
-    let job = |prelude: &str, reads: Id| {
+    let job = |prelude: &str, reads: Oh| {
         let fork = Fork {
             host: "h".into(),
             lang: "python".into(),
@@ -1621,7 +1621,7 @@ fn traced_execution_records_what_was_used() {
         panic!()
     };
     // (opened paths, number only looked up); None: not used at all.
-    let used_how = |id: &Id| -> Option<(Vec<String>, i64)> {
+    let used_how = |id: &Oh| -> Option<(Vec<String>, i64)> {
         let Value::Object(o) = objects.get(&id.to_string())? else {
             panic!()
         };
@@ -1764,7 +1764,7 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
         net: true,
         ..sh(&e, &script, &[], &["out"])
     };
-    let recipe_ih = job.recipe().encode_with_id(xin_store::HashKind::Ih).1;
+    let recipe_ih = job.recipe().encode_with_id::<xin_store::Ih>().1;
     let o = run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     let (outputs, _) = built(&o);
     let oh = outputs["out"];
@@ -1790,7 +1790,7 @@ fn netbuild_has_network_and_is_identified_by_its_output() {
     )
     .unwrap();
     assert_eq!(built(&again).0["out"], oh);
-    let other = Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
+    let other = Oh::new(xin_store::Digest::of(b"other"));
     let o = run_build(
         &e.store,
         &e.sup,

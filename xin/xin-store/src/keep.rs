@@ -18,7 +18,7 @@ use std::io;
 use fs_err as fs;
 
 use crate::canon::Value;
-use crate::hash::{HashKind, Id};
+use crate::hash::{Ih, Lock, Oh, Snap, TypedId};
 use crate::history::HistoryEntry;
 use crate::lock::LockEntry;
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
@@ -50,9 +50,9 @@ fn strings<'v>(v: &'v Value, f: &mut impl FnMut(&'v str)) {
 }
 
 /// Ids of a kind named anywhere in a value.
-pub(crate) fn ids_in(v: &Value, kind: HashKind, out: &mut BTreeSet<Id>) {
+pub(crate) fn ids_in<K: TypedId>(v: &Value, out: &mut BTreeSet<K>) {
     strings(v, &mut |s| {
-        if let Ok(id) = Id::parse_as(kind, s) {
+        if let Ok(id) = s.parse::<K>() {
             out.insert(id);
         }
     });
@@ -73,8 +73,8 @@ pub(crate) fn str_list(v: Option<&Value>) -> Vec<&str> {
 }
 
 /// A job entry's IH (`ih`), if it has one.
-pub(crate) fn job_ih(j: &BTreeMap<String, Value>) -> Option<Id> {
-    str_of(j, "ih").and_then(|s| Id::parse_as(HashKind::Ih, s).ok())
+pub(crate) fn job_ih(j: &BTreeMap<String, Value>) -> Option<Ih> {
+    str_of(j, "ih").and_then(|s| Ih::parse(s).ok())
 }
 
 /// A `nix` job entry's store path (`nix_path`).
@@ -84,15 +84,15 @@ fn job_nix_path(j: &BTreeMap<String, Value>) -> Option<NixPath> {
 
 /// The objects a snapshot record holds itself: its graph, the files the graph was made from
 /// (D-66), and with `locks` its locks before and after the build.
-pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, locks: bool) -> BTreeSet<Id> {
+pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, locks: bool) -> BTreeSet<Oh> {
     let keys: &[&str] = if locks {
         &["graph", "config_before", "config_after"]
     } else {
         &["graph"]
     };
-    let mut out: BTreeSet<Id> = keys
+    let mut out: BTreeSet<Oh> = keys
         .iter()
-        .filter_map(|k| str_of(m, k).and_then(|s| Id::parse_as(HashKind::Oh, s).ok()))
+        .filter_map(|k| str_of(m, k).and_then(|s| Oh::parse(s).ok()))
         .collect();
     for s in m
         .get("sources")
@@ -101,7 +101,7 @@ pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, locks: bool) -> BTre
         .flat_map(|s| s.values())
     {
         if let Value::Str(s) = s
-            && let Ok(id) = Id::parse_as(HashKind::Oh, s)
+            && let Ok(id) = Oh::parse(s)
         {
             out.insert(id);
         }
@@ -133,14 +133,14 @@ pub(crate) fn sharded_entries(store: &Store, dir: &str) -> Result<Vec<fs::DirEnt
 /// A store object or a Nix path: what a closure walks.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Item {
-    Object(Id),
+    Object(Oh),
     Nix(NixPath),
 }
 
 /// Roots to keep, or to close over.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Roots {
-    pub objects: BTreeSet<Id>,
+    pub objects: BTreeSet<Oh>,
     pub nix: BTreeSet<NixPath>,
 }
 
@@ -149,7 +149,7 @@ impl Roots {
     /// a path inside a Nix store path names that store path.
     pub fn add(&mut self, v: &Value) {
         strings(v, &mut |s| {
-            if let Ok(id) = Id::parse_as(HashKind::Oh, s) {
+            if let Ok(id) = Oh::parse(s) {
                 self.objects.insert(id);
             } else if let Some(rest) = s.strip_prefix("/nix/store/") {
                 let base = rest.split('/').next().unwrap_or("");
@@ -190,7 +190,7 @@ impl Roots {
 /// What a closure reached.
 #[derive(Debug, Default)]
 pub(crate) struct Closure {
-    pub objects: BTreeSet<Id>,
+    pub objects: BTreeSet<Oh>,
     pub nix: BTreeSet<NixPath>,
 }
 
@@ -221,7 +221,7 @@ impl<'a> Sources<'a> {
 
     /// The store to take `oh` from: the first with a real copy, else the first that reaches
     /// it through a glue stub.
-    pub fn find(&self, oh: &Id) -> Option<usize> {
+    pub fn find(&self, oh: &Oh) -> Option<usize> {
         let s = &self.stores;
         s.iter()
             .position(|s| s.has_object(oh) && !s.is_glue(oh))
@@ -326,7 +326,7 @@ impl<'a> Sources<'a> {
 /// `used_by` names one of them counts).
 #[derive(Clone, Debug, Default)]
 pub struct PinsUsed {
-    pub keys: BTreeSet<Id>,
+    pub keys: BTreeSet<Lock>,
     pub jobs: BTreeSet<String>,
 }
 
@@ -342,7 +342,7 @@ impl PinsUsed {
             match (per_job, j) {
                 (true, Value::Object(j)) => {
                     if let Some(l) = j.get("lock") {
-                        ids_in_array(l, HashKind::Lock, &mut self.keys);
+                        ids_in_array(l, &mut self.keys);
                     }
                 }
                 _ => {
@@ -353,17 +353,17 @@ impl PinsUsed {
     }
 
     /// Whether the lock entry `e` under `key` is one of them.
-    pub fn contains(&self, key: &Id, e: &LockEntry) -> bool {
+    pub fn contains(&self, key: &Lock, e: &LockEntry) -> bool {
         self.keys.contains(key) || !e.used_by.is_disjoint(&self.jobs)
     }
 }
 
 /// Ids of a kind among the strings of an array (not deeper).
-fn ids_in_array(v: &Value, kind: HashKind, out: &mut BTreeSet<Id>) {
+fn ids_in_array<K: TypedId>(v: &Value, out: &mut BTreeSet<K>) {
     if let Value::Array(a) = v {
         for k in a {
             if let Value::Str(k) = k
-                && let Ok(k) = Id::parse_as(kind, k)
+                && let Ok(k) = k.parse::<K>()
             {
                 out.insert(k);
             }
@@ -416,7 +416,7 @@ pub enum Keep {
 #[derive(Clone, Debug)]
 pub struct WindowEntry {
     pub time_ms: i64,
-    pub snap: Id,
+    pub snap: Snap,
     /// Did this snapshot change anything compared with what came before?
     pub changed: bool,
 }
@@ -428,8 +428,8 @@ pub fn select_window(
     now_ms: i64,
     active_days: usize,
     day: impl Fn(i64) -> i64,
-) -> BTreeMap<Id, BTreeSet<Keep>> {
-    let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
+) -> BTreeMap<Snap, BTreeSet<Keep>> {
+    let mut keep: BTreeMap<Snap, BTreeSet<Keep>> = BTreeMap::new();
     let today = day(now_ms);
     let mut by_day: BTreeMap<i64, Vec<&WindowEntry>> = BTreeMap::new();
     for e in entries {
@@ -487,7 +487,7 @@ fn job_signature(j: &BTreeMap<String, Value>) -> String {
 pub(crate) struct Policy {
     pub retention: Retention,
     pub before_ms: Option<i64>,
-    pub views: Vec<Id>,
+    pub views: Vec<Snap>,
 }
 
 /// The snapshots of every working directory, and which of them a removal keeps.
@@ -495,11 +495,11 @@ pub(crate) struct Window {
     /// Each working directory (`None`: the project, else a clone, D-68) with its history.
     pub histories: Vec<(Option<String>, Vec<HistoryEntry>)>,
     /// Every snapshot in a history, with its result merged in.
-    pub snaps: BTreeMap<Id, BTreeMap<String, Value>>,
-    pub keep: BTreeMap<Id, BTreeSet<Keep>>,
+    pub snaps: BTreeMap<Snap, BTreeMap<String, Value>>,
+    pub keep: BTreeMap<Snap, BTreeSet<Keep>>,
     /// The snapshots that keep their build closure (D-114): HEADs, bookmarks, the latest of
     /// each target set in each history, and those that don't name their targets' outputs.
-    pub full: BTreeSet<Id>,
+    pub full: BTreeSet<Snap>,
 }
 
 impl Store {
@@ -511,8 +511,8 @@ impl Store {
         let wts: Vec<Option<String>> = std::iter::once(None)
             .chain(self.worktrees()?.into_iter().map(|w| Some(w.id)))
             .collect();
-        let mut snaps: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-        let mut keep: BTreeMap<Id, BTreeSet<Keep>> = BTreeMap::new();
+        let mut snaps: BTreeMap<Snap, BTreeMap<String, Value>> = BTreeMap::new();
+        let mut keep: BTreeMap<Snap, BTreeSet<Keep>> = BTreeMap::new();
         let mut histories = Vec::new();
         let mut full = BTreeSet::new();
         for wt in wts {
@@ -580,7 +580,7 @@ impl Store {
             }
             // The latest snapshot of each target set (D-114): switching between them rebuilds
             // no intermediates.
-            let mut latest: BTreeMap<Vec<u8>, Id> = BTreeMap::new();
+            let mut latest: BTreeMap<Vec<u8>, Snap> = BTreeMap::new();
             for e in &history {
                 let m = &snaps[&e.snap];
                 latest.insert(
@@ -626,8 +626,8 @@ mod tests {
     const DAY: i64 = 86_400_000;
     const HOUR: i64 = 3_600_000;
 
-    fn id(n: u8) -> Id {
-        Id::new(HashKind::Snap, Digest::of(&[n]))
+    fn id(n: u8) -> Snap {
+        Snap::new(Digest::of(&[n]))
     }
 
     fn e(day: i64, hour: i64, n: u8, changed: bool) -> WindowEntry {
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn roots_are_the_objects_and_nix_paths_named() {
-        let oh = Id::new(HashKind::Oh, Digest::of(b"x"));
+        let oh = Oh::new(Digest::of(b"x"));
         let nix = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello";
         let v = Value::object([
             ("base", Value::id(oh)),
@@ -723,14 +723,14 @@ mod tests {
 
     #[test]
     fn pins_used_by_key_or_by_job_name() {
-        let key = |n: u8| Id::new(HashKind::Lock, Digest::of(&[n]));
+        let key = |n: u8| Lock::new(Digest::of(&[n]));
         let entry = |by: &[&str]| LockEntry {
             spec: Value::Null,
             pin: Value::Null,
             used_by: by.iter().map(|s| s.to_string()).collect(),
             first_pinned: 0,
         };
-        let job = |keys: &[Id]| {
+        let job = |keys: &[Lock]| {
             Value::object([(
                 "lock",
                 Value::Array(keys.iter().map(|k| Value::id(*k)).collect()),

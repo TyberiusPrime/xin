@@ -3,6 +3,9 @@
 //! A [`Digest`] is 32 raw BLAKE3 bytes. An [`Id`] is a digest together with its
 //! [`HashKind`]. Rendered as a *value* it is `<prefix>_<64 lowercase hex>`; in store
 //! paths only the bare hex is used.
+//!
+//! Code that wants one kind uses its own type ([`Oh`], [`Ih`], [`Blob`], [`Snap`], [`Log`],
+//! [`Lock`]); [`Id`] is for places that accept several kinds.
 
 use std::fmt;
 use std::str::FromStr;
@@ -142,19 +145,6 @@ impl Id {
     pub const fn new(kind: HashKind, digest: Digest) -> Self {
         Id { kind, digest }
     }
-
-    /// Parse and require a specific kind. Readers use this so that, for example, an
-    /// `ih_` value is never accepted where an `oh_` is expected.
-    pub fn parse_as(kind: HashKind, s: &str) -> Result<Self, IdError> {
-        let id: Id = s.parse()?;
-        if id.kind != kind {
-            return Err(IdError::WrongKind {
-                expected: kind,
-                got: s.to_owned(),
-            });
-        }
-        Ok(id)
-    }
 }
 
 impl fmt::Display for Id {
@@ -184,38 +174,132 @@ impl FromStr for Id {
     }
 }
 
-/// `serde_with` adapters for an [`Id`] of one kind (what [`Id::parse_as`] does for readers):
-/// `#[serde_as(as = "Oh")]`, also inside containers (`BTreeMap<_, Oh>`, `Vec<Oh>`). They
-/// write the id as its string, like a plain `Id`, and read only that kind.
-macro_rules! id_of_kind {
-    ($($(#[$doc:meta])* $name:ident),*) => {$(
-        $(#[$doc])*
-        pub struct $name;
+/// An id whose kind is fixed by its type: [`Oh`], [`Ih`], [`Blob`], [`Snap`], [`Log`],
+/// [`Lock`]. Functions that want one kind take that type, so passing, say, an `ih` where an
+/// `oh` belongs doesn't compile. Untyped [`Id`] is left for places that accept several kinds.
+///
+/// Each converts to an [`Id`] with `From`, and from one with `TryFrom` (which refuses another
+/// kind); it is written and read as the same `<prefix>_<hex>` string, and reading refuses
+/// another kind.
+pub trait TypedId:
+    Copy
+    + Ord
+    + std::hash::Hash
+    + fmt::Display
+    + FromStr<Err = IdError>
+    + Into<Id>
+    + TryFrom<Id, Error = IdError>
+{
+    const KIND: HashKind;
+    fn new(digest: Digest) -> Self;
+    fn digest(&self) -> &Digest;
+}
 
-        impl serde_with::SerializeAs<Id> for $name {
-            fn serialize_as<S: serde::Serializer>(id: &Id, s: S) -> Result<S::Ok, S::Error> {
-                serde::Serialize::serialize(id, s)
+macro_rules! typed_ids {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name {
+            pub digest: Digest,
+        }
+
+        impl $name {
+            pub const fn new(digest: Digest) -> Self {
+                $name { digest }
+            }
+
+            /// Parse and require this kind, so that, for example, an `ih_` value is never
+            /// accepted where an `oh_` is expected.
+            pub fn parse(s: &str) -> Result<Self, IdError> {
+                s.parse()
+            }
+
+            /// The untyped id.
+            pub const fn id(self) -> Id {
+                Id::new(HashKind::$name, self.digest)
             }
         }
 
-        impl<'de> serde_with::DeserializeAs<'de, Id> for $name {
-            fn deserialize_as<D: serde::Deserializer<'de>>(d: D) -> Result<Id, D::Error> {
+        impl TypedId for $name {
+            const KIND: HashKind = HashKind::$name;
+
+            fn new(digest: Digest) -> Self {
+                $name { digest }
+            }
+
+            fn digest(&self) -> &Digest {
+                &self.digest
+            }
+        }
+
+        impl From<$name> for Id {
+            fn from(t: $name) -> Id {
+                t.id()
+            }
+        }
+
+        impl TryFrom<Id> for $name {
+            type Error = IdError;
+
+            fn try_from(id: Id) -> Result<Self, IdError> {
+                if id.kind != HashKind::$name {
+                    return Err(IdError::WrongKind {
+                        expected: HashKind::$name,
+                        got: id.to_string(),
+                    });
+                }
+                Ok($name { digest: id.digest })
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.id(), f)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&self.id(), f)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = IdError;
+
+            fn from_str(s: &str) -> Result<Self, IdError> {
+                s.parse::<Id>()?.try_into()
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.collect_str(self)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 let s = <String as serde::Deserialize>::deserialize(d)?;
-                Id::parse_as(HashKind::$name, &s).map_err(serde::de::Error::custom)
+                s.parse().map_err(serde::de::Error::custom)
             }
         }
     )*};
 }
 
-id_of_kind!(
-    /// An `oh_` id.
+typed_ids!(
+    /// An `oh_` id: an object.
     Oh,
-    /// An `ih_` id.
+    /// An `ih_` id: a resolved recipe.
     Ih,
-    /// A `blob_` id.
+    /// A `blob_` id: raw file content.
     Blob,
-    /// A `log_` id.
-    Log
+    /// A `snap_` id: a snapshot record.
+    Snap,
+    /// A `log_` id: stored log bytes.
+    Log,
+    /// A `lock_` id: a TOFU lock key.
+    Lock,
 );
 
 #[cfg(test)]
@@ -248,9 +332,12 @@ mod tests {
         assert!(format!("oh:{HEX}").parse::<Id>().is_err()); // wrong separator
         assert!(format!("xx_{HEX}").parse::<Id>().is_err()); // unknown prefix
         assert!(matches!(
-            Id::parse_as(HashKind::Oh, &format!("ih_{HEX}")),
+            format!("ih_{HEX}").parse::<Oh>(),
             Err(IdError::WrongKind { .. })
         ));
+        let ih: Id = format!("ih_{HEX}").parse().unwrap();
+        assert!(matches!(Oh::try_from(ih), Err(IdError::WrongKind { .. })));
+        assert_eq!(Ih::try_from(ih).unwrap().id(), ih);
     }
 
     #[test]

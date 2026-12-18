@@ -7,7 +7,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use xin_store::{HashKind, Id, Report, Store, StoreError, Value, archive};
+use xin_store::{Ih, Oh, Report, Store, StoreError, Value, archive};
 
 use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
 use crate::sign::SecretKey;
@@ -198,11 +198,11 @@ impl Server {
     }
 
     /// An object this store has, by its OH.
-    fn object(&self, method: &tiny_http::Method, oh: &str) -> Result<Id, Reply> {
+    fn object(&self, method: &tiny_http::Method, oh: &str) -> Result<Oh, Reply> {
         if *method != tiny_http::Method::Get {
             return Err(err(405, "method not allowed"));
         }
-        let oh = Id::parse_as(HashKind::Oh, oh).map_err(|e| err(400, e.to_string()))?;
+        let oh = Oh::parse(oh).map_err(|e| err(400, e.to_string()))?;
         if !self.store.available(&oh) {
             return Err(err(404, format!("no object {oh}")));
         }
@@ -272,7 +272,7 @@ impl Server {
 
     /// Hits are claims whose outputs this store has; they come signed, with the
     /// runtime closure of their outputs.
-    pub fn lookup(&self, ihs: &[Id]) -> Result<LookupAnswer, Report<StoreError>> {
+    pub fn lookup(&self, ihs: &[Ih]) -> Result<LookupAnswer, Report<StoreError>> {
         let mut a = LookupAnswer::default();
         for (ih, r) in self.store.lookup_many(ihs)? {
             if !r.outputs.values().all(|oh| self.store.available(oh)) {
@@ -296,7 +296,7 @@ impl Server {
         Ok(a)
     }
 
-    fn object_info(&self, oh: &Id) -> Result<ObjectInfo, Report<StoreError>> {
+    fn object_info(&self, oh: &Oh) -> Result<ObjectInfo, Report<StoreError>> {
         let m: BTreeMap<String, Value> = self.store.manifest(oh)?;
         let n = |k: &str| match m.get(k) {
             Some(Value::Int(n)) if *n >= 0 => *n as u64,

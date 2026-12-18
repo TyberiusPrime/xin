@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use fs_err as fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use xin_store::{Id, Pass, Passed, Report};
+use xin_store::{Ih, Oh, Pass, Passed, Report};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
@@ -109,7 +109,7 @@ impl SecretKey {
         }
     }
 
-    pub fn sign_claim(&self, ih: &Id, outputs: &BTreeMap<String, Id>) -> Signature {
+    pub fn sign_claim(&self, ih: &Ih, outputs: &BTreeMap<String, Oh>) -> Signature {
         Signature {
             key: self.name.clone(),
             sig: self.key.sign(&claim_message(ih, outputs)).to_bytes(),
@@ -136,7 +136,7 @@ impl PublicKey {
         })
     }
 
-    pub fn verify_claim(&self, ih: &Id, outputs: &BTreeMap<String, Id>, sig: &Signature) -> bool {
+    pub fn verify_claim(&self, ih: &Ih, outputs: &BTreeMap<String, Oh>, sig: &Signature) -> bool {
         sig.key == self.name
             && self
                 .key
@@ -184,11 +184,11 @@ mod b64_sig {
 struct ClaimRecord<'a> {
     #[serde(rename = "xin-claim")]
     version: u8,
-    ih: &'a Id,
-    outputs: &'a BTreeMap<String, Id>,
+    ih: &'a Ih,
+    outputs: &'a BTreeMap<String, Oh>,
 }
 
-pub fn claim_message(ih: &Id, outputs: &BTreeMap<String, Id>) -> Vec<u8> {
+pub fn claim_message(ih: &Ih, outputs: &BTreeMap<String, Oh>) -> Vec<u8> {
     xin_store::to_value(&ClaimRecord {
         version: 1,
         ih,
@@ -201,17 +201,13 @@ pub fn claim_message(ih: &Id, outputs: &BTreeMap<String, Id>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xin_store::HashKind;
-
-    fn id(kind: HashKind, b: u8) -> Id {
-        Id::new(kind, xin_store::Digest([b; 32]))
-    }
+    use xin_store::{Digest, Ih, Oh};
 
     #[test]
     fn sign_verify_and_round_trip() {
         let k = SecretKey::generate("lab-1").unwrap();
-        let ih = id(HashKind::Ih, 1);
-        let outs: BTreeMap<String, Id> = [("out".to_owned(), id(HashKind::Oh, 2))].into();
+        let ih = Ih::new(Digest([1; 32]));
+        let outs: BTreeMap<String, Oh> = [("out".to_owned(), Oh::new(Digest([2; 32])))].into();
         let sig = k.sign_claim(&ih, &outs);
         let public = PublicKey::parse(&k.public().to_string()).unwrap();
         assert_eq!(public, k.public());
@@ -221,7 +217,7 @@ mod tests {
             &outs,
             &xin_store::from_value::<Signature>(&xin_store::to_value(&sig).unwrap()).unwrap()
         ));
-        let other: BTreeMap<String, Id> = [("out".to_owned(), id(HashKind::Oh, 3))].into();
+        let other: BTreeMap<String, Oh> = [("out".to_owned(), Oh::new(Digest([3; 32])))].into();
         assert!(!public.verify_claim(&ih, &other, &sig), "another claim");
         assert!(
             !SecretKey::generate("lab-1")

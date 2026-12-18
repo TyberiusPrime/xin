@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canon::{CanonError, Value};
 use crate::codec::{from_slice, to_value};
-use crate::hash::{HashKind, Id};
+use crate::hash::Lock;
 use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Passed, Report, passed};
 
@@ -44,7 +44,7 @@ struct LockDoc {
 /// One entry as written (`kind` is a copy of the spec's, for readers of the file).
 #[derive(Serialize, Deserialize)]
 struct EntryRec {
-    key: Id,
+    key: Lock,
     kind: Option<Value>,
     spec: Value,
     pin: Value,
@@ -80,12 +80,12 @@ enum Touch {
 #[derive(Clone, Debug)]
 pub struct LockFile {
     path: PathBuf,
-    entries: BTreeMap<Id, LockEntry>,
+    entries: BTreeMap<Lock, LockEntry>,
     /// What this process used: job id → the keys it pinned or found pinned. Not written to
     /// the file; the snapshot result records it per job (D-100).
-    used: BTreeMap<String, BTreeSet<Id>>,
+    used: BTreeMap<String, BTreeSet<Lock>>,
     /// The keys this process touched since it last read or wrote the file (D-108).
-    touched: BTreeMap<Id, Touch>,
+    touched: BTreeMap<Lock, Touch>,
 }
 
 impl LockFile {
@@ -143,8 +143,8 @@ impl LockFile {
     }
 
     /// The lock key of a spec: `lock_` + BLAKE3 of its canonical encoding.
-    pub fn key(spec: &Value) -> Id {
-        spec.encode_with_id(HashKind::Lock).1
+    pub fn key(spec: &Value) -> Lock {
+        spec.encode_with_id::<Lock>().1
     }
 
     pub fn path(&self) -> &Path {
@@ -155,7 +155,7 @@ impl LockFile {
         self.entries.get(&Self::key(spec))
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = (&Id, &LockEntry)> {
+    pub fn entries(&self) -> impl Iterator<Item = (&Lock, &LockEntry)> {
         self.entries.iter()
     }
 
@@ -189,12 +189,12 @@ impl LockFile {
 
     /// The keys each job used in this process: pinned, or found pinned (every use of a pin
     /// goes through [`LockFile::pin`]).
-    pub fn used(&self) -> &BTreeMap<String, BTreeSet<Id>> {
+    pub fn used(&self) -> &BTreeMap<String, BTreeSet<Lock>> {
         &self.used
     }
 
     /// Keep only the entries with these keys. Returns how many were dropped.
-    pub fn retain_keys(&mut self, keep: &BTreeSet<Id>) -> usize {
+    pub fn retain_keys(&mut self, keep: &BTreeSet<Lock>) -> usize {
         self.remove_where(|k, _| !keep.contains(k))
     }
 
@@ -209,7 +209,7 @@ impl LockFile {
 
     /// Remember what was done to `key`: pinning it anew outweighs using it, removing it
     /// outweighs both, and pinning after removing is pinning.
-    fn touch(&mut self, key: Id, t: Touch) {
+    fn touch(&mut self, key: Lock, t: Touch) {
         let e = self.touched.entry(key).or_insert(t);
         *e = match (*e, t) {
             (Touch::Removed, Touch::Used) => Touch::Removed,
@@ -240,7 +240,12 @@ impl LockFile {
 
     /// Apply to `entries` what was done to key `k` elsewhere (`t`, leaving it as `e`).
     /// False if it changed nothing because the key is gone here and was only used there.
-    fn apply(entries: &mut BTreeMap<Id, LockEntry>, k: Id, t: Touch, e: Option<LockEntry>) -> bool {
+    fn apply(
+        entries: &mut BTreeMap<Lock, LockEntry>,
+        k: Lock,
+        t: Touch,
+        e: Option<LockEntry>,
+    ) -> bool {
         match (t, e, entries.get_mut(&k)) {
             (Touch::Removed, ..) | (_, None, _) => {
                 entries.remove(&k);
@@ -272,8 +277,8 @@ impl LockFile {
         self.remove_where(|_, _| true)
     }
 
-    fn remove_where(&mut self, mut gone: impl FnMut(&Id, &LockEntry) -> bool) -> usize {
-        let keys: Vec<Id> = self
+    fn remove_where(&mut self, mut gone: impl FnMut(&Lock, &LockEntry) -> bool) -> usize {
+        let keys: Vec<Lock> = self
             .entries
             .iter()
             .filter(|(k, e)| gone(k, e))
@@ -288,7 +293,7 @@ impl LockFile {
 
     /// The file as it is now, with what this process did since it last read or wrote it
     /// applied over it (D-108).
-    fn merged(&self) -> Result<BTreeMap<Id, LockEntry>, Report<LockError>> {
+    fn merged(&self) -> Result<BTreeMap<Lock, LockEntry>, Report<LockError>> {
         let mut now = Self::load(&self.path)?.entries;
         for (k, t) in &self.touched {
             Self::apply(&mut now, *k, *t, self.entries.get(k).cloned());

@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use fs_err as fs;
 
 use xin_store::{
-    ClaimOutcome, HistoryEntry, Id, Ingested, Referenced, Report, Store, StoreError, Value, passed,
+    ClaimOutcome, HistoryEntry, Ingested, Oh, Referenced, Report, Snap, Store, StoreError, Value,
+    passed,
 };
 
 use crate::eval::{Evaluation, Status};
@@ -52,7 +53,7 @@ fn bytes_object(store: &Store, b: Option<&[u8]>) -> Result<Value, Report<StoreEr
 pub fn begin(
     store: &Store,
     input: &SnapshotInput,
-) -> Result<(Id, HistoryEntry), Report<StoreError>> {
+) -> Result<(Snap, HistoryEntry), Report<StoreError>> {
     let mut fields = vec![
         ("v", Value::Int(2)),
         ("parent", store.head()?.map_or(Value::Null, Value::id)),
@@ -96,7 +97,7 @@ pub fn begin(
 /// The version of `snap` is done (or superseded): record what happened to its jobs.
 pub fn finish(
     store: &Store,
-    snap: &Id,
+    snap: &Snap,
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
 ) -> Result<(), Report<StoreError>> {
@@ -106,7 +107,7 @@ pub fn finish(
 /// [`finish`], also recording the result view (D-60): where it went and what it left out.
 pub fn finish_with_view(
     store: &Store,
-    snap: &Id,
+    snap: &Snap,
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
     view: Option<&ViewOutcome>,
@@ -167,13 +168,13 @@ pub fn record(
     input: &SnapshotInput,
     lock_after: Option<&[u8]>,
     eval: &Evaluation,
-) -> Result<(Id, HistoryEntry), Report<StoreError>> {
+) -> Result<(Snap, HistoryEntry), Report<StoreError>> {
     let (id, entry) = begin(store, input)?;
     finish(store, &id, lock_after, eval)?;
     Ok((id, entry))
 }
 
-fn outputs(o: &BTreeMap<String, Id>) -> Value {
+fn outputs(o: &BTreeMap<String, Oh>) -> Value {
     Value::object(o.iter().map(|(k, v)| (k.clone(), Value::id(*v))))
 }
 

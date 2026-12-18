@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 
 use crate::codec::{CanonBytes, from_slice, to_value};
-use crate::hash::{Digest, Id};
+use crate::hash::{Digest, Oh};
 use crate::history::utc;
 use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat_cache_value, still_current};
 use crate::place::{Content, Opts, place_atomically_overwrite, sibling_tmp};
@@ -28,7 +28,7 @@ use crate::store::{Result, Store, StoreError, manifest_value};
 struct ExtRec {
     #[serde(default)]
     v: i64,
-    oh: Option<Id>,
+    oh: Option<Oh>,
     #[serde_as(as = "CanonBytes")]
     path: Vec<u8>,
 }
@@ -49,8 +49,8 @@ pub enum Referenced {
 pub struct RefChanged {
     /// Where the data is.
     pub path: PathBuf,
-    pub pinned: Id,
-    pub now: Id,
+    pub pinned: Oh,
+    pub now: Oh,
     /// Relative paths (`""`: the reference is one file). Empty when what the pinned
     /// content was made of is not known here (no stat list for it).
     pub changed: Vec<Vec<u8>>,
@@ -78,14 +78,14 @@ fn mtime(f: &FileStat) -> String {
     f.mtime_ms().map_or_else(|| "?".to_owned(), utc)
 }
 
-fn short(id: &Id) -> String {
+fn short(id: &Oh) -> String {
     format!("oh_{}", &id.digest.to_hex()[..12])
 }
 
 impl RefChanged {
     fn new(
         path: &Path,
-        pinned: Id,
+        pinned: Oh,
         scan: &Scan,
         prev: Option<&BTreeMap<Vec<u8>, FileStat>>,
     ) -> Self {
@@ -235,7 +235,7 @@ fn cache_path(store: &Store, src: &Path) -> PathBuf {
 }
 
 impl Store {
-    fn ext_path(&self, oh: &Id) -> PathBuf {
+    fn ext_path(&self, oh: &Oh) -> PathBuf {
         self.root()
             .join("ext")
             .join(format!("{}.json", oh.digest.sharded_path()))
@@ -247,8 +247,8 @@ impl Store {
     pub fn reference(
         &self,
         src: &Path,
-        pin: Option<&Id>,
-    ) -> Result<std::result::Result<(Id, Referenced), RefChanged>> {
+        pin: Option<&Oh>,
+    ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
         if self.header().shared {
             return Err(Report::new(StoreError::Invalid(format!(
                 "{}: a shared store can't hold references: it must hold its data itself (use ingest)",
@@ -302,7 +302,7 @@ impl Store {
                 .pass()?;
         }
         // Older content of the same path is gone: its stub would show the new data.
-        let stale: Vec<Id> = self
+        let stale: Vec<Oh> = self
             .references()?
             .into_iter()
             .filter(|(o, p)| *o != oh && p == src)
@@ -336,7 +336,7 @@ impl Store {
 
     /// Where the data of reference `oh` is, if `oh` is a reference here: its stub points
     /// where its `ext/` record says.
-    pub fn reference_path(&self, oh: &Id) -> Option<PathBuf> {
+    pub fn reference_path(&self, oh: &Oh) -> Option<PathBuf> {
         let rec: ExtRec = from_slice(&fs::read(self.ext_path(oh)).ok()?).ok()?;
         let path = PathBuf::from(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(
             &rec.path,
@@ -344,13 +344,13 @@ impl Store {
         (fs::read_link(self.object_path(oh)).ok()? == path).then_some(path)
     }
 
-    pub fn is_reference(&self, oh: &Id) -> bool {
+    pub fn is_reference(&self, oh: &Oh) -> bool {
         self.reference_path(oh).is_some()
     }
 
     /// After a job that read reference `oh` finished: does its data still have that content?
     /// `Some(what changed)` if not. Reads only the files whose stat changed.
-    pub fn reference_changed(&self, oh: &Id) -> Result<Option<RefChanged>> {
+    pub fn reference_changed(&self, oh: &Oh) -> Result<Option<RefChanged>> {
         let Some(src) = self.reference_path(oh) else {
             return Ok(None);
         };
@@ -383,7 +383,7 @@ impl Store {
     }
 
     /// The references in this store: OH → where the data is.
-    pub fn references(&self) -> Result<BTreeMap<Id, PathBuf>> {
+    pub fn references(&self) -> Result<BTreeMap<Oh, PathBuf>> {
         let mut out = BTreeMap::new();
         let shards = match fs::read_dir(self.root().join("ext")) {
             Ok(it) => it,
@@ -399,7 +399,7 @@ impl Store {
                 let Ok(d) = Digest::from_hex(hex) else {
                     continue;
                 };
-                let oh = Id::new(crate::hash::HashKind::Oh, d);
+                let oh = Oh::new(d);
                 if let Some(p) = self.reference_path(&oh) {
                     out.insert(oh, p);
                 }
@@ -409,7 +409,7 @@ impl Store {
     }
 
     /// Forget the `ext/` record of `oh` (its stub is gone or replaced).
-    pub(crate) fn drop_reference_record(&self, oh: &Id) -> Result<()> {
+    pub(crate) fn drop_reference_record(&self, oh: &Oh) -> Result<()> {
         match fs::remove_file(self.ext_path(oh)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

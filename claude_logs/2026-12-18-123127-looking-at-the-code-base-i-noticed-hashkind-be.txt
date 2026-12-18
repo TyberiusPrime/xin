@@ -1,0 +1,3484 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ Looking at the code base, I noticed 'HashKind' being an enum. I expect that   
+  to create a lot of 'match just one, otherwise panic/error' kind of calls?     
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Let me look at the definition and the store-side matches.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(cat >> /project/xin/docs/api_questions.md <<'EOF'…)
+  ⎿  Updated docs/api_questions.md +18
+      1136    missing ingest path in a node nothing exports still fails t
+            he program.
+      1137  - **Refs:** D-61; `xin-graph/src/format.rs` (`Graph::target`,
+             `topo_order`),
+      1138    `xin-graph/src/eval/run.rs`, `xin-py/py/xin/_core.py` (`Sta
+            te.resolve`, `State.graph`).
+      1139 +                                                             
+      1140 +## Does `HashKind` being an enum mean "match one kind, else e
+           +rror" everywhere?                                            
+      1141 +                                                             
+      1142 +- **Q:** `HashKind` is an enum; doesn't that produce lots of 
+           +"match just one kind, otherwise                              
+      1143 +  panic/error" code?                                         
+      1144 +- **A:** Not in that shape. The check lives in one place, `Id
+           +::parse_as(kind, s)`, which                                  
+      1145 +  returns `IdError::WrongKind`; the ~49 call sites are at the
+           + edges where strings come in                                 
+      1146 +  (records, CLI arguments, the remote protocol) and mostly tu
+           +rn a wrong kind into `None` or an                            
+      1147 +  error. Outside tests nothing panics on a kind, and only thr
+           +ee spots compare `id.kind` by hand                           
+      1148 +  (`Store::claim`, the ingest cache, `xin log`'s target looku
+           +p). The real cost is the other                               
+      1149 +  way round: once parsed, every kind is just `Id`, so `object
+           +_path(&Id)`, `recipe(&Id)`,                                  
+      1150 +  `snapshot(&Id)` etc. take any kind and rely on the paramete
+           +r name (`oh`, `ih`, `snap`).                                 
+      1151 +  Passing an `ih` where an `oh` belongs compiles and builds a
+           + wrong path. Per-kind types                                  
+      1152 +  (`Oh`, `Ih`, … or `Id<K>`) would move that to the compiler;
+           + an untyped id would still be                                
+      1153 +  needed where either kind is accepted (`xin log oh_…|ih_…`).
+           + Also, `xin-remote`'s `Kind<K>`                              
+      1154 +  serde adapter maps every `K` that isn't `Ih` to `Oh`.      
+      1155 +- **Refs:** `xin-store/src/hash.rs` (`HashKind`, `Id::parse_a
+           +s`), `xin-store/src/store.rs`                                
+      1156 +  (`claim`), `xin-store/src/ingest.rs`, `xin-cli/src/log.rs`,
+           + `xin-remote/src/proto.rs`.                                  
+
+● No, you won't find many of those. The real weakness is the reverse problem:
+  very little checks the kind once an Id exists.
+
+  How it's used today
+
+  - Checking happens in one place. Id::parse_as(kind, s)
+    (xin-store/src/hash.rs:148) parses a string and returns an
+    IdError::WrongKind error if the prefix is the wrong kind. Its 49 callers are
+    all at the edges where strings come in: stored records, CLI arguments and
+    the remote protocol. Most of them turn a wrong kind into None or an error
+    with a reason.
+  - Nothing panics on a wrong kind outside tests.
+  - Only three places compare id.kind by hand:
+    - Store::claim (xin-store/src/store.rs:935)
+    - the ingest cache (xin-store/src/ingest.rs:262, :268)
+    - xin log's target lookup, which accepts either oh_ or ih_ on purpose
+      (xin-cli/src/log.rs:160)
+  - The only real match on the enum is prefix(), which covers every kind.
+
+  The actual problem
+
+  After parsing, every kind is the same type, Id. Store functions like
+  object_path(&Id), has_object(&Id), recipe(&Id) and snapshot(&Id) all accept
+  any kind. Only the parameter name (oh, ih, snap) says which kind is meant. So
+  passing an ih where an oh belongs compiles fine and builds a wrong path.
+
+  There's a small related trap in xin-remote/src/proto.rs:35: the Kind<K> serde
+  adapter treats every K that isn't Ih as Oh. A Kind<{HashKind::Lock as u8}>
+  would quietly check for the wrong kind.
+
+  What would fix it
+
+  Give each kind its own type, either newtypes (Oh(Digest), Ih(Digest), …) or a
+  marker-typed Id<K>. Then the compiler catches a mixed-up kind instead of
+  nothing catching it. You'd still need one untyped "any id" type for the places
+  that really accept several kinds, such as xin log. That type would match on
+  the kind, but there the match is the feature, not boilerplate.
+
+  It's a fairly broad change, because about 20 store methods plus their callers
+  take &Id. If you're interested, I'd start with Oh and Ih only, since they're
+  the two that actually get mixed up across crates.
+
+  I've added this question and answer to docs/api_questions.md.
+
+✻ Baked for 30s · done 12:16 PM
+
+❯ yes, do that refactoring!                                                     
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Baseline builds cleanly. Now designing the typed ids in xin-store/src/hash.rs,
+  then I'll let the compiler drive the call-site changes.
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● Now writing the typed ids:
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/hash.rs'…)
+  ⎿  #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+     pub struct Id {
+         pub kind: HashKind,
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/hash.rs +125 -32
+      142      pub const fn new(kind: HashKind, digest: Digest) -> Self {
+      143          Id { kind, digest }
+      144      }
+      145 -                                                              
+      146 -    /// Parse and require a specific kind. Readers use this so
+          - that, for example, an                                        
+      147 -    /// `ih_` value is never accepted where an `oh_` is expect
+          -ed.                                                           
+      148 -    pub fn parse_as(kind: HashKind, s: &str) -> Result<Self, I
+          -dError> {                                                     
+      149 -        let id: Id = s.parse()?;                              
+      150 -        if id.kind != kind {                                  
+      151 -            return Err(IdError::WrongKind {                   
+      152 -                expected: kind,                               
+      153 -                got: s.to_owned(),                            
+      154 -            });                                               
+      155 -        }                                                     
+      156 -        Ok(id)                                                
+      157 -    }                                                         
+      145  }
+      146 
+      147  impl fmt::Display for Id {
+     ...
+      171      }
+      172  }
+      173 
+      187 -/// `serde_with` adapters for an [`Id`] of one kind (what [`Id
+          -::parse_as`] does for readers):                               
+      188 -/// `#[serde_as(as = "Oh")]`, also inside containers (`BTreeMa
+          -p<_, Oh>`, `Vec<Oh>`). They                                   
+      189 -/// write the id as its string, like a plain `Id`, and read on
+          -ly that kind.                                                 
+      190 -macro_rules! id_of_kind {                                     
+      191 -    ($($(#[$doc:meta])* $name:ident),*) => {$(                
+      174 +/// An id whose kind is fixed by its type: [`Oh`], [`Ih`], [`B
+          +lob`], [`Snap`], [`Log`],                                     
+      175 +/// [`Lock`]. Functions that want one kind take that type, so 
+          +passing, say, an `ih` where an                                
+      176 +/// `oh` belongs doesn't compile. Untyped [`Id`] is left for p
+          +laces that accept several kinds.                              
+      177 +///                                                           
+      178 +/// Each converts to an [`Id`] with `From`, and from one with 
+          +`TryFrom` (which refuses another                              
+      179 +/// kind); it is written and read as the same `<prefix>_<hex>`
+          + string, and reading refuses                                  
+      180 +/// another kind.                                             
+      181 +pub trait TypedId:                                            
+      182 +    Copy + Ord + std::hash::Hash + fmt::Display + Into<Id> + T
+          +ryFrom<Id, Error = IdError>                                   
+      183 +{                                                             
+      184 +    const KIND: HashKind;                                     
+      185 +    fn new(digest: Digest) -> Self;                           
+      186 +    fn digest(&self) -> &Digest;                              
+     … +151 lines (ctrl+o to expand)
+
+● Bash(sed -i 's/pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih,
+      Oh};/pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Lock, Log,
+      Oh, Snap, TypedId};/'…)
+  ⎿  error[E0277]: the trait bound `Blob: SerializeAs<_>` is not satisfied
+        --> xin-store/src/archive.rs:61:10
+         |
+     … +117 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/lib.rs +1 -1
+      31  pub use canon::{CanonError, Value};
+      32  pub use codec::{CanonBytes, from_slice, from_value, to_value};
+      33  pub use gc::{GcLock, GcOptions, GcReport, Keep, Retention, Root
+          Status, SweepReport};
+      34 -pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Oh};   
+      34 +pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Lock, L
+         +og, Oh, Snap, TypedId};                                        
+      35  pub use history::{HistoryEntry, Worktree};
+      36  pub use history_prune::{PruneMarker, PruneOptions, PruneReport}
+          ;
+      37  pub use ingest::Ingested;
+
+● I'll work through xin-store first, starting with the core paths in store.rs.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Most of the changes are mechanical renames, so I'll script those across the
+  workspace and then handle the leftovers by hand. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/hash.rs'…)
+  ⎿  xin-remote/src/sign.rs:207:        Id::new(kind, xin_store::Digest([b;
+      32]))
+     xin-cli/src/log.rs:189:                found.push(Id::new(*kind, d));
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/hash.rs +6 -2
+      199                  $name(digest)
+      200              }
+      201 
+      202 +            /// Parse and require this kind, so that, for exam
+          +ple, an `ih_` value is never                                  
+      203 +            /// accepted where an `oh_` is expected.          
+      204 +            pub fn parse(s: &str) -> Result<Self, IdError> {  
+      205 +                s.parse()                                     
+      206 +            }                                                 
+      207 +                                                              
+      208              /// The untyped id.
+      209              pub const fn id(self) -> Id {
+      210                  Id::new(HashKind::$name, self.0)
+     ...
+      270          impl FromStr for $name {
+      271              type Err = IdError;
+      272 
+      267 -            /// Parse and require this kind, so that, for exam
+          -ple, an `ih_` value is never                                  
+      268 -            /// accepted where an `oh_` is expected.          
+      273              fn from_str(s: &str) -> Result<Self, IdError> {
+      274                  let id: Id = s.parse()?;
+      275                  if id.kind != HashKind::$name {
+  ⎿  Updated xin/xin-store/src/history.rs +11 -11
+      73          Ok(self.commit(&st, &ScanSpec::default())?.oh)
+      74      }
+      75 
+      76 -    fn snapshot_path(&self, snap: &Id) -> PathBuf {            
+      76 +    fn snapshot_path(&self, snap: &Snap) -> PathBuf {          
+      77          self.root()
+      78              .join("s")
+      79              .join(format!("{}.json", snap.digest.sharded_path()
+          ))
+     ...
+       87      }
+       88 
+       89      /// A snapshot as it was recorded when its graph arrived (
+           D-53), without its result.
+       90 -    pub fn snapshot_record(&self, snap: &Id) -> Result<Value> 
+          -{                                                             
+       90 +    pub fn snapshot_record(&self, snap: &Snap) -> Result<Value
+          +> {                                                           
+       91          Value::decode_canonical(&fs::read(self.snapshot_path(s
+           nap)).pass()?).pass()
+       92      }
+       93 
+       94 -    fn result_path(&self, snap: &Id) -> PathBuf {             
+       94 +    fn result_path(&self, snap: &Snap) -> PathBuf {           
+       95          self.root()
+       96              .join("s")
+       97              .join(format!("{}.result.json", snap.digest.sharde
+           d_path()))
+       98      }
+       99 
+      100      /// Record what happened to a snapshot's jobs (D-53), once
+           : `jobs` and `config_after`.
+      101 -    pub fn put_snapshot_result(&self, snap: &Id, result: &Valu
+          -e) -> Result<()> {                                            
+      101 +    pub fn put_snapshot_result(&self, snap: &Snap, result: &Va
+          +lue) -> Result<()> {                                          
+      102          self.put_immutable(&self.result_path(snap), &result.pr
+           etty())
+      103              .map(drop)
+      104      }
+      105 
+      106      /// What happened to a snapshot's jobs; `None` while it ru
+           ns or if it was interrupted.
+      107 -    pub fn snapshot_result(&self, snap: &Id) -> Result<Option<
+          -Value>> {                                                     
+      107 +    pub fn snapshot_result(&self, snap: &Snap) -> Result<Optio
+          +n<Value>> {                                                   
+      108          match fs::read(self.result_path(snap)) {
+      109              Ok(b) => Ok(Some(Value::decode_lenient(&b).pass()?
+           )),
+      110              Err(e) if e.kind() == io::ErrorKind::NotFound => O
+           k(None),
+     ...
+      114 
+      115      /// A snapshot with its result merged in (D-53): `jobs` an
+           d `config_after` from the
+      116      /// result, and `finished` (false: running, or interrupted
+           ; then `jobs` is empty).
+      117 -    pub fn snapshot(&self, snap: &Id) -> Result<Value> {      
+     … +44 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/archive.rs +1 -1
+      90              } => TreeRec::File {
+      91                  x: *exec,
+      92                  size: *size,
+      93 -                h: Some(Id::new(HashKind::Blob, *blob)),       
+      93 +                h: Some(Blob(*blob)),                          
+      94              },
+      95              Node::Symlink { target, .. } => TreeRec::Symlink {
+          to: target.clone() },
+      96              Node::Dir { entries, .. } => TreeRec::Dir {
+  ⎿  Updated xin/xin-store/src/history_prune.rs +3 -3
+      130                      .strip_suffix(suffix)
+      131                      .and_then(|h| Digest::from_hex(h).ok())
+      132                  {
+      133 -                    out.insert(Id::new(HashKind::Ih, d));     
+      133 +                    out.insert(Ih(d));                        
+      134                  }
+      135              }
+      136          }
+     ...
+      142          let mut out = vec![];
+      143          for e in sharded_entries(self, "l")? {
+      144              if let Ok(d) = Digest::from_hex(e.file_name().to_s
+           tring_lossy().trim_suffix(".zst")) {
+      145 -                out.push((Id::new(HashKind::Log, d), e.metadat
+          -a().pass()?.len()));                                          
+      145 +                out.push((Log(d), e.metadata().pass()?.len()))
+          +;                                                             
+      146              }
+      147          }
+      148          Ok(out)
+     ...
+      247          })?;
+      248 
+      249          // Failed runs of a job that later succeeded (by job i
+           d; IH for records without one).
+      250 -        let key = |ih: &Id, r: &BTreeMap<String, Value>| {    
+      250 +        let key = |ih: &Ih, r: &BTreeMap<String, Value>| {    
+      251              str_of(r, "job_id").map_or_else(|| ih.to_string(),
+            str::to_owned)
+      252          };
+      253          let mut last_ok: BTreeMap<String, i64> = BTreeMap::new
+           ();
+  ⎿  Updated xin/xin-store/src/store.rs +43 -43
+      470          Ok(self.lease.as_ref().ok_or(StoreError::ReadOnly)?)
+      471      }
+      472 
+      473 -    pub fn object_path(&self, oh: &Id) -> PathBuf {           
+      473 +    pub fn object_path(&self, oh: &Oh) -> PathBuf {           
+      474          self.root.join("o").join(oh.digest.sharded_path())
+      475      }
+      476 
+      477 -    pub fn manifest_path(&self, oh: &Id) -> PathBuf {         
+      477 +    pub fn manifest_path(&self, oh: &Oh) -> PathBuf {         
+      478          self.root
+      479              .join("m")
+      480              .join(format!("{}.json", oh.digest.sharded_path())
+           )
+      481      }
+      482 
+      483      /// The file holding the tree of `oh`'s manifest (D-94).
+      484 -    pub fn tree_path(&self, oh: &Id) -> PathBuf {             
+      484 +    pub fn tree_path(&self, oh: &Oh) -> PathBuf {             
+      485          self.root
+      486              .join("m")
+      487              .join(format!("{}.tree", oh.digest.sharded_path())
+           )
+      488      }
+      489 
+      490 -    pub(crate) fn claim_path(&self, ih: &Id) -> PathBuf {     
+      490 +    pub(crate) fn claim_path(&self, ih: &Ih) -> PathBuf {     
+      491          self.root
+      492              .join("r")
+      493              .join(format!("{}.json", ih.digest.sharded_path())
+           )
+      494      }
+      495 
+      496      /// An object exists iff its manifest exists (§4.4).
+      497 -    pub fn has_object(&self, oh: &Id) -> bool {               
+      497 +    pub fn has_object(&self, oh: &Oh) -> bool {               
+      498          // The manifest commits it; the object must still be t
+           here too (someone may have
+      499          // deleted it by hand: then it is absent, and committi
+           ng it again puts it back).
+      500          self.manifest_path(oh).exists() && fs::symlink_metadat
+           a(self.object_path(oh)).is_ok()
+     ...
+      502 
+      503      /// The partial download of `oh` (D-51), locked for us: wa
+           its while another process
+      504      /// downloads it (check [`Store::has_object`] afterwards).
+      505 -    pub fn partial(&self, oh: &Id) -> Result<Partial> {       
+     … +295 lines (ctrl+o to expand)
+  ⎿  … +47 files changed
+     xin/xin-store/src/ingest.rs
+     xin/xin-store/src/codec.rs
+     xin/xin-store/src/reference.rs
+     +44 more
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(cat > /tmp/claude/claude-1001/s/672336605789/scratchpad/imports.py
+      <<'EOF'
+      import re,sys…)
+  ⎿  xin-store/src/archive.rs ['Blob']
+     xin-store/src/history_prune.rs ['Ih', 'Log']
+     xin-store/src/prune.rs ['Oh', 'Ih', 'Snap', 'Log', 'Lock']
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/history_prune.rs +1 -1
+      14 
+      15  use crate::canon::Value;
+      16  use crate::codec::{from_slice, to_value};
+      17 -use crate::hash::{Digest, HashKind, Id};                       
+      17 +use crate::hash::{Digest, HashKind, Id, Ih, Log};              
+      18  use crate::history::HistoryEntry;
+      19  use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sh
+          arded_entries, str_of};
+      20  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+  ⎿  Updated xin/xin-store/src/prune.rs +1 -1
+      14  use fs_err as fs;
+      15 
+      16  use crate::canon::Value;
+      17 -use crate::hash::{HashKind, Id};                               
+      17 +use crate::hash::{HashKind, Id, Ih, Lock, Log, Oh, Snap};      
+      18  use crate::history::HistoryEntry;
+      19  use crate::keep::{PinsUsed, Roots, Sources, job_ih, obj, snapsh
+          ot_objects, str_of};
+      20  use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
+  ⎿  Updated xin/xin-store/src/history.rs +1 -1
+      10  use fs_err as fs;
+      11 
+      12  use crate::canon::Value;
+      13 -use crate::hash::{Digest, HashKind, Id};                       
+      13 +use crate::hash::{Digest, HashKind, Id, Snap};                 
+      14  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+      15  use crate::report::{Pass, Report, passed};
+      16  use crate::seal::ScanSpec;
+  ⎿  Updated xin/xin-store/src/shared.rs +1 -1
+      15 
+      16  use crate::canon::Value;
+      17  use crate::codec::{CanonBytes, from_slice, to_value};
+      18 -use crate::hash::{Digest, HashKind, Id, Oh};                   
+      18 +use crate::hash::{Digest, HashKind, Id, Ih, Oh};               
+      19  use crate::nix::{ImportMode, NixPath};
+      20  use crate::place::{Content, Opts, place_atomically_overwrite, s
+          ibling_tmp};
+      21  use crate::report::{Pass, Report, passed};
+  ⎿  Updated xin/xin-store/src/store.rs +1 -1
+      17  use crate::archive::TreeRec;
+      18  use crate::canon::{CanonError, Value};
+      19  use crate::codec::{CanonBytes, from_slice, to_value};
+      20 -use crate::hash::{Digest, HashKind, Id, IdError, Ih, Oh, SHARD_
+         -CHARS};                                                        
+      20 +use crate::hash::{Digest, HashKind, Id, IdError, Ih, Log, Oh, S
+         +HARD_CHARS};                                                   
+      21  use crate::nix::NixPath;
+      22  use crate::place::{
+      23      Content, Opts, place_atomically_first_wins, place_atomicall
+          y_overwrite, write_new,
+  ⎿  … +6 files changed
+     xin/xin-store/src/codec.rs
+     xin/xin-store/src/ingest.rs
+     xin/xin-store/src/gc.rs
+     +3 more
+
+● I'll give the typed ids a named digest field (like Id), so existing oh.digest
+  code keeps working, and build them with Oh::new(d):
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/hash.rs'…)
+  ⎿  xin-remote/tests/server.rs:14:    Ih(Digest::of(s.as_bytes()))
+     xin-remote/tests/fetch.rs:262:    let missing = Oh(xin_store::Digest::
+     of(b"x"));
+     … +43 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/hash.rs +9 -7
+      190      ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+      191          $(#[$doc])*
+      192          #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd,
+            Ord)]
+      193 -        pub struct $name(pub Digest);                         
+      193 +        pub struct $name {                                    
+      194 +            pub digest: Digest,                               
+      195 +        }                                                     
+      196 
+      197          impl $name {
+      198              pub const KIND: HashKind = HashKind::$name;
+      199 
+      200              pub const fn new(digest: Digest) -> Self {
+      199 -                $name(digest)                                 
+      201 +                $name { digest }                              
+      202              }
+      203 
+      204              /// Parse and require this kind, so that, for exam
+           ple, an `ih_` value is never
+     ...
+      209 
+      210              /// The untyped id.
+      211              pub const fn id(self) -> Id {
+      210 -                Id::new(HashKind::$name, self.0)              
+      212 +                Id::new(HashKind::$name, self.digest)         
+      213              }
+      214          }
+      215 
+     ...
+      217              const KIND: HashKind = HashKind::$name;
+      218 
+      219              fn new(digest: Digest) -> Self {
+      218 -                $name(digest)                                 
+      220 +                $name { digest }                              
+      221              }
+      222 
+      223              fn digest(&self) -> &Digest {
+      222 -                &self.0                                       
+      224 +                &self.digest                                  
+      225              }
+      226          }
+      227 
+     ...
+      241                          got: id.to_string(),
+      242                      });
+     … +14 lines (ctrl+o to expand)
+
+● Bash(grep -rlP '(?<![\w:])(Oh|Ih|Blob|Snap|Log|Lock)\((?!#)' --include=*.rs .
+      | grep -v '^./target' | grep -v
+      'hash.rs\|xin-cli/src/main.rs\|xin-sandbox/tests/build.…)
+  ⎿  xin-sandbox/tests/build.rs:1342:        Part::Text("import threading\n
+     l = threading.Lock()\nl.acquire()\nl.acquire()\n".into());
+     xin-sandbox/tests/build.rs:1793:    let other = Oh::new(xin_store::Dig
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fork.rs +2 -2
+      378      }
+      379 
+      380      fn job(f: &Fork, reads: u8, x: &str) -> BuildJob {
+      381 -        let oh = |b: u8| Ref::Object(Oh(Digest([b; 32])));    
+      381 +        let oh = |b: u8| Ref::Object(Oh::new(Digest([b; 32])))
+          +;                                                             
+      382          BuildJob {
+      383              base: oh(1),
+      384              argv: vec![
+     ...
+      434          let mut j = job(&f, 4, "a");
+      435          j.inputs.insert(
+      436              "lib".into(),
+      437 -            Input::One(Ref::Object(Oh(Digest([9; 32])))),     
+      437 +            Input::One(Ref::Object(Oh::new(Digest([9; 32])))),
+      438          );
+      439          assert_ne!(
+      440              a.identity(),
+  ⎿  Updated xin/xin-remote/tests/server.rs +1 -1
+      11  use xin_store::{Digest, HashKind, Id, InitOptions, Store, Value
+          };
+      12 
+      13  fn ih(s: &str) -> Id {
+      14 -    Ih(Digest::of(s.as_bytes()))                               
+      14 +    Ih::new(Digest::of(s.as_bytes()))                          
+      15  }
+      16 
+      17  #[test]
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +2 -2
+      1837          if let Some(rest) = p.strip_prefix(objects.as_bytes()
+            ) {
+      1838              // <sh>/<hex>[/…]; `_out/…` (the outputs) is no i
+            nput and doesn't parse.
+      1839              let hex = rest.split(|&b| b == b'/').nth(1)?;
+      1840 -            let oh = Oh(Digest::from_hex(std::str::from_utf8(
+           -hex).ok()?).ok()?,                                           
+      1840 +            let oh = Oh::new(Digest::from_hex(std::str::from_
+           +utf8(hex).ok()?).ok()?,                                      
+      1841              );
+      1842              prep.closure.contains(&oh).then(|| oh.to_string()
+            )
+      1843          } else if let (Some(rest), Ref::Object(base)) = (p.st
+            rip_prefix(b"/xin-base"), &job.base) {
+     ...
+      2102 
+      2103      #[test]
+      2104      fn recipe_roundtrip() {
+      2105 -        let oh = |s: &[u8]| Oh(Digest::of(s));               
+      2105 +        let oh = |s: &[u8]| Oh::new(Digest::of(s));          
+      2106          let tool = NixPath::new("/nix/store/rcykw2a14017igsv3
+            jnkvd66dyb8krn6-tool").unwrap();
+      2107          let job = BuildJob {
+      2108              base: oh(b"base").into(),
+  ⎿  Updated xin/xin-remote/tests/push.rs +2 -2
+      71      let st = project.stage().unwrap();
+      72      fs::write(st.payload(), text).unwrap();
+      73      let b = project.commit(&st, &scan).unwrap().oh;
+      74 -    let ih = Ih(Digest::of(b"job"));                           
+      74 +    let ih = Ih::new(Digest::of(b"job"));                      
+      75      let outputs: BTreeMap<String, Id> = [("out".to_owned(), b)]
+          .into();
+      76      project.claim(&ih, &outputs, None).unwrap();
+      77      let jobs = [PushJob {
+     ...
+      125      assert_eq!(again.claims, [("report".to_owned(), "same".to_
+           owned())]);
+      126 
+      127      // A job whose output isn't here is refused before anythin
+           g is sent.
+      128 -    let gone = Oh(Digest::of(b"gone"));                       
+      128 +    let gone = Oh::new(Digest::of(b"gone"));                  
+      129      let (r1, w1) = std::io::pipe().unwrap();
+      130      let (r2, w2) = std::io::pipe().unwrap();
+      131      let bad = [PushJob {
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      1220      /// `xin build -q` leaves out what was already there, nev
+            er what did something (D-78).
+      1221      #[test]
+      1222      fn quiet_leaves_out() {
+      1223 -        let ih = Ih(xin_store::Digest::of(b"x"));            
+      1223 +        let ih = Ih::new(xin_store::Digest::of(b"x"));       
+      1224          let cached = |from: Option<&str>| Status::Cached {
+      1225              ih,
+      1226              outputs: Default::default(),
+  ⎿  … +19 files changed
+     xin/xin-remote/tests/fetch.rs
+     xin/xin-store/src/archive.rs
+     xin/xin-store/src/history_prune.rs
+     +16 more
+
+● Now the hand edits. Starting with the record types in store.rs:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/canon.rs'…)
+  ⎿  13:use std::collections::BTreeMap;
+     15:use base64::Engine as _;
+     16:use base64::engine::general_purpose::STANDARD as B64;
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/canon.rs +5 -5
+      129          out
+      130      }
+      131 
+      132 -    /// Canonical bytes and the typed id (plain BLAKE3 of thos
+          -e bytes).                                                     
+      133 -    pub fn encode_with_id(&self, kind: HashKind) -> (Vec<u8>, 
+          -Id) {                                                         
+      132 +    /// Canonical bytes and the typed id (plain BLAKE3 of thos
+          +e bytes), e.g.                                                
+      133 +    /// `encode_with_id::<Ih>()`.                             
+      134 +    pub fn encode_with_id<K: TypedId>(&self) -> (Vec<u8>, K) {
+      135          let bytes = self.encode();
+      135 -        let id = Id::new(kind, Digest::of(&bytes));           
+      136 +        let id = K::new(Digest::of(&bytes));                  
+      137          (bytes, id)
+      138      }
+      139 
+     ...
+      410      #[test]
+      411      fn record_id_is_plain_blake3_of_bytes() {
+      412          let v = Value::object([("v", Value::Int(1))]);
+      412 -        let (bytes, id) = v.encode_with_id(HashKind::Ih);     
+      413 +        let (bytes, id) = v.encode_with_id::<Ih>();           
+      414          assert_eq!(bytes, br#"{"v":1}"#);
+      415          assert_eq!(id.digest, Digest::of(br#"{"v":1}"#));
+      415 -        assert_eq!(id.kind, HashKind::Ih);                    
+      416      }
+      417  }
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +5 -5
+      323 
+      324  /// The IH of a netbuild whose output is `oh` (D-83).
+      325  pub fn netbuild_ih(oh: &Oh) -> Id {
+      326 -    netbuild_identity(oh).encode_with_id(HashKind::Ih).1      
+      326 +    netbuild_identity(oh).encode_with_id::<Ih>().1            
+      327  }
+      328 
+      329  /// The recipe of a build job (the shape that is hashed).
+     ...
+      563  #[derive(Clone, Debug, PartialEq, Eq)]
+      564  pub enum Status {
+      565      Built {
+      566 -        outputs: BTreeMap<String, Id>,                        
+      566 +        outputs: BTreeMap<String, Oh>,                        
+      567          claim: ClaimOutcome,
+      568      },
+      569      Failed(Failure),
+     ...
+      1509      store: &Store,
+      1510      sup: &Supervisor,
+      1511      ih: &Ih,
+      1512 -    built: &BTreeMap<String, Id>,                            
+      1512 +    built: &BTreeMap<String, Oh>,                            
+      1513      argv: Option<Vec<OsString>>,
+      1514  ) -> Result<ExitStatus> {
+      1515      let job = stored_job(store, ih)?;
+     ...
+      1630      wall: Duration,
+      1631      start: Timestamp,
+      1632      failure: &'a Option<Failure>,
+      1633 -    outputs: &'a BTreeMap<String, Id>,                       
+      1633 +    outputs: &'a BTreeMap<String, Oh>,                       
+      1634      stdout: Id,
+      1635      stderr: Id,
+      1636      failed: Option<&'a str>,
+     ...
+      1670      scanner: &'a str,
+      1671      resources: Resources<'a>,
+      1672      logs: Logs,
+      1673 -    outputs: Option<&'a BTreeMap<String, Id>>,               
+      1673 +    outputs: Option<&'a BTreeMap<String, Oh>>,               
+      1674      failed: Option<&'a str>,
+      1675      captures: Vec<CaptureRecord<'a>>,
+      1676      captures_total: i64,
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +5 -5
+      343      let known = explicit.clone().or_else(|| locked.clone());
+      344 
+      345      if let Some(pin) = &known {
+      346 -        let ih = spec.identity(pin).encode_with_id(HashKind::I
+          -h).1;                                                         
+      346 +        let ih = spec.identity(pin).encode_with_id::<Ih>().1; 
+      347          if let Some(r) = store.lookup(&ih).pass()?
+      348              && let Some(oh) = r.outputs.get("out")
+      349              && store.protect([*oh]).is_ok()
+     ...
+      361              });
+      362          }
+      363          let only_out =
+      364 -            |o: &std::collections::BTreeMap<String, Id>| o.len
+          -() == 1 && o.contains_key("out");                             
+      364 +            |o: &std::collections::BTreeMap<String, Oh>| o.len
+          +() == 1 && o.contains_key("out");                             
+      365          match store.lookup_attached(attached, &ih, only_out).p
+           ass()? {
+      366              AttachedHit::Glued { from, outputs } => {
+      367                  store.put_recipe(&spec.identity(pin)).pass()?;
+     ...
+      401          Ok(x) => x,
+      402          Err(e) => {
+      403              if let Some(pin) = &known {
+      404 -                let ih = spec.identity(pin).encode_with_id(Has
+          -hKind::Ih).1;                                                 
+      404 +                let ih = spec.identity(pin).encode_with_id::<I
+          +h>().1;                                                       
+      405                  record(
+      406                      store,
+      407                      &ih,
+     ...
+      417              return Err(e);
+      418          }
+      419      };
+      420 -    let ih = spec.identity(&pin).encode_with_id(HashKind::Ih).
+          -1;                                                            
+      420 +    let ih = spec.identity(&pin).encode_with_id::<Ih>().1;    
+      421      store.put_recipe(&spec.identity(&pin)).pass()?;
+      422      let rec = record(store, &ih, job_id, None, spec, start, t0
+           , stderr, Ok(&oh))?;
+      423      store
+     ...
+      451 
+      452  /// The IH of `spec`'s content pinned as `pin`.
+      453  pub fn ih_of(spec: &FetchSpec, pin: &str) -> Id {
+      454 -    spec.identity(pin).encode_with_id(HashKind::Ih).1         
+      454 +    spec.identity(pin).encode_with_id::<Ih>().1               
+      455  }
+      456 
+      457  /// A fetch done again by `xin check` (D-93).
+  ⎿  Updated xin/xin-sandbox/tests/build.rs +2 -2
+      104      }
+      105  }
+      106 
+      107 -fn built(o: &Outcome) -> (&BTreeMap<String, Id>, &ClaimOutcome
+          -) {                                                           
+      107 +fn built(o: &Outcome) -> (&BTreeMap<String, Oh>, &ClaimOutcome
+          +) {                                                           
+      108      match &o.status {
+      109          Status::Built { outputs, claim } => (outputs, claim),
+      110          Status::Failed(f) => panic!("build failed: {f:?} (reco
+           rd {})", o.record),
+     ...
+      1764          net: true,
+      1765          ..sh(&e, &script, &[], &["out"])
+      1766      };
+      1767 -    let recipe_ih = job.recipe().encode_with_id(xin_store::Ha
+           -shKind::Ih).1;                                               
+      1767 +    let recipe_ih = job.recipe().encode_with_id::<xin_store::
+           +Ih>().1;                                                     
+      1768      let o = run_build(&e.store, &e.sup, &job, &Hints::default
+            ()).unwrap();
+      1769      let (outputs, _) = built(&o);
+      1770      let oh = outputs["out"];
+  ⎿  Updated xin/xin-sandbox/src/fork.rs +1 -1
+      324 
+      325      /// The host's identity: the hash of its recipe.
+      326      pub fn identity(&self) -> Id {
+      327 -        self.recipe().encode_with_id(HashKind::Ih).1          
+      327 +        self.recipe().encode_with_id::<Ih>().1                
+      328      }
+      329  }
+      330 
+  ⎿  … +26 files changed
+     xin/xin-graph/src/eval/build.rs
+     xin/xin-graph/tests/graph.rs
+     xin/xin-graph/src/eval/deps.rs
+     +23 more
+
+● Now the store.rs types and serde records:
+
+● Bash(python3 - <<'EOF'
+      p='xin-store/src/store.rs'…)
+  ⎿  Updated xin/xin-store/src/store.rs +20 -27
+       96      #[error(
+       97          "object references {0}, which is not committed in this
+            store (a store must hold everything its objects reference)"
+       98      )]
+       99 -    MissingRef(Id),                                           
+       99 +    MissingRef(Oh),                                           
+      100      #[error("object references Nix path {0}, which is not impo
+           rted into this store")]
+      101      NixNotImported(NixPath),
+      102      #[error("{path}: the copy's NAR hash is {got}, but Nix rep
+           orts {expected}; not imported")]
+     ...
+      106          got: String,
+      107      },
+      108      #[error("realisation output {0} is not committed in this s
+           tore")]
+      109 -    OutputNotCommitted(Id),                                   
+      109 +    OutputNotCommitted(Oh),                                   
+      110      #[error("{path}: corrupt record: {why}")]
+      111      Corrupt { path: PathBuf, why: String },
+      112      #[error(transparent)]
+     ...
+      221  /// What happened when an object was committed.
+      222  #[derive(Clone, Debug, PartialEq, Eq)]
+      223  pub struct Committed {
+      224 -    pub oh: Id,                                               
+      224 +    pub oh: Oh,                                               
+      225      pub node: Node,
+      226      pub refs: BTreeSet<Digest>,
+      227      pub nix_refs: BTreeSet<NixPath>,
+     ...
+      245  #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+      246  pub enum Producer {
+      247      /// A job whose (canonical or alternate) claim names the o
+           bject.
+      248 -    Job(Id),                                                  
+      248 +    Job(Ih),                                                  
+      249      /// Ingested from this path.
+      250      Ingest { path: Vec<u8>, first_seen: i64 },
+      251  }
+     ...
+      845      }
+      846 
+      847      /// The directories in `failed/` and the IHs they hold (D-
+           79); without an `ih` file, none.
+      848 -    fn failed_dirs(&self) -> Result<Vec<(String, Id)>> {      
+      848 +    fn failed_dirs(&self) -> Result<Vec<(String, Ih)>> {      
+      849          let mut out = Vec::new();
+      850          let Ok(dirs) = fs::read_dir(self.root.join("failed"))
+           else {
+      851              return Ok(out);
+     … +129 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+● Bash(sed -i 's/^use crate::hash::{Digest, HashKind, Id};/use
+      crate::hash::{Digest, HashKind, Id, TypedId};/' xin-store/src/canon.rs &&
+      sed -i 's/^use crate::hash::{H…)
+  ⎿  error[E0277]: the trait bound `Blob: SerializeAs<_>` is not satisfied
+        --> xin-store/src/archive.rs:61:10
+         |
+     … +227 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/canon.rs +1 -1
+      15  use base64::Engine as _;
+      16  use base64::engine::general_purpose::STANDARD as B64;
+      17 
+      18 -use crate::hash::{Digest, HashKind, Id};                       
+      18 +use crate::hash::{Digest, HashKind, Id, TypedId};              
+      19 
+      20  /// Largest integer magnitude allowed in a record: 2^53 − 1.
+      21  pub const MAX_SAFE_INT: i64 = (1 << 53) - 1;
+  ⎿  Updated xin/xin-store/src/lock.rs +1 -1
+      19 
+      20  use crate::canon::{CanonError, Value};
+      21  use crate::codec::{from_slice, to_value};
+      22 -use crate::hash::{HashKind, Id};                               
+      22 +use crate::hash::{HashKind, Id, Lock};                         
+      23  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+      24  use crate::report::{Pass, Passed, Report, passed};
+      25 
+
+● This will be a long compile-fix loop; I'll use short error output and go file
+  by file.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Converting gc, lock, archive, history field types:
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  13:use crate::hash::{Digest, HashKind, Oh, Snap};
+     64:    pub snap: Snap,
+     76:    fn snapshot_path(&self, snap: &Snap) -> PathBuf {
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/gc.rs +10 -10
+      45      /// Which snapshots keep their outputs (D-41, D-116).
+      46      pub retention: Retention,
+      47      /// More live objects (the project's result view).
+      48 -    pub extra_roots: Vec<Id>,                                  
+      48 +    pub extra_roots: Vec<Oh>,                                  
+      49      /// Project roots not refreshed for this many days are repo
+          rted as stale (D-42).
+      50      pub stale_days: i64,
+      51      /// Only these objects may be deleted (`xin store locations
+           makeitso --remove`): liveness is
+      52      /// computed as always, but nothing else is touched (no Nix
+           roots, no failed attempts).
+      53 -    pub only: Option<BTreeSet<Id>>,                            
+      53 +    pub only: Option<BTreeSet<Oh>>,                            
+      54  }
+      55 
+      56  impl Default for GcOptions {
+     ...
+      68 
+      69  #[derive(Clone, Debug)]
+      70  pub struct DeadIngest {
+      71 -    pub oh: Id,                                                
+      71 +    pub oh: Oh,                                                
+      72      pub bytes: u64,
+      73      /// Where it was ingested from, and when (unix seconds).
+      74      pub sources: Vec<(Vec<u8>, i64)>,
+     ...
+      85  pub struct GcReport {
+      86      pub snapshots: usize,
+      87      /// Kept snapshots, oldest first: (time_ms, snapshot, reaso
+          ns).
+      88 -    pub kept: Vec<(i64, Id, Vec<Keep>)>,                       
+      88 +    pub kept: Vec<(i64, Snap, Vec<Keep>)>,                     
+      89      /// Those of them that keep their build closure; the others
+           keep only their targets'
+      90      /// runtime closure (D-114).
+      91 -    pub full: BTreeSet<Id>,                                    
+      91 +    pub full: BTreeSet<Snap>,                                  
+      92      pub live_objects: usize,
+      93      /// Deleted (or, dry run, deletable) objects and their size
+          s.
+      94 -    pub deleted: Vec<(Id, u64)>,                               
+      94 +    pub deleted: Vec<(Oh, u64)>,                               
+      95      /// Dead copied ingests: kept unless `remove_ingested` (the
+          n they are in `deleted` too).
+      96      pub dead_ingests: Vec<DeadIngest>,
+      97      /// `roots/nix` links removed: Nix's own GC may now collect
+           these paths.
+     ...
+      185              .filter(|s| keep.contains_key(*s))
+      186              .copied()
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/lock.rs +14 -14
+      19 
+      20  use crate::canon::{CanonError, Value};
+      21  use crate::codec::{from_slice, to_value};
+      22 -use crate::hash::{HashKind, Id, Lock};                         
+      22 +use crate::hash::{HashKind, Lock};                             
+      23  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+      24  use crate::report::{Pass, Passed, Report, passed};
+      25 
+     ...
+      44  /// One entry as written (`kind` is a copy of the spec's, for r
+          eaders of the file).
+      45  #[derive(Serialize, Deserialize)]
+      46  struct EntryRec {
+      47 -    key: Id,                                                   
+      47 +    key: Lock,                                                 
+      48      kind: Option<Value>,
+      49      spec: Value,
+      50      pin: Value,
+     ...
+      80  #[derive(Clone, Debug)]
+      81  pub struct LockFile {
+      82      path: PathBuf,
+      83 -    entries: BTreeMap<Id, LockEntry>,                          
+      83 +    entries: BTreeMap<Lock, LockEntry>,                        
+      84      /// What this process used: job id → the keys it pinned or 
+          found pinned. Not written to
+      85      /// the file; the snapshot result records it per job (D-100
+          ).
+      86 -    used: BTreeMap<String, BTreeSet<Id>>,                      
+      86 +    used: BTreeMap<String, BTreeSet<Lock>>,                    
+      87      /// The keys this process touched since it last read or wro
+          te the file (D-108).
+      88 -    touched: BTreeMap<Id, Touch>,                              
+      88 +    touched: BTreeMap<Lock, Touch>,                            
+      89  }
+      90 
+      91  impl LockFile {
+     ...
+      143      }
+      144 
+      145      /// The lock key of a spec: `lock_` + BLAKE3 of its canoni
+           cal encoding.
+      146 -    pub fn key(spec: &Value) -> Id {                          
+      146 +    pub fn key(spec: &Value) -> Lock {                        
+      147          spec.encode_with_id::<Lock>().1
+      148      }
+      149 
+     ...
+      155          self.entries.get(&Self::key(spec))
+     … +55 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/archive.rs +1 -2
+      66          #[serde(default)]
+      67          x: bool,
+      68          size: u64,
+      69 -        #[serde_as(as = "Option<Blob>")]                       
+      69          #[serde(default, skip_serializing_if = "Option::is_none
+          ")]
+      71 -        h: Option<Id>,                                         
+      70 +        h: Option<Blob>,                                       
+      71      },
+      72      #[serde(rename = "l")]
+      73      Symlink {
+  ⎿  Updated xin/xin-store/src/history.rs +9 -9
+      10  use fs_err as fs;
+      11 
+      12  use crate::canon::Value;
+      13 -use crate::hash::{Digest, HashKind, Id, Snap};                 
+      13 +use crate::hash::{Digest, HashKind, Oh, Snap};                 
+      14  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+      15  use crate::report::{Pass, Report, passed};
+      16  use crate::seal::ScanSpec;
+     ...
+      61  pub struct HistoryEntry {
+      62      /// Unix milliseconds.
+      63      pub time_ms: i64,
+      64 -    pub snap: Id,                                              
+      64 +    pub snap: Snap,                                            
+      65  }
+      66 
+      67  impl Store {
+      68      /// Store a single-file object with these bytes (e.g. the g
+          raph or the lock file as
+      69      /// configuration objects, §4.7a). Returns its OH.
+      70 -    pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Id> 
+         -{                                                              
+      70 +    pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Oh> 
+         +{                                                              
+      71          let st = self.stage()?;
+      72          fs::write(st.payload(), bytes).pass()?;
+      73          Ok(self.commit(&st, &ScanSpec::default())?.oh)
+     ...
+      80      }
+      81 
+      82      /// Store a snapshot record; returns its `snap_` id.
+      83 -    pub fn put_snapshot(&self, v: &Value) -> Result<Id> {      
+      83 +    pub fn put_snapshot(&self, v: &Value) -> Result<Snap> {    
+      84          let (bytes, id) = v.encode_with_id::<Snap>();
+      85          self.put_immutable(&self.snapshot_path(&id), &bytes)?;
+      86          Ok(id)
+     ...
+      245      }
+      246 
+      247      /// Our working directory's HEAD.
+      248 -    pub fn head(&self) -> Result<Option<Id>> {                
+      248 +    pub fn head(&self) -> Result<Option<Snap>> {              
+      249          self.head_of(self.worktree())
+      250      }
+      251 
+      252      /// The HEAD of a working directory: the project (`None`) 
+           or a clone (D-68).
+     … +29 lines (ctrl+o to expand)
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  21:use crate::hash::{Ih, Lock, Oh, Snap, TypedId};
+  ⎿  Updated xin/xin-store/src/keep.rs +24 -24
+      18  use fs_err as fs;
+      19 
+      20  use crate::canon::Value;
+      21 -use crate::hash::{HashKind, Id, Ih, Lock, Oh, Snap};           
+      21 +use crate::hash::{Ih, Lock, Oh, Snap, TypedId};                
+      22  use crate::history::HistoryEntry;
+      23  use crate::lock::LockEntry;
+      24  use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
+     ...
+      50  }
+      51 
+      52  /// Ids of a kind named anywhere in a value.
+      53 -pub(crate) fn ids_in(v: &Value, kind: HashKind, out: &mut BTree
+         -Set<Id>) {                                                     
+      53 +pub(crate) fn ids_in<K: TypedId>(v: &Value, out: &mut BTreeSet<
+         +K>) {                                                          
+      54      strings(v, &mut |s| {
+      55 -        if let Ok(id) = Id::parse_as(kind, s) {                
+      55 +        if let Ok(id) = K::try_from_str(s) {                   
+      56              out.insert(id);
+      57          }
+      58      });
+     ...
+      73  }
+      74 
+      75  /// A job entry's IH (`ih`), if it has one.
+      76 -pub(crate) fn job_ih(j: &BTreeMap<String, Value>) -> Option<Id>
+         - {                                                             
+      76 +pub(crate) fn job_ih(j: &BTreeMap<String, Value>) -> Option<Ih>
+         + {                                                             
+      77      str_of(j, "ih").and_then(|s| Ih::parse(s).ok())
+      78  }
+      79 
+     ...
+      84 
+      85  /// The objects a snapshot record holds itself: its graph, the 
+          files the graph was made from
+      86  /// (D-66), and with `locks` its locks before and after the bui
+          ld.
+      87 -pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, loc
+         -ks: bool) -> BTreeSet<Id> {                                    
+      87 +pub(crate) fn snapshot_objects(m: &BTreeMap<String, Value>, loc
+         +ks: bool) -> BTreeSet<Oh> {                                    
+      88      let keys: &[&str] = if locks {
+      89          &["graph", "config_before", "config_after"]
+      90      } else {
+      91          &["graph"]
+      92      };
+      93 -    let mut out: BTreeSet<Id> = keys                           
+      93 +    let mut out: BTreeSet<Oh> = keys                           
+      94          .iter()
+     … +120 lines (ctrl+o to expand)
+
+● Bash(sed -i 's/K::try_from_str(s)/s.parse::<K>()/;
+      s/K::try_from_str(k)/k.parse::<K>()/' xin-store/src/keep.rs && python3 -
+      <<'EOF'
+      p='xin-store/src/hash.rs'; s=open…)
+  ⎿  241:            let mut named = BTreeSet::new();
+  ⎿  Updated xin/xin-store/src/keep.rs +2 -2
+      52  /// Ids of a kind named anywhere in a value.
+      53  pub(crate) fn ids_in<K: TypedId>(v: &Value, out: &mut BTreeSet<
+          K>) {
+      54      strings(v, &mut |s| {
+      55 -        if let Ok(id) = K::try_from_str(s) {                   
+      55 +        if let Ok(id) = s.parse::<K>() {                       
+      56              out.insert(id);
+      57          }
+      58      });
+     ...
+      363      if let Value::Array(a) = v {
+      364          for k in a {
+      365              if let Value::Str(k) = k
+      366 -                && let Ok(k) = K::try_from_str(k)             
+      366 +                && let Ok(k) = k.parse::<K>()                 
+      367              {
+      368                  out.insert(k);
+      369              }
+  ⎿  Updated xin/xin-store/src/hash.rs +7 -1
+      179  /// kind); it is written and read as the same `<prefix>_<hex>`
+            string, and reading refuses
+      180  /// another kind.
+      181  pub trait TypedId:
+      182 -    Copy + Ord + std::hash::Hash + fmt::Display + Into<Id> + T
+          -ryFrom<Id, Error = IdError>                                   
+      182 +    Copy                                                      
+      183 +    + Ord                                                     
+      184 +    + std::hash::Hash                                         
+      185 +    + fmt::Display                                            
+      186 +    + FromStr<Err = IdError>                                  
+      187 +    + Into<Id>                                                
+      188 +    + TryFrom<Id, Error = IdError>                            
+      189  {
+      190      const KIND: HashKind;
+      191      fn new(digest: Digest) -> Self;
+  ⎿  Updated xin/xin-store/src/history_prune.rs +17 -17
+      14 
+      15  use crate::canon::Value;
+      16  use crate::codec::{from_slice, to_value};
+      17 -use crate::hash::{Digest, HashKind, Id, Ih, Log};              
+      17 +use crate::hash::{Digest, Ih, Log, Snap};                      
+      18  use crate::history::HistoryEntry;
+      19  use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sh
+          arded_entries, str_of};
+      20  use crate::place::{Opts, place_atomically_overwrite, sibling_tm
+          p};
+     ...
+      33      /// Instead of the window: keep the snapshots made at or af
+          ter this time (Unix ms).
+      34      pub before_ms: Option<i64>,
+      35      /// More snapshots to keep (those a result view in the proj
+          ect is named after).
+      36 -    pub keep: Vec<Id>,                                         
+      36 +    pub keep: Vec<Snap>,                                       
+      37  }
+      38 
+      39  /// What [`Store::prune_history`] did (or, dry run, would do).
+     ...
+      42      /// Snapshots in the histories before.
+      43      pub snapshots: usize,
+      44      /// Pruned snapshots, oldest first: (time_ms, snapshot).
+      45 -    pub pruned: Vec<(i64, Id)>,                                
+      45 +    pub pruned: Vec<(i64, Snap)>,                              
+      46      /// Kept snapshots and why.
+      47 -    pub kept: BTreeMap<Id, BTreeSet<Keep>>,                    
+      47 +    pub kept: BTreeMap<Snap, BTreeSet<Keep>>,                  
+      48      /// Recipes (`d/`) removed.
+      49      pub recipes: usize,
+      50      /// Execution records removed: of jobs no kept snapshot has
+          , and failed runs with a later
+     ...
+      121      }
+      122 
+      123      /// Every IH with a recipe or execution records.
+      124 -    fn known_ihs(&self) -> Result<BTreeSet<Id>> {             
+      124 +    fn known_ihs(&self) -> Result<BTreeSet<Ih>> {             
+      125          let mut out = BTreeSet::new();
+      126          for (dir, suffix) in [("d", ".json"), ("x", "")] {
+      127              for e in sharded_entries(self, dir)? {
+     ...
+      138      }
+      139 
+      140      /// Every log in `l/`, with its size.
+      141 -    fn all_logs(&self) -> Result<Vec<(Id, u64)>> {            
+      141 +    fn all_logs(&self) -> Result<Vec<(Log, u64)>> {           
+     … +90 lines (ctrl+o to expand)
+
+● Still in xin-store: I've converted store, gc, lock, history, history_prune and
+  keep to typed ids. Next come ingest, nix, prune, reference, shared and tree.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  xin-store/src/gc.rs:88:25: error[E0425]: cannot find type `Snap` in th
+     is scope: not found in this scope
+     xin-store/src/gc.rs:91:24: error[E0425]: cannot find type `Snap` in th
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/reference.rs +11 -11
+      15  use serde_with::serde_as;
+      16 
+      17  use crate::codec::{CanonBytes, from_slice, to_value};
+      18 -use crate::hash::{Digest, Id, Oh};                             
+      18 +use crate::hash::{Digest, Oh, Oh};                             
+      19  use crate::history::utc;
+      20  use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat
+          _cache_value, still_current};
+      21  use crate::place::{Content, Opts, place_atomically_overwrite, s
+          ibling_tmp};
+     ...
+      28  struct ExtRec {
+      29      #[serde(default)]
+      30      v: i64,
+      31 -    oh: Option<Id>,                                            
+      31 +    oh: Option<Oh>,                                            
+      32      #[serde_as(as = "CanonBytes")]
+      33      path: Vec<u8>,
+      34  }
+     ...
+      49  pub struct RefChanged {
+      50      /// Where the data is.
+      51      pub path: PathBuf,
+      52 -    pub pinned: Id,                                            
+      53 -    pub now: Id,                                               
+      52 +    pub pinned: Oh,                                            
+      53 +    pub now: Oh,                                               
+      54      /// Relative paths (`""`: the reference is one file). Empty
+           when what the pinned
+      55      /// content was made of is not known here (no stat list for
+           it).
+      56      pub changed: Vec<Vec<u8>>,
+     ...
+      78      f.mtime_ms().map_or_else(|| "?".to_owned(), utc)
+      79  }
+      80 
+      81 -fn short(id: &Id) -> String {                                  
+      81 +fn short(id: &Oh) -> String {                                  
+      82      format!("oh_{}", &id.digest.to_hex()[..12])
+      83  }
+      84 
+      85  impl RefChanged {
+      86      fn new(
+      87          path: &Path,
+      88 -        pinned: Id,                                            
+      88 +        pinned: Oh,                                            
+      89          scan: &Scan,
+     … +36 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/shared.rs +12 -12
+      15 
+      16  use crate::canon::Value;
+      17  use crate::codec::{CanonBytes, from_slice, to_value};
+      18 -use crate::hash::{Digest, HashKind, Id, Ih, Oh};               
+      18 +use crate::hash::{Digest, HashKind, Oh, Ih, Oh};               
+      19  use crate::nix::{ImportMode, NixPath};
+      20  use crate::place::{Content, Opts, place_atomically_overwrite, s
+          ibling_tmp};
+      21  use crate::report::{Pass, Report, passed};
+     ...
+      105      /// Unix seconds of the last refresh.
+      106      pub updated: i64,
+      107      #[serde_as(as = "BTreeSet<Oh>")]
+      108 -    pub objects: BTreeSet<Id>,                                
+      108 +    pub objects: BTreeSet<Oh>,                                
+      109  }
+      110 
+      111  impl ProjectRoot {
+     ...
+      181      /// (D-42). Afterwards, an object that is still committed 
+           stays until our lease ends.
+      182      /// Only shared stores need this (a project store's GC is 
+           exclusive); without a lease
+      183      /// we can't protect anything.
+      184 -    pub fn protect(&self, ohs: impl IntoIterator<Item = Id>) -
+          -> Result<()> {                                                
+      184 +    pub fn protect(&self, ohs: impl IntoIterator<Item = Oh>) -
+          +> Result<()> {                                                
+      185          self.protect_strings(ohs.into_iter().map(|o| o.to_stri
+           ng()))
+      186      }
+      187 
+     ...
+      225 
+      226      /// The temp roots of every other lease: objects and Nix p
+           aths. (Our own are what
+      227      /// we committed; a GC uses nothing.)
+      228 -    pub(crate) fn temp_roots(&self) -> Result<(BTreeSet<Id>, B
+          -TreeSet<NixPath>)> {                                          
+      228 +    pub(crate) fn temp_roots(&self) -> Result<(BTreeSet<Oh>, B
+          +TreeSet<NixPath>)> {                                          
+      229          let (mut objects, mut nix) = (BTreeSet::new(), BTreeSe
+           t::new());
+      230          let it = match fs::read_dir(self.root().join("roots/tm
+           p")) {
+      231              Ok(it) => it,
+     ...
+      261      /// `shared`, then add a stub for every object of their ru
+           ntime closure and copy the
+      262      /// import records of its Nix closure. Returns false (and 
+           glues nothing) if an output
+      263      /// is no longer in `shared`.
+      264 -    pub fn glue_closure(&self, shared: &Store, outputs: &[Id])
+          - -> Result<bool> {                                            
+      264 +    pub fn glue_closure(&self, shared: &Store, outputs: &[Oh])
+          + -> Result<bool> {                                            
+      265          shared.protect(outputs.iter().copied())?;
+      266          if !outputs.iter().all(|o| shared.has_object(o)) {
+      267              return Ok(false);
+     … +50 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/tree.rs +1 -1
+      125      }
+      126 
+      127      /// The object hash if this node is the root of an object.
+      128 -    pub fn oh(&self) -> Id {                                  
+      128 +    pub fn oh(&self) -> Oh {                                  
+      129          Oh::new(self.hash())
+      130      }
+      131 
+  ⎿  Updated xin/xin-store/src/nix.rs +7 -9
+      111      /// A Nix GC root (`roots/nix/<basename>`) keeps it in the
+            host's `/nix/store`.
+      112      Rooted,
+      113      /// A verbatim copy is a xin object.
+      114 -    Copied(Id),                                               
+      114 +    Copied(Oh),                                               
+      115  }
+      116 
+      117  /// The record `n/<sh>/<basename>.json` of one imported Nix pa
+           th.
+     ...
+      141      nix_refs: Vec<NixPath>,
+      142      sigs: Vec<String>,
+      143      mode: ModeRec,
+      144 -    #[serde_as(as = "Option<Oh>")]                            
+      144      #[serde(default)]
+      146 -    oh: Option<Id>,                                           
+      145 +    oh: Option<Oh>,                                           
+      146  }
+      147 
+      148  #[derive(Serialize, Deserialize)]
+     ...
+      220      /// When (unix ms).
+      221      pub at_ms: i64,
+      222      /// Nix's build log of `path`, in `l/`, if Nix had one (bu
+           ilt here, or a binary cache's).
+      224 -    pub log: Option<Id>,                                      
+      223 +    pub log: Option<Log>,                                     
+      224  }
+      225 
+      226  /// The record as written (`drv` is `null` when absent; `log` 
+           left out).
+     ...
+      234      sources: BTreeMap<String, NixPath>,
+      235      paths: Vec<NixPath>,
+      236      at_ms: i64,
+      238 -    #[serde_as(as = "Option<Log>")]                           
+      237      #[serde(default, skip_serializing_if = "Option::is_none")]
+      240 -    log: Option<Id>,                                          
+      238 +    log: Option<Log>,                                         
+      239  }
+      240 
+      241  impl From<NixArchive> for NixArchiveRec {
+     ...
+      326      }
+      327 
+      328      /// The Nix build logs the archive records of this store k
+           eep.
+      331 -    pub(crate) fn nix_archive_logs(&self) -> Result<BTreeSet<I
+          -d>> {                                                         
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/ingest.rs +9 -11
+      219      v: i64,
+      220      #[serde_as(as = "CanonBytes")]
+      221      path: Vec<u8>,
+      222 -    oh: Id,                                                   
+      222 +    oh: Oh,                                                   
+      223      #[serde_as(as = "Vec<(CanonBytes, _, _)>")]
+      224 -    files: Vec<(Vec<u8>, String, Id)>,                        
+      224 +    files: Vec<(Vec<u8>, String, Blob)>,                      
+      225  }
+      226 
+      227  /// The stat cache of `src` (`oh`, `files`) as a [`Value`].
+      228 -pub(crate) fn stat_cache_value(src: &Path, oh: Id, files: &BTr
+          -eeMap<Vec<u8>, FileStat>) -> Value {                          
+      228 +pub(crate) fn stat_cache_value(src: &Path, oh: Oh, files: &BTr
+          +eeMap<Vec<u8>, FileStat>) -> Value {                          
+      229      to_value(&StatCacheOut {
+      230          v: 2,
+      231          path: src.as_os_str().as_bytes().to_vec(),
+     ...
+      241  /// A stat cache file (`cache/ingest/`, `cache/reference/`): t
+           he OH it was for, and its
+      242  /// stat list. Missing or unreadable: nothing known; a damaged
+            entry is skipped (it is
+      243  /// read again).
+      244 -pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTr
+          -eeMap<Vec<u8>, FileStat>) {                                   
+      244 +pub(crate) fn read_stat_cache(path: &Path) -> (Option<Oh>, BTr
+          +eeMap<Vec<u8>, FileStat>) {                                   
+      245      #[derive(Deserialize)]
+      246      struct In {
+      247          #[serde(default)]
+     ...
+      258          return (None, BTreeMap::new());
+      259      };
+      260      let oh =
+      261 -        c.oh.and_then(|o| from_value::<Id>(&o).ok())          
+      262 -            .filter(|id| id.kind == HashKind::Oh);            
+      261 +        c.oh.and_then(|o| from_value::<Oh>(&o).ok());         
+      262      let files = c
+      263          .files
+      264          .iter()
+      265          .filter_map(|e| {
+      267 -            let (rel, stat, blob) = from_value::<(Value, Strin
+          -g, Id)>(e).ok()?;                                             
+      268 -            (blob.kind == HashKind::Blob).then_some(())?;     
+      266 +            let (rel, stat, blob) = from_value::<(Value, Strin
+          +g, Blob)>(e).ok()?;                                           
+      267              Some((
+      268                  rel.as_bytes().ok()?,
+      269                  FileStat {
+     … +23 lines (ctrl+o to expand)
+  ⎿  … +2 files changed
+     xin/xin-store/src/prune.rs
+     xin/xin-store/src/codec.rs
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i '18s/.*/use crate::hash::{Digest, HashKind, Ih, Oh};/'
+      xin-store/src/shared.rs && sed -i '18s/.*/use crate::hash::{Digest, Oh};/'
+      xin-store/src/reference…)
+  ⎿  xin-store/src/prune.rs:360:45: error[E0308]: mismatched types: expecte
+     d `Id`, found `Snap`
+     xin-store/src/prune.rs:488:61: error[E0308]: `?` operator has incompat
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/shared.rs +1 -1
+      15 
+      16  use crate::canon::Value;
+      17  use crate::codec::{CanonBytes, from_slice, to_value};
+      18 -use crate::hash::{Digest, HashKind, Oh, Ih, Oh};               
+      18 +use crate::hash::{Digest, HashKind, Ih, Oh};                   
+      19  use crate::nix::{ImportMode, NixPath};
+      20  use crate::place::{Content, Opts, place_atomically_overwrite, s
+          ibling_tmp};
+      21  use crate::report::{Pass, Report, passed};
+  ⎿  Updated xin/xin-store/src/reference.rs +1 -1
+      15  use serde_with::serde_as;
+      16 
+      17  use crate::codec::{CanonBytes, from_slice, to_value};
+      18 -use crate::hash::{Digest, Oh, Oh};                             
+      18 +use crate::hash::{Digest, Oh};                                 
+      19  use crate::history::utc;
+      20  use crate::ingest::{FileStat, Scan, read_stat_cache, scan, stat
+          _cache_value, still_current};
+      21  use crate::place::{Content, Opts, place_atomically_overwrite, s
+          ibling_tmp};
+  ⎿  Updated xin/xin-store/src/prune.rs +1 -1
+      14  use fs_err as fs;
+      15 
+      16  use crate::canon::Value;
+      17 -use crate::hash::{HashKind, Id, Ih, Lock, Log, Oh, Snap};      
+      17 +use crate::hash::{HashKind, Id, Ih, Lock, Log, Oh, Snap, TypedI
+         +d};                                                            
+      18  use crate::history::HistoryEntry;
+      19  use crate::keep::{PinsUsed, Roots, Sources, job_ih, obj, snapsh
+          ot_objects, str_of};
+      20  use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
+  ⎿  Updated xin/xin-store/src/gc.rs +1 -1
+      25  use fs_err as fs;
+      26 
+      27  use crate::canon::Value;
+      28 -use crate::hash::{Digest, HashKind, Id, Oh};                   
+      28 +use crate::hash::{Digest, HashKind, Id, Oh, Snap};             
+      29  use crate::keep::{
+      30      Policy, Roots, Sources, Window, job_ih, obj, sharded_entrie
+          s, snapshot_objects, str_list,
+      31  };
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Still on xin-store, about 15 errors left. Fixing forget's return type (its
+  referrers are objects, so Oh, not Ih) and making Value::id accept any typed
+  id.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      def sub(p, pairs):…)
+  ⎿  Updated xin/xin-store/src/canon.rs +2 -2
+      70          Value::Str(s.into())
+      71      }
+      72 
+      73 -    pub fn id(id: Id) -> Self {                                
+      74 -        Value::Str(id.to_string())                             
+      73 +    pub fn id(id: impl Into<Id>) -> Self {                     
+      74 +        Value::Str(id.into().to_string())                      
+      75      }
+      76 
+      77      /// Build an object from `(key, value)` pairs. Later duplic
+          ates replace earlier ones.
+  ⎿  Updated xin/xin-store/src/shared.rs -1
+      104      pub uid: i64,
+      105      /// Unix seconds of the last refresh.
+      106      pub updated: i64,
+      107 -    #[serde_as(as = "BTreeSet<Oh>")]                          
+      107      pub objects: BTreeSet<Oh>,
+      108  }
+      109 
+  ⎿  Updated xin/xin-store/src/store.rs +5 -5
+      932      ) -> Result<ClaimOutcome> {
+      933          self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
+      934          for oh in outputs.values() {
+      935 -            if oh.kind != HashKind::Oh || !self.has_object(oh)
+          - {                                                            
+      935 +            if !self.has_object(oh) {                         
+      936                  return Err(Report::new(StoreError::OutputNotCo
+           mmitted(*oh)));
+      937              }
+      938          }
+     ...
+      1165      /// that is kept itself; so within `ohs`, dependents may 
+            go with what they reference.
+      1166      /// Returned: for each of `ohs`, what keeps it (empty: re
+            moved, or with `dry_run` it would
+      1167      /// be). Claims that name them stay: a job whose output i
+            s gone runs again.
+      1168 -    pub fn forget(&self, ohs: &BTreeSet<Oh>, dry_run: bool) -
+           -> Result<BTreeMap<Oh, Vec<Ih>>> {                            
+      1168 +    pub fn forget(&self, ohs: &BTreeSet<Oh>, dry_run: bool) -
+           +> Result<BTreeMap<Oh, Vec<Oh>>> {                            
+      1169          // Who refers to each of them, and what each of them 
+            refers to among them: one pass
+      1170          // over the manifests.
+      1171 -        let mut referrers: BTreeMap<Id, Vec<Id>> = ohs.iter()
+           -.map(|oh| (*oh, vec![])).collect();                          
+      1172 -        let mut within: BTreeMap<Id, Vec<Id>> = BTreeMap::new
+           -();                                                          
+      1171 +        let mut referrers: BTreeMap<Oh, Vec<Oh>> = ohs.iter()
+           +.map(|oh| (*oh, vec![])).collect();                          
+      1172 +        let mut within: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new
+           +();                                                          
+      1173          for e in crate::keep::sharded_entries(self, "m")? {
+      1174              let name = e.file_name();
+      1175              let Some(d) = name
+     ...
+      1205          .unwrap_or_else(|e| match e {});
+      1206          let mut out = BTreeMap::new();
+      1207          for (oh, by) in referrers {
+      1208 -            let keeping: Vec<Id> = by                        
+      1208 +            let keeping: Vec<Oh> = by                        
+      1209                  .into_iter()
+      1210                  .filter(|o| !ohs.contains(o) || kept.contains
+            (o))
+      1211                  .collect();
+
+● The xin-store library compiles now. Next I'll clean up its warnings and its
+  tests.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      def sub(p, pairs):…)
+  ⎿  xin-store/src/canon.rs:413:46: error[E0425]: cannot find type `Ih` in
+     this scope: not found in this scope
+     xin-store/src/codec.rs:229:17: error[E0308]: mismatched types: expecte
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/tests/store.rs +8 -9
+      359          )
+      360          .unwrap()
+      361          .oh;
+      362 -    let set = |ids: &[Id]| {                                  
+      362 +    let set = |ids: &[Oh]| {                                  
+      363          ids.iter()
+      364              .copied()
+      365 -            .collect::<std::collections::BTreeSet<Id>>()      
+      365 +            .collect::<std::collections::BTreeSet<Oh>>()      
+      366      };
+      367 
+      368      assert_eq!(s.forget(&set(&[dep]), false).unwrap()[&dep], v
+           ec![user]);
+     ...
+      469      let ih = Value::object([("v", Value::Int(1))])
+      470          .encode_with_id::<Ih>()
+      471          .1;
+      472 -    let outs = |oh: Id| BTreeMap::from([("out".to_owned(), oh)
+          -]);                                                           
+      472 +    let outs = |oh: Oh| BTreeMap::from([("out".to_owned(), oh)
+          +]);                                                           
+      473 
+      474      assert_eq!(s.lookup(&ih).unwrap(), None);
+      475      assert_eq!(s.claim(&ih, &outs(a), None).unwrap(), ClaimOut
+           come::New);
+     ...
+      946      let b = s
+      947          .put_snapshot(&Value::object([("v", Value::Int(1)), ("
+           n", Value::Int(2))]))
+      948          .unwrap();
+      949 -    assert_eq!(a.kind, HashKind::Snap);                       
+      949      advance(&s, &a);
+      950      advance(&s, &b);
+      951      advance(&s, &a); // e.g. a rollback: history keeps all thr
+           ee
+      952      assert_eq!(s.head().unwrap(), Some(a));
+      954 -    let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.sna
+          -p).collect();                                                 
+      953 +    let h: Vec<Snap> = s.history().unwrap().iter().map(|e| e.s
+          +nap).collect();                                               
+      954      assert_eq!(h, vec![a, b, a]);
+      955      assert_eq!(
+      956          s.snapshot_record(&b).unwrap(),
+     ...
+       999  fn gc_keeps_what_snapshots_need() {
+      1000      let tmp = tempfile::tempdir().unwrap();
+      1001      let s = new_store(tmp.path());
+      1003 -    let claim = |marker: &str, refs: &[Id]| -> (Id, Id) {    
+      1002 +    let claim = |marker: &str, refs: &[Oh]| -> (Ih, Oh) {    
+      1003          let st = s.stage().unwrap();
+      1004          let p = st.payload();
+     … +25 lines (ctrl+o to expand)
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i '12s/.*/use xin_store::{Blob, CanonError, Ih, Node, Value};/'
+      xin-store/tests/golden.rs && sed -i 's/            id:
+      Oh::new(Digest::of(b"x")),/…)
+  ⎿  Updated xin/xin-store/tests/golden.rs +1 -1
+       9  use std::path::PathBuf;
+      10 
+      11  use serde_json::{Value as J, json};
+      12 -use xin_store::{CanonError, HashKind, Node, Value};            
+      12 +use xin_store::{Blob, CanonError, Ih, Node, Value};            
+      13 
+      14  fn vectors_dir() -> PathBuf {
+      15      PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vecto
+          rs")
+  ⎿  Updated xin/xin-store/src/codec.rs +1 -1
+      226              name: "a".into(),
+      227              note: None,
+      228              count: 3,
+      229 -            id: Oh::new(Digest::of(b"x")),                    
+      229 +            id: Oh::new(Digest::of(b"x")).id(),               
+      230              argv: vec![b"sh".to_vec(), vec![0xff, 0]],
+      231              env: [("K".to_owned(), b"v".to_vec())].into(),
+      232          }
+  ⎿  Updated xin/xin-store/src/keep.rs +2 -2
+      626      const DAY: i64 = 86_400_000;
+      627      const HOUR: i64 = 3_600_000;
+      628 
+      629 -    fn id(n: u8) -> Id {                                      
+      629 +    fn id(n: u8) -> Snap {                                    
+      630          Snap::new(Digest::of(&[n]))
+      631      }
+      632 
+     ...
+      730              used_by: by.iter().map(|s| s.to_string()).collect(
+           ),
+      731              first_pinned: 0,
+      732          };
+      733 -        let job = |keys: &[Id]| {                             
+      733 +        let job = |keys: &[Lock]| {                           
+      734              Value::object([(
+      735                  "lock",
+      736                  Value::Array(keys.iter().map(|k| Value::id(*k)
+           ).collect()),
+  ⎿  Updated xin/xin-store/src/canon.rs +1
+      286  #[cfg(test)]
+      287  mod tests {
+      288      use super::*;
+      289 +    use crate::hash::Ih;                                      
+      290 
+      291      fn canon(json: &str) -> String {
+      292          String::from_utf8(Value::decode_lenient(json.as_bytes(
+           )).unwrap().encode()).unwrap()
+
+● xin-store and its tests compile. Running its tests before moving on to the
+  other crates:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 80 xin-store tests pass, and the golden vectors are unchanged. Moving on
+  to the downstream crates:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 /tmp/claude/claude-1001/s/672336605789/scratchpad/imports.py
+      xin_store $(grep -rlE "\b(Oh|Ih|Snap|Log|Blob|Lock)\b" xin-remote
+      xin-sandbox xin-graph xin…)
+  ⎿  xin-remote/src/server.rs ['Oh']
+     xin-remote/src/sign.rs ['Oh', 'Ih']
+     xin-remote/tests/fetch.rs ['Oh']
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-remote/src/server.rs +1 -1
+       7  use std::net::SocketAddr;
+       8  use std::sync::atomic::{AtomicBool, Ordering};
+       9 
+      10 -use xin_store::{HashKind, Id, Report, Store, StoreError, Value,
+         - archive};                                                     
+      10 +use xin_store::{HashKind, Id, Oh, Report, Store, StoreError, Va
+         +lue, archive};                                                 
+      11 
+      12  use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
+      13  use crate::sign::SecretKey;
+  ⎿  Updated xin/xin-remote/src/sign.rs +1 -1
+      16  use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
+      17  use fs_err as fs;
+      18  use serde::{Deserialize, Deserializer, Serialize, Serializer, d
+          e};
+      19 -use xin_store::{Id, Pass, Passed, Report};                     
+      19 +use xin_store::{Id, Ih, Oh, Pass, Passed, Report};             
+      20 
+      21  #[derive(Debug, thiserror::Error)]
+      22  pub enum KeyError {
+  ⎿  Updated xin/xin-remote/tests/fetch.rs +1 -1
+      11 
+      12  use fs_err as fs;
+      13  use xin_remote::{FetchError, Remote, SecretKey, Server};
+      14 -use xin_store::{AsContext, InitOptions, ScanSpec, Store};      
+      14 +use xin_store::{AsContext, InitOptions, Oh, ScanSpec, Store};  
+      15 
+      16  /// Forwards connections to `to`; the first response that passe
+          s `cut_after` bytes is cut
+      17  /// there (once).
+  ⎿  Updated xin/xin-remote/tests/push.rs +1 -3
+      11  use fs_err as fs;
+      12  use xin_remote::push::{receive, send};
+      13  use xin_remote::{PushJob, Pushed, Remote, SecretKey, Server};
+      14 -use xin_store::{                                               
+      15 -    Digest, HashKind, Id, ImportMode, InitOptions, NixImport, N
+         -ixPath, ScanSpec, Store, Value,                                
+      16 -};                                                             
+      14 +use xin_store::{Digest, HashKind, Id, Ih, ImportMode, InitOptio
+         +ns, NixImport, NixPath, Oh, ScanSpec, Store, Value};           
+      15 
+      16  fn push(from: &Store, to: &Store, jobs: &[PushJob]) -> Pushed {
+      17      let (r1, w1) = std::io::pipe().unwrap();
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +1 -4
+      22  use fs_err as fs;
+      23  use serde::{Deserialize, Serialize};
+      24  use sha2::{Digest as _, Sha256};
+      25 -use xin_store::{                                               
+      26 -    AttachedHit, HashKind, Id, LockError, LockFile, Pass, Passe
+         -d, Report, ScanSpec, Stage, Store,                             
+      27 -    StoreError, Value, from_value, passed, to_value,           
+      28 -};                                                             
+      25 +use xin_store::{AttachedHit, HashKind, Id, Ih, Lock, LockError,
+         + LockFile, Oh, Pass, Passed, Report, ScanSpec, Stage, Store, St
+         +oreError, Value, from_value, passed, to_value};                
+      26 
+      27  #[derive(Debug, thiserror::Error)]
+      28  pub enum FetchError {
+  ⎿  … +35 files changed
+     xin/xin-sandbox/src/exec.rs
+     xin/xin-remote/src/push.rs
+     xin/xin-graph/src/eval/check.rs
+     +32 more
+
+● Now xin-remote. Its Kind<K> serde adapter goes away completely, since typed
+  ids serialize themselves:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)  ⎿  xin-remote/src/proto.rs:11:use std::collections::BTreeMap;
+     xin-remote/src/proto.rs:13:use serde::{Deserialize, Deserializer, Seri
+     alize};
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-remote/src/proto.rs +6 -38
+      10 
+      11  use std::collections::BTreeMap;
+      12 
+      13 -use serde::{Deserialize, Deserializer, Serialize, Serializer, d
+         -e};                                                            
+      14 -use serde_with::{DeserializeAs, SerializeAs, serde_as};        
+      15 -use xin_store::{CanonError, HashKind, Id, NixPath, Oh, Value}; 
+      13 +use serde::{Deserialize, Deserializer, Serialize};             
+      14 +use xin_store::{CanonError, Ih, NixPath, Oh, Value};           
+      15 
+      16  use crate::sign::Signature;
+      17 
+      18  /// IHs per lookup request; clients split bigger waves.
+      19  pub const MAX_LOOKUP: usize = 10_000;
+      20 
+      22 -/// `serde_with` adapter: an [`Id`] of the kind `K`, as its str
+         -ing; reading refuses another kind.                             
+      23 -pub(crate) struct Kind<const K: u8>;                           
+      24 -pub(crate) type IhId = Kind<{ HashKind::Ih as u8 }>;           
+      25 -pub(crate) type OhId = Kind<{ HashKind::Oh as u8 }>;           
+      26 -                                                               
+      27 -impl<const K: u8> SerializeAs<Id> for Kind<K> {                
+      28 -    fn serialize_as<S: Serializer>(id: &Id, s: S) -> Result<S::
+         -Ok, S::Error> {                                                
+      29 -        id.serialize(s)                                        
+      30 -    }                                                          
+      31 -}                                                              
+      32 -                                                               
+      33 -impl<'de, const K: u8> DeserializeAs<'de, Id> for Kind<K> {    
+      34 -    fn deserialize_as<D: Deserializer<'de>>(d: D) -> Result<Id,
+         - D::Error> {                                                   
+      35 -        let kind = if K == HashKind::Ih as u8 {                
+      36 -            HashKind::Ih                                       
+      37 -        } else {                                               
+      38 -            HashKind::Oh                                       
+      39 -        };                                                     
+      40 -        Id::parse_as(kind, &String::deserialize(d)?).map_err(de
+         -::Error::custom)                                               
+      41 -    }                                                          
+      42 -}                                                              
+      43 -                                                               
+      21  /// A claim the server has, as sent.
+      45 -#[serde_as]                                                    
+      22  #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+      23  pub struct Claim {
+     … +38 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-remote/src/push.rs +3 -7
+      135  #[serde_as]
+      136  #[derive(Serialize, Deserialize)]
+      137  struct Lists {
+      138 -    #[serde_as(as = "Vec<OhId>")]                             
+      139 -    objects: Vec<Id>,                                         
+      138 +    objects: Vec<Oh>,                                         
+      139      nix: Vec<NixPath>,
+      140  }
+      141 
+     ...
+      145  struct ClaimMsg {
+      146      #[serde(default)]
+      147      job: String,
+      149 -    #[serde_as(as = "IhId")]                                  
+      150 -    ih: Id,                                                   
+      151 -    #[serde_as(as = "BTreeMap<_, OhId>")]                     
+      148 +    ih: Ih,                                                   
+      149      outputs: BTreeMap<String, Oh>,
+      150      #[serde(default = "null")]
+      151      recipe: Value,
+     ...
+      161  #[serde_as]
+      162  #[derive(Deserialize)]
+      163  struct ManifestRefs {
+      167 -    #[serde_as(as = "Vec<OhId>")]                             
+      168 -    refs: Vec<Id>,                                            
+      164 +    refs: Vec<Oh>,                                            
+      165      nix_refs: Vec<NixPath>,
+      166  }
+      167 
+
+● Bash(sed -i '/^use crate::proto::{IhId, OhId};$/d; /^use
+      serde_with::serde_as;$/d' xin-remote/src/push.rs && perl -0pi -e
+      's/#\[serde_as\]\n(#\[derive)/$1/g' xin-rem…)
+  ⎿  xin-remote/src/client.rs:277:29: error[E0308]: mismatched types: expec
+     ted `Id`, found `Ih`
+     xin-remote/src/client.rs:285:48: error[E0308]: mismatched types: expec
+     … +72 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-remote/src/push.rs +1 -6
+      28 
+      29  use serde::de::DeserializeOwned;
+      30  use serde::{Deserialize, Serialize};
+      31 -use serde_with::serde_as;                                      
+      31  use xin_store::archive::{ArchiveError, ContentReader, Layout, U
+          npacker, tree_from_manifest};
+      33 -use xin_store::{ClaimOutcome, HashKind, Id, ImportMode, NixImpo
+         -rt, NixPath, Oh, Pass, Passed, Report, ScanSpec, Store, StoreEr
+         -ror, Value, io_kind, passed};                                  
+      32 +use xin_store::{ClaimOutcome, HashKind, Id, Ih, ImportMode, Nix
+         +Import, NixPath, Oh, Pass, Passed, Report, ScanSpec, Store, Sto
+         +reError, Value, io_kind, passed};                              
+      33 
+      35 -use crate::proto::{IhId, OhId};                                
+      34 
+      35  #[derive(Debug, thiserror::Error)]
+      36  pub enum PushError {
+     ...
+      130 
+      131  /// `{"objects": [oh…], "nix": [path…]}`: what the sender offe
+           rs (`have?`) and what the receiver
+      132  /// lacks (`missing`).
+      135 -#[serde_as]                                                   
+      133  #[derive(Serialize, Deserialize)]
+      134  struct Lists {
+      135      objects: Vec<Oh>,
+     ...
+      137  }
+      138 
+      139  /// The `claim` message: a job's result, with the recipe (or `
+           null`) and the execution record.
+      143 -#[serde_as]                                                   
+      140  #[derive(Serialize, Deserialize)]
+      141  struct ClaimMsg {
+      142      #[serde(default)]
+     ...
+      154  }
+      155 
+      156  /// The references an object's manifest lists.
+      161 -#[serde_as]                                                   
+      157  #[derive(Deserialize)]
+      158  struct ManifestRefs {
+      159      refs: Vec<Oh>,
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  19:use xin_store::{Id, Ih, Oh, Pass, Passed, Report};
+  ⎿  Updated xin/xin-remote/src/proto.rs +2 -2
+      81      }
+      82  }
+      83 
+      84 -pub fn lookup_request(ihs: &[Id]) -> Result<Value, CanonError> 
+         -{                                                              
+      84 +pub fn lookup_request(ihs: &[Ih]) -> Result<Value, CanonError> 
+         +{                                                              
+      85      versioned(&LookupRequest { ihs: ihs.to_vec() })
+      86  }
+      87 
+      88 -pub fn parse_lookup_request(v: &Value) -> Result<Vec<Id>, Strin
+         -g> {                                                           
+      88 +pub fn parse_lookup_request(v: &Value) -> Result<Vec<Ih>, Strin
+         +g> {                                                           
+      89      let ihs = unversioned::<LookupRequest>(v)?.ihs;
+      90      if ihs.len() > MAX_LOOKUP {
+      91          return Err(format!("at most {MAX_LOOKUP} ihs per reques
+          t"));
+  ⎿  Updated xin/xin-remote/src/server.rs +3 -3
+       7  use std::net::SocketAddr;
+       8  use std::sync::atomic::{AtomicBool, Ordering};
+       9 
+      10 -use xin_store::{HashKind, Id, Oh, Report, Store, StoreError, Va
+         -lue, archive};                                                 
+      10 +use xin_store::{Ih, Oh, Report, Store, StoreError, Value, archi
+         +ve};                                                           
+      11 
+      12  use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
+      13  use crate::sign::SecretKey;
+     ...
+      198      }
+      199 
+      200      /// An object this store has, by its OH.
+      201 -    fn object(&self, method: &tiny_http::Method, oh: &str) -> 
+          -Result<Id, Reply> {                                           
+      201 +    fn object(&self, method: &tiny_http::Method, oh: &str) -> 
+          +Result<Oh, Reply> {                                           
+      202          if *method != tiny_http::Method::Get {
+      203              return Err(err(405, "method not allowed"));
+      204          }
+     ...
+      272 
+      273      /// Hits are claims whose outputs this store has; they com
+           e signed, with the
+      274      /// runtime closure of their outputs.
+      275 -    pub fn lookup(&self, ihs: &[Id]) -> Result<LookupAnswer, R
+          -eport<StoreError>> {                                          
+      275 +    pub fn lookup(&self, ihs: &[Ih]) -> Result<LookupAnswer, R
+          +eport<StoreError>> {                                          
+      276          let mut a = LookupAnswer::default();
+      277          for (ih, r) in self.store.lookup_many(ihs)? {
+      278              if !r.outputs.values().all(|oh| self.store.availab
+           le(oh)) {
+  ⎿  Updated xin/xin-remote/src/push.rs +5 -5
+      64  #[derive(Clone, Debug)]
+      65  pub struct PushJob {
+      66      pub job: String,
+      67 -    pub ih: Id,                                                
+      67 +    pub ih: Ih,                                                
+      68      pub outputs: BTreeMap<String, Oh>,
+      69  }
+      70 
+     ...
+      264          objects: missing_objects,
+      265          nix: missing_nix,
+      266      } = dec(missing)?;
+      267 -    let missing_objects: BTreeSet<Id> = missing_objects.into_i
+          -ter().collect();                                              
+      267 +    let missing_objects: BTreeSet<Oh> = missing_objects.into_i
+          +ter().collect();                                              
+      268 
+      269      // Nix paths first: objects that reference them can only b
+           e committed after. A path
+      270      // in /nix/store is read once, as it is sent: no hash of o
+           urs is needed, the receiver
+     ...
+      433      // In a shared store, GC must not take what we are about t
+           o count as present (D-42).
+      434      store.protect(objects.iter().copied()).pass()?;
+      435      store.protect_nix(&offered).pass()?;
+      436 -    let want_objects: Vec<Id> = objects                       
+      436 +    let want_objects: Vec<Oh> = objects                       
+      437          .into_iter()
+      438          .filter(|oh| !store.available(oh))
+      439          .collect();
+     ...
+      564  /// the Nix path it is a copy of: its NAR hash must be the rec
+           ord's. Returns its OH.
+      565  fn receive_object(
+      566      store: &Store,
+      567 -    expect: Option<Id>,                                       
+      567 +    expect: Option<Oh>,                                       
+      568      shape: Shape,
+      569      r: &mut impl Read,
+      570      scan: ScanSpec,
+      571      nix: Option<&NixImport>,
+      572 -) -> Result<Id> {                                             
+      572 +) -> Result<Oh> {                                             
+      573      let stage = store.stage().pass()?;
+      574      let (mut u, mut left) = match &shape {
+      575          Shape::Tree(node) => {
+  ⎿  Updated xin/xin-remote/src/sign.rs +5 -9
+      184  struct ClaimRecord<'a> {
+      185      #[serde(rename = "xin-claim")]
+      186      version: u8,
+      187 -    ih: &'a Id,                                               
+      187 +    ih: &'a Ih,                                               
+      188      outputs: &'a BTreeMap<String, Oh>,
+      189  }
+      190 
+     ...
+      201  #[cfg(test)]
+      202  mod tests {
+      203      use super::*;
+      204 -    use xin_store::HashKind;                                  
+      204 +    use xin_store::{Digest, Ih, Oh};                          
+      205 
+      206 -    fn id(kind: HashKind, b: u8) -> Id {                      
+      207 -        Id::new(kind, xin_store::Digest([b; 32]))             
+      208 -    }                                                         
+      209 -                                                              
+      206      #[test]
+      207      fn sign_verify_and_round_trip() {
+      208          let k = SecretKey::generate("lab-1").unwrap();
+      213 -        let ih = id(HashKind::Ih, 1);                         
+      214 -        let outs: BTreeMap<String, Oh> = [("out".to_owned(), i
+          -d(HashKind::Oh, 2))].into();                                  
+      209 +        let ih = Ih::new(Digest([1; 32]));                    
+      210 +        let outs: BTreeMap<String, Oh> = [("out".to_owned(), O
+          +h::new(Digest([2; 32])))].into();                             
+      211          let sig = k.sign_claim(&ih, &outs);
+      212          let public = PublicKey::parse(&k.public().to_string())
+           .unwrap();
+      213          assert_eq!(public, k.public());
+     ...
+      217              &outs,
+      218              &xin_store::from_value::<Signature>(&xin_store::to
+           _value(&sig).unwrap()).unwrap()
+      219          ));
+      224 -        let other: BTreeMap<String, Oh> = [("out".to_owned(), 
+          -id(HashKind::Oh, 3))].into();                                 
+      220 +        let other: BTreeMap<String, Oh> = [("out".to_owned(), 
+          +Oh::new(Digest([3; 32])))].into();                            
+      221          assert!(!public.verify_claim(&ih, &other, &sig), "anot
+           her claim");
+      222          assert!(
+      223              !SecretKey::generate("lab-1")
+  ⎿  Updated xin/xin-remote/src/client.rs +12 -12
+      13  use fs_err as fs;
+      14  use serde::{Deserialize, Deserializer, Serialize};
+      15  use xin_store::archive::{ArchiveError, Unpacker, tree_from_mani
+          fest};
+      16 -use xin_store::{HashKind, Id, NixPath, Oh, Opts, Pass, Passed, 
+         -Report, ScanSpec, Store, StoreError, Value, passed, place_atomi
+         -cally_overwrite, sibling_tmp};                                 
+      16 +use xin_store::{Ih, NixPath, Oh, Opts, Pass, Passed, Report, Sc
+         +anSpec, Store, StoreError, Value, passed, place_atomically_over
+         +write, sibling_tmp};                                           
+      17 
+      18  use crate::proto::{self, Claim, LookupAnswer, ObjectInfo};
+      19  use crate::sign::PublicKey;
+     ...
+      28      #[error(transparent)]
+      29      Archive(#[from] Passed<ArchiveError>),
+      30      #[error("{oh} references Nix paths this machine doesn't hav
+          e: {}", paths.iter().map(NixPath::as_str).collect::<Vec<_>>().j
+          oin(" "))]
+      31 -    MissingNix { oh: Id, paths: Vec<NixPath> },                
+      31 +    MissingNix { oh: Oh, paths: Vec<NixPath> },                
+      32      #[error("remote {name}: {why}")]
+      33      Remote { name: String, why: String },
+      34      #[error("{oh}: the server's manifest describes {got}")]
+      35 -    WrongManifest { oh: Id, got: Id },                         
+      35 +    WrongManifest { oh: Oh, got: Oh },                         
+      36  }
+      37 
+      38  /// What [`Remote::fetch_closure`] did.
+     ...
+      87  /// The answer to [`Remote::lookup_many`].
+      88  #[derive(Clone, Debug, Default, PartialEq, Eq)]
+      89  pub struct Lookup {
+      90 -    pub hits: BTreeMap<Id, Hit>,                               
+      90 +    pub hits: BTreeMap<Ih, Hit>,                               
+      91      /// The runtime closure of the hits' outputs.
+      92 -    pub objects: BTreeMap<Id, ObjectInfo>,                     
+      92 +    pub objects: BTreeMap<Oh, ObjectInfo>,                     
+      93      /// Claims without a trusted signature (misses, but worth r
+          eporting).
+      94 -    pub untrusted: Vec<Id>,                                    
+      94 +    pub untrusted: Vec<Ih>,                                    
+      95      /// The remote is down (why): everything not in `hits` is a
+           soft miss.
+      96      pub down: Option<String>,
+      97  }
+     ...
+      233 
+      234      /// Look up `ihs` (D-47: one request per [`proto::MAX_LOOK
+           UP`] of them). Never an
+      235      /// error: a failure marks the remote down and is reported
+            in [`Lookup::down`].
+      236 -    pub fn lookup_many(&self, ihs: &[Id]) -> Lookup {         
+      236 +    pub fn lookup_many(&self, ihs: &[Ih]) -> Lookup {         
+     … +37 lines (ctrl+o to expand)
+
+● The xin-remote library builds. Checking its tests, then on to xin-sandbox.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(sed -i 's/^fn ih(s: &str) -> Id {/fn ih(s: \&str) -> Ih {/'
+      xin-remote/tests/server.rs && cargo test -p xin-remote --no-run
+      --message-format short 2>&1 | grep -…)
+  ⎿  xin-sandbox/src/exec.rs:179:22: error[E0631]: type mismatch in functio
+     n arguments: expected due to this
+     xin-sandbox/src/exec.rs:323:5: error[E0308]: mismatched types: expecte
+     … +93 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-remote/tests/server.rs +1 -1
+      10  use xin_remote::{Remote, SecretKey, Server};
+      11  use xin_store::{Digest, HashKind, Id, Ih, InitOptions, Oh, Stor
+          e, Value};
+      12 
+      13 -fn ih(s: &str) -> Id {                                         
+      13 +fn ih(s: &str) -> Ih {                                         
+      14      Ih::new(Digest::of(s.as_bytes()))
+      15  }
+      16 
+  ⎿  (timeout 10m)
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll use a name-based helper (oh/expected → Oh, ih/identity → Ih, stdout/log →
+  Log, snapshot → Snap) and review what it proposes before applying it:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The preview looks right except line 322 (netbuild_ih returns an Ih). Applying
+  it and fixing the ?? lines by hand:
+
+● Bash(python3 /tmp/claude/claude-1001/s/672336605789/scratchpad/byname.py apply
+      xin-sandbox/src/*.rs xin-sandbox/src/nix/*.rs >/dev/null && python3 -
+      <<'EOF'
+      def sub(…)
+  ⎿          .iter()
+             .any(|p| f.starts_with(p))
+     }
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +24 -24
+      142  /// Something a job depends on: a xin object or an imported Ni
+           x store path (D-35).
+      143  #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+      144  pub enum Ref {
+      145 -    Object(Id),                                               
+      145 +    Object(Oh),                                               
+      146      Nix(NixPath),
+      147  }
+      148 
+      149 -impl From<Id> for Ref {                                       
+      150 -    fn from(id: Id) -> Self {                                 
+      149 +impl From<Oh> for Ref {                                       
+      150 +    fn from(id: Oh) -> Self {                                 
+      151          Ref::Object(id)
+      152      }
+      153  }
+     ...
+      319  }
+      320 
+      321  /// The IH of a netbuild whose output is `oh` (D-83).
+      322 -pub fn netbuild_ih(oh: &Oh) -> Id {                           
+      322 +pub fn netbuild_ih(oh: &Oh) -> Ih {                           
+      323      netbuild_identity(oh).encode_with_id::<Ih>().1
+      324  }
+      325 
+     ...
+      506      /// Extra strings that must not appear in outputs (project
+            root, `$HOME`, …).
+      507      pub forbidden: Vec<Forbidden>,
+      508      /// The snapshot the job was started for (D-53).
+      509 -    pub snapshot: Option<Id>,                                 
+      509 +    pub snapshot: Option<Snap>,                               
+      510      /// Set to stop the job: it is killed and reported as [`Fa
+           ilure::Cancelled`] (D-53).
+      511      pub cancel: Option<std::sync::Arc<std::sync::atomic::Atomi
+           cBool>>,
+      512      /// Trace which files the job opens and executes (D-57): `
+           accessed` in the record.
+     ...
+      516      pub deadlock_after: Option<Duration>,
+      517      /// A netbuild's expected output (D-83): from the graph or
+            the lock. A different one
+      518      /// is [`Failure::Mismatch`].
+      519 -    pub expected: Option<Id>,                                 
+      519 +    pub expected: Option<Oh>,                                 
+      520      /// A job with a prelude (D-91): its parts, and the host t
+           o fork it from.
+      521      pub fork: Option<ForkHint>,
+      522      /// The reproducibility check that runs it again (D-93): i
+           ts session, `check` in the
+     ...
+      552      InputChanged(String),
+     … +114 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +13 -13
+      159 
+      160  #[derive(Clone, Debug, PartialEq, Eq)]
+      161  pub struct Fetched {
+      162 -    pub oh: Id,                                               
+      163 -    pub ih: Id,                                               
+      162 +    pub oh: Oh,                                               
+      163 +    pub ih: Ih,                                               
+      164      pub how: How,
+      165      /// The sha256 (URL) or commit (git) that identifies the c
+           ontent.
+      166      pub pin: String,
+     ...
+      447  }
+      448 
+      449  /// The IH of `spec`'s content pinned as `pin`.
+      450 -pub fn ih_of(spec: &FetchSpec, pin: &str) -> Id {             
+      450 +pub fn ih_of(spec: &FetchSpec, pin: &str) -> Ih {             
+      451      spec.identity(pin).encode_with_id::<Ih>().1
+      452  }
+      453 
+      454  /// A fetch done again by `xin check` (D-93).
+      455  #[derive(Clone, Debug)]
+      456  pub struct Refetched {
+      457 -    pub ih: Id,                                               
+      458 -    pub oh: Id,                                               
+      457 +    pub ih: Ih,                                               
+      458 +    pub oh: Oh,                                               
+      459      pub claim: xin_store::ClaimOutcome,
+      460      pub wall: std::time::Duration,
+      461  }
+     ...
+      566      spec: &FetchSpec,
+      567      start: Timestamp,
+      568      t0: Instant,
+      569 -    stderr: Id,                                               
+      570 -    result: std::result::Result<&Id, &FetchError>,            
+      569 +    stderr: Log,                                              
+      570 +    result: std::result::Result<&Oh, &FetchError>,            
+      571  ) -> Result<String> {
+      572      let rec = record_value(
+      573          ih,
+     ...
+      590      spec: &FetchSpec,
+      591      start: Timestamp,
+     … +34 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/host.rs +11 -11
+      18  use fs_err as fs;
+      19  use jiff::Timestamp;
+      20  use serde::Serialize;
+      21 -use xin_store::{Id, Pass, Stage, Store, Value, to_value};      
+      21 +use xin_store::{Ih, Log, Pass, Stage, Store, Value, to_value}; 
+      22 
+      23  use crate::bwrap::{self, Mount};
+      24  use crate::cgroup::{JobCgroup, Limits, Supervisor, Usage};
+     ...
+      111  #[derive(Debug)]
+      112  pub struct Host {
+      113      spec: HostSpec,
+      114 -    identity: Id,                                             
+      114 +    identity: Ih,                                             
+      115      nonce: String,
+      116      /// What its children bind from: host directory → index (`
+           <root>/.host/<i>`).
+      117      exposed: Vec<(PathBuf, bool)>,
+     ...
+      135      pub outcome: Phase,
+      136      pub ready_after: Option<Duration>,
+      137      pub forked: u64,
+      138 -    pub stdout: Id,                                           
+      139 -    pub stderr: Id,                                           
+      138 +    pub stdout: Log,                                          
+      139 +    pub stderr: Log,                                          
+      140  }
+      141 
+      142  impl Host {
+     ...
+      225          })
+      226      }
+      227 
+      228 -    pub fn identity(&self) -> Id {                            
+      228 +    pub fn identity(&self) -> Ih {                            
+      229          self.identity
+      230      }
+      231 
+     ...
+      585 
+      586  /// Whether a host of `identity` was found unsafe before (D-82
+           ): its prelude left threads
+      587  /// running at the fork. Then no host of it is started again (
+           the verdict is the prelude's).
+      588 -pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Op
+          -tion<String>> {                                               
+      588 +pub fn known_unsafe(store: &Store, identity: &Ih) -> Result<Op
+          +tion<String>> {                                               
+      589      Ok(store
+     … +36 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/place.rs +2 -2
+      55  ) -> Result<Copied> {
+      56      let start = Timestamp::now();
+      57      let t0 = Instant::now();
+      58 -    let outs: Vec<Id> = outputs.values().copied().collect();   
+      58 +    let outs: Vec<Oh> = outputs.values().copied().collect();   
+      59      for oh in &outs {
+      60          if !project.available(oh) {
+      61              return Err(Report::new(PlaceError::Invalid(format!(
+     ...
+      122      #[derive(Serialize)]
+      123      struct Record<'a> {
+      124          v: u32,
+      125 -        ih: &'a Id,                                           
+      125 +        ih: &'a Ih,                                           
+      126          kind: &'a str,
+      127          job_id: Option<&'a str>,
+      128          from: Option<&'a str>,
+  ⎿  Updated xin/xin-sandbox/src/fork.rs +1 -1
+      323      }
+      324 
+      325      /// The host's identity: the hash of its recipe.
+      326 -    pub fn identity(&self) -> Id {                            
+      326 +    pub fn identity(&self) -> Ih {                            
+      327          self.recipe().encode_with_id::<Ih>().1
+      328      }
+      329  }
+  ⎿  … +2 files changed
+     xin/xin-sandbox/src/nix/archive.rs
+     xin/xin-sandbox/src/nix/mod.rs
+
+● Bash(sed -i 's/^#\[serde_with::serde_as\]\n#\[derive(Clone, Debug, PartialEq,
+      Eq, Serialize, Deserialize)\]\n#\[serde(untagged)\]//'
+      xin-sandbox/src/nix/mod.rs && pe…)
+  ⎿  xin-sandbox/src/exec.rs ['Oh', 'Ih', 'Snap', 'Log']
+     xin-sandbox/src/fetch.rs ['Oh', 'Ih', 'Log', 'Lock']
+  ⎿  Updated xin/xin-sandbox/src/nix/mod.rs -1
+      230  }
+      231 
+      232  /// An input of a plain-expression `nix` node (D-84): a xin ob
+           ject or a Nix path.
+      233 -#[serde_with::serde_as]                                       
+      233  #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+      234  #[serde(untagged)]
+      235  pub enum ExprInput {
+  ⎿  Updated xin/xin-sandbox/src/exec.rs +1 -1
+      20 
+      21  use fs_err as fs;
+      22 
+      23 -use xin_store::{CanonBytes, Capture, ClaimOutcome, Digest, Forb
+         -idden, HashKind, Id, Ih, NixPath, Oh, ScanSpec, Stage, Store, S
+         -toreError, Value, from_value, to_value};                       
+      23 +use xin_store::{CanonBytes, Capture, ClaimOutcome, Digest, Forb
+         +idden, HashKind, Id, Ih, Log, NixPath, Oh, ScanSpec, Snap, Stag
+         +e, Store, StoreError, Value, from_value, to_value};            
+      24  use xin_store::{Pass, Passed, Report};
+      25 
+      26  use crate::bwrap::{self, SandboxSpec};
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +1 -1
+      22  use fs_err as fs;
+      23  use serde::{Deserialize, Serialize};
+      24  use sha2::{Digest as _, Sha256};
+      25 -use xin_store::{AttachedHit, HashKind, Id, Ih, Lock, LockError,
+         - LockFile, Oh, Pass, Passed, Report, ScanSpec, Stage, Store, St
+         -oreError, Value, from_value, passed, to_value};                
+      25 +use xin_store::{AttachedHit, HashKind, Id, Ih, Lock, LockError,
+         + LockFile, Log, Oh, Pass, Passed, Report, ScanSpec, Stage, Stor
+         +e, StoreError, Value, from_value, passed, to_value};           
+      26 
+      27  #[derive(Debug, thiserror::Error)]
+      28  pub enum FetchError {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin-sandbox compiles too. Next is xin-graph:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 /tmp/claude/claude-1001/s/672336605789/scratchpad/byname.py apply
+      $(find xin-graph/src -name '*.rs') > /dev/null && python3 - <<'EOF'
+      import re…)
+  ⎿  Traceback (most recent call last):
+       File "<stdin>", line 18, in <module>
+     AssertionError: ('xin-graph/src/hosts.rs', 248, '        wanted: &[Oh]
+     … +41 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/hosts.rs +3 -3
+      10  use xin_sandbox::fork::{Fork, HostSpec};
+      11  use xin_sandbox::host::{self, Host, Phase};
+      12  use xin_sandbox::{BuildJob, ForkHint, Limits, Supervisor};
+      13 -use xin_store::{Id, Ih, Report, Store, StoreError};            
+      13 +use xin_store::{Id, Ih, Oh, Report, Store, StoreError};        
+      14 
+      15  use crate::sched::Admission;
+      16 
+     ...
+       97          admission: &mut Admission,
+       98          task: u64,
+       99          c: Candidate,
+      100 -        ih: Id,                                               
+      100 +        ih: Ih,                                               
+      101          cpus: &[usize],
+      102          plan: Plan,
+      103          events: &mut dyn FnMut(HostEvent),
+     ...
+      245          &mut self,
+      246          store: &Store,
+      247          admission: &mut Admission,
+      248 -        wanted: &[Id],                                        
+      248 +        wanted: &[Oh],                                        
+      249      ) -> Result<bool, Report<StoreError>> {
+      250          let idle: Vec<Id> = self
+      251              .by
+  ⎿  Updated xin/xin-graph/src/locations.rs +1 -1
+      34  #[derive(Clone, Debug, PartialEq, Eq)]
+      35  pub struct JobLocation {
+      36      pub job: String,
+      37 -    pub ih: Id,                                                
+      37 +    pub ih: Ih,                                                
+      38      pub outputs: BTreeMap<String, Oh>,
+      39      /// Where the graph wants it (`meta.store`).
+      40      pub wanted: StoreName,
+  ⎿  Updated xin/xin-graph/src/eval/check.rs +1 -1
+      35  #[derive(Clone, Debug)]
+      36  pub struct CheckJob {
+      37      /// The IH whose result is checked (the snapshot's).
+      38 -    pub ih: Id,                                                
+      38 +    pub ih: Ih,                                                
+      39      /// The attached store its result is placed in (D-43), whos
+          e claim it is checked against.
+      40      pub placed: Option<String>,
+      41      /// The order: lower first, when CPUs are short. A job of a
+           group in which a check found a
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +1 -1
+      24      /// Started (or taken over from the previous version, D-53)
+          .
+      25      pub(super) begun: HashSet<String>,
+      26      /// The IHs of builds that got one.
+      27 -    pub(super) ihs: HashMap<String, Id>,                       
+      27 +    pub(super) ihs: HashMap<String, Ih>,                       
+      28      pub(super) leaves: VecDeque<String>,
+      29      pub(super) lookups: Vec<Ready>,
+      30      /// The inputs of ready `nix` expression nodes (D-84), unti
+          l they run.
+  ⎿  Updated xin/xin-graph/src/eval/transfers.rs +4 -4
+      132      }
+      133 
+      134      /// `oh` is here: the jobs that waited for nothing else.
+      135 -    fn arrived(&mut self, oh: Id) -> Vec<(String, After)> {   
+      135 +    fn arrived(&mut self, oh: Oh) -> Vec<(String, After)> {   
+      136          self.tried.remove(&oh);
+      137          let mut out = vec![];
+      138          for id in self.waiters.remove(&oh).unwrap_or_default()
+            {
+     ...
+      149      }
+      150 
+      151      /// A download of `oh` failed: try its next source, else g
+           ive up the jobs waiting for it.
+      152 -    fn failed(&mut self, oh: Id) -> Vec<(String, After)> {    
+      152 +    fn failed(&mut self, oh: Oh) -> Vec<(String, After)> {    
+      153          let next = self.tried.get(&oh).map_or(usize::MAX, |t|
+           t + 1);
+      154          if let Some(i) = self.sources.get(&oh).and_then(|s| s.
+           get(next)) {
+      155              self.tried.insert(oh, next);
+     ...
+      166      }
+      167 
+      168      /// Remote number `remote` announced `oh` in a lookup answ
+           er: it can be downloaded there.
+      169 -    pub(super) fn announced(&mut self, oh: Id, remote: usize) 
+          -{                                                             
+      169 +    pub(super) fn announced(&mut self, oh: Oh, remote: usize) 
+          +{                                                             
+      170          let s = self.sources.entry(oh).or_default();
+      171          if !s.contains(&remote) {
+      172              s.push(remote);
+     ...
+      239      pub(super) fn downloaded(
+      240          &mut self,
+      241          cx: &Context,
+      242 -        oh: Id,                                               
+      242 +        oh: Oh,                                               
+      243          remote: usize,
+      244          result: Result<Fetched, Report<FetchError>>,
+      245      ) -> Result<Vec<(String, After)>, Report<EvalError>> {
+  ⎿  … +5 files changed
+     xin/xin-graph/src/eval/lookup.rs
+     xin/xin-graph/src/eval/build.rs
+     xin/xin-graph/src/eval/engine.rs
+     +2 more
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  Updated xin/xin-graph/src/hosts.rs +8 -8
+      67  }
+      68 
+      69  impl Candidate<'_> {
+      70 -    pub fn identity(&self) -> Id {                             
+      70 +    pub fn identity(&self) -> Ih {                             
+      71          HostSpec::of(self.job, self.fork, self.cpus).identity()
+      72      }
+      73  }
+      74 
+      75  #[derive(Default)]
+      76  pub struct Hosts {
+      77 -    by: HashMap<Id, Entry>,                                    
+      77 +    by: HashMap<Ih, Entry>,                                    
+      78      /// Identities no host is started for again in this evaluat
+          ion, and why.
+      79 -    refused: HashMap<Id, String>,                              
+      79 +    refused: HashMap<Ih, String>,                              
+      80      /// Which identity each running task forks from.
+      81 -    tasks: HashMap<u64, Id>,                                   
+      81 +    tasks: HashMap<u64, Ih>,                                   
+      82  }
+      83 
+      84  impl Hosts {
+     ...
+      187          &mut self,
+      188          store: &Store,
+      189          admission: &mut Admission,
+      190 -        needed: &dyn Fn(&Id, &str) -> bool,                   
+      190 +        needed: &dyn Fn(&Ih, &str) -> bool,                   
+      191          events: &mut dyn FnMut(HostEvent),
+      192      ) -> Result<(), Report<StoreError>> {
+      193          let mut stop = vec![];
+     ...
+      245          &mut self,
+      246          store: &Store,
+      247          admission: &mut Admission,
+      248 -        wanted: &[Oh],                                        
+      248 +        wanted: &[Ih],                                        
+      249      ) -> Result<bool, Report<StoreError>> {
+      250 -        let idle: Vec<Id> = self                              
+      250 +        let idle: Vec<Ih> = self                              
+      251              .by
+      252              .iter()
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/results.rs +2 -2
+      498  }
+      499 
+      500  /// The objects the project's views link to (GC roots, D-41, D
+           -55).
+      501 -pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {   
+      501 +pub fn linked_objects(root: &Path) -> io::Result<Vec<Oh>> {   
+      502      let mut links = Vec::new();
+      503      for d in view_dirs(root)? {
+      504          collect_links(&d, &mut links)?;
+     ...
+      516 
+      517  /// The object a path into a store points into: `…/o/<sh>/<hex
+           >[/…]`, the last `o` followed
+      518  /// by a shard and a hash.
+      519 -pub fn object_of(path: &Path) -> Option<Id> {                 
+      519 +pub fn object_of(path: &Path) -> Option<Oh> {                 
+      520      let parts: Vec<String> = path
+      521          .components()
+      522          .map(|c| c.as_os_str().to_string_lossy().into_owned())
+  ⎿  Updated xin/xin-graph/src/locations.rs +3 -3
+      62  }
+      63 
+      64  /// A job's result: its IH and outputs.
+      65 -pub type JobResult = (Id, BTreeMap<String, Oh>);               
+      65 +pub type JobResult = (Ih, BTreeMap<String, Oh>);               
+      66 
+      67  /// The latest result of each job: from the newest snapshot ent
+          ry with an IH and outputs.
+      68  pub fn latest_results(project: &Store) -> Result<BTreeMap<Strin
+          g, JobResult>> {
+     ...
+      180 
+      181  /// The outputs the project wants kept in store `name` althoug
+           h it may have its own copy:
+      182  /// those of jobs placed there whose latest result it holds (f
+           or its root there, D-42).
+      183 -pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -
+          -> Result<BTreeSet<Id>> {                                      
+      183 +pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -
+          +> Result<BTreeSet<Oh>> {                                      
+      184      let latest = latest_results(project)?;
+      185      Ok(graph
+      186          .nodes
+     ...
+      222          None
+      223      };
+      224      let mut done = MadeSo::default();
+      225 -    let mut elsewhere: BTreeMap<StoreName, BTreeSet<Id>> = BTr
+          -eeMap::new();                                                 
+      225 +    let mut elsewhere: BTreeMap<StoreName, BTreeSet<Oh>> = BTr
+          +eeMap::new();                                                 
+      226      for loc in locations(project, stores, graph)? {
+      227          let Some(to) = store_of(project, stores, &loc.wanted)
+           else {
+      228              done.skipped
+  ⎿  Updated xin/xin-graph/src/snapshot.rs +2 -2
+      50  pub fn begin(
+      51      store: &Store,
+      52      input: &SnapshotInput,
+      53 -) -> Result<(Id, HistoryEntry), Report<StoreError>> {          
+      53 +) -> Result<(Snap, HistoryEntry), Report<StoreError>> {        
+      54      let mut fields = vec![
+      55          ("v", Value::Int(2)),
+      56          ("parent", store.head()?.map_or(Value::Null, Value::id)
+          ),
+     ...
+      165      input: &SnapshotInput,
+      166      lock_after: Option<&[u8]>,
+      167      eval: &Evaluation,
+      168 -) -> Result<(Id, HistoryEntry), Report<StoreError>> {         
+      168 +) -> Result<(Snap, HistoryEntry), Report<StoreError>> {       
+      169      let (id, entry) = begin(store, input)?;
+      170      finish(store, &id, lock_after, eval)?;
+      171      Ok((id, entry))
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +1 -1
+      178  fn write_literal(
+      179      store: &Store,
+      180      files: &BTreeMap<String, (String, bool)>,
+      181 -) -> Result<(Id, bool), Report<EvalError>> {                  
+      181 +) -> Result<(Oh, bool), Report<EvalError>> {                  
+      182      use std::os::unix::fs::PermissionsExt;
+      183      let st = store.stage().pass()?;
+      184      let root = st.payload();
+  ⎿  … +5 files changed
+     xin/xin-graph/src/eval/transfers.rs
+     xin/xin-graph/src/eval/lookup.rs
+     xin/xin-graph/src/eval/build.rs
+     +2 more
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin-graph compiles. Last crate is xin-cli:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● xin-cli needs more care, because log.rs is the one place that really takes
+  several kinds. Reading it first:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import re,glob…)
+  ⎿  96:type Pins = BTreeMap<xin_store::Lock, (xin_store::Value, BTreeSet<S
+     tring>)>;
+     xin-cli/src/format.rs:9:use xin_store::{Id, Oh, Snap};
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/format.rs +2 -2
+      168  }
+      169 
+      170  /// A hash as the output shows it: its first 12 hex digits.
+      171 -pub(crate) fn short(id: &Id) -> String {                      
+      172 -    id.digest.to_hex()[..12].to_owned()                       
+      171 +pub(crate) fn short(id: &(impl Into<Id> + Copy)) -> String {  
+      172 +    (*id).into().digest.to_hex()[..12].to_owned()             
+      173  }
+      174 
+      175  /// A snapshot as `xin snapshot list` shows it: 8 hex digits, 
+           which every command accepts.
+  ⎿  Updated xin/xin-cli/src/log.rs +19 -17
+       7  use std::path::Path;
+       8 
+       9  use fs_err as fs;
+      10 -use xin_store::{Digest, HashKind, Id, Log, Oh, Pass, Producer, 
+         -Store, Value};                                                 
+      10 +use xin_store::{Digest, HashKind, Id, Ih, Log, Oh, Pass, Produc
+         +er, Snap, Store, Value};                                       
+      11 
+      12  use crate::Res;
+      13 
+      14  /// What the user asked about.
+      15  pub(crate) enum Target {
+      16 -    Object(Id),                                                
+      17 -    Job(Id),                                                   
+      16 +    Object(Oh),                                                
+      17 +    Job(Ih),                                                   
+      18      /// An ingest node (or a reference, D-62): its object, and 
+          when the build that last
+      19      /// ingested (checked) it ran.
+      20      Ingested {
+      21 -        oh: Id,                                                
+      22 -        snap: Id,                                              
+      21 +        oh: Oh,                                                
+      22 +        snap: Snap,                                            
+      23          time_ms: i64,
+      24          changed: bool,
+      25          reference: bool,
+      26      },
+      27      /// The fork hosts of an id (D-91): their identities.
+      28 -    Hosts(Vec<Id>),                                            
+      28 +    Hosts(Vec<Ih>),                                            
+      29      /// A nix node: the store path Nix provided (built or subst
+          ituted by Nix, not by xin).
+      30      Nix {
+      31          job: String,
+     ...
+      49 
+      50  /// `job[:output]` (its latest appearance in the history, or in
+           snapshot `snap`), a path in the
+      51  /// result view `results`, or a hex prefix of an OH or IH (opti
+          onally `oh_`/`ih_`-prefixed).
+      52 -pub(crate) fn find(store: &Store, results: &Path, what: &str, s
+         -nap: Option<&Id>) -> Res<Target> {                             
+      52 +pub(crate) fn find(store: &Store, results: &Path, what: &str, s
+         +nap: Option<&Snap>) -> Res<Target> {                           
+      53      let (job, output) = what.split_once(':').unwrap_or((what, "
+          out"));
+      54      // A job id: its latest appearance in the history (failed r
+          uns included), or its entry in
+      55      // the snapshot asked for.
+     ...
+      111              _ => {}
+     … +75 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +4 -4
+      14  use xin_graph::eval::{Carried, EvalError, Version};
+      15  use xin_graph::results::Live;
+      16  use xin_graph::{Evaluation, Graph, Status};
+      17 -use xin_store::{Id, Ih, Pass, Report, Store};                  
+      17 +use xin_store::{Id, Ih, Pass, Report, Snap, Store};            
+      18 
+      19  use crate::context::{Ctx, LOCK, refresh_roots};
+      20  use crate::error::Wrap;
+     ...
+      775      }
+      776 
+      777      /// An interrupted version: how far it got, and what it le
+           ft undone.
+      778 -    fn interrupted(&self, snap: Option<&Id>, eval: &Evaluation
+          -) {                                                           
+      778 +    fn interrupted(&self, snap: Option<&Snap>, eval: &Evaluati
+          +on) {                                                         
+      779          let open: Vec<&str> = eval
+      780              .nodes
+      781              .iter()
+     ...
+      1107  }
+      1108 
+      1109  /// `; snapshot <id>`, or nothing for a build for reads.
+      1110 -fn snap_suffix(snap: Option<&Id>) -> String {                
+      1110 +fn snap_suffix(snap: Option<&Snap>) -> String {              
+      1111      snap.map_or_else(String::new, |s| {
+      1112          format!("; snapshot {}", crate::format::snap8(s))
+      1113      })
+      1114  }
+      1115 
+      1116  /// A superseded version (`xin watch`): what it carried over.
+      1117 -fn superseded(snap: Option<&Id>, eval: &Evaluation) {        
+      1117 +fn superseded(snap: Option<&Snap>, eval: &Evaluation) {      
+      1118      let kept = eval
+      1119          .nodes
+      1120          .iter()
+  ⎿  Updated xin/xin-cli/src/job.rs +6 -6
+      204  }
+      205 
+      206  /// The job's entry: in `snap`, or its latest appearance in th
+           e history.
+      207 -fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(
+          -Id, Entry)> {                                                 
+      207 +fn entry(store: &Store, job: &str, snap: Option<&Snap>) -> Res
+          +<(Snap, Entry)> {                                             
+      208      match snap {
+      209          Some(snap) => match jobs(store, snap)?.1.remove(job) {
+      210              Some(j) => Ok((*snap, j)),
+     ...
+      306      }
+      307  }
+      308 
+      309 -fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id,
+          - BuildJob)> {                                                 
+      310 -    let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| 
+          --> xin_store::Report<crate::error::CliError> {                
+      309 +fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Ih,
+          + BuildJob)> {                                                 
+      310 +    let ih = parse_id::<Ih>(s(j, "ih")).ok_or_else(|| -> xin_s
+          +tore::Report<crate::error::CliError> {                        
+      311          let state = s(j, "state");
+      312          match state {
+      313              "resolved" | "fetched" | "ingested" | "written" |
+           "referenced" => err!("{job} is a leaf ({state}): no script; `x
+           in job log {}` says where it came from", xin_graph::shell_word
+           (job)),
+     ...
+      516 
+      517  /// `xin job show <job>`: what the job is (its recipe, with in
+           puts named by job) and what
+      518  /// happened to it.
+      519 -pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: 
+          -ShowAs) -> Res<()> {                                          
+      519 +pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how
+          +: ShowAs) -> Res<()> {                                        
+      520      let (snap, j) = match entry(store, job, snap) {
+      521          Ok(x) => x,
+      522          Err(e) => match crate::snapshot::hosts(store, job, sna
+           p)? {
+     ...
+      816 
+      817  /// `xin job show <host>` for a fork host's id (D-91): each of
+            its hosts (one per CPU count),
+      818  /// its latest start and the script that runs its prelude.
+      819 -fn show_hosts(store: &Store, host: &str, ids: &[Id], how: Show
+          -As) -> Res<()> {                                              
+      819 +fn show_hosts(store: &Store, host: &str, ids: &[Ih], how: Show
+          +As) -> Res<()> {                                              
+      820      let mut hosts = Vec::new();
+      821      for ih in ids {
+      822          let recipe = match store.recipe(ih).pass()? {
+     ...
+      928      store: &Store,
+      929      sup: &xin_sandbox::Supervisor,
+      930      what: &str,
+      931 -    snap: Option<&Id>,                                        
+      931 +    snap: Option<&Snap>,                                      
+      932  ) -> Res<ExitCode> {
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +17 -17
+      10  use clap::Subcommand;
+      11  use clap_complete::engine::ArgValueCompleter;
+      12  use fs_err as fs;
+      13 -use xin_store::{HashKind, HistoryEntry, Id, Oh, Pass, Snap, Sto
+         -re, Value};                                                    
+      13 +use xin_store::{HashKind, HistoryEntry, Id, Ih, Oh, Pass, Snap,
+         + Store, Value};                                                
+      14 
+      15  use crate::context::Ctx;
+      16  use crate::format::utc;
+     ...
+      239  }
+      240 
+      241  /// A snapshot given on the command line (`--snap`), resolved.
+      242 -pub fn resolve_given(store: &Store, given: Option<&str>) -> Re
+          -s<Option<Id>> {                                               
+      242 +pub fn resolve_given(store: &Store, given: Option<&str>) -> Re
+          +s<Option<Snap>> {                                             
+      243      given.map(|r| resolve_snap(store, r)).transpose()
+      244  }
+      245 
+      246  /// `HEAD`, `HEAD~n` (n entries back in the history), a bookma
+           rk, or a snapshot hash
+      247  /// prefix (`snap_…` or bare hex).
+      248 -pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {   
+      248 +pub fn resolve_snap(store: &Store, what: &str) -> Res<Snap> { 
+      249      if let Some(rest) = what.strip_prefix("HEAD") {
+      250          let n: usize = match rest {
+      251              "" => 0,
+     ...
+      271          .to_ascii_lowercase();
+      272      if prefix.len() >= 4 && prefix.bytes().all(|b| b.is_ascii_
+           hexdigit()) {
+      273          // Any working directory's snapshot (D-68): a hash nam
+           es it wherever it was built.
+      274 -        let mut found: Vec<Id> = store                        
+      274 +        let mut found: Vec<Snap> = store                      
+      275              .all_history()
+      276              .pass()?
+      277              .into_iter()
+     ...
+      550      parts.join("  ")
+      551  }
+      552 
+      553 -fn markers(store: &Store, snap: &Snap, head: Option<Id>) -> Re
+          -s<String> {                                                   
+      553 +fn markers(store: &Store, snap: &Snap, head: Option<Snap>) -> 
+          +Res<String> {                                                 
+      554      let mut m = Vec::new();
+      555      if head == Some(*snap) {
+      556          m.push("HEAD".to_owned());
+     ...
+      603  }
+     … +83 lines (ctrl+o to expand)
+  ⎿  … +5 files changed
+     xin/xin-cli/src/check.rs
+     xin/xin-cli/src/watch.rs
+     xin/xin-cli/src/store/pruned_clone.rs
+     +2 more
+
+● Bash(sed -i '13s/.*/use xin_store::{HashKind, HistoryEntry, Id, Ih, Oh, Pass,
+      Snap, Store, TypedId, Value};/' xin-cli/src/snapshot.rs && cargo build -p
+      xin-cli --mes…)
+  ⎿  xin-cli/src/format.rs:186:52: error[E0277]: the trait bound `xin_store
+     ::Id: From<&xin_store::Oh>` is not satisfied: the trait `From<&xin_sto
+     re::Oh>` is not implemented for `xin_store::Id`
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +1 -1
+      10  use clap::Subcommand;
+      11  use clap_complete::engine::ArgValueCompleter;
+      12  use fs_err as fs;
+      13 -use xin_store::{HashKind, HistoryEntry, Id, Ih, Oh, Pass, Snap,
+         - Store, Value};                                                
+      13 +use xin_store::{HashKind, HistoryEntry, Id, Ih, Oh, Pass, Snap,
+         + Store, TypedId, Value};                                       
+      14 
+      15  use crate::context::Ctx;
+      16  use crate::format::utc;
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All crates except xin-cli build now, and it's down to its last error.
+
+● Bash(sed -i '186s/short(oh)/short(*oh)/' xin-cli/src/format.rs && cargo build
+      --workspace --all-targets --message-format short 2>&1 | grep -E
+      "^\S+\.rs:.*error" | so…)
+  ⎿  xin-graph/src/eval/transfers.rs:412:17: error[E0308]: mismatched types
+     : expected `Ih`, found `Oh`
+     xin-sandbox/tests/build.rs:68:9: error[E0308]: mismatched types: expec
+     … +64 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/format.rs +1 -1
+      183          [(name, oh)] if name == "out" => short(oh),
+      184          ref all => all
+      185              .iter()
+      186 -            .map(|(n, oh)| format!("{n}={}", short(oh)))      
+      186 +            .map(|(n, oh)| format!("{n}={}", short(*oh)))     
+      187              .collect::<Vec<_>>()
+      188              .join(" "),
+      189      }
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The compiler flagged a mix-up in transfers.rs, where a test passed an object
+  hash in place of an input hash. It's harmless in a test, but it's the kind of
+  bug these types exist to catch. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      def sub(p, pairs):…)
+  ⎿  xin-graph/tests/graph.rs:877:45: error[E0308]: mismatched types: expec
+     ted `&Snap`, found `&Id`
+     xin-graph/tests/graph.rs:956:48: error[E0308]: mismatched types: expec
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/transfers.rs +2 -2
+      343  #[cfg(test)]
+      344  mod tests {
+      345      use super::*;
+      346 -    use xin_store::{Digest, HashKind};                        
+      346 +    use xin_store::{Digest, Ih};                              
+      347 
+      348      fn oh(s: &str) -> Oh {
+      349          Oh::new(Digest::of(s.as_bytes()))
+     ...
+      409      fn remake_failure_names_the_changed_outputs() {
+      410          let expected: BTreeMap<String, Oh> = [("out".to_owned(
+           ), oh("1"))].into();
+      411          let built = Status::Built {
+      412 -            ih: oh("ih"),                                     
+      412 +            ih: Ih::new(Digest::of(b"ih")),                   
+      413              outputs: [("out".to_owned(), oh("2"))].into(),
+      414              claim: xin_store::ClaimOutcome::New,
+      415              wall: std::time::Duration::ZERO,
+  ⎿  Updated xin/xin-sandbox/tests/build.rs +7 -7
+      12  use std::time::Duration;
+      13 
+      14  use xin_sandbox::*;
+      15 -use xin_store::{ClaimOutcome, Id, InitOptions, Lock, LockFile, 
+         -NixPath, Oh, Store, Value};                                    
+      15 +use xin_store::{ClaimOutcome, InitOptions, Lock, Log, LockFile,
+         + NixPath, Oh, Store, Value};                                   
+      16 
+      17  /// Returns true if the caller should run the test body (we are
+           inside a scope).
+      18  fn scoped(name: &str) -> bool {
+     ...
+      50      _tmp: tempfile::TempDir,
+      51      store: Store,
+      52      sup: Supervisor,
+      53 -    base: Id,                                                  
+      53 +    base: Oh,                                                  
+      54  }
+      55 
+      56  fn env() -> Env {
+     ...
+      82          .collect()
+      83  }
+      84 
+      85 -fn sh(e: &Env, script: &str, inputs: &[(&str, Id)], outputs: &[
+         -&str]) -> BuildJob {                                           
+      85 +fn sh(e: &Env, script: &str, inputs: &[(&str, Oh)], outputs: &[
+         +&str]) -> BuildJob {                                           
+      86      BuildJob {
+      87          base: e.base.into(),
+      88          argv: vec![
+     ...
+      115      fs::read_to_string(e.store.object_path(oh).join(file)).unw
+           rap()
+      116  }
+      117 
+      118 -fn log(e: &Env, id: &Id) -> String {                          
+      118 +fn log(e: &Env, id: &Log) -> String {                         
+      119      e.store.read_log(id).unwrap()
+      120  }
+      121 
+     ...
+      367          "labelled inputs in label order"
+      368      );
+      369      assert_eq!(read_out(&e, &out, "labels"), "s1 s2\n");
+      370 -    let rel = |id: Id| {                                      
+      370 +    let rel = |id: Oh| {                                      
+      371          format!(
+      372              "{{\"kind\":\"xin\",\"path\":\"../../{}\"}}",
+      373              id.digest.sharded_path()
+     … +16 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i '874s/xin_store::Id/xin_store::Snap/;
+      954s/xin_store::Id/xin_store::Oh/; 1586s/xin_store::Id/xin_store::Snap/'
+      xin-graph/tests/graph.rs && cargo build --…)
+  ⎿  Updated xin/xin-graph/tests/graph.rs +3 -3
+      871  /// The job entry of `id` in snapshot `snap`.
+      872  fn snap_job(
+      873      p: &Project,
+      874 -    snap: &xin_store::Id,                                     
+      874 +    snap: &xin_store::Snap,                                   
+      875      id: &str,
+      876  ) -> std::collections::BTreeMap<String, Value> {
+      877      let Value::Object(m) = p.store.snapshot(snap).unwrap() els
+           e {
+     ...
+      951      let Value::Str(oh) = &src["main.py"] else {
+      952          panic!()
+      953      };
+      954 -    let oh: xin_store::Id = oh.parse().unwrap();              
+      954 +    let oh: xin_store::Oh = oh.parse().unwrap();              
+      955      assert_eq!(
+      956          fs::read_to_string(p.store.object_path(&oh)).unwrap(),
+      957          "print('hi')\n"
+     ...
+      1583      let (feed, versions) = std::sync::mpsc::channel();
+      1584      let (events, seen) = std::sync::mpsc::channel::<String>()
+            ;
+      1585      let mut watch = Feed(std::sync::Mutex::new(versions));
+      1586 -    let mut done: Vec<(Option<xin_store::Id>, Evaluation)> = 
+           -vec![];                                                      
+      1586 +    let mut done: Vec<(Option<xin_store::Snap>, Evaluation)> 
+           += vec![];                                                    
+      1587      let t = std::time::Instant::now();
+      1588      std::thread::scope(|s| {
+      1589          let evaluator = s.spawn(|| {
+  ⎿  (timeout 10m)
+
+● Everything compiles. Now I'll clean up the unused imports, then run fmt,
+  clippy and the full test suite.
+
+● Bash(cargo fix --workspace --all-targets --allow-no-vcs --allow-dirty 2>&1 |
+      tail -3; cargo fmt && cargo clippy --all-targets --message-format short
+      2>&1 | grep -E "…)
+  ⎿         Fixed xin-remote/src/sign.rs (1 fix)
+            Fixed xin-remote/src/push.rs (1 fix)
+            Fixed xin-sandbox/src/fork.rs (1 fix)
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/prune.rs +1 -1
+      14  use fs_err as fs;
+      15 
+      16  use crate::canon::Value;
+      17 -use crate::hash::{HashKind, Id, Ih, Lock, Log, Oh, Snap, TypedI
+         -d};                                                            
+      17 +use crate::hash::{Ih, Lock, Log, Oh, Snap, TypedId};           
+      18  use crate::history::HistoryEntry;
+      19  use crate::keep::{PinsUsed, Roots, Sources, job_ih, obj, snapsh
+          ot_objects, str_of};
+      20  use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
+  ⎿  Updated xin/xin-store/src/canon.rs +1 -1
+      15  use base64::Engine as _;
+      16  use base64::engine::general_purpose::STANDARD as B64;
+      17 
+      18 -use crate::hash::{Digest, HashKind, Id, TypedId};              
+      18 +use crate::hash::{Digest, Id, TypedId};                        
+      19 
+      20  /// Largest integer magnitude allowed in a record: 2^53 − 1.
+      21  pub const MAX_SAFE_INT: i64 = (1 << 53) - 1;
+  ⎿  Updated xin/xin-store/src/archive.rs +1 -1
+      19 
+      20  use crate::canon::Value;
+      21  use crate::codec::{CanonBytes, from_value, to_value};
+      22 -use crate::hash::{Blob, Digest, HashKind, Id};                 
+      22 +use crate::hash::{Blob, Digest};                               
+      23  use crate::report::{Pass, Passed, Report};
+      24  use crate::tree::Node;
+      25 
+  ⎿  Updated xin/xin-store/src/ingest.rs +2 -3
+      22  use crate::archive::TreeRec;
+      23  use crate::canon::Value;
+      24  use crate::codec::{CanonBytes, from_slice, from_value, to_value
+          };
+      25 -use crate::hash::{Blob, Digest, HashKind, Id, Oh};             
+      25 +use crate::hash::{Blob, Digest, Oh};                           
+      26  use crate::report::{Pass, io_kind, passed};
+      27  use crate::seal::SealError;
+      28  use crate::store::{Result, Store, StoreError};
+     ...
+      257      else {
+      258          return (None, BTreeMap::new());
+      259      };
+      260 -    let oh =                                                  
+      261 -        c.oh.and_then(|o| from_value::<Oh>(&o).ok());         
+      260 +    let oh = c.oh.and_then(|o| from_value::<Oh>(&o).ok());    
+      261      let files = c
+      262          .files
+      263          .iter()
+  ⎿  Updated xin/xin-store/src/codec.rs +1 -1
+      28  use serde::{Deserialize, Serialize};
+      29 
+      30  use crate::canon::{CanonError, MAX_SAFE_INT, Value};
+      31 -use crate::hash::{Id, Oh};                                     
+      31 +use crate::hash::Id;                                           
+      32  use crate::nix::NixPath;
+      33 
+      34  /// A record as a [`Value`]. Fails on floats and integers outsi
+          de ±(2^53 − 1).
+  ⎿  … +28 files changed
+     xin/xin-store/src/history.rs
+     xin/xin-store/src/lock.rs
+     xin/xin-store/src/shared.rs
+     +25 more
+  ⎿  (timeout 10m)
+
+● cargo fix removed two imports that only the test modules use. Putting them
+  back in those modules:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i '206s/.*/    use crate::hash::{Digest, Oh};/'
+      xin-store/src/codec.rs && sed -i '334s/.*/    use crate::exec::{Input,
+      Ref};\n    use xin_store::Oh;/' xin-…)
+  ⎿  xin-remote/tests/server.rs:11:25: warning: unused imports: `HashKind`
+     and `Id`
+     xin-remote/tests/push.rs:15:13: warning: unused imports: `HashKind` an
+     … +42 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/codec.rs +1 -1
+      203  #[cfg(test)]
+      204  mod tests {
+      205      use super::*;
+      206 -    use crate::hash::{Digest, HashKind};                      
+      206 +    use crate::hash::{Digest, Oh};                            
+      207      use serde_with::serde_as;
+      208 
+      209      #[serde_as]
+  ⎿  Updated xin/xin-sandbox/src/fork.rs +1
+      332  mod tests {
+      333      use super::*;
+      334      use crate::exec::{Input, Ref};
+      335 +    use xin_store::Oh;                                        
+      336 
+      337      fn fork() -> Fork {
+      338          Fork {
+  ⎿  (timeout 10m)
+
+● Bash(cargo clippy --fix --workspace --lib --bins --allow-no-vcs --allow-dirty
+      2>&1 | grep -c Fixed; cargo clippy --fix --workspace --all-targets
+      --allow-no-vcs --all…)
+  ⎿  23
+     3
+     xin-graph/src/eval/deps.rs:258:18: error[E0433]: cannot find type `Oh`
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/hosts.rs +1 -1
+      10  use xin_sandbox::fork::{Fork, HostSpec};
+      11  use xin_sandbox::host::{self, Host, Phase};
+      12  use xin_sandbox::{BuildJob, ForkHint, Limits, Supervisor};
+      13 -use xin_store::{Id, Ih, Oh, Report, Store, StoreError};        
+      13 +use xin_store::{Ih, Report, Store, StoreError};                
+      14 
+      15  use crate::sched::Admission;
+      16 
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +1 -1
+       7 
+       8  use petgraph::Direction::Incoming;
+       9  use xin_sandbox::{ExprInput, Ref};
+      10 -use xin_store::{ClaimOutcome, HashKind, Id, Ih, Oh};           
+      10 +use xin_store::{ClaimOutcome, Ih};                             
+      11 
+      12  use super::Status;
+      13  use super::build::{Ready, build_job, resolve_ref};
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +1 -3
+       4 
+       5  use fs_err as fs;
+       6  use xin_sandbox::{ExprInput, ExprSpec, NixSpec, Ref};
+       7 -use xin_store::{                                               
+       8 -    HashKind, Id, LockFile, NixPath, Oh, Pass, Report, Store, S
+         -toreError, Value, passed_as,                                   
+       9 -};                                                             
+       7 +use xin_store::{LockFile, NixPath, Oh, Pass, Report, Store, Sto
+         +reError, Value, passed_as};                                    
+       8 
+       9  use super::{Context, EvalError, NodeResult, Status, failed, out
+          };
+      10  use crate::format::Node;
+  ⎿  Updated xin/xin-graph/src/eval/transfers.rs +1 -1
+       9 
+      10  use xin_remote::{FetchError, Fetched};
+      11  use xin_sandbox::Ref;
+      12 -use xin_store::{Id, Oh, Report, Store, StoreError, passed_as}; 
+      12 +use xin_store::{Oh, Report, Store, StoreError, passed_as};     
+      13 
+      14  use super::build::Ready;
+      15  use super::engine::{Done, Queued, Work};
+  ⎿  Updated xin/xin-graph/src/results.rs +2 -2
+      13  use std::path::{Component, Path, PathBuf};
+      14 
+      15  use fs_err as fs;
+      16 -use xin_store::{Digest, HashKind, Id, NixPath, Oh, Store};     
+      16 +use xin_store::{Digest, NixPath, Oh, Store};                   
+      17 
+      18  use crate::eval::{Evaluation, Status};
+      19  pub use crate::format::{ADHOC_VIEW, RESULTS_DIR};
+     ...
+      523          .collect();
+      524      (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
+      525          (parts[i] == "o" && parts[i + 2].starts_with(&parts[i
+           + 1]))
+      526 -            .then(|| Digest::from_hex(&parts[i + 2]).ok().map(
+          -|d| Oh::new(d)))                                              
+      526 +            .then(|| Digest::from_hex(&parts[i + 2]).ok().map(
+          +Oh::new))                                                     
+      527              .flatten()
+      528      })
+      529  }
+  ⎿  … +21 files changed
+     xin/xin-graph/src/eval/engine.rs
+     xin/xin-graph/src/eval/build.rs
+     xin/xin-graph/src/locations.rs
+     +18 more
+  ⎿  (timeout 10m)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i '234s/.*/    use xin_store::{Digest, Ingested, Oh};/'
+      xin-graph/src/eval/deps.rs && sed -i '1223s/Ih::new(/xin_store::Ih::new(/'
+      xin-cli/src/build.rs &&…)
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +1 -1
+      231  mod tests {
+      232      use super::*;
+      233      use crate::format::{parse, topo_order};
+      234 -    use xin_store::{Digest, Ingested};                        
+      234 +    use xin_store::{Digest, Ingested, Oh};                    
+      235 
+      236      const GRAPH: &str = r#"{"xin":1,"nodes":{
+      237          "a":{"kind":"ingest","drv":{"path":"a"}},
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      1220      /// `xin build -q` leaves out what was already there, nev
+            er what did something (D-78).
+      1221      #[test]
+      1222      fn quiet_leaves_out() {
+      1223 -        let ih = Ih::new(xin_store::Digest::of(b"x"));       
+      1223 +        let ih = xin_store::Ih::new(xin_store::Digest::of(b"x
+           +"));                                                         
+      1224          let cached = |from: Option<&str>| Status::Cached {
+      1225              ih,
+      1226              outputs: Default::default(),
+
+● Clippy is clean, with zero warnings. Running the full test suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 322 tests pass (2 skipped, the usual ignored ones). Now checking which
+  untyped Id uses are left, and any docs that still mention parse_as:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The untyped Id now appears only where several kinds are accepted and in its
+  own serde code. I'm checking whether the design doc's D-25 on typed ids should
+  mention the Rust types. · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'; s=open(p).read()…)
+  ⎿  //! Typed hash ids (design doc D-25).
+     //!
+     //! A [`Digest`] is 32 raw BLAKE3 bytes. An [`Id`] is a digest togethe
+     … +190 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +3
+      177    the reference scanner looks for 64-hex runs.
+      178  - **Part of the hashed bytes:** recipes hold `oh_` values for
+           their inputs, so this is frozen
+      179    together with D-24. Readers reject a prefix in a field that
+           expects a different type.
+      180 +  In the code each kind is its own type (`Oh`, `Ih`, `Blob`, `
+          +Snap`, `Log`, `Lock` in                                       
+      181 +  `xin-store/src/hash.rs`), so mixing them up doesn't compile;
+          + reading one refuses another                                  
+      182 +  prefix. The untyped `Id` is only for places that accept seve
+          +ral kinds.                                                    
+      183  - **Abbreviations:** the CLI accepts unique prefixes of the he
+           x part (`xin show oh_3fa9`). The
+      184    type tells it which table to search, so `oh_3fa9` can't be c
+           onfused with `ih_3fa9`.
+      185  - **The algorithm is not in the prefix.** The store header pin
+           s BLAKE3-256 and every record is
+  ⎿  Updated xin/xin-store/src/hash.rs +3
+       3  //! A [`Digest`] is 32 raw BLAKE3 bytes. An [`Id`] is a digest 
+          together with its
+       4  //! [`HashKind`]. Rendered as a *value* it is `<prefix>_<64 low
+          ercase hex>`; in store
+       5  //! paths only the bare hex is used.
+       6 +//!                                                            
+       7 +//! Code that wants one kind uses its own type ([`Oh`], [`Ih`],
+         + [`Blob`], [`Snap`], [`Log`],                                  
+       8 +//! [`Lock`]); [`Id`] is for places that accept several kinds. 
+       9 
+      10  use std::fmt;
+      11  use std::str::FromStr;
+
+● A bit of tidying in hash.rs: FromStr can reuse TryFrom, and I'll drop helpers
+  nothing uses.
+
+● Bash(cd /project/xin/xin && grep -rn "::KIND" --include=*.rs . | grep -v
+      target | grep -v "hash.rs"; python3 - <<'EOF'
+      p='xin-store/src/hash.rs'; s=open(p).read()…)
+  ⎿  Updated xin/xin-store/src/hash.rs +1 -22
+      204          }
+      205 
+      206          impl $name {
+      207 -            pub const KIND: HashKind = HashKind::$name;       
+      208 -                                                              
+      207              pub const fn new(digest: Digest) -> Self {
+      208                  $name { digest }
+      209              }
+     ...
+      252              }
+      253          }
+      254 
+      257 -        impl PartialEq<Id> for $name {                        
+      258 -            fn eq(&self, other: &Id) -> bool {                
+      259 -                self.id() == *other                           
+      260 -            }                                                 
+      261 -        }                                                     
+      262 -                                                              
+      263 -        impl PartialEq<$name> for Id {                        
+      264 -            fn eq(&self, other: &$name) -> bool {             
+      265 -                *self == other.id()                           
+      266 -            }                                                 
+      267 -        }                                                     
+      268 -                                                              
+      255          impl fmt::Display for $name {
+      256              fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::
+           Result {
+      257                  fmt::Display::fmt(&self.id(), f)
+     ...
+      268              type Err = IdError;
+      269 
+      270              fn from_str(s: &str) -> Result<Self, IdError> {
+      285 -                let id: Id = s.parse()?;                      
+      286 -                if id.kind != HashKind::$name {               
+      287 -                    return Err(IdError::WrongKind {           
+      288 -                        expected: HashKind::$name,            
+      289 -                        got: s.to_owned(),                    
+      290 -                    });                                       
+      291 -                }                                             
+      292 -                Ok($name { digest: id.digest })               
+      271 +                s.parse::<Id>()?.try_into()                   
+      272              }
+      273          }
+     … +1 line (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● Still clean. Final format and test run:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Updating the questions-log entry so it describes the new state, then
+  committing:
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      p='docs/api_questions.md'; s=open(p).read()…)
+  ⎿  xin/xin-store/tests/golden.rs         |   6 +-
+     xin/xin-store/tests/store.rs          |  33 +++----
+     64 files changed, 863 insertions(+), 844 deletions(-)
+  ⎿  Updated docs/api_questions.md +13 -13
+      1141 
+      1142  - **Q:** `HashKind` is an enum; doesn't that produce lots of
+            "match just one kind, otherwise
+      1143    panic/error" code?
+      1144 -- **A:** Not in that shape. The check lives in one place, `Id
+           -::parse_as(kind, s)`, which                                  
+      1145 -  returns `IdError::WrongKind`; the ~49 call sites are at the
+           - edges where strings come in                                 
+      1146 -  (records, CLI arguments, the remote protocol) and mostly tu
+           -rn a wrong kind into `None` or an                            
+      1147 -  error. Outside tests nothing panics on a kind, and only thr
+           -ee spots compare `id.kind` by hand                           
+      1148 -  (`Store::claim`, the ingest cache, `xin log`'s target looku
+           -p). The real cost is the other                               
+      1149 -  way round: once parsed, every kind is just `Id`, so `object
+           -_path(&Id)`, `recipe(&Id)`,                                  
+      1150 -  `snapshot(&Id)` etc. take any kind and rely on the paramete
+           -r name (`oh`, `ih`, `snap`).                                 
+      1151 -  Passing an `ih` where an `oh` belongs compiles and builds a
+           - wrong path. Per-kind types                                  
+      1152 -  (`Oh`, `Ih`, … or `Id<K>`) would move that to the compiler;
+           - an untyped id would still be                                
+      1153 -  needed where either kind is accepted (`xin log oh_…|ih_…`).
+           - Also, `xin-remote`'s `Kind<K>`                              
+      1154 -  serde adapter maps every `K` that isn't `Ih` to `Oh`.      
+      1155 -- **Refs:** `xin-store/src/hash.rs` (`HashKind`, `Id::parse_a
+           -s`), `xin-store/src/store.rs`                                
+      1156 -  (`claim`), `xin-store/src/ingest.rs`, `xin-cli/src/log.rs`,
+           - `xin-remote/src/proto.rs`.                                  
+      1144 +- **A:** No. Each kind is its own type: `Oh`, `Ih`, `Blob`, `
+           +Snap`, `Log`, `Lock`                                         
+      1145 +  (`xin_store::hash`). Store functions take the kind they mea
+           +n (`object_path(&Oh)`,                                       
+      1146 +  `recipe(&Ih)`, `snapshot(&Snap)`, `read_log(&Log)`), so pas
+           +sing an `ih` where an `oh`                                   
+      1147 +  belongs doesn't compile. Reading one, from a string (`Oh::p
+           +arse`) or in a serde record                                  
+      1148 +  (a field typed `Oh`), refuses another prefix with `IdError:
+           +:WrongKind`. Nothing matches on a                            
+      1149 +  kind to pick one out. The untyped `Id` (with `HashKind`) is
+           + left only where several kinds                               
+      1150 +  are really accepted: `xin job log`'s hash-prefix lookup (an
+           + `oh_` or an `ih_`), and helpers                             
+      1151 +  like `Value::id` and the CLI's `short`, which take any id. 
+           +Generic code uses the `TypedId`                              
+      1152 +  trait, e.g. `Value::encode_with_id::<Ih>()`.               
+      1153 +  Until 2026-12 ids were untyped and functions relied on para
+           +meter names; the switch found a                              
+      1154 +  test that passed an `oh` as an `ih`.                       
+      1155 +- **Refs:** D-25; `xin-store/src/hash.rs` (`TypedId`, `typed_
+           +ids!`), `xin-cli/src/log.rs`                                 
+      1156 +  (`find`).                                                  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've finished the refactoring and committed it with jj. Each hash kind now has
+  its own type, so passing an ih where an oh belongs no longer compiles. All
+  322 tests pass (2 skipped, as usual), clippy shows zero warnings, and the
+  golden vectors are unchanged, so the store format is the same.
+
+  What changed
+  - New types: Oh, Ih, Blob, Snap, Log and Lock in xin-store/src/hash.rs. Each
+    keeps a digest field like Id did, so existing oh.digest... code still works.
+    You build one with Oh::new(d) and read one with Oh::parse(s). They're
+    written as the same oh_… strings as before, and reading one refuses the
+    wrong prefix with the existing WrongKind error. A shared TypedId trait
+    covers generic code, e.g. encode_with_id::<Ih>().
+  - I typed all six kinds, not just Oh and Ih. Once the mechanism existed, Snap,
+    Log and Lock cost little more, and they come up just as much (snapshots,
+    logs, lock keys).
+  - Store API and records: functions now take the kind they mean, for example
+    object_path(&Oh), recipe(&Ih), snapshot(&Snap), read_log(&Log) and
+    forget(&BTreeSet<Oh>). Output maps are BTreeMap<String, Oh> throughout. The
+    other crates follow, e.g. Target::Job(Ih) and fork-host identities as Ih.
+  - Removed: Id::parse_as, the xin_store::{Oh, Ih, Blob, Log} serde adapters,
+    and the Kind<K> adapter in xin-remote/src/proto.rs. That last one had the
+    trap where any kind that wasn't Ih was checked as Oh. The hand-written kind
+    checks in Store::claim and the ingest cache are gone too, because the types
+    now do that job.
+  - Where untyped Id is left: only where several kinds really are accepted.
+    That's the hash-prefix lookup in xin job log (an oh_ or an ih_), which is
+    now the only match on a kind, plus Value::id and the CLI's short(), which
+    take any id.
+
+  Behaviour change to know about: a few record fields used to read any kind
+  without checking, such as the reference records under ext/. They now refuse a
+  wrong prefix, so a record like that would be reported as corrupt instead of
+  read. That's stricter, and I believe correct.
+
+  A real mix-up turned up: a test in xin-graph/src/eval/transfers.rs built a job
+  result whose ih was actually an object hash. It's harmless in a test, but
+  it's exactly the kind of bug this change catches. I fixed it.
+
+  I also added a short note to D-25 in docs/design.md saying each kind is its
+  own type in the code, and updated the HashKind entry in docs/api_questions.md
+  to describe the new state.
+
+✻ Sautéed for 9m 21s · done 12:27 PM

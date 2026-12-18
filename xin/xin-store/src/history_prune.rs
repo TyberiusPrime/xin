@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canon::Value;
 use crate::codec::{from_slice, to_value};
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Digest, Ih, Log, Snap};
 use crate::history::HistoryEntry;
 use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sharded_entries, str_of};
 use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
@@ -33,7 +33,7 @@ pub struct PruneOptions {
     /// Instead of the window: keep the snapshots made at or after this time (Unix ms).
     pub before_ms: Option<i64>,
     /// More snapshots to keep (those a result view in the project is named after).
-    pub keep: Vec<Id>,
+    pub keep: Vec<Snap>,
 }
 
 /// What [`Store::prune_history`] did (or, dry run, would do).
@@ -42,9 +42,9 @@ pub struct PruneReport {
     /// Snapshots in the histories before.
     pub snapshots: usize,
     /// Pruned snapshots, oldest first: (time_ms, snapshot).
-    pub pruned: Vec<(i64, Id)>,
+    pub pruned: Vec<(i64, Snap)>,
     /// Kept snapshots and why.
-    pub kept: BTreeMap<Id, BTreeSet<Keep>>,
+    pub kept: BTreeMap<Snap, BTreeSet<Keep>>,
     /// Recipes (`d/`) removed.
     pub recipes: usize,
     /// Execution records removed: of jobs no kept snapshot has, and failed runs with a later
@@ -121,7 +121,7 @@ impl Store {
     }
 
     /// Every IH with a recipe or execution records.
-    fn known_ihs(&self) -> Result<BTreeSet<Id>> {
+    fn known_ihs(&self) -> Result<BTreeSet<Ih>> {
         let mut out = BTreeSet::new();
         for (dir, suffix) in [("d", ".json"), ("x", "")] {
             for e in sharded_entries(self, dir)? {
@@ -130,7 +130,7 @@ impl Store {
                     .strip_suffix(suffix)
                     .and_then(|h| Digest::from_hex(h).ok())
                 {
-                    out.insert(Id::new(HashKind::Ih, d));
+                    out.insert(Ih::new(d));
                 }
             }
         }
@@ -138,11 +138,11 @@ impl Store {
     }
 
     /// Every log in `l/`, with its size.
-    fn all_logs(&self) -> Result<Vec<(Id, u64)>> {
+    fn all_logs(&self) -> Result<Vec<(Log, u64)>> {
         let mut out = vec![];
         for e in sharded_entries(self, "l")? {
             if let Ok(d) = Digest::from_hex(e.file_name().to_string_lossy().trim_suffix(".zst")) {
-                out.push((Id::new(HashKind::Log, d), e.metadata().pass()?.len()));
+                out.push((Log::new(d), e.metadata().pass()?.len()));
             }
         }
         Ok(out)
@@ -190,7 +190,7 @@ impl Store {
             snapshots: snaps.len(),
             ..Default::default()
         };
-        let mut pruned: BTreeSet<(i64, Id)> = BTreeSet::new();
+        let mut pruned: BTreeSet<(i64, Snap)> = BTreeSet::new();
         for (_, h) in &histories {
             pruned.extend(
                 h.iter()
@@ -208,7 +208,7 @@ impl Store {
         // The IHs still needed: the jobs of every kept snapshot, and every job whose result is
         // still in the store (the cache, and what `xin job log <path>` finds), then whatever
         // their records name (fork hosts, D-91).
-        let mut live: BTreeSet<Id> = BTreeSet::new();
+        let mut live: BTreeSet<Ih> = BTreeSet::new();
         for snap in keep.keys() {
             let v = match snaps.get(snap) {
                 Some(m) => Value::Object(m.clone()),
@@ -231,7 +231,7 @@ impl Store {
                 live.insert(*ih);
             }
         }
-        let mut records: BTreeMap<Id, Vec<Record>> = BTreeMap::new();
+        let mut records: BTreeMap<Ih, Vec<Record>> = BTreeMap::new();
         let live = crate::walk::reach(live, |ih| {
             let recs: Vec<Record> = self
                 .exec_records(ih)?
@@ -240,14 +240,14 @@ impl Store {
                 .collect();
             let mut named = BTreeSet::new();
             for (_, r) in &recs {
-                ids_in(&Value::Object(r.clone()), HashKind::Ih, &mut named);
+                ids_in(&Value::Object(r.clone()), &mut named);
             }
             records.insert(*ih, recs);
             Ok::<_, Report<StoreError>>(named)
         })?;
 
         // Failed runs of a job that later succeeded (by job id; IH for records without one).
-        let key = |ih: &Id, r: &BTreeMap<String, Value>| {
+        let key = |ih: &Ih, r: &BTreeMap<String, Value>| {
             str_of(r, "job_id").map_or_else(|| ih.to_string(), str::to_owned)
         };
         let mut last_ok: BTreeMap<String, i64> = BTreeMap::new();
@@ -258,7 +258,7 @@ impl Store {
             }
         }
         let mut drop_records: Vec<(String, Option<String>)> = vec![];
-        let mut kept_logs: BTreeSet<Id> = BTreeSet::new();
+        let mut kept_logs: BTreeSet<Log> = BTreeSet::new();
         for (ih, recs) in &records {
             for (rel, r) in recs {
                 if failed(r)
@@ -269,13 +269,13 @@ impl Store {
                     drop_records.push((rel.clone(), str_of(r, "failed").map(str::to_owned)));
                     report.failed_records += 1;
                 } else {
-                    ids_in(&Value::Object(r.clone()), HashKind::Log, &mut kept_logs);
+                    ids_in(&Value::Object(r.clone()), &mut kept_logs);
                 }
             }
         }
         // Archived Nix paths' build logs (D-106) stay with their archives.
         kept_logs.extend(self.nix_archive_logs()?);
-        let dead: Vec<Id> = known
+        let dead: Vec<Ih> = known
             .iter()
             .filter(|ih| !live.contains(ih))
             .copied()
@@ -296,7 +296,7 @@ impl Store {
         }
         report.records = drop_records.len();
         // Kept failed attempts of the IHs that go, and of the records that go.
-        let dead_set: BTreeSet<Id> = dead.iter().copied().collect();
+        let dead_set: BTreeSet<Ih> = dead.iter().copied().collect();
         let mut attempts: BTreeSet<String> =
             drop_records.iter().filter_map(|(_, f)| f.clone()).collect();
         for (ih, _, rel) in self.list_failed()? {
@@ -306,7 +306,7 @@ impl Store {
         }
         attempts.retain(|rel| self.root().join(rel).exists());
         report.attempts = attempts.len();
-        let logs: Vec<(Id, u64)> = self
+        let logs: Vec<(Log, u64)> = self
             .all_logs()?
             .into_iter()
             .filter(|(l, _)| !kept_logs.contains(l))
@@ -322,7 +322,7 @@ impl Store {
         for (wt, h) in &histories {
             self.mark_gaps(wt.as_deref(), h, &keep, now_ms)?;
         }
-        let still: BTreeSet<Id> = histories
+        let still: BTreeSet<Snap> = histories
             .iter()
             .flat_map(|(_, h)| {
                 h.iter()
@@ -369,7 +369,7 @@ impl Store {
         &self,
         wt: Option<&str>,
         h: &[HistoryEntry],
-        keep: &BTreeMap<Id, BTreeSet<Keep>>,
+        keep: &BTreeMap<Snap, BTreeSet<Keep>>,
         now_ms: i64,
     ) -> Result<()> {
         let dir = self.root().join(Self::history_dir(wt));

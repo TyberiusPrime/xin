@@ -14,7 +14,7 @@ use serde_with::serde_as;
 
 use crate::canon::Value;
 use crate::codec::{from_slice, to_value};
-use crate::hash::{Id, Log, Oh, SHARD_CHARS};
+use crate::hash::{Log, Oh, SHARD_CHARS};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
 use crate::store::{Result, Store, StoreError};
@@ -111,7 +111,7 @@ pub enum ImportMode {
     /// A Nix GC root (`roots/nix/<basename>`) keeps it in the host's `/nix/store`.
     Rooted,
     /// A verbatim copy is a xin object.
-    Copied(Id),
+    Copied(Oh),
 }
 
 /// The record `n/<sh>/<basename>.json` of one imported Nix path.
@@ -141,9 +141,8 @@ struct NixImportRec {
     nix_refs: Vec<NixPath>,
     sigs: Vec<String>,
     mode: ModeRec,
-    #[serde_as(as = "Option<Oh>")]
     #[serde(default)]
-    oh: Option<Id>,
+    oh: Option<Oh>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,7 +220,7 @@ pub struct NixArchive {
     /// When (unix ms).
     pub at_ms: i64,
     /// Nix's build log of `path`, in `l/`, if Nix had one (built here, or a binary cache's).
-    pub log: Option<Id>,
+    pub log: Option<Log>,
 }
 
 /// The record as written (`drv` is `null` when absent; `log` left out).
@@ -235,9 +234,8 @@ struct NixArchiveRec {
     sources: BTreeMap<String, NixPath>,
     paths: Vec<NixPath>,
     at_ms: i64,
-    #[serde_as(as = "Option<Log>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    log: Option<Id>,
+    log: Option<Log>,
 }
 
 impl From<NixArchive> for NixArchiveRec {
@@ -328,7 +326,7 @@ impl Store {
     }
 
     /// The Nix build logs the archive records of this store keep.
-    pub(crate) fn nix_archive_logs(&self) -> Result<BTreeSet<Id>> {
+    pub(crate) fn nix_archive_logs(&self) -> Result<BTreeSet<Log>> {
         let mut out = BTreeSet::new();
         for e in crate::keep::sharded_entries(self, "n")? {
             if e.file_name().to_string_lossy().ends_with(".archive.json")
@@ -344,7 +342,7 @@ impl Store {
     /// (D-106). The copy's NAR hash must be the one Nix reported. Its references must be
     /// imported already (a copied path's closure is copied with it, references first).
     /// Returns the object; a path that is already copied is left as it is.
-    pub fn copy_nix_import(&self, rec: &NixImport) -> Result<Id> {
+    pub fn copy_nix_import(&self, rec: &NixImport) -> Result<Oh> {
         if let Some(NixImport {
             mode: ImportMode::Copied(oh),
             ..
@@ -373,7 +371,7 @@ impl Store {
 
     /// The object `p` is copied to (D-106), if it is and the object is here: then it needs
     /// neither the host's Nix nor a root.
-    pub fn nix_copy(&self, p: &NixPath) -> Option<Id> {
+    pub fn nix_copy(&self, p: &NixPath) -> Option<Oh> {
         match self.nix_import(p) {
             Ok(Some(NixImport {
                 mode: ImportMode::Copied(oh),

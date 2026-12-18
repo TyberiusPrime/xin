@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
 use xin_sandbox::{BuildJob, Input, Ref};
-use xin_store::{HashKind, Id, Pass, Store, Value};
+use xin_store::{Ih, Oh, Pass, Snap, Store, Value};
 
 use crate::context::Ctx;
 use crate::format::snap8;
@@ -204,7 +204,7 @@ fn s<'a>(m: &'a Entry, k: &str) -> &'a str {
 }
 
 /// The job's entry: in `snap`, or its latest appearance in the history.
-fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
+fn entry(store: &Store, job: &str, snap: Option<&Snap>) -> Res<(Snap, Entry)> {
     match snap {
         Some(snap) => match jobs(store, snap)?.1.remove(job) {
             Some(j) => Ok((*snap, j)),
@@ -224,13 +224,13 @@ fn entry(store: &Store, job: &str, snap: Option<&Id>) -> Res<(Id, Entry)> {
     }
 }
 
-fn outputs(j: &Entry) -> BTreeMap<String, Id> {
+fn outputs(j: &Entry) -> BTreeMap<String, Oh> {
     let Some(Value::Object(o)) = j.get("outputs") else {
         return BTreeMap::new();
     };
     o.iter()
         .filter_map(|(k, v)| match v {
-            Value::Str(x) => Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?)),
+            Value::Str(x) => Some((k.clone(), Oh::parse(x).ok()?)),
             _ => None,
         })
         .collect()
@@ -238,7 +238,7 @@ fn outputs(j: &Entry) -> BTreeMap<String, Id> {
 
 /// What an input is, from a snapshot's jobs: an object (`oh_…`) or a Nix path → the job
 /// (`job:output`) that has it.
-fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<String, String>> {
+fn producers(store: &Store, snap: &Snap) -> Res<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (id, j) in jobs(store, snap)?.1 {
         for (o, oh) in outputs(&j) {
@@ -260,11 +260,11 @@ fn producers(store: &Store, snap: &Id) -> Res<BTreeMap<String, String>> {
 
 /// The exports (D-61) of the snapshot's graph that have `job`. Empty when the graph can't be
 /// read: it is only said, not needed.
-fn exports_of(store: &Store, snap: &Id, job: &str) -> Vec<String> {
+fn exports_of(store: &Store, snap: &Snap, job: &str) -> Vec<String> {
     let graph = || -> Option<xin_graph::Graph> {
         let v = store.snapshot(snap).ok()?;
         let Value::Object(m) = v else { return None };
-        let oh = Id::parse_as(HashKind::Oh, s(&m, "graph")).ok()?;
+        let oh = Oh::parse(s(&m, "graph")).ok()?;
         let text = fs_err::read_to_string(store.object_path(&oh)).ok()?;
         xin_graph::parse(&text).ok()
     };
@@ -306,8 +306,8 @@ fn abs_path(p: &Path) -> String {
     }
 }
 
-fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Id, BuildJob)> {
-    let ih = parse_id(HashKind::Ih, s(j, "ih")).ok_or_else(|| -> xin_store::Report<crate::error::CliError> {
+fn the_recipe(store: &Store, j: &Entry, job: &str) -> Res<(Ih, BuildJob)> {
+    let ih = parse_id::<Ih>(s(j, "ih")).ok_or_else(|| -> xin_store::Report<crate::error::CliError> {
         let state = s(j, "state");
         match state {
             "resolved" | "fetched" | "ingested" | "written" | "referenced" => err!("{job} is a leaf ({state}): no script; `xin job log {}` says where it came from", xin_graph::shell_word(job)),
@@ -458,7 +458,7 @@ fn script_file<'a>(script: &'a str, recipe: &BuildJob) -> Option<(&'a str, Optio
 }
 
 /// An execution record's fields, as an object.
-fn records(store: &Store, ih: &Id) -> Res<Vec<Entry>> {
+fn records(store: &Store, ih: &Ih) -> Res<Vec<Entry>> {
     let mut runs: Vec<Entry> = store
         .exec_records(ih)
         .pass()?
@@ -516,7 +516,7 @@ impl Column {
 
 /// `xin job show <job>`: what the job is (its recipe, with inputs named by job) and what
 /// happened to it.
-pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()> {
+pub fn show(store: &Store, job: &str, snap: Option<&Snap>, how: ShowAs) -> Res<()> {
     let (snap, j) = match entry(store, job, snap) {
         Ok(x) => x,
         Err(e) => match crate::snapshot::hosts(store, job, snap)? {
@@ -816,7 +816,7 @@ pub fn show(store: &Store, job: &str, snap: Option<&Id>, how: ShowAs) -> Res<()>
 
 /// `xin job show <host>` for a fork host's id (D-91): each of its hosts (one per CPU count),
 /// its latest start and the script that runs its prelude.
-fn show_hosts(store: &Store, host: &str, ids: &[Id], how: ShowAs) -> Res<()> {
+fn show_hosts(store: &Store, host: &str, ids: &[Ih], how: ShowAs) -> Res<()> {
     let mut hosts = Vec::new();
     for ih in ids {
         let recipe = match store.recipe(ih).pass()? {
@@ -928,7 +928,7 @@ pub fn enter(
     store: &Store,
     sup: &xin_sandbox::Supervisor,
     what: &str,
-    snap: Option<&Id>,
+    snap: Option<&Snap>,
 ) -> Res<ExitCode> {
     let found = match snap {
         Some(_) => Some(entry(store, what, snap)?),

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use xin_sandbox::Ref;
-use xin_store::{ClaimOutcome, Id, LockFile, Pass, Report, StoreError, passed_as};
+use xin_store::{ClaimOutcome, Ih, LockFile, Pass, Report, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Queued, Work};
@@ -35,7 +35,7 @@ pub struct Check {
 #[derive(Clone, Debug)]
 pub struct CheckJob {
     /// The IH whose result is checked (the snapshot's).
-    pub ih: Id,
+    pub ih: Ih,
     /// The attached store its result is placed in (D-43), whose claim it is checked against.
     pub placed: Option<String>,
     /// The order: lower first, when CPUs are short. A job of a group in which a check found a
@@ -246,7 +246,7 @@ fn refetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) 
 }
 
 /// Whether some store has a claim for `ih` (its outputs may be gone).
-fn has_claim(cx: &Context, ih: &Id) -> Result<bool, Report<EvalError>> {
+fn has_claim(cx: &Context, ih: &Ih) -> Result<bool, Report<EvalError>> {
     if cx.store.lookup(ih).pass()?.is_some() {
         return Ok(true);
     }

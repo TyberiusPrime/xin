@@ -21,8 +21,8 @@ use serde_with::serde_as;
 use fs_err as fs;
 
 use xin_store::{
-    CanonBytes, Capture, ClaimOutcome, Digest, Forbidden, HashKind, Id, NixPath, ScanSpec, Stage,
-    Store, StoreError, Value, from_value, to_value,
+    CanonBytes, Capture, ClaimOutcome, Digest, Forbidden, Ih, Log, NixPath, Oh, ScanSpec, Snap,
+    Stage, Store, StoreError, Value, from_value, to_value,
 };
 use xin_store::{Pass, Passed, Report};
 
@@ -145,12 +145,12 @@ pub(crate) type Result<T, E = Report<ExecError>> = std::result::Result<T, E>;
 /// Something a job depends on: a xin object or an imported Nix store path (D-35).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ref {
-    Object(Id),
+    Object(Oh),
     Nix(NixPath),
 }
 
-impl From<Id> for Ref {
-    fn from(id: Id) -> Self {
+impl From<Oh> for Ref {
+    fn from(id: Oh) -> Self {
         Ref::Object(id)
     }
 }
@@ -178,9 +178,7 @@ impl<'de> Deserialize<'de> for Ref {
         if s.starts_with('/') {
             NixPath::new(&s).map(Ref::Nix).map_err(D::Error::custom)
         } else {
-            Id::parse_as(HashKind::Oh, &s)
-                .map(Ref::Object)
-                .map_err(D::Error::custom)
+            Oh::parse(&s).map(Ref::Object).map_err(D::Error::custom)
         }
     }
 }
@@ -313,7 +311,7 @@ pub struct BuildJob {
 }
 
 /// The identity record of a netbuild whose output is `oh` (D-83): its hash is the IH.
-pub fn netbuild_identity(oh: &Id) -> Value {
+pub fn netbuild_identity(oh: &Oh) -> Value {
     Value::object([
         ("v", Value::Int(1)),
         ("kind", Value::str("netbuild")),
@@ -322,8 +320,8 @@ pub fn netbuild_identity(oh: &Id) -> Value {
 }
 
 /// The IH of a netbuild whose output is `oh` (D-83).
-pub fn netbuild_ih(oh: &Id) -> Id {
-    netbuild_identity(oh).encode_with_id(HashKind::Ih).1
+pub fn netbuild_ih(oh: &Oh) -> Ih {
+    netbuild_identity(oh).encode_with_id::<Ih>().1
 }
 
 /// The recipe of a build job (the shape that is hashed).
@@ -509,7 +507,7 @@ pub struct Hints {
     /// Extra strings that must not appear in outputs (project root, `$HOME`, …).
     pub forbidden: Vec<Forbidden>,
     /// The snapshot the job was started for (D-53).
-    pub snapshot: Option<Id>,
+    pub snapshot: Option<Snap>,
     /// Set to stop the job: it is killed and reported as [`Failure::Cancelled`] (D-53).
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Trace which files the job opens and executes (D-57): `accessed` in the record.
@@ -519,7 +517,7 @@ pub struct Hints {
     pub deadlock_after: Option<Duration>,
     /// A netbuild's expected output (D-83): from the graph or the lock. A different one
     /// is [`Failure::Mismatch`].
-    pub expected: Option<Id>,
+    pub expected: Option<Oh>,
     /// A job with a prelude (D-91): its parts, and the host to fork it from.
     pub fork: Option<ForkHint>,
     /// The reproducibility check that runs it again (D-93): its session, `check` in the
@@ -555,15 +553,15 @@ pub enum Failure {
     InputChanged(String),
     /// A netbuild's output is not the expected one (D-83).
     Mismatch {
-        expected: Id,
-        got: Id,
+        expected: Oh,
+        got: Oh,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Built {
-        outputs: BTreeMap<String, Id>,
+        outputs: BTreeMap<String, Oh>,
         claim: ClaimOutcome,
     },
     Failed(Failure),
@@ -571,14 +569,14 @@ pub enum Status {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    pub ih: Id,
+    pub ih: Ih,
     pub status: Status,
     pub usage: Usage,
     pub wall: Duration,
     /// Store-relative path of the execution record.
     pub record: String,
-    pub stdout: Id,
-    pub stderr: Id,
+    pub stdout: Log,
+    pub stderr: Log,
     /// Store-relative path of the kept failed outputs (`failed/<ih-prefix>/<attempt>`, D-79).
     pub failed: Option<String>,
     /// Captured absolute paths (at most [`xin_store::MAX_CAPTURES`]) and their total.
@@ -608,7 +606,7 @@ impl From<ExitStatus> for Exit {
 #[derive(Debug)]
 pub(crate) struct Prepared {
     pub(crate) spec: SandboxSpec,
-    pub(crate) closure: BTreeSet<Id>,
+    pub(crate) closure: BTreeSet<Oh>,
     pub(crate) nix_closure: BTreeSet<NixPath>,
     _scratch: Stage,
     _etc: Stage,
@@ -1223,7 +1221,7 @@ pub fn run_build_into(
                     .pass()?;
             }
             let claim = target.claim(&ih, &outputs, None).pass()?;
-            let outs: Vec<Id> = outputs.values().copied().collect();
+            let outs: Vec<Oh> = outputs.values().copied().collect();
             if !store.glue_closure(target, &outs).pass()? {
                 return Err(Report::new(ExecError::Invalid(format!(
                     "outputs placed into {} vanished",
@@ -1410,7 +1408,7 @@ fn import_nix_into(
     store: &Store,
     target: &Store,
     job: &BuildJob,
-    closure: &BTreeSet<Id>,
+    closure: &BTreeSet<Oh>,
 ) -> Result<(), Report<crate::NixError>> {
     let mut paths: BTreeSet<NixPath> = job
         .all_refs()
@@ -1475,7 +1473,7 @@ pub fn enter_failed(
 /// The job a recipe in `d/` describes.
 /// The job behind `ih`: its recipe in `d/`; for a netbuild (whose `d/` entry is its identity,
 /// D-83), the recipe its latest run here recorded.
-pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
+pub fn stored_job(store: &Store, ih: &Ih) -> Result<BuildJob> {
     let missing = || ExecError::Invalid(format!("the recipe of {ih} is not in this store"));
     let v = store.recipe(ih).pass()?.ok_or_else(missing)?;
     let is_identity = matches!(&v, Value::Object(m) if m.get("kind") == Some(&Value::str("netbuild")) && !m.contains_key("builder"));
@@ -1489,7 +1487,7 @@ pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
         .rev()
         .find_map(|(_, rec)| match rec {
             Value::Object(m) => match m.get("recipe") {
-                Some(Value::Str(r)) => Id::parse_as(HashKind::Ih, r).ok(),
+                Some(Value::Str(r)) => Ih::parse(r).ok(),
                 _ => None,
             },
             _ => None,
@@ -1508,8 +1506,8 @@ pub fn stored_job(store: &Store, ih: &Id) -> Result<BuildJob> {
 pub fn enter_built(
     store: &Store,
     sup: &Supervisor,
-    ih: &Id,
-    built: &BTreeMap<String, Id>,
+    ih: &Ih,
+    built: &BTreeMap<String, Oh>,
     argv: Option<Vec<OsString>>,
 ) -> Result<ExitStatus> {
     let job = stored_job(store, ih)?;
@@ -1623,16 +1621,16 @@ fn enter(
 }
 
 struct ExecInfo<'a> {
-    ih: &'a Id,
+    ih: &'a Ih,
     hints: &'a Hints,
     cores_method: CoresMethod,
     usage: &'a Usage,
     wall: Duration,
     start: Timestamp,
     failure: &'a Option<Failure>,
-    outputs: &'a BTreeMap<String, Id>,
-    stdout: Id,
-    stderr: Id,
+    outputs: &'a BTreeMap<String, Oh>,
+    stdout: Log,
+    stderr: Log,
     failed: Option<&'a str>,
     captures: &'a [Capture],
     captures_total: u64,
@@ -1645,7 +1643,7 @@ struct ExecInfo<'a> {
 /// `fork` of an execution record: the host the job was forked from, and how it went.
 #[derive(Serialize)]
 struct ForkRef<'a> {
-    host: Id,
+    host: Ih,
     id: &'a str,
     outcome: &'a str,
 }
@@ -1655,10 +1653,10 @@ struct ForkRef<'a> {
 #[derive(Serialize)]
 struct ExecRecord<'a> {
     v: u32,
-    ih: &'a Id,
+    ih: &'a Ih,
     job_id: Option<&'a str>,
     group: Option<&'a str>,
-    snapshot: Option<Id>,
+    snapshot: Option<Snap>,
     check: Option<&'a str>,
     start_ms: i64,
     wall_ms: i64,
@@ -1670,7 +1668,7 @@ struct ExecRecord<'a> {
     scanner: &'a str,
     resources: Resources<'a>,
     logs: Logs,
-    outputs: Option<&'a BTreeMap<String, Id>>,
+    outputs: Option<&'a BTreeMap<String, Oh>>,
     failed: Option<&'a str>,
     captures: Vec<CaptureRecord<'a>>,
     captures_total: i64,
@@ -1685,7 +1683,7 @@ struct ExecRecord<'a> {
 enum Detail<'a> {
     Code(i32),
     Text(&'a str),
-    Mismatch { expected: Id, got: Id },
+    Mismatch { expected: Oh, got: Oh },
 }
 
 #[derive(Serialize)]
@@ -1717,8 +1715,8 @@ struct ResourcesUsed<'a> {
 
 #[derive(Serialize)]
 struct Logs {
-    stdout: Id,
-    stderr: Id,
+    stdout: Log,
+    stderr: Log,
 }
 
 #[serde_as]
@@ -1837,10 +1835,7 @@ fn accessed(seen: &Seen, job: &BuildJob, prep: &Prepared, nonce: &str) -> Value 
         if let Some(rest) = p.strip_prefix(objects.as_bytes()) {
             // <sh>/<hex>[/…]; `_out/…` (the outputs) is no input and doesn't parse.
             let hex = rest.split(|&b| b == b'/').nth(1)?;
-            let oh = Id::new(
-                HashKind::Oh,
-                Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?,
-            );
+            let oh = Oh::new(Digest::from_hex(std::str::from_utf8(hex).ok()?).ok()?);
             prep.closure.contains(&oh).then(|| oh.to_string())
         } else if let (Some(rest), Ref::Object(base)) = (p.strip_prefix(b"/xin-base"), &job.base) {
             below(rest).map(|_| base.to_string())
@@ -2037,7 +2032,7 @@ pub(crate) fn random_hex(n: usize) -> String {
 
 /// Build a base environment object (D-16) from a static busybox: `bin/busybox` plus
 /// one symlink per applet.
-pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result<Id> {
+pub fn ingest_busybox(store: &Store, busybox: &Path, applets: &[&str]) -> Result<Oh> {
     let st = store.stage().pass()?;
     let bin = st.payload().join("bin");
     fs::create_dir_all(&bin).pass()?;
@@ -2104,7 +2099,7 @@ mod tests {
 
     #[test]
     fn recipe_roundtrip() {
-        let oh = |s: &[u8]| Id::new(HashKind::Oh, Digest::of(s));
+        let oh = |s: &[u8]| Oh::new(Digest::of(s));
         let tool = NixPath::new("/nix/store/rcykw2a14017igsv3jnkvd66dyb8krn6-tool").unwrap();
         let job = BuildJob {
             base: oh(b"base").into(),

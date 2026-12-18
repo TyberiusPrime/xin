@@ -1136,3 +1136,21 @@ Format per entry:
   missing ingest path in a node nothing exports still fails the program.
 - **Refs:** D-61; `xin-graph/src/format.rs` (`Graph::target`, `topo_order`),
   `xin-graph/src/eval/run.rs`, `xin-py/py/xin/_core.py` (`State.resolve`, `State.graph`).
+
+## Does `HashKind` being an enum mean "match one kind, else error" everywhere?
+
+- **Q:** `HashKind` is an enum; doesn't that produce lots of "match just one kind, otherwise
+  panic/error" code?
+- **A:** No. Each kind is its own type: `Oh`, `Ih`, `Blob`, `Snap`, `Log`, `Lock`
+  (`xin_store::hash`). Store functions take the kind they mean (`object_path(&Oh)`,
+  `recipe(&Ih)`, `snapshot(&Snap)`, `read_log(&Log)`), so passing an `ih` where an `oh`
+  belongs doesn't compile. Reading one, from a string (`Oh::parse`) or in a serde record
+  (a field typed `Oh`), refuses another prefix with `IdError::WrongKind`. Nothing matches on a
+  kind to pick one out. The untyped `Id` (with `HashKind`) is left only where several kinds
+  are really accepted: `xin job log`'s hash-prefix lookup (an `oh_` or an `ih_`), and helpers
+  like `Value::id` and the CLI's `short`, which take any id. Generic code uses the `TypedId`
+  trait, e.g. `Value::encode_with_id::<Ih>()`.
+  Until 2026-12 ids were untyped and functions relied on parameter names; the switch found a
+  test that passed an `oh` as an `ih`.
+- **Refs:** D-25; `xin-store/src/hash.rs` (`TypedId`, `typed_ids!`), `xin-cli/src/log.rs`
+  (`find`).

@@ -16,7 +16,7 @@ use serde_json::Value as J;
 use serde_path_to_error::Segment;
 use xin_sandbox::fork::{Fork, Part};
 use xin_sandbox::{Arg, ArgPart, FetchSpec, Select, Unpack, split_script};
-use xin_store::{Digest, HashKind, Id, NixPath, Value};
+use xin_store::{Digest, NixPath, Oh, Value};
 
 pub const FORMAT_VERSION: u64 = 1;
 
@@ -265,7 +265,7 @@ pub struct BuildNode {
     /// A `netbuild` (D-83): network in the sandbox, one output, identified by it.
     pub net: bool,
     /// A netbuild's `drv.oh`: its expected output, pinned in the graph (D-83).
-    pub expect: Option<Id>,
+    pub expect: Option<Oh>,
     /// A netbuild's `meta.hosts` (D-121): the servers it asks, which it counts against as a
     /// fetch does. Not hashed.
     pub hosts: BTreeSet<String>,
@@ -393,7 +393,7 @@ pub struct Resources {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefExpr {
     Node { id: String, output: String },
-    Object(Id),
+    Object(Oh),
     Nix(NixPath),
 }
 
@@ -641,7 +641,7 @@ fn name_ok(n: &str) -> bool {
 
 fn parse_ref(at: &str, s: &str) -> Result<RefExpr> {
     if is_object_literal(s) {
-        return match Id::parse_as(HashKind::Oh, s) {
+        return match Oh::parse(s) {
             Ok(id) => Ok(RefExpr::Object(id)),
             Err(e) => invalid(at, e.to_string()),
         };
@@ -1573,7 +1573,7 @@ fn parse_node(
             }
             let expect = match &d.oh {
                 None => None,
-                Some(s) => match Id::parse_as(HashKind::Oh, s) {
+                Some(s) => match Oh::parse(s) {
                     Ok(oh) => Some(oh),
                     Err(_) => return invalid(at("oh"), "expected an object hash, oh_<64 hex>"),
                 },

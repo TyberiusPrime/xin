@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use xin_sandbox::fork::{Fork, HostSpec};
 use xin_sandbox::host::{self, Host, Phase};
 use xin_sandbox::{BuildJob, ForkHint, Limits, Supervisor};
-use xin_store::{Id, Report, Store, StoreError};
+use xin_store::{Ih, Report, Store, StoreError};
 
 use crate::sched::Admission;
 
@@ -67,18 +67,18 @@ pub struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    pub fn identity(&self) -> Id {
+    pub fn identity(&self) -> Ih {
         HostSpec::of(self.job, self.fork, self.cpus).identity()
     }
 }
 
 #[derive(Default)]
 pub struct Hosts {
-    by: HashMap<Id, Entry>,
+    by: HashMap<Ih, Entry>,
     /// Identities no host is started for again in this evaluation, and why.
-    refused: HashMap<Id, String>,
+    refused: HashMap<Ih, String>,
     /// Which identity each running task forks from.
-    tasks: HashMap<u64, Id>,
+    tasks: HashMap<u64, Ih>,
 }
 
 impl Hosts {
@@ -97,7 +97,7 @@ impl Hosts {
         admission: &mut Admission,
         task: u64,
         c: Candidate,
-        ih: Id,
+        ih: Ih,
         cpus: &[usize],
         plan: Plan,
         events: &mut dyn FnMut(HostEvent),
@@ -187,7 +187,7 @@ impl Hosts {
         &mut self,
         store: &Store,
         admission: &mut Admission,
-        needed: &dyn Fn(&Id, &str) -> bool,
+        needed: &dyn Fn(&Ih, &str) -> bool,
         events: &mut dyn FnMut(HostEvent),
     ) -> Result<(), Report<StoreError>> {
         let mut stop = vec![];
@@ -245,9 +245,9 @@ impl Hosts {
         &mut self,
         store: &Store,
         admission: &mut Admission,
-        wanted: &[Id],
+        wanted: &[Ih],
     ) -> Result<bool, Report<StoreError>> {
-        let idle: Vec<Id> = self
+        let idle: Vec<Ih> = self
             .by
             .iter()
             .filter(|(ih, e)| e.running == 0 && !wanted.contains(ih))
@@ -265,7 +265,7 @@ impl Hosts {
         store: &Store,
         admission: &mut Admission,
     ) -> Result<(), Report<StoreError>> {
-        let all: Vec<Id> = self.by.keys().copied().collect();
+        let all: Vec<Ih> = self.by.keys().copied().collect();
         let mut first = Ok(());
         for ih in all {
             if let Err(e) = self.stop(store, admission, &ih) {
@@ -279,7 +279,7 @@ impl Hosts {
         &mut self,
         store: &Store,
         admission: &mut Admission,
-        ih: &Id,
+        ih: &Ih,
     ) -> Result<(), Report<StoreError>> {
         let Some(e) = self.by.remove(ih) else {
             return Ok(());

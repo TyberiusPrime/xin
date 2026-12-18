@@ -22,7 +22,7 @@ use serde_with::serde_as;
 use crate::archive::TreeRec;
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, from_value, to_value};
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Blob, Digest, Oh};
 use crate::report::{Pass, io_kind, passed};
 use crate::seal::SealError;
 use crate::store::{Result, Store, StoreError};
@@ -219,20 +219,20 @@ struct StatCacheOut {
     v: i64,
     #[serde_as(as = "CanonBytes")]
     path: Vec<u8>,
-    oh: Id,
+    oh: Oh,
     #[serde_as(as = "Vec<(CanonBytes, _, _)>")]
-    files: Vec<(Vec<u8>, String, Id)>,
+    files: Vec<(Vec<u8>, String, Blob)>,
 }
 
 /// The stat cache of `src` (`oh`, `files`) as a [`Value`].
-pub(crate) fn stat_cache_value(src: &Path, oh: Id, files: &BTreeMap<Vec<u8>, FileStat>) -> Value {
+pub(crate) fn stat_cache_value(src: &Path, oh: Oh, files: &BTreeMap<Vec<u8>, FileStat>) -> Value {
     to_value(&StatCacheOut {
         v: 2,
         path: src.as_os_str().as_bytes().to_vec(),
         oh,
         files: files
             .iter()
-            .map(|(rel, f)| (rel.clone(), f.stat.clone(), Id::new(HashKind::Blob, f.blob)))
+            .map(|(rel, f)| (rel.clone(), f.stat.clone(), Blob::new(f.blob)))
             .collect(),
     })
     .expect("stat cache")
@@ -241,7 +241,7 @@ pub(crate) fn stat_cache_value(src: &Path, oh: Id, files: &BTreeMap<Vec<u8>, Fil
 /// A stat cache file (`cache/ingest/`, `cache/reference/`): the OH it was for, and its
 /// stat list. Missing or unreadable: nothing known; a damaged entry is skipped (it is
 /// read again).
-pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTreeMap<Vec<u8>, FileStat>) {
+pub(crate) fn read_stat_cache(path: &Path) -> (Option<Oh>, BTreeMap<Vec<u8>, FileStat>) {
     #[derive(Deserialize)]
     struct In {
         #[serde(default)]
@@ -257,15 +257,12 @@ pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTreeMap<Vec<u8>, Fil
     else {
         return (None, BTreeMap::new());
     };
-    let oh =
-        c.oh.and_then(|o| from_value::<Id>(&o).ok())
-            .filter(|id| id.kind == HashKind::Oh);
+    let oh = c.oh.and_then(|o| from_value::<Oh>(&o).ok());
     let files = c
         .files
         .iter()
         .filter_map(|e| {
-            let (rel, stat, blob) = from_value::<(Value, String, Id)>(e).ok()?;
-            (blob.kind == HashKind::Blob).then_some(())?;
+            let (rel, stat, blob) = from_value::<(Value, String, Blob)>(e).ok()?;
             Some((
                 rel.as_bytes().ok()?,
                 FileStat {
@@ -279,7 +276,7 @@ pub(crate) fn read_stat_cache(path: &Path) -> (Option<Id>, BTreeMap<Vec<u8>, Fil
 }
 
 /// The files of a committed object, from its manifest: path → (exec, `blob_` hash).
-fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
+fn manifest_files(store: &Store, oh: &Oh) -> HashMap<Vec<u8>, (bool, Digest)> {
     fn walk(t: &TreeRec, rel: &[u8], out: &mut HashMap<Vec<u8>, (bool, Digest)>) {
         match t {
             TreeRec::File { x, h: Some(h), .. } => {
@@ -311,13 +308,13 @@ fn manifest_files(store: &Store, oh: &Id) -> HashMap<Vec<u8>, (bool, Digest)> {
 impl Store {
     /// Ingest `src` (a file or directory; a symlink given as `src` is followed, symlinks
     /// inside a tree are kept as symlinks). Returns the object's OH.
-    pub fn ingest(&self, src: &Path) -> Result<(Id, Ingested)> {
+    pub fn ingest(&self, src: &Path) -> Result<(Oh, Ingested)> {
         self.ingest_from(src, &[])
     }
 
     /// [`Self::ingest`], but data that an attached store already has is glued in from
     /// there instead of copied (D-42).
-    pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Id, Ingested)> {
+    pub fn ingest_from(&self, src: &Path, attached: &[(String, Store)]) -> Result<(Oh, Ingested)> {
         let src = fs::canonicalize(src).pass()?;
         let key = Digest::of(src.as_os_str().as_bytes()).to_hex();
         let cache_path = self.root().join("cache/ingest").join(format!("{key}.json"));
@@ -351,7 +348,7 @@ impl Store {
     /// Stage `node` (the hashed tree at `src`) and commit it. Files `prev` (a committed
     /// object of this store, not a glue stub) has at the same path with the same content
     /// are hard-linked from it; the others are copied from `src`. Returns the committed OH.
-    fn stage_from_previous(&self, src: &Path, node: &Node, prev: Option<&Id>) -> Result<Id> {
+    fn stage_from_previous(&self, src: &Path, node: &Node, prev: Option<&Oh>) -> Result<Oh> {
         let prev = prev.filter(|p| self.has_object(p) && !self.is_glue(p));
         let reuse = prev.map(|p| manifest_files(self, p)).unwrap_or_default();
         let prev_root = prev.map(|p| self.object_path(p));

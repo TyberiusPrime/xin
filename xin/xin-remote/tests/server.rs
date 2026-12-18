@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use fs_err as fs;
 use xin_remote::{Remote, SecretKey, Server};
-use xin_store::{Digest, HashKind, Id, InitOptions, Store, Value};
+use xin_store::{Digest, Ih, InitOptions, Oh, Store, Value};
 
-fn ih(s: &str) -> Id {
-    Id::new(HashKind::Ih, Digest::of(s.as_bytes()))
+fn ih(s: &str) -> Ih {
+    Ih::new(Digest::of(s.as_bytes()))
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn lookups_are_signed_trusted_and_survive_a_dead_server() {
     let data = tmp.path().join("data.txt");
     fs::write(&data, "hello\n").unwrap();
     let (oh, _) = store.ingest_from(&data, &[]).unwrap();
-    let outputs: BTreeMap<String, Id> = [("out".to_owned(), oh)].into();
+    let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
     store.claim(&ih("job"), &outputs, None).unwrap();
 
     let key = SecretKey::generate("lab-1").unwrap();

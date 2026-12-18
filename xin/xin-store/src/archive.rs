@@ -19,7 +19,7 @@ use serde_with::serde_as;
 
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_value, to_value};
-use crate::hash::{Blob, Digest, HashKind, Id};
+use crate::hash::{Blob, Digest};
 use crate::report::{Pass, Passed, Report};
 use crate::tree::Node;
 
@@ -66,9 +66,8 @@ pub(crate) enum TreeRec {
         #[serde(default)]
         x: bool,
         size: u64,
-        #[serde_as(as = "Option<Blob>")]
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        h: Option<Id>,
+        h: Option<Blob>,
     },
     #[serde(rename = "l")]
     Symlink {
@@ -90,7 +89,7 @@ impl TreeRec {
             } => TreeRec::File {
                 x: *exec,
                 size: *size,
-                h: Some(Id::new(HashKind::Blob, *blob)),
+                h: Some(Blob::new(*blob)),
             },
             Node::Symlink { target, .. } => TreeRec::Symlink { to: target.clone() },
             Node::Dir { entries, .. } => TreeRec::Dir {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use xin_sandbox::Ref;
-use xin_store::{AttachedHit, Id, LockFile, Pass, Report, Store, Value};
+use xin_store::{AttachedHit, Ih, LockFile, Pass, Report, Store, Value};
 
 use super::build::{Ready, netbuild_key, netbuild_pin, netbuild_pin_value};
 use super::transfers::Transfers;
@@ -15,7 +15,7 @@ use super::{Context, EvalError, Hit, Status};
 pub(super) fn pin_netbuilds(
     lock: &mut LockFile,
     wave: &mut Vec<Ready>,
-    ihs: &mut HashMap<String, Id>,
+    ihs: &mut HashMap<String, Ih>,
 ) -> Vec<(Ready, Hit)> {
     let mut unpinned = Vec::new();
     for mut r in std::mem::take(wave) {
@@ -49,7 +49,7 @@ pub(super) fn lookup_wave(
     lazy: &HashSet<String>,
     transfers: &mut Transfers,
 ) -> Result<Vec<(Ready, Hit)>, Report<EvalError>> {
-    let ihs: Vec<Id> = wave.iter().map(|r| r.ih).collect();
+    let ihs: Vec<Ih> = wave.iter().map(|r| r.ih).collect();
     let local = cx.store.lookup_many(&ihs).pass()?;
     let usable = |r: &Ready| {
         local.get(&r.ih).is_some_and(|real| {
@@ -58,7 +58,7 @@ pub(super) fn lookup_wave(
                     && real.outputs.values().all(|oh| cx.store.available(oh)))
         })
     };
-    let mut rest: Vec<Id> = wave.iter().filter(|r| !usable(r)).map(|r| r.ih).collect();
+    let mut rest: Vec<Ih> = wave.iter().filter(|r| !usable(r)).map(|r| r.ih).collect();
     let mut elsewhere = BTreeSet::new();
     for (_, s) in cx.attached {
         if rest.is_empty() {
@@ -68,7 +68,7 @@ pub(super) fn lookup_wave(
         rest.retain(|ih| !found.contains_key(ih));
         elsewhere.extend(found.into_keys());
     }
-    let mut remote_hits: HashMap<Id, (usize, xin_remote::Hit)> = HashMap::new();
+    let mut remote_hits: HashMap<Ih, (usize, xin_remote::Hit)> = HashMap::new();
     let mut down = vec![];
     for (i, remote) in cx.remotes.iter().enumerate() {
         if rest.is_empty() {
@@ -86,7 +86,7 @@ pub(super) fn lookup_wave(
         remote_hits.extend(answer.hits.into_iter().map(|(ih, h)| (ih, (i, h))));
     }
     if !down.is_empty() {
-        let rest: BTreeSet<Id> = rest.into_iter().collect();
+        let rest: BTreeSet<Ih> = rest.into_iter().collect();
         let jobs: Vec<String> = wave
             .iter()
             .filter(|r| rest.contains(&r.ih))
@@ -192,7 +192,7 @@ pub(super) fn lookup_wave(
 }
 
 /// Whether `ih` has a successful traced run in `store` (D-57).
-fn traced(store: &Store, ih: &Id) -> Result<bool, Report<EvalError>> {
+fn traced(store: &Store, ih: &Ih) -> Result<bool, Report<EvalError>> {
     Ok(store.exec_records(ih).pass()?.iter().any(|(_, rec)| {
         matches!(rec, Value::Object(m) if m.get("status") == Some(&Value::str("ok"))
             && matches!(m.get("accessed"), Some(Value::Object(_))))

@@ -9,9 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xin_sandbox::place::{PlaceError, copy_result};
-use xin_store::{
-    GcOptions, GcReport, HashKind, Id, Pass, Passed, Report, Store, StoreError, Value,
-};
+use xin_store::{GcOptions, GcReport, Ih, Oh, Pass, Passed, Report, Store, StoreError, Value};
 
 use crate::eval::Status;
 use crate::format::{Graph, Node};
@@ -36,8 +34,8 @@ pub type StoreName = Option<String>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobLocation {
     pub job: String,
-    pub ih: Id,
-    pub outputs: BTreeMap<String, Id>,
+    pub ih: Ih,
+    pub outputs: BTreeMap<String, Oh>,
     /// Where the graph wants it (`meta.store`).
     pub wanted: StoreName,
     /// The stores that hold every output as a real object.
@@ -64,7 +62,7 @@ impl JobLocation {
 }
 
 /// A job's result: its IH and outputs.
-pub type JobResult = (Id, BTreeMap<String, Id>);
+pub type JobResult = (Ih, BTreeMap<String, Oh>);
 
 /// The latest result of each job: from the newest snapshot entry with an IH and outputs.
 pub fn latest_results(project: &Store) -> Result<BTreeMap<String, JobResult>> {
@@ -88,13 +86,13 @@ pub fn latest_results(project: &Store) -> Result<BTreeMap<String, JobResult>> {
             else {
                 continue;
             };
-            let Ok(ih) = Id::parse_as(HashKind::Ih, ih) else {
+            let Ok(ih) = Ih::parse(ih) else {
                 continue;
             };
-            let outputs: Option<BTreeMap<String, Id>> = outs
+            let outputs: Option<BTreeMap<String, Oh>> = outs
                 .iter()
                 .map(|(k, v)| match v {
-                    Value::Str(s) => Id::parse_as(HashKind::Oh, s).ok().map(|id| (k.clone(), id)),
+                    Value::Str(s) => Oh::parse(s).ok().map(|id| (k.clone(), id)),
                     _ => None,
                 })
                 .collect();
@@ -182,7 +180,7 @@ pub fn locations(
 
 /// The outputs the project wants kept in store `name` although it may have its own copy:
 /// those of jobs placed there whose latest result it holds (for its root there, D-42).
-pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -> Result<BTreeSet<Id>> {
+pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -> Result<BTreeSet<Oh>> {
     let latest = latest_results(project)?;
     Ok(graph
         .nodes
@@ -224,7 +222,7 @@ pub fn make_it_so(
         None
     };
     let mut done = MadeSo::default();
-    let mut elsewhere: BTreeMap<StoreName, BTreeSet<Id>> = BTreeMap::new();
+    let mut elsewhere: BTreeMap<StoreName, BTreeSet<Oh>> = BTreeMap::new();
     for loc in locations(project, stores, graph)? {
         let Some(to) = store_of(project, stores, &loc.wanted) else {
             done.skipped

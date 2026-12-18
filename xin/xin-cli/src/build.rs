@@ -14,7 +14,7 @@ use fs_err as fs;
 use xin_graph::eval::{Carried, EvalError, Version};
 use xin_graph::results::Live;
 use xin_graph::{Evaluation, Graph, Status};
-use xin_store::{Id, Pass, Report, Store};
+use xin_store::{Pass, Report, Snap, Store};
 
 use crate::context::{Ctx, LOCK, refresh_roots};
 use crate::error::Wrap;
@@ -775,7 +775,7 @@ impl Progress<'_> {
     }
 
     /// An interrupted version: how far it got, and what it left undone.
-    fn interrupted(&self, snap: Option<&Id>, eval: &Evaluation) {
+    fn interrupted(&self, snap: Option<&Snap>, eval: &Evaluation) {
         let open: Vec<&str> = eval
             .nodes
             .iter()
@@ -1107,14 +1107,14 @@ impl Progress<'_> {
 }
 
 /// `; snapshot <id>`, or nothing for a build for reads.
-fn snap_suffix(snap: Option<&Id>) -> String {
+fn snap_suffix(snap: Option<&Snap>) -> String {
     snap.map_or_else(String::new, |s| {
         format!("; snapshot {}", crate::format::snap8(s))
     })
 }
 
 /// A superseded version (`xin watch`): what it carried over.
-fn superseded(snap: Option<&Id>, eval: &Evaluation) {
+fn superseded(snap: Option<&Snap>, eval: &Evaluation) {
     let kept = eval
         .nodes
         .iter()
@@ -1220,7 +1220,7 @@ mod tests {
     /// `xin build -q` leaves out what was already there, never what did something (D-78).
     #[test]
     fn quiet_leaves_out() {
-        let ih = xin_store::Id::new(xin_store::HashKind::Ih, xin_store::Digest::of(b"x"));
+        let ih = xin_store::Ih::new(xin_store::Digest::of(b"x"));
         let cached = |from: Option<&str>| Status::Cached {
             ih,
             outputs: Default::default(),

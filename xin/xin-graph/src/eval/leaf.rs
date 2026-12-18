@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 
 use fs_err as fs;
 use xin_sandbox::{ExprInput, ExprSpec, NixSpec, Ref};
-use xin_store::{
-    HashKind, Id, LockFile, NixPath, Pass, Report, Store, StoreError, Value, passed_as,
-};
+use xin_store::{LockFile, NixPath, Oh, Pass, Report, Store, StoreError, Value, passed_as};
 
 use super::{Context, EvalError, NodeResult, Status, failed, out};
 use crate::format::Node;
@@ -76,7 +74,7 @@ pub(super) fn eval_leaf(
             ]);
             let pin = lock.get(&spec).and_then(|e| match &e.pin {
                 Value::Object(m) => match m.get("oh") {
-                    Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+                    Some(Value::Str(s)) => Oh::parse(s).ok(),
                     _ => None,
                 },
                 _ => None,
@@ -180,7 +178,7 @@ pub(super) fn eval_leaf(
 fn write_literal(
     store: &Store,
     files: &BTreeMap<String, (String, bool)>,
-) -> Result<(Id, bool), Report<EvalError>> {
+) -> Result<(Oh, bool), Report<EvalError>> {
     use std::os::unix::fs::PermissionsExt;
     let st = store.stage().pass()?;
     let root = st.payload();

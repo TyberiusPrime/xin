@@ -15,8 +15,8 @@
 //! - Bytes (`Vec<u8>`) as [`Value::bytes`] writes them (a string if UTF-8, else `{"b64": …}`):
 //!   `#[serde_as(as = "CanonBytes")]`, inside containers too (`Vec<CanonBytes>`,
 //!   `BTreeMap<_, CanonBytes>`), with `#[serde_with::serde_as]` on the type.
-//! - [`Id`] and [`NixPath`] are strings. A field that must be one kind of id checks the kind
-//!   itself ([`Id::parse_as`]), e.g. with `#[serde(deserialize_with = …)]`.
+//! - [`Id`], the typed ids ([`Oh`](crate::Oh), [`Ih`](crate::Ih), …) and [`NixPath`] are
+//!   strings. A typed id refuses another kind when read.
 //!
 //! Decoding errors name the place: `exec.argv[2]: invalid type: …` ([`CanonError::Field`]).
 
@@ -203,7 +203,7 @@ impl<'de> serde_with::DeserializeAs<'de, Vec<u8>> for CanonBytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::{Digest, HashKind};
+    use crate::hash::{Digest, Oh};
     use serde_with::serde_as;
 
     #[serde_as]
@@ -226,7 +226,7 @@ mod tests {
             name: "a".into(),
             note: None,
             count: 3,
-            id: Id::new(HashKind::Oh, Digest::of(b"x")),
+            id: Oh::new(Digest::of(b"x")).id(),
             argv: vec![b"sh".to_vec(), vec![0xff, 0]],
             env: [("K".to_owned(), b"v".to_vec())].into(),
         }

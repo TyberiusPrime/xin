@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Forbidden, Id, LockFile, Pass, Report, passed};
+use xin_store::{Forbidden, Ih, LockFile, Oh, Pass, Report, passed};
 
 use super::build::{Built, Ready, build_task, job_objects, netbuild_pin_value};
 use super::check::{self, CHECKED_COLD};
@@ -70,7 +70,7 @@ pub(super) enum Done {
     },
     /// An object and its closure from remote number `remote`.
     Download {
-        oh: Id,
+        oh: Oh,
         remote: usize,
         result: Result<Fetched, Report<FetchError>>,
     },
@@ -137,7 +137,7 @@ fn host_events<'c>(cx: &'c Context) -> impl FnMut(HostEvent) + 'c {
 }
 
 /// Which of `ohs` the project store can't give a job.
-fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Id>) -> BTreeSet<Id> {
+fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Oh>) -> BTreeSet<Oh> {
     ohs.filter(|oh| !cx.store.available(oh)).copied().collect()
 }
 
@@ -613,7 +613,7 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// Idle fork hosts no queued job needs give their memory back: whether one did.
     fn free_hosts(&mut self) -> bool {
-        let wanted: Vec<Id> = self.queued_hosts().collect();
+        let wanted: Vec<Ih> = self.queued_hosts().collect();
         match self.hosts.free(self.cx.store, &mut self.admission, &wanted) {
             Ok(freed) => freed,
             Err(e) => {
@@ -624,7 +624,7 @@ impl<'a, 'f> Engine<'a, 'f> {
     }
 
     /// The fork host identities of the queued builds.
-    fn queued_hosts(&self) -> impl Iterator<Item = Id> + '_ {
+    fn queued_hosts(&self) -> impl Iterator<Item = Ih> + '_ {
         self.queue.iter().filter_map(|q| match &q.work {
             Work::Build(r) => r.host,
             Work::Leaf(_) => None,
@@ -816,9 +816,9 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     fn poll_hosts(&mut self) {
         let cx = self.cx;
-        let queued: HashSet<Id> = self.queued_hosts().collect();
+        let queued: HashSet<Ih> = self.queued_hosts().collect();
         let run = &self.run;
-        let needed = |ih: &Id, host: &str| queued.contains(ih) || run.host_pending(host);
+        let needed = |ih: &Ih, host: &str| queued.contains(ih) || run.host_pending(host);
         if let Err(e) =
             self.hosts
                 .poll(cx.store, &mut self.admission, &needed, &mut host_events(cx))
@@ -985,7 +985,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         task: u64,
         id: &str,
         result: NodeResult,
-        expected: BTreeMap<String, Id>,
+        expected: BTreeMap<String, Oh>,
         by: String,
     ) {
         let ours = self.run.tasks.remove(&task).is_some();

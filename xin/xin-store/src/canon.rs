@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Digest, Id, TypedId};
 
 /// Largest integer magnitude allowed in a record: 2^53 − 1.
 pub const MAX_SAFE_INT: i64 = (1 << 53) - 1;
@@ -70,8 +70,8 @@ impl Value {
         Value::Str(s.into())
     }
 
-    pub fn id(id: Id) -> Self {
-        Value::Str(id.to_string())
+    pub fn id(id: impl Into<Id>) -> Self {
+        Value::Str(id.into().to_string())
     }
 
     /// Build an object from `(key, value)` pairs. Later duplicates replace earlier ones.
@@ -129,10 +129,11 @@ impl Value {
         out
     }
 
-    /// Canonical bytes and the typed id (plain BLAKE3 of those bytes).
-    pub fn encode_with_id(&self, kind: HashKind) -> (Vec<u8>, Id) {
+    /// Canonical bytes and the typed id (plain BLAKE3 of those bytes), e.g.
+    /// `encode_with_id::<Ih>()`.
+    pub fn encode_with_id<K: TypedId>(&self) -> (Vec<u8>, K) {
         let bytes = self.encode();
-        let id = Id::new(kind, Digest::of(&bytes));
+        let id = K::new(Digest::of(&bytes));
         (bytes, id)
     }
 
@@ -285,6 +286,7 @@ fn encode_str(s: &str, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hash::Ih;
 
     fn canon(json: &str) -> String {
         String::from_utf8(Value::decode_lenient(json.as_bytes()).unwrap().encode()).unwrap()
@@ -409,9 +411,8 @@ mod tests {
     #[test]
     fn record_id_is_plain_blake3_of_bytes() {
         let v = Value::object([("v", Value::Int(1))]);
-        let (bytes, id) = v.encode_with_id(HashKind::Ih);
+        let (bytes, id) = v.encode_with_id::<Ih>();
         assert_eq!(bytes, br#"{"v":1}"#);
         assert_eq!(id.digest, Digest::of(br#"{"v":1}"#));
-        assert_eq!(id.kind, HashKind::Ih);
     }
 }

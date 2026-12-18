@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
-use xin_store::Id;
+use xin_store::{Id, Oh, Snap};
 
 pub(crate) use xin_store::history::utc;
 
@@ -168,22 +168,22 @@ fn terminal_width() -> Option<usize> {
 }
 
 /// A hash as the output shows it: its first 12 hex digits.
-pub(crate) fn short(id: &Id) -> String {
-    id.digest.to_hex()[..12].to_owned()
+pub(crate) fn short(id: &(impl Into<Id> + Copy)) -> String {
+    (*id).into().digest.to_hex()[..12].to_owned()
 }
 
 /// A snapshot as `xin snapshot list` shows it: 8 hex digits, which every command accepts.
-pub(crate) fn snap8(snap: &Id) -> String {
+pub(crate) fn snap8(snap: &Snap) -> String {
     snap.digest.to_hex()[..8].to_owned()
 }
 
 /// A job's outputs: the hash for a single `out`, else `name=hash` each.
-pub(crate) fn outs(o: &BTreeMap<String, Id>) -> String {
+pub(crate) fn outs(o: &BTreeMap<String, Oh>) -> String {
     match o.iter().collect::<Vec<_>>()[..] {
         [(name, oh)] if name == "out" => short(oh),
         ref all => all
             .iter()
-            .map(|(n, oh)| format!("{n}={}", short(oh)))
+            .map(|(n, oh)| format!("{n}={}", short(*oh)))
             .collect::<Vec<_>>()
             .join(" "),
     }

@@ -17,7 +17,7 @@ use serde_with::serde_as;
 use crate::archive::TreeRec;
 use crate::canon::{CanonError, Value};
 use crate::codec::{CanonBytes, from_slice, to_value};
-use crate::hash::{Digest, HashKind, Id, IdError, Ih, Oh, SHARD_CHARS};
+use crate::hash::{Digest, IdError, Ih, Log, Oh, SHARD_CHARS};
 use crate::nix::NixPath;
 use crate::place::{
     Content, Opts, place_atomically_first_wins, place_atomically_overwrite, write_new,
@@ -96,7 +96,7 @@ pub enum StoreError {
     #[error(
         "object references {0}, which is not committed in this store (a store must hold everything its objects reference)"
     )]
-    MissingRef(Id),
+    MissingRef(Oh),
     #[error("object references Nix path {0}, which is not imported into this store")]
     NixNotImported(NixPath),
     #[error("{path}: the copy's NAR hash is {got}, but Nix reports {expected}; not imported")]
@@ -106,7 +106,7 @@ pub enum StoreError {
         got: String,
     },
     #[error("realisation output {0} is not committed in this store")]
-    OutputNotCommitted(Id),
+    OutputNotCommitted(Oh),
     #[error("{path}: corrupt record: {why}")]
     Corrupt { path: PathBuf, why: String },
     #[error(transparent)]
@@ -221,7 +221,7 @@ impl Header {
 /// What happened when an object was committed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Committed {
-    pub oh: Id,
+    pub oh: Oh,
     pub node: Node,
     pub refs: BTreeSet<Digest>,
     pub nix_refs: BTreeSet<NixPath>,
@@ -238,14 +238,14 @@ pub enum ClaimOutcome {
     Same,
     /// A canonical claim with different outputs exists. Ours was stored as an
     /// alternate and the conflict marker is set.
-    Conflict { canonical: BTreeMap<String, Id> },
+    Conflict { canonical: BTreeMap<String, Oh> },
 }
 
 /// Where an object came from (D-37).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Producer {
     /// A job whose (canonical or alternate) claim names the object.
-    Job(Id),
+    Job(Ih),
     /// Ingested from this path.
     Ingest { path: Vec<u8>, first_seen: i64 },
 }
@@ -253,7 +253,7 @@ pub enum Producer {
 /// A realisation as seen by readers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Realisation {
-    pub outputs: BTreeMap<String, Id>,
+    pub outputs: BTreeMap<String, Oh>,
     pub conflicted: bool,
 }
 
@@ -470,31 +470,31 @@ impl Store {
         Ok(self.lease.as_ref().ok_or(StoreError::ReadOnly)?)
     }
 
-    pub fn object_path(&self, oh: &Id) -> PathBuf {
+    pub fn object_path(&self, oh: &Oh) -> PathBuf {
         self.root.join("o").join(oh.digest.sharded_path())
     }
 
-    pub fn manifest_path(&self, oh: &Id) -> PathBuf {
+    pub fn manifest_path(&self, oh: &Oh) -> PathBuf {
         self.root
             .join("m")
             .join(format!("{}.json", oh.digest.sharded_path()))
     }
 
     /// The file holding the tree of `oh`'s manifest (D-94).
-    pub fn tree_path(&self, oh: &Id) -> PathBuf {
+    pub fn tree_path(&self, oh: &Oh) -> PathBuf {
         self.root
             .join("m")
             .join(format!("{}.tree", oh.digest.sharded_path()))
     }
 
-    pub(crate) fn claim_path(&self, ih: &Id) -> PathBuf {
+    pub(crate) fn claim_path(&self, ih: &Ih) -> PathBuf {
         self.root
             .join("r")
             .join(format!("{}.json", ih.digest.sharded_path()))
     }
 
     /// An object exists iff its manifest exists (§4.4).
-    pub fn has_object(&self, oh: &Id) -> bool {
+    pub fn has_object(&self, oh: &Oh) -> bool {
         // The manifest commits it; the object must still be there too (someone may have
         // deleted it by hand: then it is absent, and committing it again puts it back).
         self.manifest_path(oh).exists() && fs::symlink_metadata(self.object_path(oh)).is_ok()
@@ -502,7 +502,7 @@ impl Store {
 
     /// The partial download of `oh` (D-51), locked for us: waits while another process
     /// downloads it (check [`Store::has_object`] afterwards).
-    pub fn partial(&self, oh: &Id) -> Result<Partial> {
+    pub fn partial(&self, oh: &Oh) -> Result<Partial> {
         let dir = self.partials_dir()?;
         let lock_path = dir.join(format!("{}.lock", oh.digest.to_hex()));
         let lock = fs::OpenOptions::new()
@@ -616,7 +616,7 @@ impl Store {
 
         // 3. Closure check.
         for r in &refs {
-            let rid = Id::new(HashKind::Oh, *r);
+            let rid = Oh::new(*r);
             if !self.available(&rid)
                 && let Some(from) = from
                 && from.available(&rid)
@@ -691,18 +691,18 @@ impl Store {
     }
 
     /// Is `o/<sh>/<hex>` a glue stub: a symlink to the object in another store (D-10)?
-    pub fn is_glue(&self, oh: &Id) -> bool {
+    pub fn is_glue(&self, oh: &Oh) -> bool {
         fs::symlink_metadata(self.object_path(oh)).is_ok_and(|m| m.file_type().is_symlink())
     }
 
     /// Committed here, or reachable through a glue stub.
-    pub fn available(&self, oh: &Id) -> bool {
+    pub fn available(&self, oh: &Oh) -> bool {
         self.has_object(oh) || (self.is_glue(oh) && self.glue_store_root(oh).is_some())
     }
 
     /// The physical directory to bind-mount for `oh`: glue stubs are resolved, because
     /// their absolute targets do not exist inside the sandbox.
-    pub fn mount_source(&self, oh: &Id) -> Result<PathBuf> {
+    pub fn mount_source(&self, oh: &Oh) -> Result<PathBuf> {
         let p = self.object_path(oh);
         if self.is_glue(oh) {
             Ok(fs::canonicalize(&p).pass()?)
@@ -713,7 +713,7 @@ impl Store {
 
     /// Nix's NAR hash of an object (SRI, `sha256-…`), for passing it to a Nix evaluation as a
     /// locked tree (D-84). Cached in `cache/nar/` per OH: an object never changes.
-    pub fn object_nar_hash(&self, oh: &Id) -> Result<String> {
+    pub fn object_nar_hash(&self, oh: &Oh) -> Result<String> {
         let cached = self.root.join("cache/nar").join(oh.digest.sharded_path());
         if let Ok(h) = fs::read_to_string(&cached)
             && h.starts_with("sha256-")
@@ -729,7 +729,7 @@ impl Store {
 
     /// Root of the store a glue stub points into (`<root>/o/<sh>/<hex>`), if it is one
     /// and the target object is committed there.
-    pub(crate) fn glue_store_root(&self, oh: &Id) -> Option<PathBuf> {
+    pub(crate) fn glue_store_root(&self, oh: &Oh) -> Option<PathBuf> {
         let target = fs::canonicalize(self.object_path(oh)).ok()?;
         let root = target.parent()?.parent()?.parent()?.to_owned();
         root.join("m")
@@ -740,7 +740,7 @@ impl Store {
 
     /// Create a glue stub for an object committed in `other` (D-10). Stubs are
     /// machine-local; `xin store attach` rewrites them when a store moves.
-    pub fn add_glue(&self, oh: &Id, other: &Store) -> Result<()> {
+    pub fn add_glue(&self, oh: &Oh, other: &Store) -> Result<()> {
         if self.header.shared {
             return Err(Report::new(StoreError::Invalid(format!(
                 "{}: a shared store must be closure-complete; it can't hold glue stubs",
@@ -763,7 +763,7 @@ impl Store {
     /// Keep a failed output for inspection: `failed/<ih-prefix>/<attempt>/<name>` (D-34, D-79).
     /// It is made owner-writable again, so it can be entered and modified (`xin job enter`).
     /// Returns the store-relative path of the attempt directory.
-    pub fn keep_failed(&self, stage: Stage, ih: &Id, attempt: &str, name: &str) -> Result<String> {
+    pub fn keep_failed(&self, stage: Stage, ih: &Ih, attempt: &str, name: &str) -> Result<String> {
         let rel = format!("failed/{}/{attempt}", self.failed_name(ih)?);
         let dir = self.root.join(&rel);
         self.ensure_dir(&dir)?;
@@ -787,7 +787,7 @@ impl Store {
     /// Put an attempt's logs into its directory (`rel`, from [`Store::keep_failed`]):
     /// `stdout.log` and `stderr.log`, relative symlinks to the logs in `l/` (D-79). Output names
     /// are `[A-Za-z0-9_]+`, so these never clash with one.
-    pub fn link_failed_logs(&self, rel: &str, stdout: &Id, stderr: &Id) -> Result<()> {
+    pub fn link_failed_logs(&self, rel: &str, stdout: &Log, stderr: &Log) -> Result<()> {
         let up = "../".repeat(Path::new(rel).components().count());
         for (name, log) in [("stdout.log.zst", stdout), ("stderr.log.zst", stderr)] {
             let target = format!("{up}l/{}.zst", log.digest.sharded_path());
@@ -800,7 +800,7 @@ impl Store {
     /// one, named by the shortest prefix of the IH, at least 8 hex digits, that no other recipe
     /// in `d/` and no other directory in `failed/` shares. Created complete (its `ih` file in a
     /// stage, then renamed), so concurrent failures of one IH agree on it.
-    fn failed_name(&self, ih: &Id) -> Result<String> {
+    fn failed_name(&self, ih: &Ih) -> Result<String> {
         let base = self.root.join("failed");
         self.ensure_dir(&base)?;
         let hex = ih.digest.to_hex();
@@ -845,7 +845,7 @@ impl Store {
     }
 
     /// The directories in `failed/` and the IHs they hold (D-79); without an `ih` file, none.
-    fn failed_dirs(&self) -> Result<Vec<(String, Id)>> {
+    fn failed_dirs(&self) -> Result<Vec<(String, Ih)>> {
         let mut out = Vec::new();
         let Ok(dirs) = fs::read_dir(self.root.join("failed")) else {
             return Ok(out);
@@ -855,7 +855,7 @@ impl Store {
             let Ok(text) = fs::read_to_string(d.path().join(FAILED_IH)) else {
                 continue;
             };
-            let Ok(ih) = Id::parse_as(HashKind::Ih, text.trim()) else {
+            let Ok(ih) = Ih::parse(text.trim()) else {
                 continue;
             };
             out.push((d.file_name().to_string_lossy().into_owned(), ih));
@@ -864,7 +864,7 @@ impl Store {
     }
 
     /// The IH of a directory in `failed/` (`<name>`, D-79).
-    pub fn failed_ih(&self, name: &str) -> Result<Option<Id>> {
+    pub fn failed_ih(&self, name: &str) -> Result<Option<Ih>> {
         Ok(self
             .failed_dirs()?
             .into_iter()
@@ -873,7 +873,7 @@ impl Store {
     }
 
     /// Kept failures: (ih, attempt, store-relative path), oldest attempt first per ih.
-    pub fn list_failed(&self) -> Result<Vec<(Id, String, String)>> {
+    pub fn list_failed(&self) -> Result<Vec<(Ih, String, String)>> {
         let mut out = Vec::new();
         for (name, ih) in self.failed_dirs()? {
             let mut attempts: Vec<String> = fs::read_dir(self.root.join("failed").join(&name))
@@ -926,13 +926,13 @@ impl Store {
     /// Record "`ih` produced `outputs`" (§4.5, D-4). All outputs must be committed.
     pub fn claim(
         &self,
-        ih: &Id,
-        outputs: &BTreeMap<String, Id>,
+        ih: &Ih,
+        outputs: &BTreeMap<String, Oh>,
         exec: Option<&str>,
     ) -> Result<ClaimOutcome> {
         self.lease.as_ref().ok_or(StoreError::ReadOnly)?;
         for oh in outputs.values() {
-            if oh.kind != HashKind::Oh || !self.has_object(oh) {
+            if !self.has_object(oh) {
                 return Err(Report::new(StoreError::OutputNotCommitted(*oh)));
             }
         }
@@ -973,7 +973,7 @@ impl Store {
     }
 
     /// `p/<sh>/<oh>/<name>`: "this object was produced by …" (D-37). Write-once.
-    fn index_producer(&self, oh: &Id, name: &str, content: &[u8]) -> Result<()> {
+    fn index_producer(&self, oh: &Oh, name: &str, content: &[u8]) -> Result<()> {
         let dst = self
             .root
             .join("p")
@@ -983,7 +983,7 @@ impl Store {
     }
 
     /// Record that `oh` was ingested from `src` (D-37).
-    pub(crate) fn index_ingest(&self, oh: &Id, src: &Path) -> Result<()> {
+    pub(crate) fn index_ingest(&self, oh: &Oh, src: &Path) -> Result<()> {
         let name = format!(
             "ingest-{}.json",
             &Digest::of(src.as_os_str().as_bytes()).to_hex()[..32]
@@ -998,7 +998,7 @@ impl Store {
 
     /// What produced `oh` (D-37): the jobs (by IH) whose claims name it, and the paths
     /// it was ingested from. Follows a glue stub into the other store.
-    pub fn producers(&self, oh: &Id) -> Result<Vec<Producer>> {
+    pub fn producers(&self, oh: &Oh) -> Result<Vec<Producer>> {
         let mut roots = vec![self.root.clone()];
         if self.is_glue(oh)
             && let Some(other) = self.glue_store_root(oh)
@@ -1028,7 +1028,7 @@ impl Store {
                         first_seen: rec.first_seen,
                     });
                 } else if let Ok(d) = Digest::from_hex(&name) {
-                    let p = Producer::Job(Id::new(HashKind::Ih, d));
+                    let p = Producer::Job(Ih::new(d));
                     if !out.contains(&p) {
                         out.push(p);
                     }
@@ -1040,7 +1040,7 @@ impl Store {
     }
 
     /// Execution records of `ih`, oldest first: (store-relative path, record).
-    pub fn exec_records(&self, ih: &Id) -> Result<Vec<(String, Value)>> {
+    pub fn exec_records(&self, ih: &Ih) -> Result<Vec<(String, Value)>> {
         let rel_dir = format!("x/{}", ih.digest.sharded_path());
         let mut names: Vec<String> = match fs::read_dir(self.root.join(&rel_dir)) {
             Ok(it) => it
@@ -1068,13 +1068,13 @@ impl Store {
     }
 
     /// Where a log (`log_…`) is stored.
-    pub fn log_path(&self, log: &Id) -> PathBuf {
+    pub fn log_path(&self, log: &Log) -> PathBuf {
         self.root
             .join("l")
             .join(format!("{}.zst", log.digest.sharded_path()))
     }
 
-    fn record_conflict(&self, ih: &Id, record: &[u8], outputs_v: &Value) -> Result<()> {
+    fn record_conflict(&self, ih: &Ih, record: &[u8], outputs_v: &Value) -> Result<()> {
         let base = self.claim_path(ih);
         let alt = base
             .with_extension("alt")
@@ -1096,7 +1096,7 @@ impl Store {
 
     /// Look up many IHs at once (D-47): the shape every store tier answers, so that an
     /// evaluation asks each tier once per wave, not once per job. Locally, a `stat` each.
-    pub fn lookup_many(&self, ihs: &[Id]) -> Result<BTreeMap<Id, Realisation>> {
+    pub fn lookup_many(&self, ihs: &[Ih]) -> Result<BTreeMap<Ih, Realisation>> {
         let mut out = BTreeMap::new();
         for ih in ihs {
             if let Some(r) = self.lookup(ih)? {
@@ -1108,7 +1108,7 @@ impl Store {
 
     /// The alternate claims of `ih` (§4.5, D-4): the different outputs later builds gave,
     /// in no particular order.
-    pub fn alternates(&self, ih: &Id) -> Result<Vec<BTreeMap<String, Id>>> {
+    pub fn alternates(&self, ih: &Ih) -> Result<Vec<BTreeMap<String, Oh>>> {
         let dir = self.claim_path(ih).with_extension("alt");
         let it = match fs::read_dir(&dir) {
             Ok(it) => it,
@@ -1126,7 +1126,7 @@ impl Store {
     }
 
     /// Look up the canonical realisation of `ih`.
-    pub fn lookup(&self, ih: &Id) -> Result<Option<Realisation>> {
+    pub fn lookup(&self, ih: &Ih) -> Result<Option<Realisation>> {
         let path = self.claim_path(ih);
         let data = match fs::read(&path) {
             Ok(d) => d,
@@ -1141,7 +1141,7 @@ impl Store {
 
     /// Logical deletion (§6.2 phase 1): remove the manifest, then move the object
     /// aside within its shard directory. Works for any user with write access.
-    pub fn trash(&self, oh: &Id) -> Result<bool> {
+    pub fn trash(&self, oh: &Oh) -> Result<bool> {
         self.drop_reference_record(oh)?;
         for m in [self.manifest_path(oh), self.tree_path(oh)] {
             match fs::remove_file(&m) {
@@ -1165,11 +1165,11 @@ impl Store {
     /// that is kept itself; so within `ohs`, dependents may go with what they reference.
     /// Returned: for each of `ohs`, what keeps it (empty: removed, or with `dry_run` it would
     /// be). Claims that name them stay: a job whose output is gone runs again.
-    pub fn forget(&self, ohs: &BTreeSet<Id>, dry_run: bool) -> Result<BTreeMap<Id, Vec<Id>>> {
+    pub fn forget(&self, ohs: &BTreeSet<Oh>, dry_run: bool) -> Result<BTreeMap<Oh, Vec<Oh>>> {
         // Who refers to each of them, and what each of them refers to among them: one pass
         // over the manifests.
-        let mut referrers: BTreeMap<Id, Vec<Id>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
-        let mut within: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let mut referrers: BTreeMap<Oh, Vec<Oh>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
+        let mut within: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new();
         for e in crate::keep::sharded_entries(self, "m")? {
             let name = e.file_name();
             let Some(d) = name
@@ -1179,7 +1179,7 @@ impl Store {
             else {
                 continue;
             };
-            let other = Id::new(HashKind::Oh, d);
+            let other = Oh::new(d);
             if !self.has_object(&other) {
                 continue;
             }
@@ -1205,7 +1205,7 @@ impl Store {
         .unwrap_or_else(|e| match e {});
         let mut out = BTreeMap::new();
         for (oh, by) in referrers {
-            let keeping: Vec<Id> = by
+            let keeping: Vec<Oh> = by
                 .into_iter()
                 .filter(|o| !ohs.contains(o) || kept.contains(o))
                 .collect();
@@ -1222,7 +1222,7 @@ impl Store {
 
     /// A committed object's manifest. For a glue stub, it is read from the store the
     /// stub points into.
-    fn read_manifest(&self, oh: &Id) -> Result<(PathBuf, BTreeMap<String, Value>)> {
+    fn read_manifest(&self, oh: &Oh) -> Result<(PathBuf, BTreeMap<String, Value>)> {
         let path = self.meta_path(oh, "json");
         let data = fs::read(&path).pass()?;
         let Value::Object(m) = Value::decode_lenient(&data).pass()? else {
@@ -1235,7 +1235,7 @@ impl Store {
     }
 
     /// `m/<sh>/<hex>.<ext>` of `oh`: here, or in the store a glue stub points into.
-    fn meta_path(&self, oh: &Id, ext: &str) -> PathBuf {
+    fn meta_path(&self, oh: &Oh, ext: &str) -> PathBuf {
         let path = self
             .root
             .join("m")
@@ -1252,13 +1252,13 @@ impl Store {
 
     /// A committed object's manifest (§4.4) without its tree: size, file count, references.
     /// Also through a glue stub. The tree: [`Store::tree`].
-    pub fn manifest(&self, oh: &Id) -> Result<BTreeMap<String, Value>> {
+    pub fn manifest(&self, oh: &Oh) -> Result<BTreeMap<String, Value>> {
         Ok(self.read_manifest(oh)?.1)
     }
 
     /// A committed object's tree as its manifest describes it (`t`/`e`/`h` nodes, §4.4), read
     /// from its own file (D-94). Also through a glue stub.
-    pub fn tree_value(&self, oh: &Id) -> Result<Value> {
+    pub fn tree_value(&self, oh: &Oh) -> Result<Value> {
         let path = self.meta_path(oh, "tree");
         let corrupt = |why: &str| StoreError::Corrupt {
             path: path.clone(),
@@ -1277,7 +1277,7 @@ impl Store {
     }
 
     /// A committed object's tree (D-94). Its OH is not checked here: the file names it.
-    pub fn tree(&self, oh: &Id) -> Result<Node> {
+    pub fn tree(&self, oh: &Oh) -> Result<Node> {
         crate::archive::tree_from_value(&self.tree_value(oh)?).map_err(|e| {
             let why = e.to_string();
             e.change_context(StoreError::Corrupt {
@@ -1288,7 +1288,7 @@ impl Store {
     }
 
     /// The whole manifest, tree included, as remotes send it (D-49).
-    pub fn wire_manifest(&self, oh: &Id) -> Result<BTreeMap<String, Value>> {
+    pub fn wire_manifest(&self, oh: &Oh) -> Result<BTreeMap<String, Value>> {
         let mut m = self.manifest(oh)?;
         m.insert("tree".into(), self.tree_value(oh)?);
         Ok(m)
@@ -1298,7 +1298,7 @@ impl Store {
     /// the manifest, the commit marker (D-28, D-94). Both are deterministic, so a writer that
     /// finds either already there writes the same bytes. `tmp`: a directory of ours on the
     /// store's filesystem.
-    pub(crate) fn write_manifest(&self, oh: &Id, full: &Value) -> Result<()> {
+    pub(crate) fn write_manifest(&self, oh: &Oh, full: &Value) -> Result<()> {
         let (manifest, tree) = split_manifest(full)?;
         let mpath = self.manifest_path(oh);
         let mdir = mpath.parent().expect("sharded path");
@@ -1316,7 +1316,7 @@ impl Store {
     }
 
     /// A committed object's manifest, read as a `T` (the fields it needs).
-    fn read_manifest_as<T: serde::de::DeserializeOwned>(&self, oh: &Id) -> Result<T> {
+    fn read_manifest_as<T: serde::de::DeserializeOwned>(&self, oh: &Oh) -> Result<T> {
         let path = self.meta_path(oh, "json");
         Ok(
             from_slice(&fs::read(&path).pass()?).map_err(|e| StoreError::Corrupt {
@@ -1327,18 +1327,16 @@ impl Store {
     }
 
     /// The direct xin references of a committed object (its manifest's `refs`).
-    pub fn refs(&self, oh: &Id) -> Result<Vec<Id>> {
-        #[serde_as]
+    pub fn refs(&self, oh: &Oh) -> Result<Vec<Oh>> {
         #[derive(Deserialize)]
         struct R {
-            #[serde_as(as = "Vec<Oh>")]
-            refs: Vec<Id>,
+            refs: Vec<Oh>,
         }
         Ok(self.read_manifest_as::<R>(oh)?.refs)
     }
 
     /// The Nix paths a committed object references (its manifest's `nix_refs`).
-    pub fn nix_refs(&self, oh: &Id) -> Result<Vec<NixPath>> {
+    pub fn nix_refs(&self, oh: &Oh) -> Result<Vec<NixPath>> {
         #[derive(Deserialize)]
         struct R {
             nix_refs: Vec<NixPath>,
@@ -1347,13 +1345,13 @@ impl Store {
     }
 
     /// The runtime closure of `roots`: the roots plus everything reachable via `refs`.
-    pub fn closure(&self, roots: impl IntoIterator<Item = Id>) -> Result<BTreeSet<Id>> {
+    pub fn closure(&self, roots: impl IntoIterator<Item = Oh>) -> Result<BTreeSet<Oh>> {
         crate::walk::reach(roots, |oh| self.refs(oh))
     }
 
     /// Store a resolved recipe (hashed part) in `d/`; returns its IH (D-24).
-    pub fn put_recipe(&self, recipe: &Value) -> Result<Id> {
-        let (bytes, ih) = recipe.encode_with_id(HashKind::Ih);
+    pub fn put_recipe(&self, recipe: &Value) -> Result<Ih> {
+        let (bytes, ih) = recipe.encode_with_id::<Ih>();
         let dst = self
             .root
             .join("d")
@@ -1363,7 +1361,7 @@ impl Store {
     }
 
     /// Store an execution record (§4.6). Returns its path relative to the store root.
-    pub fn put_exec_record(&self, ih: &Id, record: &Value) -> Result<String> {
+    pub fn put_exec_record(&self, ih: &Ih, record: &Value) -> Result<String> {
         let rel = format!(
             "x/{}/{}-{}.json",
             ih.digest.sharded_path(),
@@ -1375,7 +1373,7 @@ impl Store {
     }
 
     /// The bytes of a log in `l/`, if it is there.
-    pub fn read_log_bytes(&self, id: &Id) -> Option<Vec<u8>> {
+    pub fn read_log_bytes(&self, id: &Log) -> Option<Vec<u8>> {
         let mut dec = zstd::Decoder::new(std::fs::File::open(self.log_path(id)).ok()?).ok()?;
         let mut buf = Vec::new();
         dec.read_to_end(&mut buf).ok()?;
@@ -1383,7 +1381,7 @@ impl Store {
     }
 
     ///read the log by it's l/ hash.
-    pub fn read_log(&self, id: &Id) -> Option<String> {
+    pub fn read_log(&self, id: &Log) -> Option<String> {
         let dec = &mut zstd::Decoder::new(std::fs::File::open(self.log_path(id)).ok()?).ok()?;
         let mut buf = Vec::new();
         dec.read_to_end(&mut buf).ok()?;
@@ -1393,10 +1391,10 @@ impl Store {
     /// Move a log file (written inside one of our stages) into `l/` (content-addressed).
     /// Logs are stored zstd compressed; the `log_` id is the hash of the uncompressed bytes.
     /// Placement is atomic (D-119).
-    pub fn put_log_file(&self, path: &Path) -> Result<Id> {
+    pub fn put_log_file(&self, path: &Path) -> Result<Log> {
         let mut h = blake3::Hasher::new();
         io::copy(&mut fs::File::open(path).pass()?, &mut h).pass()?;
-        let id = Id::new(HashKind::Log, Digest(*h.finalize().as_bytes()));
+        let id = Log::new(Digest(*h.finalize().as_bytes()));
         // Content-addressed: a log that is there already is the same log.
         let placed = self.place(&self.log_path(&id), Content::File(path), true);
         let _ = fs::remove_file(path);
@@ -1404,8 +1402,8 @@ impl Store {
     }
 
     /// Store `data` as a log in `l/` (zstd compressed; the id hashes the uncompressed bytes).
-    pub fn put_log(&self, data: &[u8]) -> Result<Id> {
-        let id = Id::new(HashKind::Log, Digest(*blake3::hash(data).as_bytes()));
+    pub fn put_log(&self, data: &[u8]) -> Result<Log> {
+        let id = Log::new(Digest(*blake3::hash(data).as_bytes()));
         self.place(&self.log_path(&id), Content::Bytes(data), true)
             .map(|_| id)
     }
@@ -1575,14 +1573,11 @@ pub(crate) struct V1<T> {
 }
 
 /// A claim as written (`exec` and `sig` are `null` when absent).
-#[serde_as]
 #[derive(Serialize, Deserialize)]
 struct ClaimRec {
     v: i64,
-    #[serde_as(as = "Ih")]
-    ih: Id,
-    #[serde_as(as = "BTreeMap<_, Oh>")]
-    outputs: BTreeMap<String, Id>,
+    ih: Ih,
+    outputs: BTreeMap<String, Oh>,
     by: ClaimBy,
     first_seen: i64,
     exec: Option<String>,
@@ -1597,11 +1592,9 @@ struct ClaimBy {
 }
 
 /// What readers of a claim need of it.
-#[serde_as]
 #[derive(Deserialize)]
 struct ClaimOutputs {
-    #[serde_as(as = "BTreeMap<_, Oh>")]
-    outputs: BTreeMap<String, Id>,
+    outputs: BTreeMap<String, Oh>,
 }
 
 /// The record `p/<sh>/<oh>/ingest-*.json`: where an object was ingested from (D-37).
@@ -1616,7 +1609,7 @@ struct IngestRec {
     first_seen: i64,
 }
 
-fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Id>> {
+fn parse_claim_outputs(path: &Path, data: &[u8]) -> Result<BTreeMap<String, Oh>> {
     let c: ClaimOutputs = from_slice(data).map_err(|e| StoreError::Corrupt {
         path: path.to_owned(),
         why: e.to_string(),
@@ -1631,11 +1624,11 @@ pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<
     #[derive(Serialize)]
     struct Manifest<'a> {
         v: i64,
-        oh: Id,
+        oh: Oh,
         size: u64,
         files: u64,
         tree: TreeRec,
-        refs: Vec<Id>,
+        refs: Vec<Oh>,
         nix_refs: &'a BTreeSet<NixPath>,
         abs_refs: [(); 0],
     }
@@ -1645,7 +1638,7 @@ pub fn manifest_value(node: &Node, refs: &BTreeSet<Digest>, nix_refs: &BTreeSet<
         size: node.total_size(),
         files: node.file_count(),
         tree: TreeRec::of_node(node),
-        refs: refs.iter().map(|d| Id::new(HashKind::Oh, *d)).collect(),
+        refs: refs.iter().map(|d| Oh::new(*d)).collect(),
         nix_refs,
         abs_refs: [],
     })

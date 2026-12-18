@@ -359,10 +359,10 @@ fn forget_refuses_referenced_objects() {
         )
         .unwrap()
         .oh;
-    let set = |ids: &[Id]| {
+    let set = |ids: &[Oh]| {
         ids.iter()
             .copied()
-            .collect::<std::collections::BTreeSet<Id>>()
+            .collect::<std::collections::BTreeSet<Oh>>()
     };
 
     assert_eq!(s.forget(&set(&[dep]), false).unwrap()[&dep], vec![user]);
@@ -467,9 +467,9 @@ fn claims() {
         .unwrap()
         .oh;
     let ih = Value::object([("v", Value::Int(1))])
-        .encode_with_id(HashKind::Ih)
+        .encode_with_id::<Ih>()
         .1;
-    let outs = |oh: Id| BTreeMap::from([("out".to_owned(), oh)]);
+    let outs = |oh: Oh| BTreeMap::from([("out".to_owned(), oh)]);
 
     assert_eq!(s.lookup(&ih).unwrap(), None);
     assert_eq!(s.claim(&ih, &outs(a), None).unwrap(), ClaimOutcome::New);
@@ -499,7 +499,7 @@ fn claims() {
     // Outputs must be committed first (ordering invariant, D-28).
     let ghost = Node::file(false, b"ghost").oh();
     let ih2 = Value::object([("v", Value::Int(2))])
-        .encode_with_id(HashKind::Ih)
+        .encode_with_id::<Ih>()
         .1;
     assert!(matches!(
         s.claim(&ih2, &outs(ghost), None).as_context(),
@@ -895,7 +895,7 @@ fn producers_index() {
         .commit(&{ stage_dir(&s, "same output") }, &ScanSpec::default())
         .unwrap()
         .oh;
-    let ih = |n: &[u8]| Id::new(HashKind::Ih, xin_store::Digest::of(n));
+    let ih = |n: &[u8]| Ih::new(xin_store::Digest::of(n));
     // Two different jobs with identical output (early cutoff), and a conflicting claim.
     s.claim(&ih(b"job1"), &[("out".into(), out)].into(), None)
         .unwrap();
@@ -930,7 +930,7 @@ fn producers_index() {
 
 /// Move HEAD to `snap` a little later than the last move: history orders its entries by their
 /// time in milliseconds, so two moves in the same millisecond would come out in either order.
-fn advance(s: &Store, snap: &Id) {
+fn advance(s: &Store, snap: &Snap) {
     std::thread::sleep(std::time::Duration::from_millis(2));
     s.advance_head(snap).unwrap();
 }
@@ -946,12 +946,11 @@ fn snapshots_history_bookmarks() {
     let b = s
         .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(2))]))
         .unwrap();
-    assert_eq!(a.kind, HashKind::Snap);
     advance(&s, &a);
     advance(&s, &b);
     advance(&s, &a); // e.g. a rollback: history keeps all three
     assert_eq!(s.head().unwrap(), Some(a));
-    let h: Vec<Id> = s.history().unwrap().iter().map(|e| e.snap).collect();
+    let h: Vec<Snap> = s.history().unwrap().iter().map(|e| e.snap).collect();
     assert_eq!(h, vec![a, b, a]);
     assert_eq!(
         s.snapshot_record(&b).unwrap(),
@@ -1000,7 +999,7 @@ fn snapshots_history_bookmarks() {
 fn gc_keeps_what_snapshots_need() {
     let tmp = tempfile::tempdir().unwrap();
     let s = new_store(tmp.path());
-    let claim = |marker: &str, refs: &[Id]| -> (Id, Id) {
+    let claim = |marker: &str, refs: &[Oh]| -> (Ih, Oh) {
         let st = s.stage().unwrap();
         let p = st.payload();
         fs::create_dir(&p).unwrap();
@@ -1037,7 +1036,7 @@ fn gc_keeps_what_snapshots_need() {
     fs::write(&data, "raw data\n").unwrap();
     let (ingested, _) = s.ingest(&data).unwrap();
     let graph = s.put_bytes_object(b"{\"xin\":1}").unwrap();
-    let job = |ih: Id, oh: Id| {
+    let job = |ih: Ih, oh: Oh| {
         Value::object([
             ("state", Value::str("built")),
             ("ih", Value::id(ih)),
@@ -1165,7 +1164,7 @@ fn shared_store(dir: &Path) -> Store {
 }
 
 /// Commit a directory object whose `data.tsv` holds `marker` and which references `refs`.
-fn commit_with_refs(s: &Store, marker: &str, refs: &[Id]) -> Id {
+fn commit_with_refs(s: &Store, marker: &str, refs: &[Oh]) -> Oh {
     let st = s.stage().unwrap();
     let p = st.payload();
     fs::create_dir(&p).unwrap();
@@ -1469,7 +1468,7 @@ fn clones_have_their_own_history() {
     let tmp = tempfile::tempdir().unwrap();
     let (proj, clone) = (tmp.path().join("p"), tmp.path().join("c"));
     let s = Store::init(&proj.join(".xin/store"), InitOptions::default()).unwrap();
-    let snap = |n: i64, oh: Option<Id>| {
+    let snap = |n: i64, oh: Option<Oh>| {
         let id = s
             .put_snapshot(&Value::object([("v", Value::Int(1)), ("n", Value::Int(n))]))
             .unwrap();
@@ -1557,13 +1556,7 @@ fn clones_have_their_own_history() {
 fn failed_dirs_are_short() {
     let tmp = tempfile::tempdir().unwrap();
     let s = Store::init(&tmp.path().join("store"), InitOptions::default()).unwrap();
-    let ih = |hex: &str| {
-        Id::parse_as(
-            HashKind::Ih,
-            &format!("ih_{hex}{}", "0".repeat(64 - hex.len())),
-        )
-        .unwrap()
-    };
+    let ih = |hex: &str| Ih::parse(&format!("ih_{hex}{}", "0".repeat(64 - hex.len()))).unwrap();
     // A recipe sharing 9 digits with the first IH.
     let (a, b, c) = (ih("a7a8fc301"), ih("a7a8fc3012"), ih("b0"));
     let shard = s.root().join("d/a7");

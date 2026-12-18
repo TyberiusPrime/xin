@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use fs_err as fs;
 use jiff::Timestamp;
 use serde::Serialize;
-use xin_store::{Id, Pass, Stage, Store, Value, to_value};
+use xin_store::{Ih, Log, Pass, Stage, Store, Value, to_value};
 
 use crate::bwrap::{self, Mount};
 use crate::cgroup::{JobCgroup, Limits, Supervisor, Usage};
@@ -111,7 +111,7 @@ impl Shared {
 #[derive(Debug)]
 pub struct Host {
     spec: HostSpec,
-    identity: Id,
+    identity: Ih,
     nonce: String,
     /// What its children bind from: host directory → index (`<root>/.host/<i>`).
     exposed: Vec<(PathBuf, bool)>,
@@ -135,8 +135,8 @@ pub struct HostRecord {
     pub outcome: Phase,
     pub ready_after: Option<Duration>,
     pub forked: u64,
-    pub stdout: Id,
-    pub stderr: Id,
+    pub stdout: Log,
+    pub stderr: Log,
 }
 
 impl Host {
@@ -225,7 +225,7 @@ impl Host {
         })
     }
 
-    pub fn identity(&self) -> Id {
+    pub fn identity(&self) -> Ih {
         self.identity
     }
 
@@ -585,7 +585,7 @@ pub(crate) fn write_parts(scratch: &Path, fork: &crate::fork::Fork) -> Result<()
 
 /// Whether a host of `identity` was found unsafe before (D-82): its prelude left threads
 /// running at the fork. Then no host of it is started again (the verdict is the prelude's).
-pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
+pub fn known_unsafe(store: &Store, identity: &Ih) -> Result<Option<String>> {
     Ok(store
         .exec_records(identity)
         .pass()?
@@ -604,7 +604,7 @@ pub fn known_unsafe(store: &Store, identity: &Id) -> Result<Option<String>> {
 
 #[allow(clippy::too_many_arguments)]
 fn host_record(
-    identity: &Id,
+    identity: &Ih,
     id: &str,
     start_wall: Timestamp,
     wall: Duration,
@@ -613,8 +613,8 @@ fn host_record(
     cpus: usize,
     forked: u64,
     usage: &Usage,
-    stdout: Id,
-    stderr: Id,
+    stdout: Log,
+    stderr: Log,
 ) -> Value {
     let ms = |d: Duration| d.as_millis().min(i64::MAX as u128) as i64;
     let int = |x: u64| x.min(xin_store::canon::MAX_SAFE_INT as u64) as i64;
@@ -636,7 +636,7 @@ fn host_record(
     struct Record<'a> {
         v: u32,
         kind: &'a str,
-        ih: &'a Id,
+        ih: &'a Ih,
         job_id: &'a str,
         start_ms: i64,
         wall_ms: i64,
@@ -646,7 +646,7 @@ fn host_record(
         cpus: i64,
         forked: i64,
         used: Used,
-        logs: BTreeMap<&'a str, Id>,
+        logs: BTreeMap<&'a str, Log>,
     }
     to_value(&Record {
         v: 1,

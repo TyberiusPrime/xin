@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
-use xin_store::{HashKind, HistoryEntry, Id, Pass, Store, Value};
+use xin_store::{HistoryEntry, Ih, Oh, Pass, Snap, Store, TypedId, Value};
 
 use crate::context::Ctx;
 use crate::format::utc;
@@ -239,13 +239,13 @@ fn bookmark(
 }
 
 /// A snapshot given on the command line (`--snap`), resolved.
-pub fn resolve_given(store: &Store, given: Option<&str>) -> Res<Option<Id>> {
+pub fn resolve_given(store: &Store, given: Option<&str>) -> Res<Option<Snap>> {
     given.map(|r| resolve_snap(store, r)).transpose()
 }
 
 /// `HEAD`, `HEAD~n` (n entries back in the history), a bookmark, or a snapshot hash
 /// prefix (`snap_…` or bare hex).
-pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
+pub fn resolve_snap(store: &Store, what: &str) -> Res<Snap> {
     if let Some(rest) = what.strip_prefix("HEAD") {
         let n: usize = match rest {
             "" => 0,
@@ -271,7 +271,7 @@ pub fn resolve_snap(store: &Store, what: &str) -> Res<Id> {
         .to_ascii_lowercase();
     if prefix.len() >= 4 && prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         // Any working directory's snapshot (D-68): a hash names it wherever it was built.
-        let mut found: Vec<Id> = store
+        let mut found: Vec<Snap> = store
             .all_history()
             .pass()?
             .into_iter()
@@ -310,7 +310,7 @@ fn short(id_str: &str) -> String {
     }
 }
 
-pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
+pub fn jobs(store: &Store, snap: &Snap) -> Res<(BTreeMap<String, Value>, Jobs)> {
     let v = store.snapshot(snap).pass()?;
     let m = obj(&v).context("snapshot is not an object")?.clone();
     let jobs = m
@@ -330,7 +330,7 @@ pub fn jobs(store: &Store, snap: &Id) -> Res<(BTreeMap<String, Value>, Jobs)> {
 /// `<job id>/<output>`.
 pub fn view(
     store: &Store,
-    snap: &Id,
+    snap: &Snap,
     dir: &Path,
     project: Option<&Path>,
     per_job: bool,
@@ -359,9 +359,7 @@ pub fn view(
                     let outs = job.get("outputs").and_then(obj).map(|o| {
                         o.iter()
                             .filter_map(|(k, v)| match v {
-                                Value::Str(x) => {
-                                    Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?))
-                                }
+                                Value::Str(x) => Some((k.clone(), Oh::parse(x).ok()?)),
                                 _ => None,
                             })
                             .collect()
@@ -395,12 +393,10 @@ pub fn view(
             for (id, job) in &jobs {
                 match job.get("outputs").and_then(obj) {
                     Some(o) => {
-                        let o: BTreeMap<String, Id> = o
+                        let o: BTreeMap<String, Oh> = o
                             .iter()
                             .filter_map(|(k, v)| match v {
-                                Value::Str(x) => {
-                                    Some((k.clone(), Id::parse_as(HashKind::Oh, x).ok()?))
-                                }
+                                Value::Str(x) => Some((k.clone(), Oh::parse(x).ok()?)),
                                 _ => None,
                             })
                             .collect();
@@ -466,21 +462,21 @@ pub fn view(
 }
 
 /// The graph of snapshot `snap`, parsed again.
-fn graph_of(store: &Store, snap: &Id) -> Option<xin_graph::Graph> {
+fn graph_of(store: &Store, snap: &Snap) -> Option<xin_graph::Graph> {
     let (m, _) = jobs(store, snap).ok()?;
-    let graph = Id::parse_as(HashKind::Oh, s(&m, "graph")).ok()?;
+    let graph = Oh::parse(s(&m, "graph")).ok()?;
     let text = fs::read_to_string(store.object_path(&graph)).ok()?;
     xin_graph::parse(&text).ok()
 }
 
 /// Where the graph of snapshot `snap` declared `job` (see `Graph::declared`).
-pub fn declared(store: &Store, snap: &Id, job: &str) -> Option<String> {
+pub fn declared(store: &Store, snap: &Snap, job: &str) -> Option<String> {
     graph_of(store, snap)?.declared(job)
 }
 
 /// Where the graph of snapshot `snap` declared `job`: its call stack, outermost call first
 /// (see `Graph::declared_stack`).
-pub fn declared_stack(store: &Store, snap: &Id, job: &str) -> Vec<String> {
+pub fn declared_stack(store: &Store, snap: &Snap, job: &str) -> Vec<String> {
     graph_of(store, snap)
         .and_then(|g| {
             g.declared_stack(job)
@@ -491,7 +487,7 @@ pub fn declared_stack(store: &Store, snap: &Id, job: &str) -> Vec<String> {
 
 /// The view a snapshot's build targeted: its graph and targets, parsed again.
 fn snapshot_target(store: &Store, m: &BTreeMap<String, Value>) -> Res<xin_graph::Target> {
-    let graph = Id::parse_as(HashKind::Oh, s(m, "graph")).pass()?;
+    let graph = Oh::parse(s(m, "graph")).pass()?;
     let text = fs::read_to_string(store.object_path(&graph)).wrap(|e| format!("its graph: {e}"))?;
     let g = xin_graph::parse(&text).wrap(|e| format!("its graph doesn't parse any more: {e}"))?;
     let targets: Vec<String> = match m.get("targets") {
@@ -550,7 +546,7 @@ fn job_line(job: &BTreeMap<String, Value>) -> String {
     parts.join("  ")
 }
 
-fn markers(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
+fn markers(store: &Store, snap: &Snap, head: Option<Snap>) -> Res<String> {
     let mut m = Vec::new();
     if head == Some(*snap) {
         m.push("HEAD".to_owned());
@@ -603,14 +599,14 @@ fn jj_op(m: &BTreeMap<String, Value>) -> Option<String> {
 }
 
 /// The sources recorded in a snapshot (D-66): path → oh, `None` if the file was gone.
-fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
+fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Oh>> {
     m.get("sources")
         .and_then(obj)
         .into_iter()
         .flatten()
         .map(|(p, v)| {
             let id = match v {
-                Value::Str(t) => Id::parse_as(HashKind::Oh, t).ok(),
+                Value::Str(t) => Oh::parse(t).ok(),
                 _ => None,
             };
             (p.clone(), id)
@@ -622,7 +618,7 @@ fn sources(m: &BTreeMap<String, Value>) -> BTreeMap<String, Option<Id>> {
 /// directory over the same project store: sources (copies), `xin.json`, `xin.lock`, ingested
 /// data (links to the snapshot's objects), its result view (links), and a history that
 /// starts at the snapshot.
-pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
+pub fn clone(store: &Store, snap: &Snap, dir: &Path) -> Res<()> {
     let m = store.snapshot(snap).pass()?;
     let m = obj(&m).context("bad snapshot record")?;
     if fs::symlink_metadata(dir).is_ok() {
@@ -639,7 +635,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
     };
     let object = |field: &str| -> Res<Option<Vec<u8>>> {
-        match Id::parse_as(HashKind::Oh, s(m, field)) {
+        match Oh::parse(s(m, field)) {
             Ok(oh) => Ok(Some(fs::read(store.object_path(&oh)).pass()?)),
             Err(_) => Ok(None),
         }
@@ -689,7 +685,7 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
             .and_then(obj)
             .map(|o| s(o, "out").to_owned());
         match out
-            .and_then(|o| Id::parse_as(HashKind::Oh, &o).ok())
+            .and_then(|o| Oh::parse(&o).ok())
             .filter(|oh| store.has_object(oh))
         {
             Some(oh) => data.push((path, oh)),
@@ -794,11 +790,11 @@ pub fn clone(store: &Store, snap: &Id, dir: &Path) -> Res<()> {
 }
 
 /// `xin snapshot show --source <path>` / `--graph`: a file the snapshot keeps, to stdout.
-pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
+pub fn show_file(store: &Store, snap: &Snap, source: Option<&str>) -> Res<()> {
     let m = store.snapshot(snap).pass()?;
     let m = obj(&m).context("bad snapshot record")?;
     let oh = match source {
-        None => Id::parse_as(HashKind::Oh, s(m, "graph")).pass()?,
+        None => Oh::parse(s(m, "graph")).pass()?,
         Some(path) => {
             let all = sources(m);
             if all.is_empty() {
@@ -826,7 +822,7 @@ pub fn show_file(store: &Store, snap: &Id, source: Option<&str>) -> Res<()> {
 }
 
 /// `HEAD` and the bookmarks on `snap`, for a table column.
-fn refs(store: &Store, snap: &Id, head: Option<Id>) -> Res<String> {
+fn refs(store: &Store, snap: &Snap, head: Option<Snap>) -> Res<String> {
     let mut m = Vec::new();
     if head == Some(*snap) {
         m.push("HEAD".to_owned());
@@ -1222,7 +1218,7 @@ pub fn history(store: &Store, job: Option<&str>, limit: usize) -> Res<()> {
 }
 
 /// `xin snapshot show [snap]`.
-pub fn show(store: &Store, snap: &Id) -> Res<()> {
+pub fn show(store: &Store, snap: &Snap) -> Res<()> {
     let (m, jobs) = jobs(store, snap)?;
     let time = match m.get("time_ms") {
         Some(Value::Int(t)) => format!("{} UTC", utc(*t)),
@@ -1328,7 +1324,7 @@ fn changes(x: &BTreeMap<String, Value>, y: &BTreeMap<String, Value>) -> Vec<Stri
 /// `xin snapshot diff a b`: by job id (§4.7); a job whose id changed and whose recipe didn't
 /// is shown once, renamed.
 /// `given` is how each was named on the command line.
-pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str)) -> Res<()> {
+pub fn diff(store: &Store, (a, a_given): (&Snap, &str), (b, b_given): (&Snap, &str)) -> Res<()> {
     let (ma, ja) = jobs(store, a)?;
     let (mb, jb) = jobs(store, b)?;
     let (la, lb) = (
@@ -1401,7 +1397,7 @@ pub fn diff(store: &Store, (a, a_given): (&Id, &str), (b, b_given): (&Id, &str))
 /// A side of `xin snapshot diff`'s header (D-72): when the snapshot was built (first and
 /// latest appearance in any working directory's history, D-68), and its names: `HEAD`, the
 /// `HEAD~n` it was given as, and its bookmarks with when each was set.
-fn diff_header(store: &Store, snap: &Id, given: &str) -> Res<(String, String)> {
+fn diff_header(store: &Store, snap: &Snap, given: &str) -> Res<(String, String)> {
     let times: Vec<i64> = store
         .all_history()
         .pass()?
@@ -1451,9 +1447,9 @@ fn is_ok(j: &BTreeMap<String, Value>) -> bool {
 pub struct Before<'s> {
     store: &'s Store,
     /// Newest first; read again by `refresh` (a new version in `xin watch`).
-    history: Vec<Id>,
+    history: Vec<Snap>,
     /// Per finished snapshot: job id → its outputs (name → `oh_…`), for jobs that had some.
-    read: std::collections::HashMap<Id, BTreeMap<String, BTreeMap<String, String>>>,
+    read: std::collections::HashMap<Snap, BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 impl<'s> Before<'s> {
@@ -1528,7 +1524,7 @@ impl<'s> Before<'s> {
 
 /// For a message saying `job` is not a job: the job ids of snapshot `snap` (default: the
 /// latest build) that look like it, as `"\n  did you mean: …?"`, or nothing.
-pub fn did_you_mean(store: &Store, job: &str, snap: Option<&Id>) -> String {
+pub fn did_you_mean(store: &Store, job: &str, snap: Option<&Snap>) -> String {
     let snap = match snap {
         Some(s) => Some(*s),
         None => store.history().ok().and_then(|h| h.last().map(|e| e.snap)),
@@ -1540,7 +1536,7 @@ pub fn did_you_mean(store: &Store, job: &str, snap: Option<&Id>) -> String {
 }
 
 /// The most recent snapshot entry for `job`: (snapshot, entry).
-pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Id, BTreeMap<String, Value>)>> {
+pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Snap, BTreeMap<String, Value>)>> {
     let mut seen = std::collections::BTreeSet::new();
     for e in store.history().pass()?.iter().rev() {
         if !seen.insert(e.snap) {
@@ -1554,14 +1550,14 @@ pub fn latest_job(store: &Store, job: &str) -> Res<Option<(Id, BTreeMap<String, 
     Ok(None)
 }
 
-pub fn parse_id(kind: HashKind, s: &str) -> Option<Id> {
-    Id::parse_as(kind, s).ok()
+pub fn parse_id<K: TypedId>(s: &str) -> Option<K> {
+    s.parse().ok()
 }
 
 /// The fork hosts (D-91) with id `host` in snapshot `snap` (default: the latest build): the
 /// identities its jobs' latest runs name (one per CPU count). `None`: no job of that
 /// snapshot's graph has a host of that id.
-pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>>> {
+pub fn hosts(store: &Store, host: &str, snap: Option<&Snap>) -> Res<Option<Vec<Ih>>> {
     let snap = match snap {
         Some(s) => *s,
         None => match store.history().pass()?.last() {
@@ -1570,7 +1566,7 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>
         },
     };
     let (m, jobs) = jobs(store, &snap)?;
-    let Ok(graph) = Id::parse_as(HashKind::Oh, s(&m, "graph")) else {
+    let Ok(graph) = Oh::parse(s(&m, "graph")) else {
         return Ok(None);
     };
     let Ok(text) = fs::read_to_string(store.object_path(&graph)) else {
@@ -1589,10 +1585,7 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>
             continue;
         }
         found = true;
-        let Some(ih) = jobs
-            .get(id)
-            .and_then(|j| parse_id(HashKind::Ih, s(j, "ih")))
-        else {
+        let Some(ih) = jobs.get(id).and_then(|j| parse_id::<Ih>(s(j, "ih"))) else {
             continue;
         };
         let latest = store
@@ -1603,7 +1596,7 @@ pub fn hosts(store: &Store, host: &str, snap: Option<&Id>) -> Res<Option<Vec<Id>
             .find_map(|(_, r)| match r {
                 Value::Object(r) => match r.get("fork") {
                     Some(Value::Object(f)) => match f.get("host") {
-                        Some(Value::Str(h)) => parse_id(HashKind::Ih, h),
+                        Some(Value::Str(h)) => parse_id::<Ih>(h),
                         _ => None,
                     },
                     _ => None,

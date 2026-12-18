@@ -93,7 +93,7 @@ pub struct FileWatch<'a> {
 }
 
 /// A lock file's pins: key → pin and the jobs that use it.
-type Pins = BTreeMap<xin_store::Id, (xin_store::Value, BTreeSet<String>)>;
+type Pins = BTreeMap<xin_store::Lock, (xin_store::Value, BTreeSet<String>)>;
 
 fn read_pins(root: &Path) -> Result<Pins, String> {
     let l = xin_store::LockFile::load(&root.join("xin.lock")).map_err(|e| e.to_string())?;

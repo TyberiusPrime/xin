@@ -28,14 +28,11 @@ use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
 use xin_store::archive::{ArchiveError, ContentReader, Layout, Unpacker, tree_from_manifest};
 use xin_store::{
-    ClaimOutcome, HashKind, Id, ImportMode, NixImport, NixPath, Pass, Passed, Report, ScanSpec,
-    Store, StoreError, Value, io_kind, passed,
+    ClaimOutcome, Ih, ImportMode, NixImport, NixPath, Oh, Pass, Passed, Report, ScanSpec, Store,
+    StoreError, Value, io_kind, passed,
 };
-
-use crate::proto::{IhId, OhId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PushError {
@@ -69,8 +66,8 @@ const MAX_MESSAGE: u32 = 1 << 30;
 #[derive(Clone, Debug)]
 pub struct PushJob {
     pub job: String,
-    pub ih: Id,
-    pub outputs: BTreeMap<String, Id>,
+    pub ih: Ih,
+    pub outputs: BTreeMap<String, Oh>,
 }
 
 /// What [`send`] did.
@@ -135,24 +132,19 @@ fn answer(r: &mut impl Read) -> Result<BTreeMap<String, Value>> {
 
 /// `{"objects": [oh…], "nix": [path…]}`: what the sender offers (`have?`) and what the receiver
 /// lacks (`missing`).
-#[serde_as]
 #[derive(Serialize, Deserialize)]
 struct Lists {
-    #[serde_as(as = "Vec<OhId>")]
-    objects: Vec<Id>,
+    objects: Vec<Oh>,
     nix: Vec<NixPath>,
 }
 
 /// The `claim` message: a job's result, with the recipe (or `null`) and the execution record.
-#[serde_as]
 #[derive(Serialize, Deserialize)]
 struct ClaimMsg {
     #[serde(default)]
     job: String,
-    #[serde_as(as = "IhId")]
-    ih: Id,
-    #[serde_as(as = "BTreeMap<_, OhId>")]
-    outputs: BTreeMap<String, Id>,
+    ih: Ih,
+    outputs: BTreeMap<String, Oh>,
     #[serde(default = "null")]
     recipe: Value,
     #[serde(default = "null")]
@@ -164,11 +156,9 @@ fn null() -> Value {
 }
 
 /// The references an object's manifest lists.
-#[serde_as]
 #[derive(Deserialize)]
 struct ManifestRefs {
-    #[serde_as(as = "Vec<OhId>")]
-    refs: Vec<Id>,
+    refs: Vec<Oh>,
     nix_refs: Vec<NixPath>,
 }
 
@@ -276,7 +266,7 @@ fn send_inner(
         objects: missing_objects,
         nix: missing_nix,
     } = dec(missing)?;
-    let missing_objects: BTreeSet<Id> = missing_objects.into_iter().collect();
+    let missing_objects: BTreeSet<Oh> = missing_objects.into_iter().collect();
 
     // Nix paths first: objects that reference them can only be committed after. A path
     // in /nix/store is read once, as it is sent: no hash of ours is needed, the receiver
@@ -445,7 +435,7 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
     // In a shared store, GC must not take what we are about to count as present (D-42).
     store.protect(objects.iter().copied()).pass()?;
     store.protect_nix(&offered).pass()?;
-    let want_objects: Vec<Id> = objects
+    let want_objects: Vec<Oh> = objects
         .into_iter()
         .filter(|oh| !store.available(oh))
         .collect();
@@ -502,8 +492,7 @@ fn receive_inner(store: &Store, r: &mut impl Read, w: &mut impl Write) -> Result
             let Some(Value::Str(oh)) = m.get("object") else {
                 return Err(Report::new(PushError::Protocol("expected an id".into())));
             };
-            let oh =
-                Id::parse_as(HashKind::Oh, oh).map_err(|e| PushError::Protocol(e.to_string()))?;
+            let oh = Oh::parse(oh).map_err(|e| PushError::Protocol(e.to_string()))?;
             if !want_objects.contains(&oh) {
                 return Err(Report::new(PushError::Protocol(format!(
                     "{oh} was not asked for"
@@ -576,12 +565,12 @@ enum Shape {
 /// the Nix path it is a copy of: its NAR hash must be the record's. Returns its OH.
 fn receive_object(
     store: &Store,
-    expect: Option<Id>,
+    expect: Option<Oh>,
     shape: Shape,
     r: &mut impl Read,
     scan: ScanSpec,
     nix: Option<&NixImport>,
-) -> Result<Id> {
+) -> Result<Oh> {
     let stage = store.stage().pass()?;
     let (mut u, mut left) = match &shape {
         Shape::Tree(node) => {

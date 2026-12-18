@@ -18,7 +18,7 @@ use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
 use xin_store::{
-    Id, ImportMode, LockError, LockFile, NixPath, Pass, Passed, Report, Store, StoreError, Value,
+    ImportMode, LockError, LockFile, NixPath, Oh, Pass, Passed, Report, Store, StoreError, Value,
     from_value, to_value,
 };
 
@@ -233,11 +233,10 @@ fn is_local_ref(f: &str) -> bool {
 }
 
 /// An input of a plain-expression `nix` node (D-84): a xin object or a Nix path.
-#[serde_with::serde_as]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ExprInput {
-    Object(#[serde_as(as = "xin_store::Oh")] Id),
+    Object(Oh),
     Nix(NixPath),
 }
 
@@ -286,7 +285,7 @@ pub(crate) fn input_attrs(store: &Store, inputs: &BTreeMap<String, ExprInput>) -
 }
 
 /// The store objects among `inputs`: protected from GC while Nix reads them.
-fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = Id> + '_ {
+fn input_objects(inputs: &BTreeMap<String, ExprInput>) -> impl Iterator<Item = Oh> + '_ {
     inputs.values().filter_map(|i| match i {
         ExprInput::Object(oh) => Some(*oh),
         ExprInput::Nix(_) => None,

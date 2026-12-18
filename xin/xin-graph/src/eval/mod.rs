@@ -29,7 +29,8 @@ use std::time::Duration;
 use xin_remote::{Fetched, Remote};
 use xin_sandbox::{How, Ref, Supervisor};
 use xin_store::{
-    ClaimOutcome, Id, Ingested, LockError, NixPath, Passed, Referenced, Report, Store, StoreError,
+    ClaimOutcome, Ih, Ingested, Lock, LockError, NixPath, Oh, Passed, Referenced, Report, Snap,
+    Store, StoreError,
 };
 
 pub use build::describe_failure;
@@ -53,17 +54,17 @@ pub enum EvalError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Ingested {
-        oh: Id,
+        oh: Oh,
         how: Ingested,
     },
     /// A literal's files (D-85), committed; `new`: the object wasn't in the store yet.
     Written {
-        oh: Id,
+        oh: Oh,
         new: bool,
     },
     /// Used where it is, its content pinned (D-62).
     Referenced {
-        oh: Id,
+        oh: Oh,
         how: Referenced,
     },
     Resolved {
@@ -72,8 +73,8 @@ pub enum Status {
     },
     /// `from`: the attached store it was glued in from (D-42).
     Fetched {
-        oh: Id,
-        ih: Id,
+        oh: Oh,
+        ih: Ih,
         how: xin_sandbox::fetch::How,
         pin: String,
         from: Option<String>,
@@ -81,15 +82,15 @@ pub enum Status {
     /// A realisation existed and all its outputs are present; `from` names the attached
     /// store it was found in (its outputs are glued into the project store, D-42).
     Cached {
-        ih: Id,
-        outputs: BTreeMap<String, Id>,
+        ih: Ih,
+        outputs: BTreeMap<String, Oh>,
         from: Option<String>,
     },
     /// `into`: the attached store the outputs were placed into (D-43).
     /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
     Built {
-        ih: Id,
-        outputs: BTreeMap<String, Id>,
+        ih: Ih,
+        outputs: BTreeMap<String, Oh>,
         claim: ClaimOutcome,
         wall: Duration,
         into: Option<String>,
@@ -98,27 +99,27 @@ pub enum Status {
     /// Copied into the store the graph wants it in (`xin store locations makeitso`, D-45):
     /// `from` where the project had it, `into` where it is now (`None`: the project store).
     Placed {
-        ih: Id,
-        outputs: BTreeMap<String, Id>,
+        ih: Ih,
+        outputs: BTreeMap<String, Oh>,
         from: Option<String>,
         into: Option<String>,
     },
     Failed {
         why: String,
-        ih: Option<Id>,
+        ih: Option<Ih>,
         record: Option<String>,
         kept: Option<String>,
         wall: Duration,
     },
     /// The IH has conflicting realisations (D-4); dependents must not run (D-22).
     Blocked {
-        ih: Id,
+        ih: Ih,
     },
     /// A check (D-93) ran a netbuild or fetch again, and the network gave other content than
     /// its pin: `before` the pin, `now` what came (output names, or `sha256`/`commit`, to an
     /// `oh_…` or a hash). Not a conflict: the pin stays. `record`: the run's execution record.
     Differs {
-        ih: Id,
+        ih: Ih,
         before: BTreeMap<String, String>,
         now: BTreeMap<String, String>,
         record: Option<String>,
@@ -130,7 +131,7 @@ pub enum Status {
     /// Not finished when a new version of the graph was taken (D-53): cancelled, or
     /// finished into the new version. `ih` if it had one.
     Superseded {
-        ih: Option<Id>,
+        ih: Option<Ih>,
     },
 }
 
@@ -204,7 +205,7 @@ pub struct Evaluation {
     /// The lock keys each job used (D-100): recorded in the snapshot result, so a pruned
     /// clone keeps only the pins its jobs need. Over a watch session, a job's keys of every
     /// version so far.
-    pub lock_used: BTreeMap<String, BTreeSet<Id>>,
+    pub lock_used: BTreeMap<String, BTreeSet<Lock>>,
 }
 
 /// A remote was down during a lookup: why, and the jobs that missed everywhere else.
@@ -305,7 +306,7 @@ impl Load {
 pub struct Version {
     pub graph: Arc<Graph>,
     /// Its snapshot, written when it arrived: execution records name it.
-    pub snapshot: Option<Id>,
+    pub snapshot: Option<Snap>,
     /// Ingest nodes (and Nix nodes of project-local flakes) whose sources changed since the
     /// previous version: they are evaluated anew.
     pub changed: BTreeSet<String>,
@@ -423,7 +424,7 @@ fn out(r: Ref) -> Option<BTreeMap<String, Ref>> {
     Some([("out".to_owned(), r)].into())
 }
 
-fn failed_status(ih: Option<Id>, why: impl Into<String>) -> Status {
+fn failed_status(ih: Option<Ih>, why: impl Into<String>) -> Status {
     Status::Failed {
         why: why.into(),
         ih,
@@ -437,6 +438,6 @@ fn failed(why: impl Into<String>) -> NodeResult {
     failed_ih(None, why)
 }
 
-fn failed_ih(ih: Option<Id>, why: impl Into<String>) -> NodeResult {
+fn failed_ih(ih: Option<Ih>, why: impl Into<String>) -> NodeResult {
     Ok((failed_status(ih, why), None))
 }

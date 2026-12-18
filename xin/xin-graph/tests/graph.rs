@@ -11,7 +11,7 @@ use xin_graph::results::{self, RESULTS_DIR};
 use xin_graph::snapshot;
 use xin_graph::{Budget, Context, Evaluation, Status, evaluate_with, parse};
 use xin_sandbox::{How, Supervisor};
-use xin_store::{Ingested, InitOptions, LockFile, Store, Value};
+use xin_store::{Ingested, InitOptions, LockFile, Log, Oh, Snap, Store, Value};
 
 fn scoped(name: &str) -> bool {
     if std::env::var_os("XIN_IN_SCOPE").is_some() {
@@ -871,7 +871,7 @@ fn flake_expressions_with_inputs() {
 /// The job entry of `id` in snapshot `snap`.
 fn snap_job(
     p: &Project,
-    snap: &xin_store::Id,
+    snap: &xin_store::Snap,
     id: &str,
 ) -> std::collections::BTreeMap<String, Value> {
     let Value::Object(m) = p.store.snapshot(snap).unwrap() else {
@@ -951,7 +951,7 @@ fn every_build_is_a_snapshot() {
     let Value::Str(oh) = &src["main.py"] else {
         panic!()
     };
-    let oh: xin_store::Id = oh.parse().unwrap();
+    let oh: xin_store::Oh = oh.parse().unwrap();
     assert_eq!(
         fs::read_to_string(p.store.object_path(&oh)).unwrap(),
         "print('hi')\n"
@@ -1583,15 +1583,12 @@ fn a_new_version_keeps_what_is_unchanged_and_cancels_the_rest() {
     let (feed, versions) = std::sync::mpsc::channel();
     let (events, seen) = std::sync::mpsc::channel::<String>();
     let mut watch = Feed(std::sync::Mutex::new(versions));
-    let mut done: Vec<(Option<xin_store::Id>, Evaluation)> = vec![];
+    let mut done: Vec<(Option<xin_store::Snap>, Evaluation)> = vec![];
     let t = std::time::Instant::now();
     std::thread::scope(|s| {
         let evaluator = s.spawn(|| {
             let mut v1 = Version::new(v1, None);
-            v1.snapshot = Some(xin_store::Id::new(
-                xin_store::HashKind::Snap,
-                xin_store::Digest::of(b"v1"),
-            ));
+            v1.snapshot = Some(Snap::new(xin_store::Digest::of(b"v1")));
             let ev = events.clone();
             evaluate_versions(
                 &cx,
@@ -1889,7 +1886,7 @@ fn netbuilds_are_pinned_by_their_output() {
     );
 
     // Upstream changed under a pin whose result is gone: a mismatch, which names the way out.
-    let other = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"other"));
+    let other = Oh::new(xin_store::Digest::of(b"other"));
     let lock = fs::read_to_string(p.root.join("xin.lock")).unwrap();
     fs::write(
         p.root.join("xin.lock"),
@@ -2202,16 +2199,13 @@ fn jobs_with_a_prelude_share_a_host() {
         let Some(Value::Str(id)) = l.get("stderr") else {
             panic!()
         };
-        let id = xin_store::Id::new(
-            xin_store::HashKind::Log,
-            xin_store::Digest::from_hex(id.trim_prefix("log_")).unwrap(),
-        );
+        let id = Log::new(xin_store::Digest::from_hex(id.trim_prefix("log_")).unwrap());
         p.store.read_log(&id).unwrap()
     };
     assert_eq!(log(h), "prelude ran\n");
     let (_, Value::Object(j)) = p
         .store
-        .exec_records(&job.recipe().encode_with_id(xin_store::HashKind::Ih).1)
+        .exec_records(&job.recipe().encode_with_id::<xin_store::Ih>().1)
         .unwrap()
         .pop()
         .unwrap()
@@ -2275,10 +2269,7 @@ fn an_interrupt_cancels_what_runs_and_reports_the_version() {
     std::thread::scope(|s| {
         let evaluator = s.spawn(|| {
             let mut v = Version::new(g, None);
-            v.snapshot = Some(xin_store::Id::new(
-                xin_store::HashKind::Snap,
-                xin_store::Digest::of(b"v"),
-            ));
+            v.snapshot = Some(Snap::new(xin_store::Digest::of(b"v")));
             // Watching: without the interrupt, it would wait for versions for ever.
             evaluate_versions(
                 &cx,
@@ -2340,12 +2331,7 @@ fn a_drain_finishes_what_runs_and_starts_nothing() {
         interrupt: None,
         drain: Some(&drain),
     };
-    let snapshot = |n: &[u8]| {
-        Some(xin_store::Id::new(
-            xin_store::HashKind::Snap,
-            xin_store::Digest::of(n),
-        ))
-    };
+    let snapshot = |n: &[u8]| Some(Snap::new(xin_store::Digest::of(n)));
     let (feed, versions) = std::sync::mpsc::channel();
     let mut watch = Feed(std::sync::Mutex::new(versions));
     let (events, seen) = std::sync::mpsc::channel::<String>();

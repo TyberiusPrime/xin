@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use fs_err as fs;
-use xin_store::{Digest, HashKind, Id, NixPath, Store};
+use xin_store::{Digest, NixPath, Oh, Store};
 
 use crate::eval::{Evaluation, Status};
 pub use crate::format::{ADHOC_VIEW, RESULTS_DIR};
@@ -35,7 +35,7 @@ pub const VIEW_PREFIX: &str = "xin-results@";
 /// What a job produced, as far as views are concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobValue {
-    Outputs(BTreeMap<String, Id>),
+    Outputs(BTreeMap<String, Oh>),
     Nix(NixPath),
 }
 
@@ -92,7 +92,7 @@ fn resolve(
     leaf: &Leaf,
     value: impl Fn(&str) -> Result<JobValue, String>,
 ) -> Result<(PathBuf, bool), String> {
-    let object = |oh: &Id, what: &str| -> Result<(PathBuf, bool), String> {
+    let object = |oh: &Oh, what: &str| -> Result<(PathBuf, bool), String> {
         if !store.available(oh) {
             return Err(format!("{what} is not in the store (only on a remote?)"));
         }
@@ -316,7 +316,7 @@ fn link_outputs(
     dir: &Path,
     store: &Store,
     id: &str,
-    outputs: &BTreeMap<String, Id>,
+    outputs: &BTreeMap<String, Oh>,
     upd: &mut ResultsUpdate,
     keep: &mut BTreeSet<PathBuf>,
 ) -> io::Result<()> {
@@ -359,7 +359,7 @@ fn remove_link(link: &Path) -> io::Result<()> {
 pub fn view(
     dir: &Path,
     store: &Store,
-    jobs: &BTreeMap<String, BTreeMap<String, Id>>,
+    jobs: &BTreeMap<String, BTreeMap<String, Oh>>,
 ) -> io::Result<ResultsUpdate> {
     let mut upd = ResultsUpdate::default();
     let mut keep = BTreeSet::new();
@@ -498,7 +498,7 @@ pub fn repair_views(
 }
 
 /// The objects the project's views link to (GC roots, D-41, D-55).
-pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
+pub fn linked_objects(root: &Path) -> io::Result<Vec<Oh>> {
     let mut links = Vec::new();
     for d in view_dirs(root)? {
         collect_links(&d, &mut links)?;
@@ -516,18 +516,14 @@ pub fn linked_objects(root: &Path) -> io::Result<Vec<Id>> {
 
 /// The object a path into a store points into: `…/o/<sh>/<hex>[/…]`, the last `o` followed
 /// by a shard and a hash.
-pub fn object_of(path: &Path) -> Option<Id> {
+pub fn object_of(path: &Path) -> Option<Oh> {
     let parts: Vec<String> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     (0..parts.len().saturating_sub(2)).rev().find_map(|i| {
         (parts[i] == "o" && parts[i + 2].starts_with(&parts[i + 1]))
-            .then(|| {
-                Digest::from_hex(&parts[i + 2])
-                    .ok()
-                    .map(|d| Id::new(HashKind::Oh, d))
-            })
+            .then(|| Digest::from_hex(&parts[i + 2]).ok().map(Oh::new))
             .flatten()
     })
 }

@@ -177,6 +177,9 @@ messages), it carries a type prefix with `_` as separator:
   the reference scanner looks for 64-hex runs.
 - **Part of the hashed bytes:** recipes hold `oh_` values for their inputs, so this is frozen
   together with D-24. Readers reject a prefix in a field that expects a different type.
+  In the code each kind is its own type (`Oh`, `Ih`, `Blob`, `Snap`, `Log`, `Lock` in
+  `xin-store/src/hash.rs`), so mixing them up doesn't compile; reading one refuses another
+  prefix. The untyped `Id` is only for places that accept several kinds.
 - **Abbreviations:** the CLI accepts unique prefixes of the hex part (`xin show oh_3fa9`). The
   type tells it which table to search, so `oh_3fa9` can't be confused with `ih_3fa9`.
 - **The algorithm is not in the prefix.** The store header pins BLAKE3-256 and every record is

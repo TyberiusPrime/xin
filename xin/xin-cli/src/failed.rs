@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 use fs_err as fs;
-use xin_store::{Id, Pass, Store, Value};
+use xin_store::{Ih, Pass, Store, Value};
 
 use crate::context::Ctx;
 use crate::{Res, err};
@@ -88,7 +88,7 @@ pub(crate) fn resolve_attempt(s: &Store, which: &str) -> Res<String> {
 }
 
 /// Status and detail from the execution record that kept this failure.
-fn failure_reason(s: &Store, ih: &Id, rel: &str) -> Option<String> {
+fn failure_reason(s: &Store, ih: &Ih, rel: &str) -> Option<String> {
     let dir = s.root().join("x").join(ih.digest.sharded_path());
     for e in fs::read_dir(dir).ok()?.flatten() {
         let Ok(Value::Object(m)) = Value::decode_lenient(&fs::read(e.path()).ok()?) else {

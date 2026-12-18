@@ -25,7 +25,7 @@ use std::time::Duration;
 use fs_err as fs;
 
 use crate::canon::Value;
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Digest, Oh, Snap};
 use crate::keep::{
     Policy, Roots, Sources, Window, job_ih, obj, sharded_entries, snapshot_objects, str_list,
 };
@@ -45,12 +45,12 @@ pub struct GcOptions {
     /// Which snapshots keep their outputs (D-41, D-116).
     pub retention: Retention,
     /// More live objects (the project's result view).
-    pub extra_roots: Vec<Id>,
+    pub extra_roots: Vec<Oh>,
     /// Project roots not refreshed for this many days are reported as stale (D-42).
     pub stale_days: i64,
     /// Only these objects may be deleted (`xin store locations makeitso --remove`): liveness is
     /// computed as always, but nothing else is touched (no Nix roots, no failed attempts).
-    pub only: Option<BTreeSet<Id>>,
+    pub only: Option<BTreeSet<Oh>>,
 }
 
 impl Default for GcOptions {
@@ -68,7 +68,7 @@ impl Default for GcOptions {
 
 #[derive(Clone, Debug)]
 pub struct DeadIngest {
-    pub oh: Id,
+    pub oh: Oh,
     pub bytes: u64,
     /// Where it was ingested from, and when (unix seconds).
     pub sources: Vec<(Vec<u8>, i64)>,
@@ -85,13 +85,13 @@ pub struct RootStatus {
 pub struct GcReport {
     pub snapshots: usize,
     /// Kept snapshots, oldest first: (time_ms, snapshot, reasons).
-    pub kept: Vec<(i64, Id, Vec<Keep>)>,
+    pub kept: Vec<(i64, Snap, Vec<Keep>)>,
     /// Those of them that keep their build closure; the others keep only their targets'
     /// runtime closure (D-114).
-    pub full: BTreeSet<Id>,
+    pub full: BTreeSet<Snap>,
     pub live_objects: usize,
     /// Deleted (or, dry run, deletable) objects and their sizes.
-    pub deleted: Vec<(Id, u64)>,
+    pub deleted: Vec<(Oh, u64)>,
     /// Dead copied ingests: kept unless `remove_ingested` (then they are in `deleted` too).
     pub dead_ingests: Vec<DeadIngest>,
     /// `roots/nix` links removed: Nix's own GC may now collect these paths.
@@ -185,7 +185,7 @@ impl Store {
             .filter(|s| keep.contains_key(*s))
             .copied()
             .collect();
-        let mut all: Vec<(i64, Id)> = histories
+        let mut all: Vec<(i64, Snap)> = histories
             .iter()
             .flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap)))
             .collect();
@@ -344,11 +344,11 @@ impl Store {
     }
 
     /// Every object (and glue stub) in `o/`.
-    fn all_objects(&self) -> Result<Vec<Id>> {
-        let mut out: Vec<Id> = sharded_entries(self, "o")?
+    fn all_objects(&self) -> Result<Vec<Oh>> {
+        let mut out: Vec<Oh> = sharded_entries(self, "o")?
             .into_iter()
             .filter_map(|e| Digest::from_hex(&e.file_name().to_string_lossy()).ok())
-            .map(|d| Id::new(HashKind::Oh, d))
+            .map(Oh::new)
             .collect();
         out.sort();
         Ok(out)

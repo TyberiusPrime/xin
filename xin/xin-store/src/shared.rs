@@ -15,7 +15,7 @@ use serde_with::serde_as;
 
 use crate::canon::Value;
 use crate::codec::{CanonBytes, from_slice, to_value};
-use crate::hash::{Digest, HashKind, Id, Oh};
+use crate::hash::{Digest, Ih, Oh};
 use crate::nix::{ImportMode, NixPath};
 use crate::place::{Content, Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, passed};
@@ -84,7 +84,7 @@ pub enum AttachedHit {
     /// Glued in from the attached store `from`.
     Glued {
         from: String,
-        outputs: BTreeMap<String, Id>,
+        outputs: BTreeMap<String, Oh>,
     },
     /// The first store with a realisation has conflicting claims for it.
     Blocked,
@@ -104,8 +104,7 @@ pub struct ProjectRoot {
     pub uid: i64,
     /// Unix seconds of the last refresh.
     pub updated: i64,
-    #[serde_as(as = "BTreeSet<Oh>")]
-    pub objects: BTreeSet<Id>,
+    pub objects: BTreeSet<Oh>,
 }
 
 impl ProjectRoot {
@@ -181,7 +180,7 @@ impl Store {
     /// (D-42). Afterwards, an object that is still committed stays until our lease ends.
     /// Only shared stores need this (a project store's GC is exclusive); without a lease
     /// we can't protect anything.
-    pub fn protect(&self, ohs: impl IntoIterator<Item = Id>) -> Result<()> {
+    pub fn protect(&self, ohs: impl IntoIterator<Item = Oh>) -> Result<()> {
         self.protect_strings(ohs.into_iter().map(|o| o.to_string()))
     }
 
@@ -225,7 +224,7 @@ impl Store {
 
     /// The temp roots of every other lease: objects and Nix paths. (Our own are what
     /// we committed; a GC uses nothing.)
-    pub(crate) fn temp_roots(&self) -> Result<(BTreeSet<Id>, BTreeSet<NixPath>)> {
+    pub(crate) fn temp_roots(&self) -> Result<(BTreeSet<Oh>, BTreeSet<NixPath>)> {
         let (mut objects, mut nix) = (BTreeSet::new(), BTreeSet::new());
         let it = match fs::read_dir(self.root().join("roots/tmp")) {
             Ok(it) => it,
@@ -245,7 +244,7 @@ impl Store {
             };
             for line in data.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                 let line = String::from_utf8_lossy(line);
-                if let Ok(id) = Id::parse_as(HashKind::Oh, &line) {
+                if let Ok(id) = Oh::parse(&line) {
                     objects.insert(id);
                 } else if let Ok(p) = NixPath::new(&line) {
                     nix.insert(p);
@@ -261,13 +260,13 @@ impl Store {
     /// `shared`, then add a stub for every object of their runtime closure and copy the
     /// import records of its Nix closure. Returns false (and glues nothing) if an output
     /// is no longer in `shared`.
-    pub fn glue_closure(&self, shared: &Store, outputs: &[Id]) -> Result<bool> {
+    pub fn glue_closure(&self, shared: &Store, outputs: &[Oh]) -> Result<bool> {
         shared.protect(outputs.iter().copied())?;
         if !outputs.iter().all(|o| shared.has_object(o)) {
             return Ok(false);
         }
         // GC closes temp roots over `refs`, so the closure is protected too.
-        let mut todo: Vec<Id> = outputs.to_vec();
+        let mut todo: Vec<Oh> = outputs.to_vec();
         let mut seen = BTreeSet::new();
         while !todo.is_empty() {
             let closure = shared.closure(std::mem::take(&mut todo))?;
@@ -306,15 +305,15 @@ impl Store {
     pub fn lookup_attached(
         &self,
         attached: &[(String, Store)],
-        ih: &Id,
-        fit: impl Fn(&BTreeMap<String, Id>) -> bool,
+        ih: &Ih,
+        fit: impl Fn(&BTreeMap<String, Oh>) -> bool,
     ) -> Result<AttachedHit> {
         for (name, other) in attached {
             let Some(r) = other.lookup(ih)? else { continue };
             if r.conflicted {
                 return Ok(AttachedHit::Blocked);
             }
-            let outs: Vec<Id> = r.outputs.values().copied().collect();
+            let outs: Vec<Oh> = r.outputs.values().copied().collect();
             if fit(&r.outputs) && self.glue_closure(other, &outs)? {
                 return Ok(AttachedHit::Glued {
                     from: name.clone(),
@@ -329,7 +328,7 @@ impl Store {
     pub fn glue_from_attached(
         &self,
         attached: &[(String, Store)],
-        oh: &Id,
+        oh: &Oh,
     ) -> Result<Option<String>> {
         for (name, other) in attached {
             if other.has_object(oh) && self.glue_closure(other, &[*oh])? {
@@ -346,9 +345,9 @@ impl Store {
     pub fn copy_closure_from(
         &self,
         from: &Store,
-        ohs: impl IntoIterator<Item = Id>,
+        ohs: impl IntoIterator<Item = Oh>,
     ) -> Result<usize> {
-        fn copy(to: &Store, from: &Store, oh: Id, done: &mut BTreeSet<Id>) -> Result<usize> {
+        fn copy(to: &Store, from: &Store, oh: Oh, done: &mut BTreeSet<Oh>) -> Result<usize> {
             if !done.insert(oh) {
                 return Ok(0);
             }
@@ -393,7 +392,7 @@ impl Store {
     /// a glue stub into `other`, which has it (D-43). The caller must have this store to
     /// itself ([`Store::lock_exclusive`]): for a moment the object is missing. Returns
     /// whether anything changed.
-    pub fn replace_with_glue(&self, oh: &Id, other: &Store) -> Result<bool> {
+    pub fn replace_with_glue(&self, oh: &Oh, other: &Store) -> Result<bool> {
         other.protect([*oh])?;
         if !other.has_object(oh) {
             return Err(Report::new(StoreError::MissingRef(*oh)));
@@ -418,14 +417,14 @@ impl Store {
     }
 
     /// Where the recipe of `ih` is (`d/`).
-    pub fn recipe_path(&self, ih: &Id) -> std::path::PathBuf {
+    pub fn recipe_path(&self, ih: &Ih) -> std::path::PathBuf {
         self.root()
             .join("d")
             .join(format!("{}.json", ih.digest.sharded_path()))
     }
 
     /// The recipe of `ih` (`d/`), if this store has it.
-    pub fn recipe(&self, ih: &Id) -> Result<Option<Value>> {
+    pub fn recipe(&self, ih: &Ih) -> Result<Option<Value>> {
         match fs::read(self.recipe_path(ih)) {
             Ok(data) => Ok(Some(Value::decode_lenient(&data).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -435,7 +434,7 @@ impl Store {
 
     /// Every glue stub in this store (symlinks in `o/`, but not references, D-62), whether
     /// its target exists or not.
-    fn glue_stubs(&self) -> Result<Vec<Id>> {
+    fn glue_stubs(&self) -> Result<Vec<Oh>> {
         let mut out = Vec::new();
         let shards = match fs::read_dir(self.root().join("o")) {
             Ok(it) => it,
@@ -451,7 +450,7 @@ impl Store {
                 let Ok(d) = Digest::from_hex(&e.file_name().to_string_lossy()) else {
                     continue;
                 };
-                let oh = Id::new(HashKind::Oh, d);
+                let oh = Oh::new(d);
                 if !self.is_reference(&oh) {
                     out.push(oh);
                 }
@@ -461,7 +460,7 @@ impl Store {
     }
 
     /// The glue stubs in this store that point into `other`.
-    pub fn stubs_into(&self, other: &Store) -> Result<BTreeSet<Id>> {
+    pub fn stubs_into(&self, other: &Store) -> Result<BTreeSet<Oh>> {
         let target = fs::canonicalize(other.root()).pass()?;
         Ok(self
             .glue_stubs()?
@@ -503,7 +502,7 @@ impl Store {
         &self,
         shared: &Store,
         project_root: &Path,
-        wanted: &BTreeSet<Id>,
+        wanted: &BTreeSet<Oh>,
     ) -> Result<usize> {
         let mut objects = self.stubs_into(shared)?;
         objects.extend(wanted.iter().filter(|oh| shared.has_object(oh)));

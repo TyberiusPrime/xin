@@ -23,7 +23,7 @@ use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use xin_store::{
-    AttachedHit, HashKind, Id, LockError, LockFile, Pass, Passed, Report, ScanSpec, Stage, Store,
+    AttachedHit, Ih, LockError, LockFile, Log, Oh, Pass, Passed, Report, ScanSpec, Stage, Store,
     StoreError, Value, from_value, passed, to_value,
 };
 
@@ -162,8 +162,8 @@ pub enum How {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fetched {
-    pub oh: Id,
-    pub ih: Id,
+    pub oh: Oh,
+    pub ih: Ih,
     pub how: How,
     /// The sha256 (URL) or commit (git) that identifies the content.
     pub pin: String,
@@ -343,7 +343,7 @@ pub fn fetch_from(
     let known = explicit.clone().or_else(|| locked.clone());
 
     if let Some(pin) = &known {
-        let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
+        let ih = spec.identity(pin).encode_with_id::<Ih>().1;
         if let Some(r) = store.lookup(&ih).pass()?
             && let Some(oh) = r.outputs.get("out")
             && store.protect([*oh]).is_ok()
@@ -361,7 +361,7 @@ pub fn fetch_from(
             });
         }
         let only_out =
-            |o: &std::collections::BTreeMap<String, Id>| o.len() == 1 && o.contains_key("out");
+            |o: &std::collections::BTreeMap<String, Oh>| o.len() == 1 && o.contains_key("out");
         match store.lookup_attached(attached, &ih, only_out).pass()? {
             AttachedHit::Glued { from, outputs } => {
                 store.put_recipe(&spec.identity(pin)).pass()?;
@@ -401,7 +401,7 @@ pub fn fetch_from(
         Ok(x) => x,
         Err(e) => {
             if let Some(pin) = &known {
-                let ih = spec.identity(pin).encode_with_id(HashKind::Ih).1;
+                let ih = spec.identity(pin).encode_with_id::<Ih>().1;
                 record(
                     store,
                     &ih,
@@ -417,7 +417,7 @@ pub fn fetch_from(
             return Err(e);
         }
     };
-    let ih = spec.identity(&pin).encode_with_id(HashKind::Ih).1;
+    let ih = spec.identity(&pin).encode_with_id::<Ih>().1;
     store.put_recipe(&spec.identity(&pin)).pass()?;
     let rec = record(store, &ih, job_id, None, spec, start, t0, stderr, Ok(&oh))?;
     store
@@ -450,15 +450,15 @@ pub fn pin_of(lock: &LockFile, spec: &FetchSpec) -> Result<Option<String>> {
 }
 
 /// The IH of `spec`'s content pinned as `pin`.
-pub fn ih_of(spec: &FetchSpec, pin: &str) -> Id {
-    spec.identity(pin).encode_with_id(HashKind::Ih).1
+pub fn ih_of(spec: &FetchSpec, pin: &str) -> Ih {
+    spec.identity(pin).encode_with_id::<Ih>().1
 }
 
 /// A fetch done again by `xin check` (D-93).
 #[derive(Clone, Debug)]
 pub struct Refetched {
-    pub ih: Id,
-    pub oh: Id,
+    pub ih: Ih,
+    pub oh: Oh,
     pub claim: xin_store::ClaimOutcome,
     pub wall: std::time::Duration,
 }
@@ -563,14 +563,14 @@ fn parse_pin(spec: &FetchSpec, v: &Value) -> Result<String> {
 #[allow(clippy::too_many_arguments)]
 fn record(
     store: &Store,
-    ih: &Id,
+    ih: &Ih,
     job_id: Option<&str>,
     check: Option<&str>,
     spec: &FetchSpec,
     start: Timestamp,
     t0: Instant,
-    stderr: Id,
-    result: std::result::Result<&Id, &FetchError>,
+    stderr: Log,
+    result: std::result::Result<&Oh, &FetchError>,
 ) -> Result<String> {
     let rec = record_value(
         ih,
@@ -587,14 +587,14 @@ fn record(
 
 #[allow(clippy::too_many_arguments)]
 fn record_value(
-    ih: &Id,
+    ih: &Ih,
     job_id: Option<&str>,
     check: Option<&str>,
     spec: &FetchSpec,
     start: Timestamp,
     wall_ms: u128,
-    stderr: Id,
-    result: std::result::Result<&Id, &FetchError>,
+    stderr: Log,
+    result: std::result::Result<&Oh, &FetchError>,
 ) -> Value {
     #[derive(Serialize)]
     #[serde(untagged)]
@@ -605,7 +605,7 @@ fn record_value(
     #[derive(Serialize)]
     struct Record<'a> {
         v: u32,
-        ih: &'a Id,
+        ih: &'a Ih,
         kind: &'a str,
         job_id: Option<&'a str>,
         check: Option<&'a str>,
@@ -615,8 +615,8 @@ fn record_value(
         status: &'a str,
         detail: Option<Detail>,
         xin: &'a str,
-        logs: BTreeMap<&'a str, Id>,
-        outputs: Option<BTreeMap<&'a str, Id>>,
+        logs: BTreeMap<&'a str, Log>,
+        outputs: Option<BTreeMap<&'a str, Oh>>,
     }
     let (status, detail, outputs) = match result {
         Ok(oh) => ("ok", None, Some([("out", *oh)].into())),
@@ -678,7 +678,7 @@ fn download(
     expected: Option<&str>,
     from_lock: bool,
     log: &mut Vec<u8>,
-) -> Result<(String, Id)> {
+) -> Result<(String, Oh)> {
     match spec {
         FetchSpec::Url {
             url,

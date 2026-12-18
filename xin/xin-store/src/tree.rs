@@ -19,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Digest, Oh};
 use crate::report::{Pass, Passed, Report};
 
 pub const FILE_TAG: &[u8] = b"xin-file\0";
@@ -125,8 +125,8 @@ impl Node {
     }
 
     /// The object hash if this node is the root of an object.
-    pub fn oh(&self) -> Id {
-        Id::new(HashKind::Oh, self.hash())
+    pub fn oh(&self) -> Oh {
+        Oh::new(self.hash())
     }
 
     /// Total size of file content in this tree.

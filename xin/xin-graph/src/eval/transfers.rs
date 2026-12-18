@@ -9,7 +9,7 @@ use std::thread::Scope;
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Id, Report, Store, StoreError, passed_as};
+use xin_store::{Oh, Report, Store, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Done, Queued, Work};
@@ -31,18 +31,18 @@ pub(super) enum After {
 /// announced it; a failed download tries the next one.
 pub(super) struct Transfers {
     /// Per object announced in a remote's lookup answer: the remotes that have it.
-    sources: HashMap<Id, Vec<usize>>,
+    sources: HashMap<Oh, Vec<usize>>,
     /// Per object being downloaded: which of its sources is being tried.
-    tried: HashMap<Id, usize>,
+    tried: HashMap<Oh, usize>,
     /// Per remote: objects waiting for a slot, and downloads running.
-    queues: Vec<VecDeque<Id>>,
+    queues: Vec<VecDeque<Oh>>,
     running: Vec<usize>,
-    waiters: HashMap<Id, Vec<String>>,
-    pending: HashMap<String, (After, BTreeSet<Id>)>,
+    waiters: HashMap<Oh, Vec<String>>,
+    pending: HashMap<String, (After, BTreeSet<Oh>)>,
     stats: BTreeMap<String, Fetched>,
     soft_misses: BTreeMap<String, SoftMisses>,
     /// Objects an ephemeral job made, collected since (D-115): the job that makes them again.
-    makers: HashMap<Id, Box<Ready>>,
+    makers: HashMap<Oh, Box<Ready>>,
     /// Ephemeral jobs asked to run again in this version, by job id.
     making: HashSet<String>,
     /// Those of them to queue.
@@ -73,7 +73,7 @@ impl Transfers {
     }
 
     /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
-    pub(super) fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Id>) {
+    pub(super) fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Oh>) {
         let maker = Box::new(Ready {
             remake: Some((outputs.clone(), String::new())),
             ..r.clone()
@@ -89,9 +89,9 @@ impl Transfers {
         &mut self,
         id: String,
         after: After,
-        missing: BTreeSet<Id>,
+        missing: BTreeSet<Oh>,
     ) -> Option<After> {
-        let missing: BTreeSet<Id> = missing
+        let missing: BTreeSet<Oh> = missing
             .into_iter()
             .filter(|o| self.sources.contains_key(o) || self.makers.contains_key(o))
             .collect();
@@ -132,7 +132,7 @@ impl Transfers {
     }
 
     /// `oh` is here: the jobs that waited for nothing else.
-    fn arrived(&mut self, oh: Id) -> Vec<(String, After)> {
+    fn arrived(&mut self, oh: Oh) -> Vec<(String, After)> {
         self.tried.remove(&oh);
         let mut out = vec![];
         for id in self.waiters.remove(&oh).unwrap_or_default() {
@@ -149,7 +149,7 @@ impl Transfers {
     }
 
     /// A download of `oh` failed: try its next source, else give up the jobs waiting for it.
-    fn failed(&mut self, oh: Id) -> Vec<(String, After)> {
+    fn failed(&mut self, oh: Oh) -> Vec<(String, After)> {
         let next = self.tried.get(&oh).map_or(usize::MAX, |t| t + 1);
         if let Some(i) = self.sources.get(&oh).and_then(|s| s.get(next)) {
             self.tried.insert(oh, next);
@@ -166,7 +166,7 @@ impl Transfers {
     }
 
     /// Remote number `remote` announced `oh` in a lookup answer: it can be downloaded there.
-    pub(super) fn announced(&mut self, oh: Id, remote: usize) {
+    pub(super) fn announced(&mut self, oh: Oh, remote: usize) {
         let s = self.sources.entry(oh).or_default();
         if !s.contains(&remote) {
             s.push(remote);
@@ -239,7 +239,7 @@ impl Transfers {
     pub(super) fn downloaded(
         &mut self,
         cx: &Context,
-        oh: Id,
+        oh: Oh,
         remote: usize,
         result: Result<Fetched, Report<FetchError>>,
     ) -> Result<Vec<(String, After)>, Report<EvalError>> {
@@ -286,7 +286,7 @@ impl Transfers {
         &mut self,
         store: &Store,
         id: &str,
-        expected: BTreeMap<String, Id>,
+        expected: BTreeMap<String, Oh>,
         why: &str,
     ) -> Vec<(String, After)> {
         let mut go_on = vec![];
@@ -312,10 +312,10 @@ impl Transfers {
 /// Why ephemeral job `id`, run again to make `expected`, may not have made them.
 pub(super) fn remake_failure(
     id: &str,
-    expected: &BTreeMap<String, Id>,
+    expected: &BTreeMap<String, Oh>,
     result: &NodeResult,
 ) -> String {
-    let short = |oh: &Id| oh.to_string()[..15].to_owned();
+    let short = |oh: &Oh| oh.to_string()[..15].to_owned();
     match result {
         Ok((Status::Built { outputs, .. }, _)) => {
             let changed: Vec<String> = expected
@@ -343,10 +343,10 @@ pub(super) fn remake_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xin_store::{Digest, HashKind};
+    use xin_store::{Digest, Ih};
 
-    fn oh(s: &str) -> Id {
-        Id::new(HashKind::Oh, Digest::of(s.as_bytes()))
+    fn oh(s: &str) -> Oh {
+        Oh::new(Digest::of(s.as_bytes()))
     }
 
     fn finish() -> After {
@@ -407,9 +407,9 @@ mod tests {
 
     #[test]
     fn remake_failure_names_the_changed_outputs() {
-        let expected: BTreeMap<String, Id> = [("out".to_owned(), oh("1"))].into();
+        let expected: BTreeMap<String, Oh> = [("out".to_owned(), oh("1"))].into();
         let built = Status::Built {
-            ih: oh("ih"),
+            ih: Ih::new(Digest::of(b"ih")),
             outputs: [("out".to_owned(), oh("2"))].into(),
             claim: xin_store::ClaimOutcome::New,
             wall: std::time::Duration::ZERO,

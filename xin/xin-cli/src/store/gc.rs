@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use fs_err as fs;
-use xin_store::{Id, Pass, Store, Value};
+use xin_store::{Oh, Pass, Store, Value};
 
 use crate::Res;
 use crate::context::Ctx;
@@ -243,7 +243,7 @@ pub(super) fn declared_retention(s: &Store) -> Option<xin_graph::format::Retenti
     let Some(Value::Str(g)) = m.get("graph") else {
         return None;
     };
-    let oh = Id::parse_as(xin_store::HashKind::Oh, g).ok()?;
+    let oh = Oh::parse(g).ok()?;
     let text = fs::read_to_string(s.object_path(&oh)).ok()?;
     xin_graph::parse(&text).ok()?.retention
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use fs_err as fs;
-use xin_store::{HashKind, Id, Pass, Store, Value};
+use xin_store::{Oh, Pass, Snap, Store, Value};
 
 use crate::Res;
 use crate::context::project_of;
@@ -21,7 +21,7 @@ pub fn pruned_clone(
     store_path: &Path,
     dest: &Path,
     targets: &[String],
-    given: Option<&Id>,
+    given: Option<&Snap>,
     ingest_references: bool,
 ) -> Res<()> {
     let snap = match given {
@@ -36,9 +36,7 @@ pub fn pruned_clone(
     let (m, _) = jobs(store, &snap)?;
     let graph = match m.get("graph") {
         Some(Value::Str(g)) => {
-            let text =
-                fs::read_to_string(store.object_path(&Id::parse_as(HashKind::Oh, g).pass()?))
-                    .pass()?;
+            let text = fs::read_to_string(store.object_path(&Oh::parse(g).pass()?)).pass()?;
             xin_graph::parse(&text).wrap(|e| {
                 format!(
                     "snapshot {}: its graph doesn't parse any more: {e}",

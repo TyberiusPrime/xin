@@ -14,7 +14,7 @@ use std::time::Instant;
 use fs_err as fs;
 use petgraph::visit::{Dfs, Walker};
 use xin_graph::{BuildNode, Cpus, Graph, Needs, Node, Status};
-use xin_store::{ClaimOutcome, HashKind, Id, Pass, Store, Value, passed};
+use xin_store::{ClaimOutcome, Ih, Oh, Pass, Snap, Store, Value, passed};
 
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
@@ -154,7 +154,7 @@ pub(crate) fn cmd(cx: &Ctx, a: CheckArgs, show_status: bool) -> Res<ExitCode> {
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     /// The canonical claim's outputs.
-    pub outputs: BTreeMap<String, Id>,
+    pub outputs: BTreeMap<String, Oh>,
     /// Successful runs that gave those outputs.
     pub agree: usize,
     /// Runs (or alternate claims, when their records are elsewhere) that gave others.
@@ -196,7 +196,7 @@ fn str_of<'a>(m: &'a BTreeMap<String, Value>, k: &str) -> &'a str {
 
 /// The evidence for `ih`: its claim in `claims` (`None` if there is none), the runs recorded in
 /// `store`. A job placed in another store (D-43) is claimed there, its runs are recorded here.
-pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>> {
+pub fn evidence(store: &Store, claims: &Store, ih: &Ih) -> Res<Option<Evidence>> {
     let Some(real) = claims.lookup(ih).pass()? else {
         return Ok(None);
     };
@@ -218,10 +218,10 @@ pub fn evidence(store: &Store, claims: &Store, ih: &Id) -> Res<Option<Evidence>>
         let Some(Value::Object(o)) = get(&r, "outputs") else {
             continue;
         };
-        let got: Option<BTreeMap<String, Id>> = o
+        let got: Option<BTreeMap<String, Oh>> = o
             .iter()
             .map(|(k, v)| match v {
-                Value::Str(s) => Some((k.clone(), parse_id(HashKind::Oh, s)?)),
+                Value::Str(s) => Some((k.clone(), parse_id::<Oh>(s)?)),
                 _ => None,
             })
             .collect();
@@ -328,10 +328,10 @@ impl Kinds {
 
 /// The jobs a check (or report) is about, in a snapshot.
 struct Scope {
-    snap: Id,
+    snap: Snap,
     time_ms: Option<i64>,
     graph: Graph,
-    lock: Option<Id>,
+    lock: Option<Oh>,
     entries: BTreeMap<String, BTreeMap<String, Value>>,
     /// The jobs of the kinds asked for, sorted.
     ids: Vec<String>,
@@ -342,10 +342,10 @@ struct Scope {
 }
 
 impl Scope {
-    fn ih(&self, id: &str) -> Option<Id> {
+    fn ih(&self, id: &str) -> Option<Ih> {
         self.entries
             .get(id)
-            .and_then(|e| parse_id(HashKind::Ih, str_of(e, "ih")))
+            .and_then(|e| parse_id::<Ih>(str_of(e, "ih")))
     }
 
     fn build(&self, id: &str) -> Option<&BuildNode> {
@@ -383,10 +383,10 @@ impl Scope {
 }
 
 /// The graph of snapshot `snap`.
-fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<Graph> {
+fn snapshot_graph(store: &Store, snap: &Snap, m: &BTreeMap<String, Value>) -> Res<Graph> {
     match m.get("graph") {
         Some(Value::Str(g)) => {
-            let oh = Id::parse_as(HashKind::Oh, g).pass()?;
+            let oh = Oh::parse(g).pass()?;
             let text = fs::read_to_string(store.object_path(&oh)).pass()?;
             Ok(xin_graph::parse(&text).wrap(|e| {
                 format!(
@@ -404,7 +404,7 @@ fn snapshot_graph(store: &Store, snap: &Id, m: &BTreeMap<String, Value>) -> Res<
 fn scope(
     store: &Store,
     store_path: &Path,
-    given: Option<&Id>,
+    given: Option<&Snap>,
     targets: &[String],
     kinds: &Kinds,
 ) -> Res<Scope> {
@@ -422,7 +422,7 @@ fn scope(
     let lock = ["config_after", "config_before"]
         .iter()
         .find_map(|k| match m.get(*k) {
-            Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+            Some(Value::Str(s)) => Oh::parse(s).ok(),
             _ => None,
         });
     let time_ms = match m.get("time_ms") {
@@ -526,7 +526,7 @@ fn upstream_of(needs: &Needs, id: &str, bad: &BTreeSet<String>) -> Option<String
 struct Todo {
     id: String,
     group: String,
-    ih: Id,
+    ih: Ih,
     ev: Evidence,
     /// Runs still wanted.
     need: usize,
@@ -584,7 +584,7 @@ fn run(
     store_path: &Path,
     sup: &xin_sandbox::Supervisor,
     a: &CheckArgs,
-    snap: Option<&Id>,
+    snap: Option<&Snap>,
     show_status: bool,
 ) -> Res<ExitCode> {
     let root = project_of(store_path)
@@ -1208,13 +1208,13 @@ fn checked_line(id: &str, t: &Todo, st: &Status, cold: bool) -> (Outcome, String
 }
 
 /// Outputs as a record's object.
-fn ids(m: &BTreeMap<String, Id>) -> Value {
+fn ids(m: &BTreeMap<String, Oh>) -> Value {
     Value::object(m.iter().map(|(k, v)| (k.clone(), Value::id(*v))))
 }
 
 /// An `oh_…` or a hash, shortened as [`short`] does.
 fn abbrev(v: &str) -> String {
-    match parse_id(HashKind::Oh, v) {
+    match parse_id::<Oh>(v) {
         Some(oh) => short(&oh),
         None => v.chars().take(12).collect(),
     }
@@ -1260,7 +1260,7 @@ fn needed_line(id: &str, st: &Status) -> Option<String> {
 pub fn report(
     store: &Store,
     store_path: &Path,
-    given: Option<&Id>,
+    given: Option<&Snap>,
     targets: &[String],
     kinds: &Kinds,
     json: bool,
@@ -1457,7 +1457,7 @@ fn files(n: &xin_store::tree::Node, prefix: &str, out: &mut BTreeMap<String, Fil
     }
 }
 
-fn tree_of(store: &Store, oh: &Id) -> Option<BTreeMap<String, FileInfo>> {
+fn tree_of(store: &Store, oh: &Oh) -> Option<BTreeMap<String, FileInfo>> {
     let node = store.tree(oh).ok()?;
     let mut out = BTreeMap::new();
     files(&node, "", &mut out);
@@ -1466,7 +1466,7 @@ fn tree_of(store: &Store, oh: &Id) -> Option<BTreeMap<String, FileInfo>> {
 
 /// `xin check diff <job>`: the files that differ between its result and the other outputs
 /// its runs gave.
-pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> Res<ExitCode> {
+pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Snap>) -> Res<ExitCode> {
     let (snap, entry) = match given {
         Some(s) => (
             *s,
@@ -1485,7 +1485,7 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
             )
         })?,
     };
-    let ih = parse_id(HashKind::Ih, str_of(&entry, "ih"))
+    let ih = parse_id::<Ih>(str_of(&entry, "ih"))
         .with_context(|| format!("{job} has no recipe (state {})", str_of(&entry, "state")))?;
     // A placed job (D-43) is claimed in the store it is placed in.
     let attached = match (str_of(&entry, "store"), project_of(store_path)) {
@@ -1515,7 +1515,7 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
         let Some(Value::Object(d)) = get(&r, "detail") else {
             continue;
         };
-        match parse_id(HashKind::Oh, str_of(d, "got")) {
+        match parse_id::<Oh>(str_of(d, "got")) {
             Some(oh) => alternates.push([("out".to_owned(), oh)].into()),
             None => unkept.push((
                 str_of(&r, "source").to_owned(),
@@ -1591,7 +1591,7 @@ pub fn diff(store: &Store, store_path: &Path, job: &str, given: Option<&Id>) -> 
                 println!("    only in the other: {}", show(p));
             }
             if let Some(p) = changed.first() {
-                let at = |oh: &Id| {
+                let at = |oh: &Oh| {
                     let base = store.object_path(oh);
                     if p.is_empty() { base } else { base.join(p) }
                 };

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use petgraph::Direction::Incoming;
 use xin_sandbox::{ExprInput, Ref};
-use xin_store::{ClaimOutcome, HashKind, Id};
+use xin_store::{ClaimOutcome, Ih};
 
 use super::Status;
 use super::build::{Ready, build_job, resolve_ref};
@@ -24,7 +24,7 @@ pub(super) struct Sched {
     /// Started (or taken over from the previous version, D-53).
     pub(super) begun: HashSet<String>,
     /// The IHs of builds that got one.
-    pub(super) ihs: HashMap<String, Id>,
+    pub(super) ihs: HashMap<String, Ih>,
     pub(super) leaves: VecDeque<String>,
     pub(super) lookups: Vec<Ready>,
     /// The inputs of ready `nix` expression nodes (D-84), until they run.
@@ -139,7 +139,7 @@ impl Sched {
                 let job = build_job(b, &self.values);
                 let ih = match b.expect {
                     Some(oh) => xin_sandbox::exec::netbuild_ih(&oh),
-                    None => job.recipe().encode_with_id(HashKind::Ih).1,
+                    None => job.recipe().encode_with_id::<Ih>().1,
                 };
                 self.ihs.insert(id.to_owned(), ih);
                 self.lookups.push(Ready {
@@ -231,7 +231,7 @@ impl Sched {
 mod tests {
     use super::*;
     use crate::format::{parse, topo_order};
-    use xin_store::{Digest, Ingested};
+    use xin_store::{Digest, Ingested, Oh};
 
     const GRAPH: &str = r#"{"xin":1,"nodes":{
         "a":{"kind":"ingest","drv":{"path":"a"}},
@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn ingested(name: &str) -> (Status, Option<BTreeMap<String, Ref>>) {
-        let oh = Id::new(HashKind::Oh, Digest::of(name.as_bytes()));
+        let oh = Oh::new(Digest::of(name.as_bytes()));
         let value = [("out".to_owned(), Ref::Object(oh))].into();
         (
             Status::Ingested {

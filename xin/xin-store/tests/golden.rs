@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use serde_json::{Value as J, json};
-use xin_store::{CanonError, HashKind, Node, Value};
+use xin_store::{Blob, CanonError, Ih, Node, Value};
 
 fn vectors_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors")
@@ -68,7 +68,7 @@ fn compute(inputs: &J) -> J {
             let node = build(&v["tree"]);
             let mut out = json!({"name": v["name"], "oh": node.oh().to_string()});
             if let Node::File { blob, .. } = &node {
-                out["blob"] = J::String(xin_store::Id::new(HashKind::Blob, *blob).to_string());
+                out["blob"] = J::String(Blob::new(*blob).to_string());
             }
             out
         })
@@ -80,7 +80,7 @@ fn compute(inputs: &J) -> J {
         .iter()
         .map(|v| {
             let parsed = Value::decode_lenient(v["input"].as_str().unwrap().as_bytes()).unwrap();
-            let (bytes, id) = parsed.encode_with_id(HashKind::Ih);
+            let (bytes, id) = parsed.encode_with_id::<Ih>();
             let text = String::from_utf8(bytes.clone()).unwrap();
             // The canonical form must itself pass the strict reader.
             assert_eq!(Value::decode_canonical(&bytes).unwrap(), parsed);

@@ -14,7 +14,7 @@ use fs_err as fs;
 use serde::{Deserialize, Deserializer, Serialize};
 use xin_store::archive::{ArchiveError, Unpacker, tree_from_manifest};
 use xin_store::{
-    HashKind, Id, NixPath, Opts, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed,
+    Ih, NixPath, Oh, Opts, Pass, Passed, Report, ScanSpec, Store, StoreError, Value, passed,
     place_atomically_overwrite, sibling_tmp,
 };
 
@@ -31,11 +31,11 @@ pub enum FetchError {
     #[error(transparent)]
     Archive(#[from] Passed<ArchiveError>),
     #[error("{oh} references Nix paths this machine doesn't have: {}", paths.iter().map(NixPath::as_str).collect::<Vec<_>>().join(" "))]
-    MissingNix { oh: Id, paths: Vec<NixPath> },
+    MissingNix { oh: Oh, paths: Vec<NixPath> },
     #[error("remote {name}: {why}")]
     Remote { name: String, why: String },
     #[error("{oh}: the server's manifest describes {got}")]
-    WrongManifest { oh: Id, got: Id },
+    WrongManifest { oh: Oh, got: Oh },
 }
 
 /// What [`Remote::fetch_closure`] did.
@@ -81,7 +81,7 @@ pub struct Remote {
 /// A hit: a claim signed by a trusted key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
-    pub outputs: BTreeMap<String, Id>,
+    pub outputs: BTreeMap<String, Oh>,
     pub conflicted: bool,
     /// The trusted key that signed it.
     pub key: String,
@@ -90,11 +90,11 @@ pub struct Hit {
 /// The answer to [`Remote::lookup_many`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lookup {
-    pub hits: BTreeMap<Id, Hit>,
+    pub hits: BTreeMap<Ih, Hit>,
     /// The runtime closure of the hits' outputs.
-    pub objects: BTreeMap<Id, ObjectInfo>,
+    pub objects: BTreeMap<Oh, ObjectInfo>,
     /// Claims without a trusted signature (misses, but worth reporting).
-    pub untrusted: Vec<Id>,
+    pub untrusted: Vec<Ih>,
     /// The remote is down (why): everything not in `hits` is a soft miss.
     pub down: Option<String>,
 }
@@ -236,7 +236,7 @@ impl Remote {
 
     /// Look up `ihs` (D-47: one request per [`proto::MAX_LOOKUP`] of them). Never an
     /// error: a failure marks the remote down and is reported in [`Lookup::down`].
-    pub fn lookup_many(&self, ihs: &[Id]) -> Lookup {
+    pub fn lookup_many(&self, ihs: &[Ih]) -> Lookup {
         let mut out = Lookup::default();
         if ihs.is_empty() {
             return out;
@@ -291,7 +291,7 @@ impl Remote {
             // Keep only the closure of trusted hits.
             out.objects.extend(answer.objects);
         }
-        let mut wanted: Vec<Id> = out
+        let mut wanted: Vec<Oh> = out
             .hits
             .values()
             .flat_map(|h| h.outputs.values().copied())
@@ -345,7 +345,7 @@ impl Remote {
     pub fn fetch_closure(
         &self,
         store: &Store,
-        ohs: impl IntoIterator<Item = Id>,
+        ohs: impl IntoIterator<Item = Oh>,
     ) -> Result<Fetched, Report<FetchError>> {
         if let Some(why) = self.down() {
             return Err(Report::new(FetchError::Remote {
@@ -364,8 +364,8 @@ impl Remote {
     fn fetch_one(
         &self,
         store: &Store,
-        oh: Id,
-        done: &mut std::collections::BTreeSet<Id>,
+        oh: Oh,
+        done: &mut std::collections::BTreeSet<Oh>,
         stats: &mut Fetched,
     ) -> Result<(), Report<FetchError>> {
         if !done.insert(oh) {
@@ -403,9 +403,9 @@ impl Remote {
                 _ => vec![],
             }
         };
-        let refs: Vec<Id> = strings("refs")
+        let refs: Vec<Oh> = strings("refs")
             .iter()
-            .filter_map(|s| Id::parse_as(HashKind::Oh, s).ok())
+            .filter_map(|s| Oh::parse(s).ok())
             .collect();
         let nix: Vec<NixPath> = strings("nix_refs")
             .iter()
@@ -487,7 +487,7 @@ impl Remote {
     /// counts the bytes that came over the wire.
     fn stream_into(
         &self,
-        oh: &Id,
+        oh: &Oh,
         u: &mut Unpacker,
         received: &mut u64,
     ) -> Result<(), StreamError> {

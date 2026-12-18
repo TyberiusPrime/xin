@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use fs_err as fs;
 
 use crate::canon::Value;
-use crate::hash::{Digest, HashKind, Id};
+use crate::hash::{Digest, Oh, Snap};
 use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
 use crate::report::{Pass, Report, passed};
 use crate::seal::ScanSpec;
@@ -61,50 +61,50 @@ pub struct Worktree {
 pub struct HistoryEntry {
     /// Unix milliseconds.
     pub time_ms: i64,
-    pub snap: Id,
+    pub snap: Snap,
 }
 
 impl Store {
     /// Store a single-file object with these bytes (e.g. the graph or the lock file as
     /// configuration objects, §4.7a). Returns its OH.
-    pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Id> {
+    pub fn put_bytes_object(&self, bytes: &[u8]) -> Result<Oh> {
         let st = self.stage()?;
         fs::write(st.payload(), bytes).pass()?;
         Ok(self.commit(&st, &ScanSpec::default())?.oh)
     }
 
-    fn snapshot_path(&self, snap: &Id) -> PathBuf {
+    fn snapshot_path(&self, snap: &Snap) -> PathBuf {
         self.root()
             .join("s")
             .join(format!("{}.json", snap.digest.sharded_path()))
     }
 
     /// Store a snapshot record; returns its `snap_` id.
-    pub fn put_snapshot(&self, v: &Value) -> Result<Id> {
-        let (bytes, id) = v.encode_with_id(HashKind::Snap);
+    pub fn put_snapshot(&self, v: &Value) -> Result<Snap> {
+        let (bytes, id) = v.encode_with_id::<Snap>();
         self.put_immutable(&self.snapshot_path(&id), &bytes)?;
         Ok(id)
     }
 
     /// A snapshot as it was recorded when its graph arrived (D-53), without its result.
-    pub fn snapshot_record(&self, snap: &Id) -> Result<Value> {
+    pub fn snapshot_record(&self, snap: &Snap) -> Result<Value> {
         Value::decode_canonical(&fs::read(self.snapshot_path(snap)).pass()?).pass()
     }
 
-    fn result_path(&self, snap: &Id) -> PathBuf {
+    fn result_path(&self, snap: &Snap) -> PathBuf {
         self.root()
             .join("s")
             .join(format!("{}.result.json", snap.digest.sharded_path()))
     }
 
     /// Record what happened to a snapshot's jobs (D-53), once: `jobs` and `config_after`.
-    pub fn put_snapshot_result(&self, snap: &Id, result: &Value) -> Result<()> {
+    pub fn put_snapshot_result(&self, snap: &Snap, result: &Value) -> Result<()> {
         self.put_immutable(&self.result_path(snap), &result.pretty())
             .map(drop)
     }
 
     /// What happened to a snapshot's jobs; `None` while it runs or if it was interrupted.
-    pub fn snapshot_result(&self, snap: &Id) -> Result<Option<Value>> {
+    pub fn snapshot_result(&self, snap: &Snap) -> Result<Option<Value>> {
         match fs::read(self.result_path(snap)) {
             Ok(b) => Ok(Some(Value::decode_lenient(&b).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -114,7 +114,7 @@ impl Store {
 
     /// A snapshot with its result merged in (D-53): `jobs` and `config_after` from the
     /// result, and `finished` (false: running, or interrupted; then `jobs` is empty).
-    pub fn snapshot(&self, snap: &Id) -> Result<Value> {
+    pub fn snapshot(&self, snap: &Snap) -> Result<Value> {
         let Value::Object(mut m) = self.snapshot_record(snap)? else {
             return Err(Report::new(StoreError::Invalid(format!(
                 "{snap}: not an object"
@@ -209,7 +209,7 @@ impl Store {
 
     /// Record `snap` as the newest state of our working directory: a history entry, then
     /// HEAD.
-    pub fn advance_head(&self, snap: &Id) -> Result<HistoryEntry> {
+    pub fn advance_head(&self, snap: &Snap) -> Result<HistoryEntry> {
         let time_ms = jiff::Timestamp::now().as_millisecond();
         let refs = Self::wt_refs(self.worktree());
         let entry = self
@@ -245,12 +245,12 @@ impl Store {
     }
 
     /// Our working directory's HEAD.
-    pub fn head(&self) -> Result<Option<Id>> {
+    pub fn head(&self) -> Result<Option<Snap>> {
         self.head_of(self.worktree())
     }
 
     /// The HEAD of a working directory: the project (`None`) or a clone (D-68).
-    pub fn head_of(&self, wt: Option<&str>) -> Result<Option<Id>> {
+    pub fn head_of(&self, wt: Option<&str>) -> Result<Option<Snap>> {
         self.get_ref(&Self::wt_refs(wt).join("HEAD"))
     }
 
@@ -291,7 +291,7 @@ impl Store {
             if let Some((time_ms, d)) = parsed {
                 out.push(HistoryEntry {
                     time_ms,
-                    snap: Id::new(HashKind::Snap, d),
+                    snap: Snap::new(d),
                 });
             }
         }
@@ -299,12 +299,12 @@ impl Store {
         Ok(out)
     }
 
-    pub fn set_bookmark(&self, name: &str, snap: &Id) -> Result<()> {
+    pub fn set_bookmark(&self, name: &str, snap: &Snap) -> Result<()> {
         check_bookmark(name)?;
         self.set_ref(&Path::new("bookmarks").join(name), snap)
     }
 
-    pub fn bookmark(&self, name: &str) -> Result<Option<Id>> {
+    pub fn bookmark(&self, name: &str) -> Result<Option<Snap>> {
         check_bookmark(name)?;
         self.get_ref(&Path::new("bookmarks").join(name))
     }
@@ -331,7 +331,7 @@ impl Store {
     }
 
     /// All bookmarks, by name.
-    pub fn bookmarks(&self) -> Result<Vec<(String, Id)>> {
+    pub fn bookmarks(&self) -> Result<Vec<(String, Snap)>> {
         let mut out = Vec::new();
         let it = match fs::read_dir(self.root().join("refs/bookmarks")) {
             Ok(it) => it,
@@ -386,7 +386,7 @@ impl Store {
         Ok(out)
     }
 
-    fn set_ref(&self, rel: &Path, snap: &Id) -> Result<()> {
+    fn set_ref(&self, rel: &Path, snap: &Snap) -> Result<()> {
         let path = self.root().join("refs").join(rel);
         let parent = path.parent().expect("ref has a parent");
         self.ensure_dirs(parent)?;
@@ -394,10 +394,10 @@ impl Store {
         place_atomically_overwrite(&sibling_tmp(&path), &path, &format!("{snap}\n"), opts).pass()
     }
 
-    fn get_ref(&self, rel: &Path) -> Result<Option<Id>> {
+    fn get_ref(&self, rel: &Path) -> Result<Option<Snap>> {
         let path = self.root().join("refs").join(rel);
         match fs::read_to_string(&path) {
-            Ok(s) => Ok(Some(Id::parse_as(HashKind::Snap, s.trim()).pass()?)),
+            Ok(s) => Ok(Some(Snap::parse(s.trim()).pass()?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(passed(e)),
         }

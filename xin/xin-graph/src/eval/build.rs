@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use xin_sandbox::{BuildJob, Hints, Input, Limits, Ref, Status as BuildStatus};
-use xin_store::{Forbidden, HashKind, Id, LockFile, StoreError, Value, passed_as};
+use xin_store::{Forbidden, Ih, LockFile, Oh, Snap, StoreError, Value, passed_as};
 
 use super::estimates::Learned;
 use super::{Context, NodeResult, Settled, Status, check, failed_ih};
@@ -18,15 +18,15 @@ use crate::format::{BuildNode, InputExpr, RefExpr};
 pub(super) struct Ready {
     pub(super) id: String,
     pub(super) job: BuildJob,
-    pub(super) ih: Id,
+    pub(super) ih: Ih,
     /// `meta.trace` (D-57).
     pub(super) trace: bool,
     /// A netbuild's expected output (D-83): `drv.oh` or the lock's pin. While it is
     /// unknown, `ih` is the recipe hash, and the job runs without a lookup.
-    pub(super) expected: Option<Id>,
+    pub(super) expected: Option<Oh>,
     /// The identity of the fork host it may run in (D-91), once it is queued; `None` for a
     /// job without a prelude, or one that runs cold anyway (placed, traced).
-    pub(super) host: Option<Id>,
+    pub(super) host: Option<Ih>,
     /// Its fork host, or why it runs cold, once it is admitted.
     pub(super) fork: Option<xin_sandbox::ForkHint>,
     /// A job to check (D-93) that runs although it has a result: that result, kept if the
@@ -34,7 +34,7 @@ pub(super) struct Ready {
     pub(super) checked: Option<Box<Settled>>,
     /// An ephemeral job run again because a job that uses it has to run (D-115): the
     /// outputs it is expected to make, and the first job that needed them.
-    pub(super) remake: Option<(BTreeMap<String, Id>, String)>,
+    pub(super) remake: Option<(BTreeMap<String, Oh>, String)>,
 }
 
 impl Ready {
@@ -48,22 +48,22 @@ impl Ready {
 }
 
 /// The lock key of a netbuild (D-83): its recipe hash.
-pub(super) fn netbuild_key(recipe: &Id) -> Value {
+pub(super) fn netbuild_key(recipe: &Ih) -> Value {
     Value::object([
         ("kind", Value::str("netbuild")),
         ("recipe", Value::id(*recipe)),
     ])
 }
 
-pub(super) fn netbuild_pin_value(oh: &Id) -> Value {
+pub(super) fn netbuild_pin_value(oh: &Oh) -> Value {
     Value::object([("oh", Value::id(*oh))])
 }
 
 /// A netbuild's pin in `lock`, if any.
-pub(super) fn netbuild_pin(lock: &LockFile, recipe: &Id) -> Option<Id> {
+pub(super) fn netbuild_pin(lock: &LockFile, recipe: &Ih) -> Option<Oh> {
     match &lock.get(&netbuild_key(recipe))?.pin {
         Value::Object(m) => match m.get("oh") {
-            Some(Value::Str(s)) => Id::parse_as(HashKind::Oh, s).ok(),
+            Some(Value::Str(s)) => Oh::parse(s).ok(),
             _ => None,
         },
         _ => None,
@@ -78,9 +78,9 @@ pub(super) struct Built {
     /// What a successful run used, for estimates (D-53).
     pub(super) used: Option<Learned>,
     /// A netbuild's first result (D-83): its lock key and output, to pin.
-    pub(super) pin: Option<(Value, Id)>,
+    pub(super) pin: Option<(Value, Oh)>,
     /// An ephemeral job run again (D-115): the outputs it was to make, and for whom.
-    pub(super) remake: Option<(BTreeMap<String, Id>, String)>,
+    pub(super) remake: Option<(BTreeMap<String, Oh>, String)>,
 }
 
 /// Run a build that missed, pinned to `cpus` (on a task's thread).
@@ -90,13 +90,13 @@ pub(super) fn build_task(
     r: Box<Ready>,
     b: &BuildNode,
     cpus: Vec<usize>,
-    snapshot: Option<Id>,
+    snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
 ) -> Built {
     let (result, oom, used) = run_build_node(cx, forbidden, &r, b, cpus, snapshot, cancel);
     let pin = match &result {
         Ok((Status::Built { outputs, .. }, _)) if r.job.net && r.expected.is_none() => {
-            let recipe = r.job.recipe().encode_with_id(HashKind::Ih).1;
+            let recipe = r.job.recipe().encode_with_id::<Ih>().1;
             Some((netbuild_key(&recipe), outputs["out"]))
         }
         _ => None,
@@ -112,7 +112,7 @@ pub(super) fn build_task(
 }
 
 /// The objects a job binds (its base and inputs).
-pub(super) fn job_objects(job: &BuildJob) -> Vec<Id> {
+pub(super) fn job_objects(job: &BuildJob) -> Vec<Oh> {
     let refs = job.inputs.values().flat_map(|i| match i {
         Input::One(r) => vec![r],
         Input::List(v) => v.iter().collect(),
@@ -180,7 +180,7 @@ fn run_build_node(
     r: &Ready,
     b: &BuildNode,
     cpus: Vec<usize>,
-    snapshot: Option<Id>,
+    snapshot: Option<Snap>,
     cancel: Arc<AtomicBool>,
 ) -> (NodeResult, bool, Option<Learned>) {
     let oom = std::cell::Cell::new(false);

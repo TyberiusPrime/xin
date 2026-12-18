@@ -13,7 +13,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 use serde::Serialize;
-use xin_store::{Digest, HashKind, Id, Value, to_value};
+use xin_store::{Digest, Ih, Value, to_value};
 
 use crate::bwrap;
 use crate::exec::{BuildJob, Builder, Input, PLATFORM, Ref, is_true};
@@ -323,8 +323,8 @@ impl HostSpec {
     }
 
     /// The host's identity: the hash of its recipe.
-    pub fn identity(&self) -> Id {
-        self.recipe().encode_with_id(HashKind::Ih).1
+    pub fn identity(&self) -> Ih {
+        self.recipe().encode_with_id::<Ih>().1
     }
 }
 
@@ -332,6 +332,7 @@ impl HostSpec {
 mod tests {
     use super::*;
     use crate::exec::{Input, Ref};
+    use xin_store::Oh;
 
     fn fork() -> Fork {
         Fork {
@@ -378,7 +379,7 @@ mod tests {
     }
 
     fn job(f: &Fork, reads: u8, x: &str) -> BuildJob {
-        let oh = |b: u8| Ref::Object(Id::new(HashKind::Oh, Digest([b; 32])));
+        let oh = |b: u8| Ref::Object(Oh::new(Digest([b; 32])));
         BuildJob {
             base: oh(1),
             argv: vec![
@@ -434,7 +435,7 @@ mod tests {
         let mut j = job(&f, 4, "a");
         j.inputs.insert(
             "lib".into(),
-            Input::One(Ref::Object(Id::new(HashKind::Oh, Digest([9; 32])))),
+            Input::One(Ref::Object(Oh::new(Digest([9; 32])))),
         );
         assert_ne!(
             a.identity(),

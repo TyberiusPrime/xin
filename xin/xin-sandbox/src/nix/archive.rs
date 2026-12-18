@@ -10,7 +10,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 use xin_store::{
-    Id, LockFile, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value,
+    LockFile, Log, NixArchive, NixImport, NixPath, Pass, Report, Store, Value, from_value,
 };
 
 use super::{
@@ -383,7 +383,7 @@ pub fn archive(store: &Store, node: &Pinned) -> Result<Vec<Archived>> {
 }
 
 /// Nix's build log of `p`, stored in `l/`, if Nix has one.
-fn keep_log(store: &Store, p: &NixPath) -> Result<Option<Id>> {
+fn keep_log(store: &Store, p: &NixPath) -> Result<Option<Log>> {
     match run::build_log(p.as_str()) {
         Some((text, _)) if !text.is_empty() => Ok(Some(store.put_log(&text).pass()?)),
         _ => Ok(None),

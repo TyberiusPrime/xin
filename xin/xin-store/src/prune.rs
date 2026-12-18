@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use fs_err as fs;
 
 use crate::canon::Value;
-use crate::hash::{HashKind, Id};
+use crate::hash::{Ih, Lock, Log, Oh, Snap, TypedId};
 use crate::history::HistoryEntry;
 use crate::keep::{PinsUsed, Roots, Sources, job_ih, obj, snapshot_objects, str_of};
 use crate::nix::{ImportMode, NixArchive, NixImport, NixPath};
@@ -27,8 +27,8 @@ use crate::store::{InitOptions, Result, Store, StoreError};
 pub struct Pruned {
     /// The clone's snapshot, and the one it was cut from (its locks differ: only the pins
     /// the kept jobs used).
-    pub snapshot: Id,
-    pub from_snapshot: Id,
+    pub snapshot: Snap,
+    pub from_snapshot: Snap,
     /// Lock entries kept, of how many (in the lock after the build, else the one before).
     pub pins: usize,
     pub pins_before: usize,
@@ -68,8 +68,8 @@ fn ok_state(state: &str) -> bool {
     )
 }
 
-fn sharded(dir: &str, id: &Id, ext: &str) -> String {
-    format!("{dir}/{}{ext}", id.digest.sharded_path())
+fn sharded<K: TypedId>(dir: &str, id: &K, ext: &str) -> String {
+    format!("{dir}/{}{ext}", id.digest().sharded_path())
 }
 
 impl Store {
@@ -84,7 +84,7 @@ impl Store {
     pub fn pruned_clone(
         &self,
         dest: &Path,
-        snap: &Id,
+        snap: &Snap,
         targets: &[String],
         jobs: &BTreeSet<String>,
         others: &[&Store],
@@ -115,7 +115,7 @@ impl Store {
 
 struct Plan<'a> {
     srcs: Vec<&'a Store>,
-    snap: Id,
+    snap: Snap,
     time_ms: i64,
     /// The snapshot's record, and its locks (before and after the build) cut down.
     record: BTreeMap<String, Value>,
@@ -127,9 +127,9 @@ struct Plan<'a> {
     /// Store-relative records to copy, and the store each comes from.
     records: BTreeSet<(usize, String)>,
     /// IHs kept: `p/` entries of other jobs are left out.
-    ihs: BTreeSet<Id>,
+    ihs: BTreeSet<Ih>,
     /// Objects in copy order (what one needs comes first), each with its store.
-    objects: Vec<(Id, usize)>,
+    objects: Vec<(Oh, usize)>,
     nix: BTreeMap<NixPath, NixImport>,
     /// How archived Nix paths were made (D-106): their paths are in `nix`.
     archives: Vec<NixArchive>,
@@ -142,7 +142,7 @@ struct Plan<'a> {
 impl<'a> Plan<'a> {
     fn make(
         from: &'a Store,
-        snap: &Id,
+        snap: &Snap,
         wanted: &BTreeSet<String>,
         others: &[&'a Store],
     ) -> Result<Plan<'a>> {
@@ -243,7 +243,7 @@ impl<'a> Plan<'a> {
                     .flat_map(|l| l.values())
                 {
                     if let Value::Str(l) = l
-                        && let Ok(log) = Id::parse_as(HashKind::Log, l)
+                        && let Ok(log) = Log::parse(l)
                         && s.log_path(&log).exists()
                     {
                         records.insert((si, sharded("l", &log, ".zst")));
@@ -277,8 +277,8 @@ impl<'a> Plan<'a> {
         }
         // Each object from its store, after what it references; an object's Nix references
         // must be imported before it is committed: a copied import's object comes first.
-        let mut src_of: BTreeMap<Id, usize> = BTreeMap::new();
-        let mut deps: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let mut src_of: BTreeMap<Oh, usize> = BTreeMap::new();
+        let mut deps: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new();
         for oh in closure.objects {
             let si = sources.find(&oh).ok_or(StoreError::MissingRef(oh))?;
             let mut d = srcs[si].refs(&oh)?;
@@ -327,7 +327,7 @@ impl<'a> Plan<'a> {
         };
         let lock = |v: Option<&Value>| -> Result<Option<(Vec<u8>, usize, usize)>> {
             let Some(oh) = v.and_then(|v| match v {
-                Value::Str(s) => Id::parse_as(HashKind::Oh, s).ok(),
+                Value::Str(s) => Oh::parse(s).ok(),
                 _ => None,
             }) else {
                 return Ok(None);
@@ -338,7 +338,7 @@ impl<'a> Plan<'a> {
                 crate::lock::LockFile::parse(Path::new("xin.lock"), &fs::read(&path).pass()?)
                     .map_err(|e| StoreError::Invalid(format!("snapshot {snap}: its lock: {e}")))?;
             let before = l.entries().count();
-            let k: BTreeSet<Id> = l
+            let k: BTreeSet<Lock> = l
                 .entries()
                 .filter(|(k, e)| used.contains(k, e))
                 .map(|(k, _)| *k)
@@ -471,7 +471,7 @@ impl<'a> Plan<'a> {
                 for name in read_dir_names(&s.root().join(&dir))? {
                     let keep = name.starts_with("ingest-")
                         || crate::hash::Digest::from_hex(&name)
-                            .is_ok_and(|d| self.ihs.contains(&Id::new(HashKind::Ih, d)));
+                            .is_ok_and(|d| self.ihs.contains(&Ih::new(d)));
                     if keep {
                         copy_rel(si, &format!("{dir}/{name}"))?;
                     }

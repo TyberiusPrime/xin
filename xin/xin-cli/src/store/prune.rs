@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fs_err as fs;
-use xin_store::{Id, LockFile, Pass, Store};
+use xin_store::{Lock, LockFile, Oh, Pass, Snap, Store};
 
 use super::gc::{declared_retention, keep_words, retention_with};
 use crate::context::Ctx;
@@ -59,7 +59,7 @@ fn local_time_ms(s: &str) -> Res<i64> {
 
 /// The snapshots the result views of the project and its clones are named after
 /// (`xin-results@<8 hex>/`; bookmarks are kept anyway).
-fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Id>> {
+fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
     let mut roots: Vec<PathBuf> = cx.root().into_iter().collect();
     roots.extend(s.worktrees().pass()?.into_iter().filter_map(|w| w.root));
     let all = s.all_history().pass()?;
@@ -196,7 +196,7 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
         && !p.gone.is_empty()
     {
         let mut l = LockFile::load(&lock).pass()?;
-        let keep: BTreeSet<Id> = l
+        let keep: BTreeSet<Lock> = l
             .entries()
             .map(|(k, _)| *k)
             .filter(|k| !p.gone.contains_key(k))
@@ -219,7 +219,7 @@ struct PinsToPrune {
     /// Entries in the lock.
     of: usize,
     /// Those to remove: their kind and the jobs that used them, for `-v`.
-    gone: BTreeMap<Id, (String, String)>,
+    gone: BTreeMap<Lock, (String, String)>,
 }
 
 /// D-113: an entry of `lock` stays if a snapshot in `kept` used it (by its result's lock keys,
@@ -228,7 +228,7 @@ struct PinsToPrune {
 fn pins_to_prune(
     s: &Store,
     lock: &Path,
-    kept: &BTreeMap<Id, BTreeSet<xin_store::Keep>>,
+    kept: &BTreeMap<Snap, BTreeSet<xin_store::Keep>>,
 ) -> Res<PinsToPrune> {
     let l = LockFile::load(lock).pass()?;
     let mut used = xin_store::PinsUsed::default();
@@ -243,7 +243,7 @@ fn pins_to_prune(
                 // Killed before it was done: every pin it started with.
                 if let xin_store::Value::Object(rec) = s.snapshot_record(snap).pass()?
                     && let Some(xin_store::Value::Str(oh)) = rec.get("config_before")
-                    && let Ok(oh) = Id::parse_as(xin_store::HashKind::Oh, oh)
+                    && let Ok(oh) = Oh::parse(oh)
                 {
                     let before =
                         LockFile::parse(lock, &fs::read(s.object_path(&oh)).pass()?).pass()?;

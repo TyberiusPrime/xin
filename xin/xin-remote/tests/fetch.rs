@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fs_err as fs;
 use xin_remote::{FetchError, Remote, SecretKey, Server};
-use xin_store::{AsContext, InitOptions, ScanSpec, Store};
+use xin_store::{AsContext, InitOptions, Oh, ScanSpec, Store};
 
 /// Forwards connections to `to`; the first response that passes `cut_after` bytes is cut
 /// there (once).
@@ -259,7 +259,7 @@ fn objects_download_with_their_references_and_resume() {
     assert!(!other.has_object(&a));
 
     // Unknown objects: the server says 404, which marks it down like any failure.
-    let missing = xin_store::Id::new(xin_store::HashKind::Oh, xin_store::Digest::of(b"x"));
+    let missing = Oh::new(xin_store::Digest::of(b"x"));
     assert!(matches!(
         direct_remote.fetch_closure(&other, [missing]).as_context(),
         Err(FetchError::Remote { .. })

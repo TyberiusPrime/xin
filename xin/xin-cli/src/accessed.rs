@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use xin_sandbox::{Input, Ref};
-use xin_store::{HashKind, Id, Pass, Producer, Store, Value};
+use xin_store::{Oh, Pass, Producer, Store, Value};
 
 use crate::Res;
 use crate::format::{short, utc};
@@ -161,7 +161,7 @@ fn display(r: &Ref) -> String {
 }
 
 fn display_key(k: &str) -> String {
-    match Id::parse_as(HashKind::Oh, k) {
+    match Oh::parse(k) {
         Ok(id) => format!("oh_{}", short(&id)),
         Err(_) => k.to_owned(),
     }
