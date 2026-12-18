@@ -145,8 +145,10 @@ pub(super) fn lookup(
     }
 }
 
-/// A finished job's result: one that differs makes its group's other jobs go last, and the
-/// jobs that use it are not checked (they get no value): fixing it gives them new recipes.
+/// A finished job's result. A build that conflicts gives the jobs that use it no value, in
+/// a build as in a check (D-22): they'd run on outputs that aren't its result. In a check,
+/// one that differs also makes its group's other jobs go last, and the jobs that use it are
+/// not checked: fixing it gives them new recipes.
 pub(super) fn result(cx: &Context, run: &mut Run, id: &str, result: NodeResult) -> NodeResult {
     match result {
         Ok((
@@ -155,10 +157,16 @@ pub(super) fn result(cx: &Context, run: &mut Run, id: &str, result: NodeResult) 
                 ..
             }
             | Status::Differs { .. }),
-            _,
-        )) if cx.check.is_some_and(|c| c.jobs.contains_key(id)) => {
-            run.demoted.insert(run.graph().group_of(id));
-            Ok((s, None))
+            v,
+        )) => {
+            if cx.check.is_some_and(|c| c.jobs.contains_key(id)) {
+                run.demoted.insert(run.graph().group_of(id));
+                Ok((s, None))
+            } else if matches!(s, Status::Built { .. }) {
+                Ok((s, None))
+            } else {
+                Ok((s, v))
+            }
         }
         r => r,
     }

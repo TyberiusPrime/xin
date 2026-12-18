@@ -1154,3 +1154,21 @@ Format per entry:
   test that passed an `oh` as an `ih`.
 - **Refs:** D-25; `xin-store/src/hash.rs` (`TypedId`, `typed_ids!`), `xin-cli/src/log.rs`
   (`find`).
+
+## What happens when a job has a claim but its outputs aren't in `o/`?
+
+- **Q:** A job has its claim in `r/` (and the manifests in `m/`), but its output objects are
+  gone from `o/`. What does a build do?
+- **A:** It runs the job again. The lookup counts a claim as a hit only if every output is
+  there (`has_object`: the manifest *and* `o/`), so the job runs, and its outputs are claimed
+  against the existing claim: the same bytes put the object back (`same output as before`),
+  and the run's execution record counts as one more reproduction for `xin check report`.
+  Other bytes are a conflict: they go to `<ih>.alt/`, the build fails at that job, and the
+  jobs that use it are skipped (`its input … differs`), so nothing runs on outputs that aren't
+  the job's result. Until 2026-12 the build that found the conflict still ran them; only the
+  next build blocked. `xin check report` and `xin check diff` work without the objects, since
+  they read claims, execution records and manifests; `xin snapshot link` leaves such a job out.
+  So a pruned clone without the job outputs is something a plain `xin build` checks.
+- **Refs:** D-22, D-93; `xin-graph/src/eval/lookup.rs` (`lookup_wave`), `xin-store/src/store.rs`
+  (`has_object`, `claim`), `xin-graph/src/eval/check.rs` (`result`), `xin-graph/src/eval/mod.rs`
+  (`Status::ok`), `xin-cli/tests/prune.rs`.

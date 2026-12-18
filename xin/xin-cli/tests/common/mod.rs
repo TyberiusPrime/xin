@@ -34,7 +34,7 @@ pub fn project(dir: &Path, jobs: &[(&str, &str, &str)]) {
             bin.join("busybox"),
         )
         .unwrap();
-        for a in ["sh", "cat", "seq", "echo"] {
+        for a in ["sh", "cat", "seq", "echo", "head"] {
             fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
         }
     }

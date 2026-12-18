@@ -1072,7 +1072,9 @@ adds nothing once a generator exists.
 - **Evaluation** happens in dependency order (deterministic, by job id). Leaves are ingested (D-18, with a
   stat cache in `cache/ingest/`) or resolved (D-35). For a build node, IH is computed from its
   resolved recipe, followed by a lookup: realised with all outputs present → cache hit; conflicted → blocked
-  (D-22); else build. A failure skips the node's dependents and nothing else. Resource requests are
+  (D-22); else build. A build whose claim conflicts (outputs forgotten or never copied, built again
+  with other bytes) has failed: its dependents don't run on the other outputs, in the build that
+  found it as in later ones (D-22). A failure skips the node's dependents and nothing else. Resource requests are
   hints. The project root and `$HOME` are forbidden in outputs (§5.2).
 - **The result view** was `xin-results/<job id>/<output>`, relative symlinks into the store, for build
   nodes and for ingest nodes (`out`). Links of

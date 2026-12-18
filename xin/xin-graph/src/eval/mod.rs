@@ -136,18 +136,22 @@ pub enum Status {
 }
 
 impl Status {
+    /// Did it succeed? A build whose outputs conflict with an earlier claim did not: its
+    /// dependents don't run (D-22).
     pub fn ok(&self) -> bool {
-        matches!(
-            self,
-            Status::Ingested { .. }
-                | Status::Written { .. }
-                | Status::Referenced { .. }
-                | Status::Fetched { .. }
-                | Status::Resolved { .. }
-                | Status::Cached { .. }
-                | Status::Built { .. }
-                | Status::Placed { .. }
-        )
+        match self {
+            Status::Built { claim, .. } => !matches!(claim, ClaimOutcome::Conflict { .. }),
+            _ => matches!(
+                self,
+                Status::Ingested { .. }
+                    | Status::Written { .. }
+                    | Status::Referenced { .. }
+                    | Status::Fetched { .. }
+                    | Status::Resolved { .. }
+                    | Status::Cached { .. }
+                    | Status::Placed { .. }
+            ),
+        }
     }
 
     /// The store a successful job's outputs are in: an attached one by name, or `None` for
