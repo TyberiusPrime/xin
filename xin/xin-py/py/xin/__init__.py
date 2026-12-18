@@ -370,7 +370,9 @@ def literal(
 
 def _data(kind: str, id: str, path: str | None) -> Node:
     if path is not None:
-        return STATE.declare(id, kind, {"path": path}, user_stack())
+        stack = user_stack()
+        _there(kind, f"{id!r}, {path!r}", path, stack)
+        return STATE.declare(id, kind, {"path": path}, stack)
     # One argument: the path, which is also the job id. Not under the current prefix: the data
     # is the same wherever it is used, so it is one node.
     path = id
@@ -381,7 +383,16 @@ def _data(kind: str, id: str, path: str | None) -> Node:
             f"[A-Za-z0-9._+-] segments, can); name it: xin.{kind}(\"raw/x\", {path!r})"
         )
     path = "/".join(parts)
-    return STATE.declare("/" + path, kind, {"path": path}, user_stack())
+    stack = user_stack()
+    _there(kind, repr(id), path, stack)
+    return STATE.declare("/" + path, kind, {"path": path}, stack)
+
+
+def _there(kind: str, args: str, path: str, stack: _core.Stack) -> None:
+    """Fail where the data is declared if it isn't there (D-137; the build looks again)."""
+    reply = json.loads(_xin.request(json.dumps({"t": "source", "path": path})))
+    if "err" in reply:
+        raise XinError(f"xin.{kind}({args}): {reply['err']}\n{where(stack, 'declared')}")
 
 
 def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node:
@@ -390,7 +401,10 @@ def ingest(id: str, path: str | None = None, *, export: Export = False) -> Node:
 
     With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even inside
     `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
-    "/data/hg38.fa")`."""
+    "/data/hg38.fa")`.
+
+    The path must exist when the node is declared (`xin watch` runs the program again once it
+    does); the build looks again."""
     return _core.export_as(_data("ingest", id, path), export)
 
 
@@ -399,7 +413,8 @@ def reference(id: str, path: str | None = None, *, export: Export = False) -> No
     not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
     the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
-    The id may be left out as for `ingest`: `xin.reference("data/run7")`."""
+    The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
+    when the node is declared, as for `ingest`."""
     return _core.export_as(_data("reference", id, path), export)
 
 
@@ -684,9 +699,15 @@ def use(source: str | Node | Output, *, name: str | None = None) -> Code:
             if os.path.join(loc, f"{nm}.py") in _code.SOURCES:
                 loc = os.path.join(loc, f"{nm}.py")
             else:
+                top = sorted(os.path.basename(f) for f in _code.SOURCES if os.path.dirname(f) == loc)
+                has = (
+                    f"its .py files: {', '.join(top)} (name=\"x\" imports x.py)"
+                    if top
+                    else "no .py files at its top"
+                )
                 raise XinError(
-                    f"xin.use: nothing to import from {job}:{out}: it is a directory ({loc}) with neither "
-                    f"__init__.py nor {nm}.py in it (name= picks another module name)\n{where(stack, 'used')}"
+                    f"xin.use: nothing to import from {job}:{out}: it is a directory ({loc}) with "
+                    f"neither __init__.py nor {nm}.py; {has}\n{where(stack, 'used')}"
                 )
         code = Code(nm, Output(job, out))
     if not nm.isidentifier():

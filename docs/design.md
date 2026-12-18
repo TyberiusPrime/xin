@@ -4094,6 +4094,21 @@ whether one runs for very long.
 - **Colours by role** (D-77): `style.rs` names them (`OK`, `FAILED`, `SKIPPED`, …), and the
   status lines, the status bar and `xin check` use the names, so a role's colour is set once.
 
+**D-137. Data that isn't there fails where it is declared** (implemented: `_there` in
+`xin-py/py/xin/__init__.py`, `Parent::source` in `xin-py`; refines D-117). `xin.ingest` and
+`xin.reference` took any path; a missing one failed only when the node was built, or, through
+`xin.use` (which reads an ingest where it is, without a build), with a message about the wrong
+thing (*neither a .py file nor a directory*), far from the typo.
+- **At declaration, xin looks:** the program asks for the path (a `source` request); a missing
+  one is an error with the path as written, where it points (`..` taken out), and the line that
+  declared it. A dangling link is said to be one.
+- **A missing path is a source** (D-117), fingerprinted as missing: the program's failure
+  leaves it watched, and `xin watch` runs the program again once it appears.
+- **The later checks stay:** the build and `xin.use` look again, since the data may go between
+  declaration and use.
+- One request per declaration: cheap next to what a source costs anyway (fingerprinting,
+  ingesting); a path that exists is not fingerprinted here.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 

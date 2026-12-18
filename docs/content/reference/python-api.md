@@ -61,6 +61,9 @@ With one argument, the path is also the job id (`xin.ingest("data/a.fq")`), even
 `under`; an absolute path, or one leaving the project, needs an id: `xin.ingest("ref/hg38",
 "/data/hg38.fa")`.
 
+The path must exist when the node is declared (`xin watch` runs the program again once it
+does); the build looks again.
+
 ### `xin.reference` {#reference}
 
 ```python
@@ -71,7 +74,8 @@ A file or directory of the project (relative to its root, or absolute) used wher
 not copied: for data too big to copy. Its content is pinned in `xin.lock` on first use; when
 the data changes, the node fails until `xin lock update <id>` accepts the new content.
 
-The id may be left out as for `ingest`: `xin.reference("data/run7")`.
+The id may be left out as for `ingest`: `xin.reference("data/run7")`. The path must exist
+when the node is declared, as for `ingest`.
 
 ### `xin.fetch` {#fetch}
 

@@ -353,6 +353,10 @@ impl Parent<'_> {
                     let reply = self.code(str_field(&msg, "path")?);
                     send(to, &reply).pass()?;
                 }
+                "source" => {
+                    let reply = self.source(str_field(&msg, "path")?);
+                    send(to, &reply).pass()?;
+                }
                 "exists" => {
                     let exists = strings(&msg, "paths")?
                         .iter()
@@ -514,6 +518,28 @@ impl Parent<'_> {
                 reply
             }
             Err(why) => err(why),
+        }
+    }
+
+    /// An ingest's or reference's path, as it is declared (D-137): `{}` if it is there, else why not.
+    /// A missing one is a source too (fingerprinted as missing, D-117), so that `xin watch`
+    /// runs the program again once it appears. Building and `xin.use` look again: it may go.
+    fn source(&mut self, path: &str) -> Value {
+        let p = lexical(&self.root.join(path));
+        match fs::metadata(&p) {
+            Ok(_) => Value::object::<&str>([]),
+            Err(e) => {
+                self.read.entry(p.clone()).or_insert(None);
+                err(if e.kind() == io::ErrorKind::NotFound {
+                    if fs::symlink_metadata(&p).is_ok() {
+                        format!("{} is a link to nothing", p.display())
+                    } else {
+                        format!("{} doesn't exist", p.display())
+                    }
+                } else {
+                    e.to_string()
+                })
+            }
         }
     }
 

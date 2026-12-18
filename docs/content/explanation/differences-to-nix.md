@@ -33,6 +33,10 @@ and has decent back-traces and error messages. It's unclear what the correct com
 
 
 
+## Minor differences
+
+- xin always keeps going when jobs fail.
+
 
 
 

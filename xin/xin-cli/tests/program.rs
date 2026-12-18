@@ -1035,6 +1035,9 @@ fn package_sets() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
+    for f in ["f", "g"] {
+        fs::write(dir.join(f), "x").unwrap();
+    }
     for bad in [
         (
             "p = xin.flake('ext', 'github:a/b')\np.with_()",
@@ -1915,22 +1918,59 @@ fn use_of_an_ingest_needs_no_round() {
     );
     let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
     assert!(graph.contains(r#""lib/helper.py""#), "{graph}");
+}
 
-    // A path that isn't there: said so, with where it pointed.
+/// Data that isn't there fails where it is declared, saying where its path pointed; the build
+/// and `xin.use` look again (it may go meanwhile). A directory `xin.use` can't import from says
+/// what it holds.
+#[test]
+fn missing_data_fails_where_declared() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    fs::create_dir(&dir).unwrap();
+    let gone = tmp.path().join("kit");
+    for (program, want) in [
+        (
+            "xin.use(xin.ingest(\"kit\", \"lib/../../kit/\"))",
+            format!(
+                "xin.ingest('kit', 'lib/../../kit/'): {} doesn't exist",
+                gone.display()
+            ),
+        ),
+        (
+            "xin.reference(\"data/run7\")",
+            format!(
+                "xin.reference('data/run7'): {} doesn't exist",
+                dir.join("data/run7").display()
+            ),
+        ),
+    ] {
+        fs::write(dir.join("xinfile.py"), format!("import xin\n{program}\n")).unwrap();
+        let o = xin(&dir, &["eval"]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{out}");
+        assert!(
+            out.contains(&want) && out.contains("declared:\n    xinfile.py:2"),
+            "{out}"
+        );
+    }
+    fs::create_dir_all(gone.join("sub")).unwrap();
+    fs::write(gone.join("a.py"), "").unwrap();
+    fs::write(gone.join("b.py"), "").unwrap();
+    fs::write(gone.join("sub/c.py"), "").unwrap();
     fs::write(
         dir.join("xinfile.py"),
-        "import xin\nxin.use(xin.ingest(\"kit\", \"lib/../../kit/\"))\n",
+        "import xin\nxin.use(xin.ingest(\"kit\", \"../kit\"))\n",
     )
     .unwrap();
-    let o = xin(dir, &["eval"]);
+    let o = xin(&dir, &["eval"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    let gone = dir.parent().unwrap().join("kit");
     assert!(
-        out.contains(&format!(
-            "xin.use: nothing to import from kit: it is xin.ingest(\"lib/../../kit/\"), and {} doesn't exist",
-            gone.display()
-        )) && out.contains("xinfile.py:2"),
+        out.contains("with neither __init__.py nor kit.py; its .py files: a.py, b.py (name=\"x\" imports x.py)"),
         "{out}"
     );
 }
