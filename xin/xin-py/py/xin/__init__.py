@@ -317,8 +317,8 @@ def literal(
     export: Export = False,
 ) -> Node:
     """Small files written from text in the program: a `pyproject.toml` made from a package
-    list, a config, a sample sheet. Nothing runs; the text is stored in the graph, so this is
-    for small files (data is ingested).
+    list, a config, a sample sheet. Nothing runs; the text is stored in the graph definition
+    intermediary, so this is for small files.
 
     The output is always a directory, with one file or several in it. A store object is named
     by its hash, so a file on its own would lose its name.
