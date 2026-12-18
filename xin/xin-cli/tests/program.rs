@@ -1507,9 +1507,9 @@ async def main() -> None:
     }
 }
 
-/// IFD rounds are evaluated in the build's process and write no snapshot: a build is one
-/// snapshot, whose lock before is the lock from before the program ran, so the pins its rounds
-/// made are its changes.
+/// The build for reads is evaluated in the build's process and writes no snapshot: a build is
+/// one snapshot, whose lock before is the lock from before the program ran, so the pins made for
+/// reads are its changes.
 #[test]
 fn rounds_write_no_snapshot() {
     if !sandbox_tests() {
@@ -1540,7 +1540,7 @@ async def main() -> None:
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
-        out.contains("IFD round 1: building f") && out.contains("got hello"),
+        out.contains("--- IFD: building f") && out.contains("got hello"),
         "{out}"
     );
     assert!(dir.join("xin.lock").exists(), "{out}");
@@ -1552,6 +1552,139 @@ async def main() -> None:
         panic!("a snapshot is an object")
     };
     assert_eq!(m.get("config_before"), Some(&xin_store::Value::Null));
+}
+
+/// A project with a busybox base (`sh`, `sleep`, `echo`, `false`) in `base/`.
+fn busybox_base(dir: &Path) {
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "sleep", "echo", "false"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+}
+
+/// D-139: each read is answered when its job is done, not when every read asked with it is:
+/// a short chain goes all the way while a long job of another builds.
+#[test]
+fn reads_are_answered_as_their_jobs_finish() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    busybox_base(dir);
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import asyncio
+import xin
+
+sh = xin.with_base(xin.ingest("base"))
+
+
+async def chain(name: str, waits: list[str]) -> None:
+    prev = ""
+    for i, w in enumerate(waits):
+        n = sh.build(f"{name}{i}", script=t"sleep {w}; echo {name}{i}{prev} > out.txt")
+        prev = (await xin.read_text(n, "out.txt")).strip()
+        print("got", prev)
+
+
+async def main() -> None:
+    await asyncio.gather(chain("a", ["0.1", "0.1", "0.1"]), chain("b", ["3"]))
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s}: {out}"));
+    assert!(at("got a2a1a0") < at("got b0"), "{out}");
+    for want in [
+        "--- IFD: building a0, b0",
+        "--- IFD: building a1",
+        "--- IFD: building a2",
+        "waited ",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    assert!(!out.contains("superseded"), "{out}");
+}
+
+/// D-139: a job built for reads that fails ends the program at once: what else builds for its
+/// reads is cancelled, and the program fails at the read of the job that failed.
+#[test]
+fn a_failed_build_for_reads_fails_the_program_at_once() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    busybox_base(dir);
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import asyncio
+import xin
+
+sh = xin.with_base(xin.ingest("base"))
+
+
+async def main() -> None:
+    slow = sh.build("slow", script=t"sleep 120; echo x > out.txt")
+    bad = sh.build("bad", script=t"sleep 0.2; false")
+    await asyncio.gather(xin.read_text(slow, "out.txt"), xin.read_text(bad, "out.txt"))
+"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(t.elapsed() < std::time::Duration::from_secs(60), "{out}");
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains("building bad for xin.read failed: bad failed (see above)")
+            && out.contains("slow  (was running: cancelled)"),
+        "{out}"
+    );
+}
+
+/// D-139: what builds for reads never awaited is cancelled when the program ends (`slow` isn't
+/// exported: the build after the program doesn't build it either).
+#[test]
+fn builds_for_unawaited_reads_end_with_the_program() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    busybox_base(dir);
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+quick = sh.build("quick", script=t"echo q > out.txt")
+
+
+async def main() -> None:
+    xin.read_text(sh.build("slow", script=t"sleep 120; echo x > out.txt"), "out.txt")
+    xin.export("default", quick)
+    print("got", await xin.read_text(quick, "out.txt"))
+"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(t.elapsed() < std::time::Duration::from_secs(60), "{out}");
+    assert!(
+        o.status.success() && out.contains("got q") && out.contains("was never awaited"),
+        "{out}"
+    );
 }
 
 /// A node declared the same way more than 5 times is a warning, one per place in the program
@@ -2124,7 +2257,7 @@ async def main() -> None:
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
-        out.contains("IFD round 1: building a.txt, b.txt") && !out.contains("IFD round 2"),
+        out.contains("--- IFD: building a.txt, b.txt") && out.matches("--- IFD:").count() == 1,
         "{out}"
     );
     assert!(out.contains("got A B"), "{out}"); // a one-file literal is its file, for reads too

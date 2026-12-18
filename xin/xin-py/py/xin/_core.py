@@ -56,7 +56,7 @@ def _used_node(filename: str) -> tuple[str, str] | None:
 
 class Read[T]:
     """A question to xin about a node's output (`xin.read_text`, `xin.ls`, `node.version`, …),
-    asked when it is made, so reads made before any is awaited share an IFD round. Awaited for
+    asked when it is made, so reads made before any is awaited are sent together. Awaited for
     its answer; one never awaited is reported when the program ends, one put into a script or
     field is an error."""
 
@@ -89,8 +89,8 @@ class Read[T]:
 
 
 def start_read[T](target: Node | Output, path: str, mode: str, stack: Stack, what: str, post: Callable[[Any], T]) -> Read[T]:
-    """Ask the parent about a node's output now (`mode`: `read`, `ls`, or `real`: where it
-    really is); the answer comes in the next IFD round (D-67)."""
+    """Ask the parent about a node's output (`mode`: `read`, `ls`, or `real`: where it really
+    is): sent when the program next waits, answered when its job is done (D-67, D-139)."""
     import asyncio
 
     try:
@@ -879,6 +879,8 @@ class State:
         self.sets: list[SetOp] = []
         self.frozen: dict[str, tuple[Any, Stack]] = {}
         self.pending: list[tuple[str, str, str, str, asyncio.Future[Any]]] = []  # job, output, path, mode
+        self.waiting: dict[int, asyncio.Future[Any]] = {}  # D-139: reads sent, by id, not yet answered
+        self.read_ids = 0
         self.reads: list[Read[Any]] = []  # every read, to report those never awaited
         self.flush_scheduled = False
         self.modules: dict[str, str] = {}  # name → file or package dir (xin.use)

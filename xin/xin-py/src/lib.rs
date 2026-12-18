@@ -6,9 +6,12 @@
 //! ([`CHILD_COMMAND`], which calls [`child`]); it embeds Python with an isolated configuration
 //! (fixed hash seed, no site, no `PYTHON*` variables) and runs `xin._run.main`. Child and
 //! parent talk over the child's stdin and stdout: length-prefixed JSON messages.
-//! - `read`: data IFD. The parent builds the requested jobs (one IFD round, which the
-//!   [`Host`] runs) and answers with the files' contents.
-//! - `use`: code from a node's output. The same, for one job; the answer is the output's path.
+//! - `read`: data IFD (D-139): the reads the program asked since it last waited; no answer.
+//!   The parent adds the jobs they need to the build for reads, which runs beside the program
+//!   ([`Ifd`]), as a new version of its graph.
+//! - `wait`: the program can't go on: the answers the parent has (the files' contents), now
+//!   or once the next job is done.
+//! - `use`: code from a node's output, built in the same build; the answer is the output's path.
 //! - `code`, `exists`: the program's code, served from the project (D-75).
 //! - `print`, `message`: a line the program printed, an error or warning from xin about the
 //!   program (D-77); no answer. The [`Host`] shows them.
@@ -29,6 +32,9 @@ use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use pyo3::prelude::*;
@@ -42,11 +48,11 @@ pub const PROGRAM: &str = "xinfile.py";
 /// The hidden `xin` subcommand that runs the program's child: `xin py-child <root> <program>
 /// [--stubs] [--profile]`. The CLI dispatches it to [`child`].
 pub const CHILD_COMMAND: &str = "py-child";
-/// The export an IFD round builds (D-61), and its view: a view of its own, so the user's views
+/// The export the IFD build builds (D-61, D-139), and its view: a view of its own, so the user's views
 /// stay as they are, out of their way in `.xin/views/` (D-112, `xin_graph::view_name`).
 pub const IFD_EXPORT: &str = "xin-ifd";
 pub const IFD_VIEW: &str = ".xin/views/xin-ifd";
-/// The graph an IFD round builds, in the project root (a graph's directory is its root, D-36).
+/// The graph a child `xin build` of the IFD build builds (`xin eval`, D-139), in the project root (a graph's directory is its root, D-36).
 /// Removed when the evaluation ends.
 pub const IFD_GRAPH: &str = ".xin-ifd.json";
 /// A hash of the embedded library and the interpreter's version; marks the stubs.
@@ -105,9 +111,11 @@ pub enum Level {
 
 /// What an evaluation needs from its caller (the CLI).
 pub trait Host {
-    /// Run IFD round `round`: build the export [`IFD_EXPORT`] of the graph file `graph` (the
-    /// jobs `jobs`) into [`IFD_VIEW`]. `Err` is a message for the program.
-    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String>;
+    /// The program's reads asked for these jobs, not asked for before (D-139).
+    fn ifd_asked(&mut self, jobs: &[&str]);
+    /// The program ended; it waited `waited` for the answers to its reads (called if it asked
+    /// for a build).
+    fn ifd_waited(&mut self, _waited: Duration) {}
     /// Build the export [`editor::EDITOR_EXPORT`] of the graph file `graph` (the jobs `jobs`)
     /// into [`editor::EDITOR_VIEW`] (D-102). `Err` says why not.
     fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String>;
@@ -131,10 +139,42 @@ pub trait Host {
     fn profiled(&mut self, _report: &str, _pstats: &[u8]) {}
 }
 
+/// A job of the IFD build that is done (D-139): its outputs, or why it failed (the build
+/// showed more).
+pub type Settled = Result<Outputs, String>;
+
+/// A job's outputs, for the program's reads.
+#[derive(Clone, Debug, Default)]
+pub struct Outputs {
+    /// Where each is (a store object or a Nix path), or why it can't be read.
+    pub paths: BTreeMap<String, Result<PathBuf, String>>,
+    /// `paths` are all the job has (else: those asked for so far).
+    pub all: bool,
+}
+
+/// Builds what the program's reads need (D-139), in a thread of its own while the program runs.
+pub trait Ifd: Sync {
+    /// Build the export [`IFD_EXPORT`] of each graph that comes from `versions` (JSON: the
+    /// graph so far, with every output asked so far), taking each as it comes, until there are
+    /// no more. Tell `settled` about the jobs of the export as they are done (others may be
+    /// told too). Once `halt` is set, cancel what runs and end. `Err`: why it couldn't go on.
+    fn build(
+        &self,
+        versions: mpsc::Receiver<String>,
+        settled: &dyn Fn(&str, Settled),
+        halt: &AtomicBool,
+    ) -> Result<(), String>;
+}
+
 /// Run the program at `program` (its directory is the project root) and write the graph to
 /// `<root>/xin.json`, unless it is unchanged. `xin` is the binary whose [`CHILD_COMMAND`] runs
-/// the child.
-pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evaluation> {
+/// the child. `ifd` builds what its reads need.
+pub fn evaluate(
+    program: &Path,
+    xin: &Path,
+    host: &mut dyn Host,
+    ifd: &dyn Ifd,
+) -> Result<Evaluation> {
     let program = fs::canonicalize(program).pass()?;
     // Before the child can read it (D-109).
     let program_fp = fingerprint(&program);
@@ -171,13 +211,44 @@ pub fn evaluate(program: &Path, xin: &Path, host: &mut dyn Host) -> Result<Evalu
     let mut parent = Parent {
         root: &root,
         host,
-        rounds: 0,
         served: MadeFrom::new(),
         read: MadeFrom::new(),
         reported: false,
+        reads: Reads::default(),
     };
-    let served = parent.serve(&mut to, &mut from);
-    drop(to);
+    let halt = AtomicBool::new(false);
+    // D-139: the child's messages and the IFD build's news come as events, one thread each.
+    let served = std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel();
+        let (versions_tx, versions) = mpsc::channel();
+        let child_tx = tx.clone();
+        s.spawn(move || {
+            loop {
+                let m = recv(&mut from);
+                let end = !matches!(m, Ok(Some(_)));
+                if child_tx.send(Event::Child(m)).is_err() || end {
+                    return;
+                }
+            }
+        });
+        let halt = &halt;
+        s.spawn(move || {
+            let settled = |job: &str, r: Settled| {
+                let _ = tx.send(Event::Settled(job.to_owned(), r));
+            };
+            let r = ifd.build(versions, &settled, halt);
+            let _ = tx.send(Event::Ended(r));
+        });
+        let r = parent.serve(&mut to, &rx, versions_tx, halt);
+        // What still builds is for reads never awaited; a child still running (an error here)
+        // reads the end of its input and ends.
+        halt.store(true, Ordering::SeqCst);
+        drop(to);
+        r
+    });
+    if parent.reads.asked {
+        parent.host.ifd_waited(parent.reads.waited);
+    }
     parent.host.child(ch.id(), false);
     let status = ch.wait().pass()?;
     let _ = fs::remove_file(root.join(IFD_GRAPH));
@@ -299,11 +370,72 @@ fn finish(
     Ok((Evaluation { text, made_from }, graph))
 }
 
+/// What the child or the IFD build said (D-139).
+enum Event {
+    /// A message from the child; `None`: it is gone.
+    Child(Result<Option<Value>>),
+    /// A job of the IFD build is done.
+    Settled(String, Settled),
+    /// The IFD build ended (it was halted, or couldn't go on).
+    Ended(Result<(), String>),
+}
+
+/// A read that waits for its job (D-139).
+struct Asked {
+    id: Value,
+    job: String,
+    out: String,
+    path: String,
+    ls: bool,
+    real: bool,
+}
+
+impl Asked {
+    fn from(r: &Value) -> Result<Asked> {
+        Ok(Asked {
+            id: field(r, "id")?.clone(),
+            job: str_field(r, "job")?.to_owned(),
+            out: str_field(r, "output")?.to_owned(),
+            path: str_field(r, "path")?.to_owned(),
+            ls: matches!(get(r, "ls"), Some(Value::Bool(true))),
+            real: matches!(get(r, "real"), Some(Value::Bool(true))),
+        })
+    }
+}
+
+/// The program's reads and the IFD build that answers them (D-139).
+#[derive(Default)]
+struct Reads {
+    /// The graph's top-level fields, as the program last sent them.
+    top: BTreeMap<String, Value>,
+    /// The nodes the program sent with its reads, merged: a node read, and what it needs,
+    /// doesn't change any more (D-67).
+    nodes: BTreeMap<String, Value>,
+    /// Every output asked for so far: the export of the build's graph.
+    export: BTreeMap<String, BTreeSet<String>>,
+    /// The jobs of the build that are done, with their outputs.
+    done: BTreeMap<String, Outputs>,
+    /// Reads waiting for their job.
+    waiting: Vec<Asked>,
+    /// Answers for the program's next `wait`.
+    answers: Vec<Value>,
+    /// A `xin.use` waiting for its job: the job and output, since when.
+    using: Option<(String, String, Instant)>,
+    /// Why no read that needs a build can be answered any more: a job failed, or the build
+    /// ended.
+    stopped: Option<String>,
+    /// Since when the program waits for answers.
+    since: Option<Instant>,
+    /// How long it waited.
+    waited: Duration,
+    /// A build was asked for.
+    asked: bool,
+}
+
 /// Serves the child's requests.
 struct Parent<'a> {
     root: &'a Path,
     host: &'a mut dyn Host,
-    rounds: usize,
     /// The project files sent to the program (D-75), fingerprinted when first sent (D-109).
     served: MadeFrom,
     /// The sources of the graph as the program read them (D-117): what it was made from too,
@@ -311,67 +443,254 @@ struct Parent<'a> {
     read: MadeFrom,
     /// An error message was shown.
     reported: bool,
+    reads: Reads,
 }
 
 impl Parent<'_> {
-    /// Answer requests until the child is done (its `done` message) or gone (`None`).
-    fn serve(&mut self, to: &mut impl Write, from: &mut impl Read) -> Result<Option<Value>> {
+    /// Answer requests until the child is done (its `done` message) or gone (`None`). The
+    /// graphs of the IFD build go to `versions`; `halt` stops it.
+    fn serve(
+        &mut self,
+        to: &mut impl Write,
+        events: &mpsc::Receiver<Event>,
+        versions: mpsc::Sender<String>,
+        halt: &AtomicBool,
+    ) -> Result<Option<Value>> {
         loop {
-            let Some(msg) = recv(from)? else {
+            let Ok(event) = events.recv() else {
                 return Ok(None);
             };
-            match str_field(&msg, "t")? {
-                "read" => {
-                    let reply = self.read(&msg)?;
-                    send(to, &reply).pass()?;
-                }
-                "use" => {
-                    let reply = self.use_(&msg)?;
-                    send(to, &reply).pass()?;
-                }
-                "profile" => {
-                    use base64::Engine as _;
-                    let pstats = base64::engine::general_purpose::STANDARD
-                        .decode(str_field(&msg, "pstats")?)
-                        .map_err(|e| Report::new(PyError::Protocol(format!("pstats: {e}"))))?;
-                    self.host.profiled(str_field(&msg, "report")?, &pstats);
-                }
-                "print" => {
-                    let stderr =
-                        matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
-                    self.host.output(str_field(&msg, "text")?, stderr);
-                }
-                "message" => {
-                    let level = match str_field(&msg, "level")? {
-                        "warning" => Level::Warning,
-                        _ => Level::Error,
+            match event {
+                Event::Child(m) => {
+                    let Some(msg) = m? else {
+                        return Ok(None);
                     };
-                    self.reported |= level == Level::Error;
-                    self.host.message(level, str_field(&msg, "text")?);
+                    if let Some(done) = self.message(to, msg, &versions)? {
+                        return Ok(Some(done));
+                    }
                 }
-                "code" => {
-                    let reply = self.code(str_field(&msg, "path")?);
+                Event::Settled(job, r) => self.settled(job, r, halt),
+                Event::Ended(r) => {
+                    let why = match r {
+                        Ok(()) => "the build for reads ended".to_owned(),
+                        Err(why) => format!("the build for reads stopped: {why}"),
+                    };
+                    self.stop(why, None);
+                }
+            }
+            self.reply(to)?;
+        }
+    }
+
+    /// Handle a message from the child; `Some`: its `done` message.
+    fn message(
+        &mut self,
+        to: &mut impl Write,
+        msg: Value,
+        versions: &mpsc::Sender<String>,
+    ) -> Result<Option<Value>> {
+        match str_field(&msg, "t")? {
+            "read" => self.asked(&msg, versions)?,
+            "wait" => self.reads.since = Some(Instant::now()),
+            "use" => {
+                if let Some(reply) = self.use_(&msg, versions)? {
                     send(to, &reply).pass()?;
                 }
-                "source" => {
-                    let reply = self.source(str_field(&msg, "path")?);
-                    send(to, &reply).pass()?;
+            }
+            "profile" => {
+                use base64::Engine as _;
+                let pstats = base64::engine::general_purpose::STANDARD
+                    .decode(str_field(&msg, "pstats")?)
+                    .map_err(|e| Report::new(PyError::Protocol(format!("pstats: {e}"))))?;
+                self.host.profiled(str_field(&msg, "report")?, &pstats);
+            }
+            "print" => {
+                let stderr = matches!(get(&msg, "stream"), Some(Value::Str(s)) if s == "stderr");
+                self.host.output(str_field(&msg, "text")?, stderr);
+            }
+            "message" => {
+                let level = match str_field(&msg, "level")? {
+                    "warning" => Level::Warning,
+                    _ => Level::Error,
+                };
+                self.reported |= level == Level::Error;
+                self.host.message(level, str_field(&msg, "text")?);
+            }
+            "code" => {
+                let reply = self.code(str_field(&msg, "path")?);
+                send(to, &reply).pass()?;
+            }
+            "source" => {
+                let reply = self.source(str_field(&msg, "path")?);
+                send(to, &reply).pass()?;
+            }
+            "exists" => {
+                let exists = strings(&msg, "paths")?
+                    .iter()
+                    .map(|p| Value::Bool(self.in_project(p).is_some_and(|p| p.exists())))
+                    .collect();
+                send(to, &Value::object([("exists", Value::Array(exists))])).pass()?;
+            }
+            "done" => return Ok(Some(msg)),
+            other => {
+                return Err(Report::new(PyError::Protocol(format!(
+                    "unknown message {other:?}"
+                ))));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Send what the child waits for, if it is there: the answers it has (it waits for them),
+    /// or its `xin.use`'s reply.
+    fn reply(&mut self, to: &mut impl Write) -> Result<()> {
+        if let Some((job, out, since)) = &self.reads.using {
+            let reply = if let Some(p) = self.reads.done.get(job).and_then(|o| o.paths.get(out)) {
+                Some(match p.clone() {
+                    Ok(p) => use_reply(&p),
+                    Err(why) => err(format!("xin.use {job}:{out}: {why}")),
+                })
+            } else {
+                self.reads
+                    .stopped
+                    .as_ref()
+                    .map(|why| err(format!("building {job} for xin.use stopped: {why}")))
+            };
+            if let Some(reply) = reply {
+                self.reads.waited += since.elapsed();
+                self.reads.using = None;
+                send(to, &reply).pass()?;
+            }
+        }
+        if let Some(since) = self.reads.since
+            && !self.reads.answers.is_empty()
+        {
+            self.reads.waited += since.elapsed();
+            self.reads.since = None;
+            let answers = std::mem::take(&mut self.reads.answers);
+            send(to, &Value::object([("answers", Value::Array(answers))])).pass()?;
+        }
+        Ok(())
+    }
+
+    /// A job of the build is done: answer its reads. The first that failed stops the build.
+    fn settled(&mut self, job: String, r: Settled, halt: &AtomicBool) {
+        match r {
+            Ok(outputs) => {
+                self.reads.done.insert(job.clone(), outputs);
+                let waiting = std::mem::take(&mut self.reads.waiting);
+                for a in waiting {
+                    match self.built(&a) {
+                        Some(v) => self.reads.answers.push(with_id(&a.id, v)),
+                        None => self.reads.waiting.push(a),
+                    }
                 }
-                "exists" => {
-                    let exists = strings(&msg, "paths")?
-                        .iter()
-                        .map(|p| Value::Bool(self.in_project(p).is_some_and(|p| p.exists())))
-                        .collect();
-                    send(to, &Value::object([("exists", Value::Array(exists))])).pass()?;
+            }
+            Err(why) => {
+                if self.reads.stopped.is_some() {
+                    return;
                 }
-                "done" => return Ok(Some(msg)),
-                other => {
-                    return Err(Report::new(PyError::Protocol(format!(
-                        "unknown message {other:?}"
-                    ))));
+                halt.store(true, Ordering::SeqCst);
+                self.stop(format!("{job} {why}"), Some(&job));
+            }
+        }
+    }
+
+    /// No read that needs a build can be answered any more, for `why`: answer those waiting.
+    /// `failed`: the job that failed; its reads are answered first (the program sees that
+    /// one), the others say what stopped them.
+    fn stop(&mut self, why: String, failed: Option<&str>) {
+        if self.reads.stopped.is_some() {
+            return;
+        }
+        let (own, others): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.reads.waiting)
+            .into_iter()
+            .partition(|a| Some(a.job.as_str()) == failed);
+        for a in own {
+            let v = err(format!("building {} for xin.read failed: {why}", a.job));
+            self.reads.answers.push(with_id(&a.id, v));
+        }
+        for a in others {
+            let v = err(format!("building {} for xin.read stopped: {why}", a.job));
+            self.reads.answers.push(with_id(&a.id, v));
+        }
+        self.reads.stopped = Some(why);
+    }
+
+    /// The answer to `a` if its job is done (with `a`'s output, or all its outputs).
+    fn built(&self, a: &Asked) -> Option<Value> {
+        let o = self.reads.done.get(&a.job)?;
+        match o.paths.get(&a.out) {
+            Some(Ok(p)) => Some(answer(a, p)),
+            Some(Err(why)) => Some(err(format!("xin.read {}:{}: {why}", a.job, a.out))),
+            None if o.all => Some(err(format!("{} has no output {:?}", a.job, a.out))),
+            None => None,
+        }
+    }
+
+    /// Take the nodes of `graph` into the build's graph, and ask for `wanted` (job, output):
+    /// a new version of the build if something is new.
+    fn ask(
+        &mut self,
+        graph: &Value,
+        wanted: &[(&str, &str)],
+        versions: &mpsc::Sender<String>,
+    ) -> Result<()> {
+        let Value::Object(g) = graph else {
+            return Err(Report::new(PyError::Protocol(
+                "graph: expected an object".into(),
+            )));
+        };
+        for (k, v) in g {
+            match (k.as_str(), v) {
+                ("nodes", Value::Object(nodes)) => {
+                    for (id, n) in nodes {
+                        self.reads.nodes.insert(id.clone(), n.clone());
+                    }
+                }
+                ("nodes" | "exports", _) => {}
+                _ => {
+                    self.reads.top.insert(k.clone(), v.clone());
                 }
             }
         }
+        let mut new = Vec::new();
+        let mut grew = false;
+        for &(job, out) in wanted {
+            let outs = self.reads.export.entry(job.to_owned()).or_default();
+            if outs.is_empty() {
+                new.push(job);
+            }
+            grew |= outs.insert(out.to_owned());
+        }
+        if !grew {
+            return Ok(());
+        }
+        self.reads.asked = true;
+        new.dedup();
+        if !new.is_empty() {
+            self.host.ifd_asked(&new);
+        }
+        let mut version = self.reads.top.clone();
+        version.insert(
+            "nodes".into(),
+            Value::Object(self.reads.nodes.clone().into_iter().collect()),
+        );
+        let entries = self.reads.export.iter().map(|(j, outs)| {
+            (
+                j.as_str(),
+                Value::Array(outs.iter().map(Value::str).collect()),
+            )
+        });
+        version.insert(
+            "exports".into(),
+            Value::object([(IFD_EXPORT, Value::object(entries))]),
+        );
+        let text = String::from_utf8(Value::Object(version.into_iter().collect()).pretty())
+            .expect("pretty JSON is UTF-8");
+        // The build is gone only after it said so (`Ended`): then nothing is asked any more.
+        let _ = versions.send(text);
+        Ok(())
     }
 
     /// Where an ingest or reference node's data is: read where it is, no build needed. Its
@@ -392,7 +711,7 @@ impl Parent<'_> {
 
     /// The sources of `graph` (the graph so far, as a request sends it) are what the program
     /// is made from from now on (D-117): fingerprinted the first time, before anything reads
-    /// them, here or in an IFD round.
+    /// them, here or in the build for reads.
     fn sources(&mut self, graph: &Value) {
         let Some(Value::Object(nodes)) = get(graph, "nodes") else {
             return;
@@ -412,7 +731,9 @@ impl Parent<'_> {
         }
     }
 
-    fn read(&mut self, msg: &Value) -> Result<Value> {
+    /// Reads the program asked (D-139): those of an ingest or reference, or of a job that is
+    /// done, are answered at once; the others wait for the build, which is asked for them.
+    fn asked(&mut self, msg: &Value, versions: &mpsc::Sender<String>) -> Result<()> {
         let graph = field(msg, "graph")?;
         self.sources(graph);
         let Value::Array(reqs) = field(msg, "reqs")? else {
@@ -422,71 +743,28 @@ impl Parent<'_> {
         };
         let mut wanted = Vec::new();
         for r in reqs {
-            let (job, out) = (str_field(r, "job")?, str_field(r, "output")?);
-            if self.leaf(graph, job).is_none() {
-                wanted.push((job.to_owned(), out.to_owned()));
+            let a = Asked::from(r)?;
+            if let Some((_, _, src)) = self.leaf(graph, &a.job) {
+                let v = answer(&a, &src);
+                self.reads.answers.push(with_id(&a.id, v));
+            } else if let Some(v) = self.built(&a) {
+                self.reads.answers.push(with_id(&a.id, v));
+            } else if let Some(why) = &self.reads.stopped {
+                let v = err(format!("building {} for xin.read stopped: {why}", a.job));
+                self.reads.answers.push(with_id(&a.id, v));
+            } else {
+                wanted.push((a.job.clone(), a.out.clone()));
+                self.reads.waiting.push(a);
             }
         }
-        let built = if wanted.is_empty() {
-            Ok(())
-        } else {
-            self.build(graph, &wanted)
-        };
-        let mut answers = Vec::new();
-        for r in reqs {
-            let (job, out, path) = (
-                str_field(r, "job")?,
-                str_field(r, "output")?,
-                str_field(r, "path")?,
-            );
-            let listing = matches!(get(r, "ls"), Some(Value::Bool(true)));
-            let base = match (self.leaf(graph, job), &built) {
-                (Some((_, _, src)), _) => src,
-                (None, Err(why)) => {
-                    answers.push(err(format!("building {job} for xin.read failed: {why}")));
-                    continue;
-                }
-                (None, Ok(())) => ifd_path(self.root, &wanted, job, out),
-            };
-            let p = if path.is_empty() {
-                base.clone()
-            } else {
-                base.join(path)
-            };
-            let real = matches!(get(r, "real"), Some(Value::Bool(true)));
-            answers.push(if real {
-                // Where it really is (`node.version`): a Nix node's link resolves into /nix/store.
-                match fs::canonicalize(&p) {
-                    Ok(t) => ok(Value::Str(t.to_string_lossy().into_owned())),
-                    Err(e) => err(format!("locating {job}:{out}: {e}")),
-                }
-            } else if listing {
-                // A listing (D-67): the names, sorted.
-                match fs::read_dir(&p) {
-                    Ok(it) => {
-                        let mut names: Vec<String> = it
-                            .flatten()
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
-                            .collect();
-                        names.sort();
-                        ok(Value::Array(names.into_iter().map(Value::Str).collect()))
-                    }
-                    Err(e) => err(format!(
-                        "xin.ls {job}:{out} {path:?}: {}",
-                        why_not(&base, path, &e)
-                    )),
-                }
-            } else {
-                match fs::read_to_string(&p) {
-                    Ok(s) => ok(Value::Str(s)),
-                    Err(e) => err(format!(
-                        "xin.read {job}:{out} {path:?}: {}",
-                        why_not(&base, path, &e)
-                    )),
-                }
-            });
+        if !wanted.is_empty() {
+            let wanted: Vec<(&str, &str)> = wanted
+                .iter()
+                .map(|(j, o)| (j.as_str(), o.as_str()))
+                .collect();
+            self.ask(graph, &wanted, versions)?;
         }
-        Ok(Value::object([("answers", Value::Array(answers))]))
+        Ok(())
     }
 
     /// `p` if it is a path inside the project.
@@ -543,22 +821,24 @@ impl Parent<'_> {
         }
     }
 
-    fn use_(&mut self, msg: &Value) -> Result<Value> {
+    /// `xin.use` of a node: its reply now (an ingest or reference, a job that is done, a
+    /// build that stopped), or `None`: it waits for its job in the build (D-139).
+    fn use_(&mut self, msg: &Value, versions: &mpsc::Sender<String>) -> Result<Option<Value>> {
         let (job, out) = (str_field(msg, "job")?, str_field(msg, "output")?);
-        let wanted = [(job.to_owned(), out.to_owned())];
-        self.sources(field(msg, "graph")?);
+        let graph = field(msg, "graph")?;
+        self.sources(graph);
         // An ingest or reference is the project's file: served from there, as `xin.use("lib/x.py")`
-        // is, without an IFD round (its content is what the build then ingests).
-        if let Some((kind, path, p)) = self.leaf(field(msg, "graph")?, job) {
+        // is, without a build (its content is what the build then ingests).
+        if let Some((kind, path, p)) = self.leaf(graph, job) {
             if fs::symlink_metadata(&p).is_err() {
-                return Ok(err(format!(
+                return Ok(Some(err(format!(
                     "xin.use: nothing to import from {job}: it is xin.{kind}({path:?}), and {} \
                      doesn't exist",
                     lexical(&p).display()
-                )));
+                ))));
             }
             let p = fs::canonicalize(&p).unwrap_or(p);
-            return Ok(match code_at(&p) {
+            return Ok(Some(match code_at(&p) {
                 Ok((Value::Object(mut reply), files)) => {
                     for (f, fp) in files {
                         self.served.entry(f).or_insert(fp);
@@ -568,48 +848,76 @@ impl Parent<'_> {
                 }
                 Ok(_) => unreachable!("code_at answers with an object"),
                 Err(why) => err(why),
-            });
+            }));
         }
-        Ok(match self.build(field(msg, "graph")?, &wanted) {
-            Ok(()) => {
-                let p = ifd_path(self.root, &wanted, job, out);
-                // The view links into a store: the code is sent along (D-75), under the path
-                // it has there (for tracebacks and `.xin/py/`).
-                let p = fs::canonicalize(&p).unwrap_or(p);
-                match code_at(&p) {
-                    Ok((Value::Object(mut reply), _)) => {
-                        reply.insert("path".into(), Value::str(p.to_string_lossy()));
-                        Value::Object(reply)
-                    }
-                    Ok(_) => unreachable!("code_at answers with an object"),
-                    Err(why) => err(why),
-                }
-            }
-            Err(why) => err(format!("building {job} for xin.use failed: {why}")),
-        })
+        self.reads.using = Some((job.to_owned(), out.to_owned(), Instant::now()));
+        if self.reads.stopped.is_none() {
+            self.ask(graph, &[(job, out)], versions)?;
+        }
+        Ok(None)
     }
+}
 
-    /// One IFD round: the graph so far with an export of the wanted outputs, built.
-    fn build(&mut self, graph: &Value, wanted: &[(String, String)]) -> Result<(), String> {
-        self.rounds += 1;
-        let export = ifd_export(wanted);
-        let jobs: Vec<&str> = export.keys().copied().collect();
-        let mut graph = graph.clone();
-        if let Value::Object(g) = &mut graph {
-            let entries = export.iter().map(|(j, outs)| {
-                (
-                    *j,
-                    Value::Array(outs.iter().map(|o| Value::str(*o)).collect()),
-                )
-            });
-            g.insert(
-                "exports".into(),
-                Value::object([(IFD_EXPORT, Value::object(entries))]),
-            );
+/// `xin.use`'s reply for the code at `p`, a job's output in a store: the code is sent along
+/// (D-75), under the path it has there (for tracebacks and `.xin/py/`).
+fn use_reply(p: &Path) -> Value {
+    match code_at(p) {
+        Ok((Value::Object(mut reply), _)) => {
+            reply.insert("path".into(), Value::str(p.to_string_lossy()));
+            Value::Object(reply)
         }
-        let file = self.root.join(IFD_GRAPH);
-        fs::write(&file, graph.pretty()).map_err(|e| e.to_string())?;
-        self.host.ifd(self.rounds, &jobs, &file)
+        Ok(_) => unreachable!("code_at answers with an object"),
+        Err(why) => err(why),
+    }
+}
+
+/// `v` (`{"ok": …}` or `{"err": …}`) for the read `id`.
+fn with_id(id: &Value, v: Value) -> Value {
+    let Value::Object(mut o) = v else {
+        unreachable!("answers are objects")
+    };
+    o.insert("id".into(), id.clone());
+    Value::Object(o)
+}
+
+/// The answer to `a`, whose output is at `base`.
+fn answer(a: &Asked, base: &Path) -> Value {
+    let (job, out, path) = (&a.job, &a.out, a.path.as_str());
+    let p = if path.is_empty() {
+        base.to_owned()
+    } else {
+        base.join(path)
+    };
+    if a.real {
+        // Where it really is (`node.version`): a Nix node's output is in /nix/store.
+        match fs::canonicalize(&p) {
+            Ok(t) => ok(Value::Str(t.to_string_lossy().into_owned())),
+            Err(e) => err(format!("locating {job}:{out}: {e}")),
+        }
+    } else if a.ls {
+        // A listing (D-67): the names, sorted.
+        match fs::read_dir(&p) {
+            Ok(it) => {
+                let mut names: Vec<String> = it
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                ok(Value::Array(names.into_iter().map(Value::Str).collect()))
+            }
+            Err(e) => err(format!(
+                "xin.ls {job}:{out} {path:?}: {}",
+                why_not(base, path, &e)
+            )),
+        }
+    } else {
+        match fs::read_to_string(&p) {
+            Ok(s) => ok(Value::Str(s)),
+            Err(e) => err(format!(
+                "xin.read {job}:{out} {path:?}: {}",
+                why_not(base, path, &e)
+            )),
+        }
     }
 }
 
@@ -794,15 +1102,6 @@ fn err(why: String) -> Value {
     Value::object([("err", Value::Str(why))])
 }
 
-/// The outputs an IFD round exports, by job.
-fn ifd_export(wanted: &[(String, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
-    let mut export: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (j, o) in wanted {
-        export.entry(j).or_default().insert(o);
-    }
-    export
-}
-
 /// Why `path` in the output at `base` couldn't be read: for a missing file, what is there
 /// instead, so an output the job never wrote shows as such.
 fn why_not(base: &Path, path: &str, e: &io::Error) -> String {
@@ -854,16 +1153,6 @@ fn why_not(base: &Path, path: &str, e: &io::Error) -> String {
         String::new()
     };
     format!("not there: {in_} has {}{more}", names.join(", "))
-}
-
-/// Where `job:out` is in the IFD view: at the job id if the job exports only `out` (D-61).
-fn ifd_path(root: &Path, wanted: &[(String, String)], job: &str, out: &str) -> PathBuf {
-    let base = root.join(IFD_VIEW).join(job);
-    if ifd_export(wanted)[job].iter().eq(["out"].iter()) {
-        base
-    } else {
-        base.join(out)
-    }
 }
 
 // ---------------------------------------------------------------- messages

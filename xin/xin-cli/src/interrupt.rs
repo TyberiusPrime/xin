@@ -33,7 +33,7 @@ extern "C" fn on_interrupt(sig: libc::c_int) {
         return;
     }
     // The hint is for the person at the terminal; a SIGTERM comes from a program (`xin watch`
-    // stopping an IFD round, D-110).
+    // stopping the build for reads, D-110).
     if sig == libc::SIGINT {
         // SAFETY: write(2) is async-signal-safe; the bytes are static.
         unsafe {

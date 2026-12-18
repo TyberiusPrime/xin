@@ -4222,8 +4222,11 @@ export; views that no build writes again (`xin-results@<name>/`) stayed broken.
   re-resolved (an in-project reference's stub still names the old path until the next build).
 
 
-**D-139. Reads are answered as their jobs finish, not by rounds** (proposed; refines D-67,
-D-74, D-110, D-126). An IFD round answered all the reads asked before the program waited, once
+**D-139. Reads are answered as their jobs finish, not by rounds** (implemented: `_check` in
+`xin-py/py/xin/__init__.py`, `Parent::serve` in `xin-py/src/lib.rs`, `Rounds::serve_reads` in
+`xin-cli/src/build.rs`, `Builds::children` in `xin-cli/src/program.rs`; the tests
+`reads_are_answered_as_their_jobs_finish`, `a_failed_build_for_reads_fails_the_program_at_once`,
+`builds_for_unawaited_reads_end_with_the_program`; refines D-67, D-74, D-110, D-126). An IFD round answered all the reads asked before the program waited, once
 all of them were built: chains gathered side by side moved in lockstep, each step as slow as the
 slowest chain's, and a program took the sum over its rounds of each round's slowest job. Now
 each read is answered when its own job is done, and the program goes on with it while the rest

@@ -31,21 +31,25 @@ to the code that made it.
 
 Often the shape of the analysis depends on the data: one job per sample in a sample sheet, per
 chromosome in an index, per cluster a job found. In `async def main()`, the program can await
-reads. A read of a job's output builds that job first (an *IFD round*, for "import from
-derivation", as Nix calls it), then the program goes on with the content.
+reads. A read of a job's output builds that job first (*IFD*, for "import from derivation", as
+Nix calls it), then the program goes on with the content.
 
-All reads made before the program waits are answered in one round, so independent reads build
-in parallel. After a read, the node read and what it depends on can't be changed any more: the
-graph would no longer match what was read.
+When the program waits (no task can go on), all the reads asked since it last waited are sent
+together, and their jobs build in parallel, in one build that runs beside the program. Each read
+is answered as soon as its own job is done: the code that waited for it goes on while the rest
+build, and what it asks next joins the same build. A job that fails ends the program right
+away. After a read, the node read and what it depends on can't be changed any more: the graph
+would no longer match what was read.
 
-Keep IFD rounds short: the program waits for them. Under `xin watch`, a save while one runs
-(of the program, its modules, or a file it ingests) stops it (its running jobs are cancelled,
-as by Ctrl-C) and runs the program again, so a slow round is started over on every save. A
-file the program reads that changed after it read it is a change too, even when the program
-read it for the first time: the program runs again when the round is done.
+Keep these builds short: the program waits for them. Under `xin watch`, a save while the program
+runs (of the program, its modules, or a file it ingests) stops it (the jobs building for its
+reads are cancelled, as by Ctrl-C) and runs it again, so a slow job behind a read is started
+over on every save. A file the program reads that changed after it read it is a change too, even
+when the program read it for the first time: the program runs again when it is done.
 
-Keep them few, too: each one is a wait. [Keep IFD rounds few](../../how-to/few-ifd-rounds/)
-shows how to ask many reads at once.
+Don't wait for one read at a time, either. [Keep the program from waiting on
+reads](../../how-to/waiting-for-reads/) shows how to ask many at once and run chains side by
+side.
 
 A program that takes long to run (it runs on every build) can be profiled: `xin eval
 --profile` (or `xin build --profile`) runs it under Python's profiler, shows your functions by the time they took with

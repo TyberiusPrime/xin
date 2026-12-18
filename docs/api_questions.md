@@ -1076,18 +1076,21 @@ Format per entry:
 - **Refs:** D-39, D-51; `xin-sandbox/src/fetch.rs` (`download`), `xin-store/src/store.rs` (`Store::partial`, `clear_partials`, `recover`),
   `xin-store/src/gc.rs` (`gc`), `xin-remote/tests/fetch.rs`.
 
-## When does an IFD round start?
+## When are reads sent and answered?
 
 - **Q:** Does async collect all futures and hand them off at the first `await`, or only when no
   coroutine can continue?
 - **A:** Only when no coroutine can continue. A read is queued as soon as it's made
   (`start_read` appends to the pending list) and schedules `_check` on the event loop. The first
   `await` only suspends its coroutine. `_check` reschedules itself while the loop's ready queue
-  is non-empty, so it flushes only when every task is blocked: all pending reads go to xin in one
-  request, which is one round. A round is counted only if some read needs a build, fetch or nix
-  node (ingest and reference reads need none), even when that node is cached. `xin.use` is a
-  synchronous round of its own. Under `xin build`/`xin watch`, rounds are evaluated in xin's own
-  process (no child process, no snapshot); only `xin eval` still runs each round as a child
-  `xin build`.
-- **Refs:** D-74, D-126; `xin-py/py/xin/_core.py` (`start_read`, `_check`), `xin-py/src/lib.rs`
-  (`Parent::read`, `build`), `xin-cli/src/program.rs` (`build_export`).
+  is non-empty, so it acts only when every task is blocked: it sends all pending reads to xin in
+  one `read` message, then asks for answers (`wait`). Since D-139 each read is answered as soon
+  as its own job is done, while the rest keep building in one build for the whole program run
+  (each batch of reads a new version of its graph); before, a round answered all of them at
+  once, when all were built. Reads of ingest and reference nodes need no build. `xin.use(node)`
+  waits for its job in the same build. Under `xin eval` each batch is still a child
+  `xin build`, answered when it ends.
+- **Refs:** D-67, D-74, D-126, D-139; `xin-py/py/xin/_core.py` (`start_read`),
+  `xin-py/py/xin/__init__.py` (`_check`), `xin-py/src/lib.rs` (`Parent::serve`, `asked`,
+  `settled`), `xin-cli/src/build.rs` (`Rounds::serve_reads`), `xin-cli/src/program.rs`
+  (`Builds::children`).

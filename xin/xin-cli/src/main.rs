@@ -71,7 +71,8 @@ enum Cmd {
     // D-74
     /// Run the graph program and write its graph (`xin.json`), without building it.
     ///
-    /// What the program reads with `await xin.read…` is built (IFD rounds), nothing else.
+    /// What the program reads with `await xin.read…` is built, nothing else: each batch of
+    /// reads with a `xin build` of its own, one after the other.
     Eval {
         /// The graph program [default: `xinfile.py`].
         #[arg(short, long, default_value = xin_py::PROGRAM)]

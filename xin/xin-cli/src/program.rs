@@ -1,11 +1,13 @@
-//! The graph program (D-74) as the CLI runs it: its IFD rounds are evaluated in this process
-//! (D-126; `xin eval`: `xin build`s of ours), its output and messages go to the terminal; and [`load`], the graph of `xin build` and
+//! The graph program (D-74) as the CLI runs it: what its reads need is built in this process
+//! (D-126, D-139; `xin eval`: `xin build`s of ours), its output and messages go to the terminal; and [`load`], the graph of `xin build` and
 //! `xin watch`, from the program or the graph file.
 
+use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use fs_err as fs;
@@ -13,35 +15,51 @@ use xin_store::{Pass, Report, passed};
 
 use crate::{build, err, error, interrupt, style, watch};
 
-/// What the graph program needs from the CLI (D-74, D-77): its IFD rounds, evaluated here
-/// (D-126) or, without `rounds`, each a `xin build -f <graph> xin-ifd`, a child of ours, in
-/// our cgroup scope; its output, marked; xin's messages about it, coloured.
+/// What the graph program needs from the CLI (D-74, D-77): its editors' build, evaluated here
+/// (D-126) or, without `rounds`, a `xin build -f <graph> xin-editor`, a child of ours, in our
+/// cgroup scope; its output, marked; xin's messages about it, coloured. Its reads are built by
+/// [`ReadBuilds`] (D-139).
 struct ProgramHost<'a> {
-    store: Option<PathBuf>,
+    builds: &'a Builds<'a>,
     /// The files the program read, as it said when it ended.
     loaded: xin_py::MadeFrom,
-    /// Stops this run (`xin watch`, D-110): its children are registered there.
-    stopper: Option<Arc<watch::Stopper>>,
-    /// The build's setup, to evaluate IFD rounds in this process (D-126).
-    rounds: Option<&'a build::Rounds<'a>>,
     /// `xin build --profile` (D-131): the project root, where the statistics go.
     profile: Option<PathBuf>,
-    /// Its IFD rounds so far, and how long they took together.
-    n_rounds: usize,
-    in_rounds: Duration,
+    /// How long the program waited for answers to its reads, if it asked for a build.
+    waited: Option<Duration>,
 }
 
-impl ProgramHost<'_> {
+/// How the program's builds run: in this process with `rounds` (D-126), else as children.
+struct Builds<'a> {
+    store: Option<PathBuf>,
+    /// Stops this run (`xin watch`, D-110): its children are registered there.
+    stopper: Option<Arc<watch::Stopper>>,
+    /// The build's setup, to evaluate builds in this process (D-126).
+    rounds: Option<&'a build::Rounds<'a>>,
+    /// The project root.
+    root: PathBuf,
+}
+
+impl Builds<'_> {
+    /// The run's stop: the stopper's, or Ctrl-C.
+    fn stop(&self) -> &AtomicBool {
+        match &self.stopper {
+            Some(s) => s.flag(),
+            None => &interrupt::INTERRUPTED,
+        }
+    }
+
     /// Build `export` of the graph file `graph`: in this process with `rounds` (D-126), else
-    /// `xin build -f <graph> <export>`, a child of ours. Quiet (D-78): a round whose jobs are
-    /// all cached is its header alone.
-    fn build_export(&self, graph: &Path, export: &str) -> Result<(), String> {
+    /// `xin build -f <graph> <export>`, a child of ours, ended once `halt` is set. Quiet
+    /// (D-78): a build whose jobs are all cached says nothing.
+    fn build_export(
+        &self,
+        graph: &Path,
+        export: &str,
+        halt: Option<&AtomicBool>,
+    ) -> Result<(), String> {
         if let Some(r) = self.rounds {
-            let stop = match &self.stopper {
-                Some(s) => s.flag(),
-                None => &interrupt::INTERRUPTED,
-            };
-            return r.build(graph, export, stop);
+            return r.build(graph, export, self.stop());
         }
         let exe = std::env::current_exe().map_err(|e| format!("can't find xin itself: {e}"))?;
         let mut cmd = Command::new(exe);
@@ -76,7 +94,20 @@ impl ProgramHost<'_> {
         if let Some(s) = &self.stopper {
             s.started(child.id(), libc::SIGTERM);
         }
-        let st = child.wait();
+        let mut halted = false;
+        let st = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {}
+                Err(e) => break Err(e),
+            }
+            if !halted && halt.is_some_and(|h| h.load(Ordering::SeqCst)) {
+                halted = true;
+                // SAFETY: a signal to our own child, which we haven't waited for yet.
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         if let Some(s) = &self.stopper {
             s.ended(child.id());
             if s.asked() {
@@ -84,35 +115,89 @@ impl ProgramHost<'_> {
             }
         }
         match st {
+            Ok(_) if halted => Err("stopped".into()),
             Ok(st) if st.success() => Ok(()),
             Ok(_) => Err("xin build failed (see above)".into()),
             Err(e) => Err(format!("can't wait for xin build: {e}")),
         }
     }
+
+    /// `xin eval`'s build for reads: each graph a child `xin build` of the export so far, one
+    /// after the other; its jobs are done when it ends, and found in its view.
+    fn children(
+        &self,
+        versions: mpsc::Receiver<String>,
+        settled: &dyn Fn(&str, xin_py::Settled),
+        halt: &AtomicBool,
+    ) -> Result<(), String> {
+        let file = self.root.join(xin_py::IFD_GRAPH);
+        while let Ok(text) = versions.recv() {
+            let text = versions.try_iter().last().unwrap_or(text);
+            if halt.load(Ordering::SeqCst) {
+                break;
+            }
+            fs::write(&file, &text).map_err(|e| e.to_string())?;
+            let r = self.build_export(&file, xin_py::IFD_EXPORT, Some(halt));
+            if halt.load(Ordering::SeqCst) {
+                break;
+            }
+            let g = xin_graph::parse(&text).map_err(|e| format!("the graph for reads: {e}"))?;
+            let export = g
+                .target(&[xin_py::IFD_EXPORT.to_owned()])
+                .map_err(|e| e.to_string())?;
+            let view = self.root.join(xin_py::IFD_VIEW);
+            let mut jobs: BTreeMap<&str, BTreeMap<String, Result<PathBuf, String>>> =
+                BTreeMap::new();
+            for leaf in &export.leaves {
+                let p = fs::canonicalize(view.join(&leaf.at)).map_err(|e| e.to_string());
+                jobs.entry(&leaf.job)
+                    .or_default()
+                    .insert(leaf.output.clone(), p);
+            }
+            for (job, paths) in jobs {
+                if paths.values().all(Result::is_ok) {
+                    settled(job, Ok(xin_py::Outputs { paths, all: false }));
+                } else {
+                    let why = match &r {
+                        Err(why) => why.clone(),
+                        Ok(()) => "isn't in the build's view".to_owned(),
+                    };
+                    settled(job, Err(why));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Builds what the program's reads need (D-139): in this process with `rounds`, one evaluation
+/// that takes each batch of reads as a new version; else a child `xin build` per batch.
+struct ReadBuilds<'a>(&'a Builds<'a>);
+
+impl xin_py::Ifd for ReadBuilds<'_> {
+    fn build(
+        &self,
+        versions: mpsc::Receiver<String>,
+        settled: &dyn Fn(&str, xin_py::Settled),
+        halt: &AtomicBool,
+    ) -> Result<(), String> {
+        match self.0.rounds {
+            Some(r) => r.serve_reads(versions, settled, halt, self.0.stop()),
+            None => self.0.children(versions, settled, halt),
+        }
+    }
 }
 
 impl xin_py::Host for ProgramHost<'_> {
-    fn ifd(&mut self, round: usize, jobs: &[&str], graph: &Path) -> Result<(), String> {
+    fn ifd_asked(&mut self, jobs: &[&str]) {
         println!(
             "{}",
-            style::header(&format!(
-                "--- IFD round {round}: building {}",
-                jobs.join(", ")
-            ))
+            style::header(&format!("--- IFD: building {}", jobs.join(", ")))
         );
-        let start = Instant::now();
-        let r = self.build_export(graph, xin_py::IFD_EXPORT);
-        let took = start.elapsed();
-        self.n_rounds += 1;
-        self.in_rounds += took;
-        println!(
-            "{}",
-            style::quiet(&format!(
-                "    IFD round {round}: {:.2}s",
-                took.as_secs_f64()
-            ))
-        );
-        r
+    }
+
+    fn ifd_waited(&mut self, waited: Duration) {
+        self.waited = Some(waited);
     }
 
     fn editor(&mut self, jobs: &[&str], graph: &Path) -> Result<(), String> {
@@ -120,7 +205,8 @@ impl xin_py::Host for ProgramHost<'_> {
             "{}",
             style::header(&format!("--- for editors: building {}", jobs.join(", ")))
         );
-        self.build_export(graph, xin_py::editor::EDITOR_EXPORT)
+        self.builds
+            .build_export(graph, xin_py::editor::EDITOR_EXPORT, None)
     }
 
     fn note(&mut self, text: &str) {
@@ -160,7 +246,7 @@ impl xin_py::Host for ProgramHost<'_> {
     }
 
     fn child(&mut self, pid: u32, running: bool) {
-        if let Some(s) = &self.stopper {
+        if let Some(s) = &self.builds.stopper {
             if running {
                 s.started(pid, libc::SIGKILL)
             } else {
@@ -181,7 +267,7 @@ pub(crate) fn run_program(
 
 /// [`run_program`], and the files it read (also when it failed; at least the program), with
 /// their fingerprints from before they were read (D-109).
-/// `stopper` can stop it (D-110). With `rounds`, its IFD rounds are evaluated in this process.
+/// `stopper` can stop it (D-110). With `rounds`, its builds for reads are evaluated in this process (D-139).
 /// `profile`: under Python's profiler (D-131).
 pub(crate) fn run_program_loaded(
     program: &Path,
@@ -194,34 +280,33 @@ pub(crate) fn run_program_loaded(
     xin_py::MadeFrom,
 ) {
     let fp = xin_py::fingerprint(program);
-    let mut host = ProgramHost {
+    let root = fs::canonicalize(program)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_owned))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let builds = Builds {
         store: store.map(Path::to_owned),
-        loaded: xin_py::MadeFrom::new(),
         stopper,
         rounds,
-        profile: profile.then(|| {
-            fs::canonicalize(program)
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_owned))
-                .unwrap_or_else(|| PathBuf::from("."))
-        }),
-        n_rounds: 0,
-        in_rounds: Duration::ZERO,
+        root: root.clone(),
+    };
+    let mut host = ProgramHost {
+        builds: &builds,
+        loaded: xin_py::MadeFrom::new(),
+        profile: profile.then_some(root),
+        waited: None,
     };
     let start = Instant::now();
     let r = std::env::current_exe()
         .pass()
-        .and_then(|exe| xin_py::evaluate(program, &exe, &mut host));
-    if host.n_rounds > 0 {
-        let total = start.elapsed();
+        .and_then(|exe| xin_py::evaluate(program, &exe, &mut host, &ReadBuilds(&builds)));
+    if let Some(waited) = host.waited {
         println!(
             "{}",
             style::quiet(&format!(
-                "    {} IFD round{}: {:.2}s, of {:.2}s for the program",
-                host.n_rounds,
-                if host.n_rounds == 1 { "" } else { "s" },
-                host.in_rounds.as_secs_f64(),
-                total.as_secs_f64()
+                "    waited {:.2}s for reads, of {:.2}s for the program",
+                waited.as_secs_f64(),
+                start.elapsed().as_secs_f64()
             ))
         );
     }

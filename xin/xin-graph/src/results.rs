@@ -56,6 +56,35 @@ pub fn job_value(status: &Status) -> Option<JobValue> {
     }
 }
 
+/// Where each output of a job that settled with `status` is, for the program's reads (D-139):
+/// a store object (canonical) or a Nix path; an output that can't be read, why not. `None`: it
+/// didn't succeed.
+pub fn output_paths(
+    store: &Store,
+    job: &str,
+    status: &Status,
+) -> Option<BTreeMap<String, Result<PathBuf, String>>> {
+    let value = job_value(status)?;
+    let names: Vec<String> = match &value {
+        JobValue::Outputs(o) => o.keys().cloned().collect(),
+        JobValue::Nix(_) => vec!["out".to_owned()],
+    };
+    Some(
+        names
+            .into_iter()
+            .map(|output| {
+                let leaf = Leaf {
+                    at: String::new(),
+                    job: job.to_owned(),
+                    output: output.clone(),
+                };
+                let p = resolve(store, &leaf, |_| Ok(value.clone())).map(|(p, _)| p);
+                (output, p)
+            })
+            .collect(),
+    )
+}
+
 /// Where a leaf's link points: an absolute path (in the store, canonical, or in `/nix/store`),
 /// or why it can't be linked.
 fn resolve(

@@ -161,7 +161,7 @@ fn base(dir: &std::path::Path) {
     }
 }
 
-/// D-109: an edit of the program saved while the program runs (here: during its IFD round) is
+/// D-109: an edit of the program saved while the program runs (here: while a job it reads builds) is
 /// a change of its own; the program runs again for it.
 #[test]
 fn an_edit_while_the_program_runs_is_not_lost() {
@@ -171,7 +171,7 @@ fn an_edit_while_the_program_runs_is_not_lost() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     base(dir);
-    // The first version is quick: only v1's IFD round needs to take a while.
+    // The first version is quick: only v1's read needs to take a while.
     let program = |mark: &str, extra: &str| {
         let wait = if mark == "v0" { "" } else { "sleep 1; " };
         format!(
@@ -189,10 +189,10 @@ async def main():
     let mut w = Watching::start(dir);
     w.until("watching for changes", 60);
 
-    // A change, and while its IFD round runs, another.
+    // A change, and while its read builds, another.
     fs::write(dir.join("xinfile.py"), program("v1", "")).unwrap();
     w.until("running xinfile.py", 10);
-    w.until("IFD round 1", 10);
+    w.until("--- IFD: building slow", 10);
     fs::write(
         dir.join("xinfile.py"),
         program("v1", r#"xin.literal("extra", "E")"#),
@@ -202,10 +202,10 @@ async def main():
     w.until("written   extra", 60);
 }
 
-/// D-110: an edit stops a run of the program whose IFD round takes long: its build is stopped
+/// D-110: an edit stops a run of the program whose read takes long: its build is stopped
 /// as by Ctrl-C (said without the Ctrl-C hint), and the program runs again at once.
 #[test]
-fn an_edit_stops_a_slow_ifd_round() {
+fn an_edit_stops_a_slow_build_for_reads() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
     }
@@ -233,7 +233,7 @@ async def main():
         program("sleep 120; echo v1 > out.txt", ""),
     )
     .unwrap();
-    w.until("IFD round 1", 10);
+    w.until("--- IFD: building slow", 10);
     std::thread::sleep(Duration::from_millis(500));
     fs::write(
         dir.join("xinfile.py"),
@@ -249,7 +249,7 @@ async def main():
     w.until("graph done", 30);
     assert!(
         t.elapsed() < Duration::from_secs(60),
-        "the IFD round wasn't stopped: {:?}",
+        "the build for reads wasn't stopped: {:?}",
         t.elapsed()
     );
     assert!(
@@ -296,7 +296,7 @@ fn an_edit_stops_a_program_that_runs_on() {
 
 /// D-117: an ingested file the program reads (`xin.read_text`) is part of what it was made
 /// from, as it was before the program read it: an edit saved while the program runs (here:
-/// during its slow IFD round, after it read the file) is a change, and the program runs
+/// while a slow job it reads builds, after it read the file) is a change, and the program runs
 /// again. Both on the first run of `xin watch` and on a later run that reads a new source.
 #[test]
 fn an_edit_of_a_read_source_while_the_program_runs_is_not_lost() {
@@ -306,7 +306,7 @@ fn an_edit_of_a_read_source_while_the_program_runs_is_not_lost() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     base(dir);
-    // `slow` names the source, so each version's IFD round builds it anew and takes a while.
+    // `slow` names the source, so each version builds it anew for the read and takes a while.
     let program = |name: &str| {
         format!(
             r#"import xin
@@ -326,14 +326,14 @@ async def main():
 
     // The first run.
     let mut w = Watching::start(dir);
-    w.until("IFD round 1", 30);
+    w.until("--- IFD: building slow", 30);
     fs::write(dir.join("a.txt"), "a1").unwrap();
     w.until_result(&dir.join("xin-results/seen/seen"), "a1", 60);
 
     // A run that reads a source the last version didn't have.
     fs::write(dir.join("xinfile.py"), program("b.txt")).unwrap();
     w.until("running xinfile.py", 10);
-    w.until("IFD round 1", 10);
+    w.until("--- IFD: building slow", 10);
     fs::write(dir.join("b.txt"), "b1").unwrap();
     w.until_result(&dir.join("xin-results/seen/seen"), "b1", 60);
 }

@@ -140,7 +140,8 @@ Options:
 ```text
 Run the graph program and write its graph (`xin.json`), without building it.
 
-What the program reads with `await xin.read…` is built (IFD rounds), nothing else.
+What the program reads with `await xin.read…` is built, nothing else: each batch of reads with a
+`xin build` of its own, one after the other.
 
 Usage: xin eval [OPTIONS]
 

@@ -610,11 +610,11 @@ def read(target: Node | Output, path: str = "") -> Read[str]:
     """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
 
     Any node: an ingested sample sheet as well as a build's output. Awaited: `await
-    xin.read(data)`. The read is asked when it is made, and all reads made before the program
-    waits are answered in one round: `a, b = xin.read(x), xin.read(y)` then `await a, await b`,
-    or `asyncio.gather`. One that needs no build waits for nothing. A read never awaited is
-    reported. After a read, the node and what it depends on can't have their recipe changed: the
-    graph would no longer match what was read.
+    xin.read(data)`. The read is asked when it is made; all reads made before the program waits
+    are sent together, and each is answered when its job is done: `a, b = xin.read(x),
+    xin.read(y)` then `await a, await b`, or `asyncio.gather`. One that needs no build waits for
+    nothing. A read never awaited is reported. After a read, the node and what it depends on
+    can't have their recipe changed: the graph would no longer match what was read.
     """
     return _read(target, path, "read", "xin.read", str)
 
@@ -625,25 +625,37 @@ def _read[T](target: Node | Output, path: str, mode: str, fn: str, post: Callabl
 
 
 def _check(loop: asyncio.AbstractEventLoop) -> None:
-    # Flush only once nothing else can run: every task waits for a read (one IFD round
-    # answers all of them). `_ready` is private: fine for the spike.
+    # Only once nothing else can run (`_ready` is private): every task waits. Send the reads
+    # asked since the last time, then ask for answers: xin replies with those it has, or when
+    # the next job is done (D-139); the tasks they wake run, and this comes again.
     if loop._ready:  # type: ignore[attr-defined]  # pyright: ignore
         loop.call_soon(_check, loop)
         return
     STATE.flush_scheduled = False
-    reqs, STATE.pending = STATE.pending, []
-    jobs = sorted({j for j, _, _, _, _ in reqs})
-    msg = {
-        "t": "read",
-        "graph": STATE.graph(jobs),
-        "reqs": [{"job": j, "output": o, "path": p, "ls": m == "ls", "real": m == "real"} for j, o, p, m, _ in reqs],
-    }
-    answers = json.loads(_xin.request(json.dumps(msg)))["answers"]
-    for (_, _, _, _, fut), a in zip(reqs, answers, strict=True):
+    if STATE.pending:
+        reqs, STATE.pending = STATE.pending, []
+        jobs = sorted({j for j, _, _, _, _ in reqs})
+        sent: list[dict[str, Any]] = []
+        for j, o, p, m, fut in reqs:
+            STATE.read_ids += 1
+            STATE.waiting[STATE.read_ids] = fut
+            sent.append({"id": STATE.read_ids, "job": j, "output": o, "path": p, "ls": m == "ls", "real": m == "real"})
+        _xin.send(json.dumps({"t": "read", "graph": STATE.graph(jobs), "reqs": sent}))
+    # The program is done (`main` returned, `_stopping` is private too): what is still asked
+    # is for reads never awaited, reported as such.
+    if not STATE.waiting or loop._stopping:  # type: ignore[attr-defined]  # pyright: ignore
+        return
+    for a in json.loads(_xin.request('{"t":"wait"}'))["answers"]:
+        fut = STATE.waiting.pop(a["id"])
+        if fut.done():
+            continue
         if "ok" in a:
             fut.set_result(a["ok"])
         else:
             fut.set_exception(XinError(a["err"]))
+    if STATE.waiting:
+        STATE.flush_scheduled = True
+        loop.call_soon(_check, loop)
 
 
 # ---------------------------------------------------------------- code
@@ -731,7 +743,7 @@ def editor(node: Node | Output | Builder, *, root: str, language: Literal["pytho
     A builder stands for the node its interpreter is in: `xin.editor(python, root="scripts")`
     for `python = sh.builder(env, "bin/python3")`.
 
-    After the program, the node is built (in a round of its own, into
+    After the program, the node is built (in a build of its own, into
     `.xin/views/xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
     entry for `root`: the output's `lib/python3.X/site-packages` (or the output itself, if it
     has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete

@@ -5,8 +5,9 @@ use crate::format::{Block, human, outs, short, status};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use clap_complete::engine::ArgValueCompleter;
 use fs_err as fs;
@@ -142,9 +143,9 @@ struct How {
     profile: bool,
 }
 
-/// What the graph program's IFD rounds need, set up once by `xin build` and `xin watch`: the
-/// rounds are evaluated in this process (D-126), with its supervisor and project store, and
-/// write no snapshot.
+/// What the graph program's builds need, set up once by `xin build` and `xin watch`: they are
+/// evaluated in this process (D-126; the build for reads, D-139, and the editors'), with its
+/// supervisor and project store, and write no snapshot.
 pub(crate) struct Rounds<'a> {
     sup: &'a Supervisor,
     store: &'a Store,
@@ -163,12 +164,96 @@ impl Rounds<'_> {
     ) -> Result<(), String> {
         let text = fs::read_to_string(graph).map_err(|e| e.to_string())?;
         let g = xin_graph::parse(&text).map_err(|e| format!("{}: {e}", graph.display()))?;
+        let failed = self.evaluate(g, export, stop, None, &|_, _| {})?;
+        if stop.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        match failed {
+            0 => Ok(()),
+            n => Err(format!("{n} node(s) failed (see above)")),
+        }
+    }
+
+    /// The build for the graph program's reads (D-139): each graph from `versions` is a new
+    /// version of one evaluation, and `settled` hears of each job as it is done. `halt` (or
+    /// `stop`, the run's) cancels what runs.
+    pub(crate) fn serve_reads(
+        &self,
+        versions: mpsc::Receiver<String>,
+        settled: &dyn Fn(&str, xin_py::Settled),
+        halt: &AtomicBool,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let Ok(first) = versions.recv() else {
+            return Ok(());
+        };
+        let mut w = Versions {
+            rx: versions,
+            halt,
+            stores: String::new(),
+            next: Some(first),
+            error: None,
+        };
+        let store = self.store;
+        let tell = |id: &str, st: &Status| {
+            if halt.load(Ordering::SeqCst) {
+                return;
+            }
+            match xin_graph::results::output_paths(store, id, st) {
+                Some(paths) => settled(id, Ok(xin_py::Outputs { paths, all: true })),
+                None if matches!(st, Status::Superseded { .. }) => {}
+                None => settled(id, Err(format!("{} (see above)", st.state()))),
+            }
+        };
+        let over = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // The run's stop (Ctrl-C, a save under `xin watch`) halts the build too.
+            s.spawn(|| {
+                while !over.load(Ordering::SeqCst) {
+                    if stop.load(Ordering::SeqCst) {
+                        halt.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let mut go = || {
+                // Another set of stores or remotes: the next evaluation, once this one is done.
+                while let Some(text) = w.next.take() {
+                    if halt.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let g = parse_version(&text)?;
+                    w.stores = stores_of(&g);
+                    self.evaluate(g, xin_py::IFD_EXPORT, halt, Some(&mut w), &tell)?;
+                    if let Some(e) = w.error.take() {
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            };
+            let r = go();
+            over.store(true, Ordering::SeqCst);
+            r
+        })
+    }
+
+    /// Evaluate `export` of `g`, quietly, with new versions from `watch`; `tell` hears of each
+    /// job as it settles (also those a version carried over). Returns how many nodes of the
+    /// last version failed.
+    fn evaluate(
+        &self,
+        g: Graph,
+        export: &str,
+        stop: &AtomicBool,
+        watch: Option<&mut dyn xin_graph::eval::Watch>,
+        tell: &dyn Fn(&str, &Status),
+    ) -> Result<usize, String> {
         let targets = [export.to_owned()];
-        let target = g.target(&targets).map_err(|e| e.to_string())?;
         let (store, root) = (self.store, self.root.as_path());
         let attached = g
             .open_stores(root, store)
-            .map_err(|e| format!("{}: {e}", graph.display()))?;
+            .map_err(|e| format!("the graph: {e}"))?;
         let remotes = g.open_remotes(&xin_remote::default_marks_dir());
         let lock = root.join(LOCK);
         let ecx = xin_graph::Context {
@@ -184,13 +269,7 @@ impl Rounds<'_> {
             interrupt: Some(stop),
             drain: None,
         };
-        let first = Version {
-            graph: Arc::new(g.clone()),
-            snapshot: None,
-            changed: Default::default(),
-            targets: Some(target.jobs.clone()),
-            linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
-        };
+        let first = version_of(g, export)?;
         // A status of its own: the build's line keeps counting the build's jobs.
         let status = statusbar::Status::default();
         let report = Progress {
@@ -205,7 +284,7 @@ impl Rounds<'_> {
                 profile: false,
             },
             status: &status,
-            remotes: g.remotes.iter().map(|r| r.name.clone()).collect(),
+            remotes: first.graph.remotes.iter().map(|r| r.name.clone()).collect(),
             failed_nodes: Cell::new(0),
             drained: Cell::new(false),
             live: RefCell::new(None),
@@ -216,21 +295,93 @@ impl Rounds<'_> {
             &ecx,
             first,
             self.budget.clone(),
-            None,
-            &mut |id, st| report.settled(id, st),
-            &mut |version, carried| report.started(version, carried),
+            watch,
+            &mut |id, st| {
+                report.settled(id, st);
+                tell(id, st);
+            },
+            &mut |version, carried| {
+                report.started(version, carried);
+                for (id, st) in carried {
+                    tell(id, st);
+                }
+            },
             &mut |version, eval| report.done(version, eval),
         );
-        refresh_roots(store, &attached, root, &g);
+        refresh_roots(store, &attached, root, &report.current.borrow());
         r.map_err(|e| e.to_string())?;
-        if stop.load(Ordering::SeqCst) {
-            return Err("stopped".into());
-        }
-        match report.failed_nodes.get() {
-            0 => Ok(()),
-            n => Err(format!("{n} node(s) failed (see above)")),
+        Ok(report.failed_nodes.get())
+    }
+}
+
+/// The graphs of the program's reads (D-139), as versions of one evaluation.
+struct Versions<'h> {
+    rx: mpsc::Receiver<String>,
+    halt: &'h AtomicBool,
+    /// The stores and remotes the evaluation opened.
+    stores: String,
+    /// A graph with other stores or remotes: for the next evaluation.
+    next: Option<String>,
+    /// Why a graph couldn't be taken.
+    error: Option<String>,
+}
+
+impl xin_graph::eval::Watch for Versions<'_> {
+    fn next(&mut self, stop: &AtomicBool) -> Option<Version> {
+        loop {
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(text) => {
+                    // Each graph holds the ones before: the newest is enough.
+                    let text = self.rx.try_iter().last().unwrap_or(text);
+                    let g = match parse_version(&text) {
+                        Ok(g) => g,
+                        Err(e) => {
+                            self.error = Some(e);
+                            return None;
+                        }
+                    };
+                    if stores_of(&g) != self.stores {
+                        self.next = Some(text);
+                        return None;
+                    }
+                    return match version_of(g, xin_py::IFD_EXPORT) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            self.error = Some(e);
+                            None
+                        }
+                    };
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if stop.load(Ordering::SeqCst) || self.halt.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
         }
     }
+}
+
+fn parse_version(text: &str) -> Result<Graph, String> {
+    xin_graph::parse(text).map_err(|e| format!("the graph for reads: {e}"))
+}
+
+/// What an evaluation opens for `g`: its stores and remotes.
+fn stores_of(g: &Graph) -> String {
+    format!("{:?} {:?}", g.stores, g.remotes)
+}
+
+/// A version of `g` that builds `export`.
+fn version_of(g: Graph, export: &str) -> Result<Version, String> {
+    let target = g.target(&[export.to_owned()]).map_err(|e| e.to_string())?;
+    Ok(Version {
+        graph: Arc::new(g),
+        snapshot: None,
+        changed: Default::default(),
+        targets: Some(target.jobs.clone()),
+        linked: target.leaves.iter().map(|l| l.job.clone()).collect(),
+    })
 }
 
 fn run(
@@ -261,7 +412,7 @@ fn run(
         .extension()
         .is_some_and(|e| e == "py")
         .then(|| file.clone());
-    // First: it may re-execute us in a delegated scope, where the program's IFD rounds run too.
+    // First: it may re-execute us in a delegated scope, where the program's builds for reads run too.
     let sup = supervisor()?;
     // Ctrl-C stops cleanly from here on; a second one kills.
     interrupt::install();
@@ -294,7 +445,7 @@ fn run(
     };
     let mut header_shown = false;
     let store_arg = cx.given.as_deref();
-    // The project store, before the program runs: its IFD rounds use it (D-126), and the
+    // The project store, before the program runs: its builds for reads use it (D-126), and the
     // objects they make stay protected by this process's temp roots until it ends.
     let dir = match file.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -304,7 +455,7 @@ fn run(
     let store = cx.project_store(&root)?;
     // A clone records where it is, so GC finds its result links (D-68).
     store.refresh_worktree_root(&root).pass()?;
-    // Before the program: the pins its IFD rounds make are this snapshot's changes.
+    // Before the program: the pins its builds for reads make are this snapshot's changes.
     let lock_path = root.join(LOCK);
     let lock_before = fs::read(&lock_path).ok();
     let rounds = Rounds {
@@ -524,7 +675,7 @@ impl Progress<'_> {
         }
     }
 
-    /// A version is done (or interrupted, or superseded): finish its snapshot (an IFD round
+    /// A version is done (or interrupted, or superseded): finish its snapshot (a build for reads
     /// has none), summarize.
     fn done(&self, version: &Version, eval: Evaluation) -> Result<(), Report<EvalError>> {
         let snap = version.snapshot;
@@ -537,7 +688,8 @@ impl Progress<'_> {
             }
             if eval.interrupted {
                 self.interrupted(snap.as_ref(), &eval);
-            } else {
+            } else if !(self.how.quiet && eval.cancelled.is_empty()) {
+                // The build for reads takes a version per batch of reads (D-139): quiet.
                 superseded(snap.as_ref(), &eval);
             }
             return Ok(());
@@ -954,7 +1106,7 @@ impl Progress<'_> {
     }
 }
 
-/// `; snapshot <id>`, or nothing for an IFD round.
+/// `; snapshot <id>`, or nothing for a build for reads.
 fn snap_suffix(snap: Option<&Id>) -> String {
     snap.map_or_else(String::new, |s| {
         format!("; snapshot {}", crate::format::snap8(s))

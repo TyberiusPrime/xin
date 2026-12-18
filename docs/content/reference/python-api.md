@@ -541,11 +541,11 @@ def read(target: Node | Output, path: str = '') -> Read[str]
 The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
 
 Any node: an ingested sample sheet as well as a build's output. Awaited: `await
-xin.read(data)`. The read is asked when it is made, and all reads made before the program
-waits are answered in one round: `a, b = xin.read(x), xin.read(y)` then `await a, await b`,
-or `asyncio.gather`. One that needs no build waits for nothing. A read never awaited is
-reported. After a read, the node and what it depends on can't have their recipe changed: the
-graph would no longer match what was read.
+xin.read(data)`. The read is asked when it is made; all reads made before the program waits
+are sent together, and each is answered when its job is done: `a, b = xin.read(x),
+xin.read(y)` then `await a, await b`, or `asyncio.gather`. One that needs no build waits for
+nothing. A read never awaited is reported. After a read, the node and what it depends on
+can't have their recipe changed: the graph would no longer match what was read.
 
 ### `xin.read_text` {#read_text}
 
@@ -1033,7 +1033,7 @@ A Nix function of the package set (with `f`, the flake, and `inputs` in scope, a
 ### `xin.Read` {#Read}
 
 A question to xin about a node's output (`xin.read_text`, `xin.ls`, `node.version`, …),
-asked when it is made, so reads made before any is awaited share an IFD round. Awaited for
+asked when it is made, so reads made before any is awaited are sent together. Awaited for
 its answer; one never awaited is reported when the program ends, one put into a script or
 field is an error.
 
@@ -1225,7 +1225,7 @@ Let editors see `node`'s Python in the files under `root`, a directory of the pr
 A builder stands for the node its interpreter is in: `xin.editor(python, root="scripts")`
 for `python = sh.builder(env, "bin/python3")`.
 
-After the program, the node is built (in a round of its own, into
+After the program, the node is built (in a build of its own, into
 `.xin/views/xin-editor/`), and `pyproject.toml` gets a pyright `executionEnvironments`
 entry for `root`: the output's `lib/python3.X/site-packages` (or the output itself, if it
 has none) as `extraPaths`, and `pythonVersion`. pyright and basedpyright then complete

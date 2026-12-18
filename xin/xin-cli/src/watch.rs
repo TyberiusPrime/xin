@@ -5,7 +5,7 @@
 //! With a graph program (D-74), the program is run again when a file it was made from or a
 //! source changed (it may have read the source), and the graph file is what it wrote.
 //! `xin.lock` is a source too (D-108): the jobs whose pins are gone or different are
-//! evaluated anew (and the program is run again: its IFD rounds may use them).
+//! evaluated anew (and the program is run again: its reads may use them).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -34,7 +34,7 @@ const SETTLE_MAX: Duration = Duration::from_secs(2);
 /// The graph program behind the graph file, and the files it was made from.
 pub struct Program {
     path: PathBuf,
-    /// `--store`, for its IFD rounds.
+    /// `--store`, for its builds for reads.
     store: Option<PathBuf>,
     /// The files the last run was made from, with their fingerprints from before it read
     /// them (D-109): an edit saved while it ran is a change.
@@ -88,7 +88,7 @@ pub struct FileWatch<'a> {
     lock_jobs: BTreeSet<String>,
     /// Why `xin.lock` didn't load, as last reported.
     lock_error: Option<String>,
-    /// To evaluate the program's IFD rounds in this process (D-126).
+    /// To build for the program's reads in this process (D-126, D-139).
     rounds: Option<&'a crate::build::Rounds<'a>>,
 }
 
@@ -103,7 +103,7 @@ fn read_pins(root: &Path) -> Result<Pins, String> {
 }
 
 /// The jobs whose pins are in `before` but gone from `now`, or different there. New pins
-/// change nothing: xin's own saves, an IFD round's (D-108).
+/// change nothing: xin's own saves, a build for reads' (D-108).
 fn lock_changes(before: &Pins, now: &Pins) -> BTreeSet<String> {
     before
         .iter()
@@ -155,7 +155,7 @@ impl<'a> FileWatch<'a> {
         self
     }
 
-    /// Evaluate the program's IFD rounds in this process, with `rounds` (D-126).
+    /// Build for the program's reads in this process, with `rounds` (D-126, D-139).
     pub fn with_rounds(mut self, rounds: &'a crate::build::Rounds<'a>) -> Self {
         self.rounds = Some(rounds);
         self
@@ -548,8 +548,8 @@ enum Rerun {
 }
 
 /// Stops a run of the graph program (D-110): its child processes register here, with the
-/// signal that stops each (the program's bwrap: SIGKILL; an IFD round's `xin build`: SIGTERM,
-/// its clean stop). A round evaluated in this process (D-126) stops on [`Stopper::flag`].
+/// signal that stops each (the program's bwrap: SIGKILL; `xin eval`'s `xin build` for reads: SIGTERM,
+/// its clean stop). A build in this process (D-126, D-139) stops on [`Stopper::flag`].
 #[derive(Default)]
 pub struct Stopper {
     asked: AtomicBool,
@@ -557,7 +557,7 @@ pub struct Stopper {
 }
 
 impl Stopper {
-    /// Set when the run is stopped: an IFD round evaluated in this process stops with it.
+    /// Set when the run is stopped: the build for reads in this process stops with it.
     pub fn flag(&self) -> &AtomicBool {
         &self.asked
     }

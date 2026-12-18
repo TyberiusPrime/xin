@@ -60,8 +60,8 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 `xin lock list` shows the pins; `xin lock update <jobs>` or `--all` forgets them. Builds never
 remove entries; `xin store prune` removes those that only the snapshots it prunes used.
 
-Several processes may write `xin.lock` at once (`xin watch`, the `xin build` of a program's
-IFD round, `xin lock update`): each writes only the pins it made or removed over the file as
+Several processes may write `xin.lock` at once (`xin watch`, the `xin build`s for a
+program's reads under `xin eval`, `xin lock update`): each writes only the pins it made or removed over the file as
 it is then, so none undoes another's. A running `xin watch` takes `xin lock update` as a
 change: the jobs whose pins it removed run again and pin anew.
 
