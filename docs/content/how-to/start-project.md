@@ -16,7 +16,7 @@ It writes:
 - `xinfile.py`: an example program, if there is none. It's never overwritten.
 - `pyproject.toml`: settings for editors and checkers (pyright, ty, ruff): Python 3.14 and
   the `xin` stubs in `.xin/py/`.
-- `.gitignore` entries for what xin generates: `xin-results*` and `xin.json`. `.xin/`
+- `.gitignore` entries for what xin generates: the views (`/results/`, `/results-*/`, `/results@*/`) and `xin.json`. `.xin/`
   ignores itself.
 
 `xin init` is safe to run again, for example in a fresh clone, where `.xin/py/` is missing.
@@ -28,7 +28,7 @@ Commit `xinfile.py`, the modules it loads, your data (or the scripts that fetch 
 resolved on first use: tool versions, downloads, referenced data. Without it, a fresh clone
 resolves them again and may get something else.
 
-Don't commit `xin.json` (written by each build), `xin-results*` (links into the store) or
+Don't commit `xin.json` (written by each build), `results*` (links into the store) or
 `.xin/` (the store).
 
 ## Get your editor to know `xin`
@@ -47,12 +47,12 @@ report = sh.build("report", script=t"…", export=True)
 xin.export("default", xin.tree["plots/*"])
 ```
 
-Without a `default` export, `xin build` builds every job, and `xin-results/` shows the ones
+Without a `default` export, `xin build` builds every job, and `results/` shows the ones
 nothing else uses.
 
 Other exports are built by name: `xin build figures` builds the export `figures` into
-`xin-results-figures/`. A job id or a pattern works too: `xin build 'align/*'`, into
-`xin-results-adhoc/`.
+`results-figures/`. A job id or a pattern works too: `xin build 'align/*'`, into
+`results-adhoc/`.
 
 ## Use a graph without Python
 

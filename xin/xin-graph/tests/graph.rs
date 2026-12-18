@@ -236,7 +236,7 @@ fn pipeline_caches_and_cuts_off_early() {
     );
     assert_eq!(p.result("report", "report.txt"), "lines: 3\n");
     // Without a `default` export, the view holds what nothing uses (D-61), not the intermediates.
-    assert!(!p.exists("xin-results/raw") && !p.exists("xin-results/count"));
+    assert!(!p.exists("results/raw") && !p.exists("results/count"));
     // Ingested data knows where it came from.
     let Status::Ingested { oh, .. } = status(&e, "raw") else {
         panic!()
@@ -453,16 +453,16 @@ fn failures_stop_dependents_only() {
     );
     assert_eq!(kind(status(&e, "other")), "cached");
     // No stale results next to a failure: the view is partial (D-60), without them, and
-    // `xin-results/` keeps the last complete one.
+    // `results/` keeps the last complete one.
     for id in ["flaky", "after"] {
-        assert!(!p.exists(&format!("xin-results-partial/{id}")), "{id}");
+        assert!(!p.exists(&format!("results-partial/{id}")), "{id}");
     }
-    assert!(p.exists("xin-results-partial/other/f") && !p.exists("xin-results-live"));
+    assert!(p.exists("results-partial/other/f") && !p.exists("results-live"));
     assert_eq!(p.result("other", "f"), "fine\n");
     assert_eq!(p.result("after", "f"), "ok\n");
     // Complete again: the partial view goes.
     let e = p.eval(&graph("echo ok > f"), &[]);
-    assert!(e.ok() && !p.exists("xin-results-partial"));
+    assert!(e.ok() && !p.exists("results-partial"));
 
     // A failure inside a pipe fails the job (pipefail, D-58).
     let e = p.eval(&graph("false | cat > f"), &[]);
@@ -485,7 +485,7 @@ fn results_are_linked_as_jobs_settle() {
             }}}}"#
         )
     };
-    let live = p.root.join("xin-results-live");
+    let live = p.root.join("results-live");
     let mut seen = Vec::new();
     p.eval_watching(&graph("cat $in_x/f > f"), &[], &mut |id, _| {
         // Every entry of a job settled so far is linked, before the graph is done.
@@ -498,16 +498,16 @@ fn results_are_linked_as_jobs_settle() {
         }
     });
     assert_eq!(
-        fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(),
+        fs::read_to_string(p.root.join("results/third/f")).unwrap(),
         "one\n"
     );
     assert!(!live.exists(), "moved into place");
 
     // A live view starts empty: a failing rebuild never shows the earlier result, nor do
-    // the jobs it skips. `xin-results/` keeps the last complete view meanwhile.
+    // the jobs it skips. `results/` keeps the last complete view meanwhile.
     p.eval_watching(&graph("exit 1"), &[], &mut |id, st| {
         assert_eq!(
-            fs::read_to_string(p.root.join("xin-results/third/f")).unwrap(),
+            fs::read_to_string(p.root.join("results/third/f")).unwrap(),
             "one\n"
         );
         match id {
@@ -519,7 +519,7 @@ fn results_are_linked_as_jobs_settle() {
             _ => {}
         }
     });
-    assert!(p.exists("xin-results-partial/first/f") && !p.exists("xin-results-partial/second"));
+    assert!(p.exists("results-partial/first/f") && !p.exists("results-partial/second"));
 }
 
 #[test]
@@ -550,10 +550,10 @@ fn exports_name_their_views() {
     assert_eq!(ids, ["base", "plot", "qc/a", "qc/b"]);
     let read = |p: &Project, path: &str| fs::read_to_string(p.root.join(path)).unwrap();
     // `out` alone is linked at the job id, other outputs below it.
-    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig\n");
-    assert!(!p.exists("xin-results/plot/out"));
-    assert_eq!(read(&p, "xin-results/qc/a/report.txt"), "a\n");
-    let link = fs::read_link(p.root.join("xin-results/qc/a")).unwrap();
+    assert_eq!(read(&p, "results/plot/pdf/fig.pdf"), "fig\n");
+    assert!(!p.exists("results/plot/out"));
+    assert_eq!(read(&p, "results/qc/a/report.txt"), "a\n");
+    let link = fs::read_link(p.root.join("results/qc/a")).unwrap();
     assert!(
         link.is_relative() && link.starts_with("../../.xin/store/o"),
         "{}",
@@ -571,25 +571,22 @@ fn exports_name_their_views() {
 
     // Another export: its own view, named after it.
     p.eval(&graph(ok), &["qc/all"]);
-    assert_eq!(read(&p, "xin-results-qc-all/qc/b/report.txt"), "b\n");
+    assert_eq!(read(&p, "results-qc-all/qc/b/report.txt"), "b\n");
 
-    // A failing job: left out, the view is partial; `xin-results/` stays.
+    // A failing job: left out, the view is partial; `results/` stays.
     let e = p.eval(&graph("exit 1"), &[]);
     assert!(!e.ok());
-    assert!(p.exists("xin-results-partial/qc/a") && !p.exists("xin-results-partial/plot"));
-    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig\n");
-    // Complete again: replaces `xin-results/` and removes the partial view.
+    assert!(p.exists("results-partial/qc/a") && !p.exists("results-partial/plot"));
+    assert_eq!(read(&p, "results/plot/pdf/fig.pdf"), "fig\n");
+    // Complete again: replaces `results/` and removes the partial view.
     p.eval(&graph("echo fig2 > $out_pdf/fig.pdf"), &[]);
-    assert_eq!(read(&p, "xin-results/plot/pdf/fig.pdf"), "fig2\n");
-    assert!(!p.exists("xin-results-partial") && !p.exists("xin-results-live"));
+    assert_eq!(read(&p, "results/plot/pdf/fig.pdf"), "fig2\n");
+    assert!(!p.exists("results-partial") && !p.exists("results-live"));
 
     // An export and a job id: their union, the job with all its outputs.
     p.eval(&graph(ok), &["qc/all", "plot"]);
-    assert_eq!(read(&p, "xin-results-adhoc/qc/a/report.txt"), "a\n");
-    assert!(
-        p.exists("xin-results-adhoc/plot/pdf/fig.pdf")
-            && p.exists("xin-results-adhoc/plot/out/log")
-    );
+    assert_eq!(read(&p, "results-adhoc/qc/a/report.txt"), "a\n");
+    assert!(p.exists("results-adhoc/plot/pdf/fig.pdf") && p.exists("results-adhoc/plot/out/log"));
 }
 
 #[test]
@@ -658,7 +655,7 @@ fn targets_and_removed_nodes() {
     let ids: Vec<&str> = e.nodes.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(ids, ["base", "a", "b"]);
     // Job ids as targets: their union, in its own view (D-61).
-    assert!(p.exists("xin-results-adhoc/b/f") && !p.exists("xin-results-adhoc/a"));
+    assert!(p.exists("results-adhoc/b/f") && !p.exists("results-adhoc/a"));
     assert!(!p.exists(RESULTS_DIR));
 
     p.eval(g, &[]);
@@ -1499,7 +1496,7 @@ fn remote_hits_build_without_the_bytes() {
     let e = c.eval(PIPELINE, &["count"]);
     assert!(e.ok() && c.store.available(&out(&e, "count")));
     assert_eq!(
-        fs::read_to_string(c.root.join("xin-results-adhoc/count/n"))
+        fs::read_to_string(c.root.join("results-adhoc/count/n"))
             .unwrap()
             .trim(),
         "3"

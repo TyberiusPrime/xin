@@ -15,10 +15,10 @@ To look at a project's results from another machine through sshfs, mount it with
 
 ```console
 $ sshfs -o follow_symlinks server:/path/to/project ~/mnt/project
-$ ls ~/mnt/project/xin-results/
+$ ls ~/mnt/project/results/
 ```
 
-The `xin-results*/` directories hold only symlinks: relative ones into the store, which start
+The `results*/` directories hold only symlinks: relative ones into the store, which start
 with `../` (`../../.xin/store/o/…`, or a shared store elsewhere on the server), and absolute
 ones to `/nix/store/…`. Without the option, sshfs (3.7.7, at least) refuses to read any link whose target is
 absolute or contains `..`: `ls -l` shows the links without targets, and opening one fails

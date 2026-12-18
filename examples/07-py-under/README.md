@@ -6,6 +6,6 @@ Globs match when the graph is written, so jobs declared later are included. The 
 goes to its own view.
 
 ```sh
-xin build                  # the default export, into xin-results/
-xin build qc               # the export qc, into xin-results-qc/
+xin build                  # the default export, into results/
+xin build qc               # the export qc, into results-qc/
 ```

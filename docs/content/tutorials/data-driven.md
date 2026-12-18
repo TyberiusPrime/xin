@@ -74,7 +74,7 @@ $ xin build
 …
 cached    report  e3bb0fa8acea
 --- graph done: ✔ 5 nodes in 0.4s; snapshot 511582ff
-    xin-results/: 1 entry
+    results/: 1 entry
 ```
 
 The summaries were declared, but nothing asked for them, so they weren't built. Name the
@@ -88,13 +88,13 @@ nix       nixpkgs/python3  /nix/store/cdaifv92znxy5ai4sawricjl0p5b9sgf-python3-3
 built     groups/control/summary  f15d53a8c7e3  0.1s
 built     groups/treated/summary  20fa1979307b  0.0s
 --- graph done: ✔ 5 nodes in 0.4s; snapshot fae8c6cf
-    xin-results-groups/: 2 entries
-$ cat xin-results-groups/groups/*/summary/summary.txt
+    results-groups/: 2 entries
+$ cat results-groups/groups/*/summary/summary.txt
 control 2 5.05
 treated 3 7.1
 ```
 
-Each export has its own results directory: `xin-results-<name>/`, laid out by job id.
+Each export has its own results directory: `results-<name>/`, laid out by job id.
 
 To see the script as it ran, with `{samples}` filled in:
 
@@ -120,8 +120,8 @@ built     groups/control/summary  f15d53a8c7e3  0.1s  (same output as before)
 built     groups/treated/summary  20fa1979307b  0.1s  (same output as before)
 built     groups/placebo/summary  aad6ba7aba4c  0.1s
 --- graph done: ✔ 6 nodes in 0.4s; snapshot 04a194b6
-    xin-results-groups/: 3 entries
-$ cat xin-results-groups/groups/*/summary/summary.txt
+    results-groups/: 3 entries
+$ cat results-groups/groups/*/summary/summary.txt
 control 2 5.05
 placebo 1 4.4
 treated 3 7.1
@@ -158,7 +158,7 @@ saved; jobs of the last version that are still running carry on until there is a
 - A builder runs scripts in another language: `sh.builder(python3, "bin/python3")`.
 - `async def main()` with `await xin.read_tsv(…)` lets the data shape the graph.
 - `xin.under` prefixes job ids; `xin.tree[...]` selects jobs by pattern.
-- An export is a named set of jobs: `xin build <name>` builds it into `xin-results-<name>/`.
+- An export is a named set of jobs: `xin build <name>` builds it into `results-<name>/`.
 
 That's the core of xin. The [how-to guides](../../how-to/) cover the rest by task: tools
 from Nix, downloads, big data that stays where it is, stores shared between projects, and

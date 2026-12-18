@@ -65,13 +65,13 @@ ingested  data/reads.txt  02eebd93ca61
 nix       tools/base  /nix/store/l5j5yqkz5hyvdq4nmk7v0r9sn1ambh66-base (Resolved)
 built     count  bf16359d54d9  0.0s
 --- graph done: ✔ 3 nodes in 0.4s; snapshot 7ae3c9b1
-    xin-results/: 1 entry
-$ cat xin-results/count/n.txt
+    results/: 1 entry
+$ cat results/count/n.txt
 3
 ```
 
 The job ran in a sandbox: its input was read-only, it had no network, and its tools came
-from a pinned nixpkgs. Its result is kept by content, and `xin-results/count` links to it.
+from a pinned nixpkgs. Its result is kept by content, and `results/count` links to it.
 Every build is a snapshot you can list, compare and go back to.
 
 

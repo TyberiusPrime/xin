@@ -1696,7 +1696,7 @@ def known_exports(state: State) -> str:
 
 def export(name: str, *what: Exportable) -> None:
     """Add to the export `name`: what `xin build <name>` builds, and shows in
-    `xin-results-<name>/` (`default`: what `xin build` builds, in `xin-results/`).
+    `results-<name>/` (`default`: what `xin build` builds, in `results/`).
 
     Each of `what` is a node (its output `out`), an output (`node.out("pdf")`), a job id, or
     `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is

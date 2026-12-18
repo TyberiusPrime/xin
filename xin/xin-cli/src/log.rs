@@ -207,7 +207,7 @@ pub(crate) fn find(store: &Store, results: &Path, what: &str, snap: Option<&Snap
 }
 
 /// The object a path points into, following its links: `what` as given (relative to the current
-/// directory: any result view, `xin-results-<export>/…`, `xin-results@<snap>/…`, or a path into a
+/// directory: any result view, `results-<export>/…`, `results@<snap>/…`, or a path into a
 /// store), else `what` inside the default view `results`. A path inside an object counts too.
 pub(crate) fn path_object(results: &Path, what: &str) -> Option<Oh> {
     [Path::new(what).to_path_buf(), results.join(what)]

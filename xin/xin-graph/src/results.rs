@@ -29,8 +29,8 @@ pub struct ResultsUpdate {
     pub missing: Vec<String>,
 }
 
-/// Views of other snapshots (D-55) are `<root>/xin-results@<name>/`.
-pub const VIEW_PREFIX: &str = "xin-results@";
+/// Views of other snapshots (D-55) are `<root>/results@<name>/`.
+pub const VIEW_PREFIX: &str = "results@";
 
 /// What a job produced, as far as views are concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,8 +389,15 @@ pub fn remove_view(dir: &Path) -> io::Result<usize> {
     Ok(links.len())
 }
 
-/// The project's views: every `xin-results*/` directory in `root` (the default view, other
-/// exports' views, their `-live` and `-partial` states, snapshot views `xin-results@<name>/`),
+/// Whether `name`, a directory in the project root, is a view's: `results`, `results-<…>` or
+/// `results@<…>` (D-142). Not every `results*`: a user's own `results_old/` is no view.
+pub fn is_view_name(name: &str) -> bool {
+    name.strip_prefix(RESULTS_DIR)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '@']))
+}
+
+/// The project's views: every view directory ([`is_view_name`]) in `root` (the default view, other
+/// exports' views, their `-live` and `-partial` states, snapshot views `results@<name>/`),
 /// and every directory in `.xin/views/` (xin's own, D-112).
 pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![];
@@ -405,10 +412,7 @@ pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
         };
         for e in it {
             let e = e?;
-            let named = !wanted
-                || e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with(RESULTS_DIR));
+            let named = !wanted || e.file_name().to_str().is_some_and(is_view_name);
             if named && e.file_type()?.is_dir() {
                 dirs.push(e.path());
             }
@@ -623,12 +627,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for d in [
-            "xin-results",
-            "xin-results-qc",
+            "results",
+            "results-qc",
             ".xin/views/xin-ifd",
             ".xin/views/xin-editor-partial",
             ".xin/store",
             "data",
+            "results_old",
+            "resultsets",
         ] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -642,8 +648,8 @@ mod tests {
             [
                 ".xin/views/xin-editor-partial",
                 ".xin/views/xin-ifd",
-                "xin-results",
-                "xin-results-qc"
+                "results",
+                "results-qc"
             ]
         );
         assert_eq!(crate::format::view_name("xin-ifd"), ".xin/views/xin-ifd");
@@ -651,8 +657,25 @@ mod tests {
             crate::format::view_name("xin-editor"),
             ".xin/views/xin-editor"
         );
-        assert_eq!(crate::format::view_name("qc"), "xin-results-qc");
-        assert_eq!(crate::format::view_name("default"), "xin-results");
+        assert_eq!(crate::format::view_name("qc"), "results-qc");
+        assert_eq!(crate::format::view_name("default"), "results");
+    }
+
+    /// D-142: only `results`, `results-…` and `results@…` are views.
+    #[test]
+    fn view_names() {
+        for n in ["results", "results-qc", "results-adhoc-live", "results@v1"] {
+            assert!(is_view_name(n), "{n}");
+        }
+        for n in [
+            "results_old",
+            "resultsets",
+            "results.bak",
+            "my-results",
+            "xin-results",
+        ] {
+            assert!(!is_view_name(n), "{n}");
+        }
     }
 
     /// D-138: after a move, broken links into a store outside the project and to referenced
@@ -671,7 +694,7 @@ mod tests {
         let obj = fs::canonicalize(store.object_path(&oh)).unwrap();
 
         // The views as a build at `old` made them: relative links from there.
-        let view = old.join("xin-results");
+        let view = old.join("results");
         fs::create_dir_all(view.join("data")).unwrap();
         let link = |at: &str, to: &Path| {
             let l = view.join(at);
@@ -686,7 +709,7 @@ mod tests {
 
         fs::create_dir_all(new.parent().unwrap()).unwrap();
         fs::rename(&old, &new).unwrap();
-        let view = new.join("xin-results");
+        let view = new.join("results");
         assert!(
             fs::metadata(view.join("data/a.tsv")).is_err(),
             "broken by the move"
@@ -716,7 +739,7 @@ mod tests {
     fn relative_paths() {
         let r = relative_to(
             Path::new("/p/.xin/store/o/ab/abcd"),
-            Path::new("/p/xin-results/align/s1"),
+            Path::new("/p/results/align/s1"),
         );
         assert_eq!(r, Path::new("../../../.xin/store/o/ab/abcd"));
         assert_eq!(

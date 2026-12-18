@@ -272,9 +272,9 @@ execution records.
   is the same for references. Deleting `cache/` is always safe: everything is read once.
 
 The project around the store (D-36) holds `xin.json` (the graph), `xin.lock` (pins) and
-the result views (D-60, D-61): `xin-results/` for the default export, `xin-results-<export>/` and
-`xin-results-adhoc/` for other targets, their `-live` and `-partial` states, all relative
-symlinks into `o/`, and views of other snapshots in `xin-results@<name>/` (D-55). None of
+the result views (D-60, D-61): `results/` for the default export, `results-<export>/` and
+`results-adhoc/` for other targets, their `-live` and `-partial` states, all relative
+symlinks into `o/`, and views of other snapshots in `results@<name>/` (D-55). None of
 them is in the store. See `docs/content/reference/graph-format.md`.
 
 ## Shared stores (D-42)
@@ -357,7 +357,7 @@ start meanwhile wait for it.
 `xin store prune [-n] [-y] [--days N | --before DATE]` (D-105) is the only thing that deletes
 snapshots. It removes the history entries and `s/` files of the snapshots GC doesn't keep (with
 `--before`: those made before DATE; HEAD, bookmarks and snapshots named by a
-`xin-results@<snap>/` view stay), then the `d/` recipes, `x/` records and kept failed attempts
+`results@<snap>/` view stay), then the `d/` recipes, `x/` records and kept failed attempts
 of every IH that no kept snapshot has and whose realisation's outputs are gone, the failed
 records of a job (by `job_id`) that has a later successful one, and every `l/` log no remaining
 record names, and from the project's `xin.lock` the entries no kept snapshot used that were

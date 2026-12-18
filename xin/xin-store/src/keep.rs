@@ -404,7 +404,7 @@ pub enum Keep {
     Median,
     /// Made at or after the cut-off of `xin store prune --before` (D-105).
     After,
-    /// A result view in the project is named after it (`xin-results@<snap>/`, D-105).
+    /// A result view in the project is named after it (`results@<snap>/`, D-105).
     View,
     /// One of the latest of its history ([`Retention::last`], D-116).
     Last,

@@ -5,8 +5,8 @@ Small projects to try xin by hand. Each directory holds a graph: a graph program
 
 ```sh
 cd examples/01-pipeline
-xin build                # creates .xin/store, xin.lock and xin-results/ here
-ls -l xin-results/       # the default export, or the final jobs (D-61)
+xin build                # creates .xin/store, xin.lock and results/ here
+ls -l results/       # the default export, or the final jobs (D-61)
 xin snapshot list        # every build is a dated snapshot
 ```
 
@@ -31,4 +31,4 @@ A new project starts with `xin init`: an example `xinfile.py` (a download, Nix t
 IFD, a Python job), editor settings in `pyproject.toml`, and `.gitignore` entries.
 
 To start an example over: `xin store rm .xin/store` (or `chmod -R u+w .xin && rm -rf .xin`),
-`rm -rf xin-results* xin.lock` (and `xin.json` where there is a `xinfile.py`).
+`rm -rf results* xin.lock` (and `xin.json` where there is a `xinfile.py`).

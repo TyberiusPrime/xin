@@ -25,7 +25,7 @@ rebuild anything. Results are kept for some snapshots only:
 - today's builds, and the last earlier day with changes;
 - the first and the median build of each earlier day with changes, for 30 such days
   (`--days 60` keeps more);
-- whatever a directory `xin-results*` in the project links to.
+- whatever a view in the project root (`results/`, `results-*/`, `results@*/`) links to.
 
 A project that's built on a schedule, or a test project, may want other rules. The program
 declares them, and `xin store gc` and `xin store prune` follow them:
@@ -39,7 +39,7 @@ xin.retention(prune_pins=False)          # prune leaves xin.lock alone
 A snapshot is kept if any rule keeps it. `--days` on the command line overrides `days`.
 
 HEAD and bookmarks keep everything they were built from. Other kept snapshots keep only their
-results, the outputs their `xin-results*/` view linked, and what those refer to: their
+results, the outputs their `results*/` view linked, and what those refer to: their
 intermediates are rebuilt if you go back to them. The latest build of each set of targets
 counts as HEAD here, so switching between `xin build qc` and `xin build report` rebuilds
 nothing.
@@ -72,7 +72,7 @@ $ xin store gc                    # then frees what only they needed
 ```
 
 `--before 2026-11-30` prunes every snapshot made before that day instead. HEAD, bookmarks and
-snapshots a `xin-results@…/` view is named after always stay. Records and logs of jobs whose
+snapshots a `results@…/` view is named after always stay. Records and logs of jobs whose
 results are still in the store stay too, and so do those of jobs in a kept snapshot, except
 failed runs of a job that later succeeded.
 

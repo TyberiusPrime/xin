@@ -83,7 +83,7 @@ pub(crate) enum StoreCmd {
     ///
     /// By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or
     /// with --before those made before a date. HEAD, bookmarks and snapshots a result view is
-    /// named after (`xin-results@<snapshot>/`) stay. With them go the recipes, execution records
+    /// named after (`results@<snapshot>/`) stay. With them go the recipes, execution records
     /// and logs of jobs no remaining snapshot has and whose result is gone from the store, and
     /// the failed runs of every job that succeeded later, and the pins in the project's
     /// `xin.lock` that only pruned snapshots used. The history says where snapshots were

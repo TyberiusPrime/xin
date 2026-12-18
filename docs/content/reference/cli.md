@@ -186,8 +186,7 @@ Arguments:
   [TARGETS]...
           Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to build,
           with what they need. Default: the `default` export (without one, every node nothing uses),
-          in `xin-results/`. One export: `xin-results-<name>/`; else their union, in
-          `xin-results-adhoc/`
+          in `results/`. One export: `results-<name>/`; else their union, in `results-adhoc/`
 
 Options:
   -f, --file <FILE>
@@ -351,9 +350,8 @@ Usage: xin job log [OPTIONS] <WHAT>
 
 Arguments:
   <WHAT>
-          `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result view,
-          e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`, `ih_…`, or
-          bare hex)
+          `<job id>[:<output>]`, a path into the store (in `results/` or any other result view, e.g.
+          `results-<export>/…`), or a hash prefix of an object or job (`oh_…`, `ih_…`, or bare hex)
 
 Options:
       --stdout
@@ -484,8 +482,8 @@ Usage: xin job history [OPTIONS] <JOB>
 
 Arguments:
   <JOB>
-          A job id, a glob, or a path into the store (in `xin-results/` or any other result view):
-          the job that has it as an output
+          A job id, a glob, or a path into the store (in `results/` or any other result view): the
+          job that has it as an output
 
 Options:
   -n, --limit <LIMIT>
@@ -822,9 +820,9 @@ Options:
 ```text
 Link a snapshot's results into a directory, laid out like that build's view.
 
-Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root; those keep
-their outputs alive in `xin store gc`. Entries no longer in the store are listed. Run again to
-update it: stale links are replaced, while files and directories you added there are left alone.
+Default directory: `results@<bookmark>` or `results@<hash>` in the project root; those keep their
+outputs alive in `xin store gc`. Entries no longer in the store are listed. Run again to update it:
+stale links are replaced, while files and directories you added there are left alone.
 
 Usage: xin snapshot link [OPTIONS] <SNAPSHOT> [DIR]
 
@@ -896,7 +894,7 @@ Options:
 Name a snapshot (default: HEAD); without arguments, list bookmarks.
 
 An existing name is only moved with `--force`. In a project, the bookmark's outputs are linked in
-`xin-results@<name>/`; deleting the bookmark removes that view.
+`results@<name>/`; deleting the bookmark removes that view.
 
 Usage: xin snapshot bookmark [OPTIONS] [NAME] [SNAPSHOT]
 
@@ -1265,7 +1263,7 @@ Forget old snapshots, and the records and logs only they needed.
 
 By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or with
 --before those made before a date. HEAD, bookmarks and snapshots a result view is named after
-(`xin-results@<snapshot>/`) stay. With them go the recipes, execution records and logs of jobs no
+(`results@<snapshot>/`) stay. With them go the recipes, execution records and logs of jobs no
 remaining snapshot has and whose result is gone from the store, and the failed runs of every job
 that succeeded later, and the pins in the project's `xin.lock` that only pruned snapshots used. The
 history says where snapshots were pruned. `xin store gc` afterwards collects the objects only they

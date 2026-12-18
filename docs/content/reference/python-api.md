@@ -30,8 +30,8 @@ An export can take in another (`xin.export("default", xin.exports["qc"])`), and
 sent elsewhere or dropped where it is used: `with xin.under("qc", export="qc"): …`.
 
 `xin build` builds the `default` export and what it needs, nothing else, and links its jobs into
-`xin-results/` (`xin-results/count`); `xin build qc` builds the export `qc`, into
-`xin-results-qc/`. Without a `default` export it builds every job, and `xin-results/` shows
+`results/` (`results/count`); `xin build qc` builds the export `qc`, into
+`results-qc/`. Without a `default` export it builds every job, and `results/` shows
 those nothing else uses. Declaring a job id again with the same arguments returns the same node
 (the declaration with other arguments is an error showing the difference), so a library
 offers nodes through functions that can be called from anywhere. A node meant to be shared,
@@ -561,7 +561,7 @@ def export(name: str, *what: Exportable) -> None
 ```
 
 Add to the export `name`: what `xin build <name>` builds, and shows in
-`xin-results-<name>/` (`default`: what `xin build` builds, in `xin-results/`).
+`results-<name>/` (`default`: what `xin build` builds, in `results/`).
 
 Each of `what` is a node (its output `out`), an output (`node.out("pdf")`), a job id, or
 `xin.tree["qc/*"]` (each match's `out`); ids and globs are resolved when the graph is

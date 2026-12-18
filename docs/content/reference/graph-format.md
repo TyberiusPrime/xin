@@ -16,7 +16,7 @@ with sorted keys, so that diffs of the graph stay readable.
 `xin build [-f xin.json] [target…]` evaluates it (targets: exports, job ids, or globs as
 `xin.tree` has them, e.g. `'align/*'`). The file's directory is the **project
 root**: relative paths are resolved against it, the project store defaults to
-`.xin/store`, the lock file is `xin.lock`, and results appear in `xin-results/`: the jobs of
+`.xin/store`, the lock file is `xin.lock`, and results appear in `results/`: the jobs of
 the `default` export, by job id (see Exports below).
 `xin watch` does the same and then keeps going: when the graph file or the source of an ingest
 node (or a project-local flake) changes, it takes the new version at once (D-53). So does a
@@ -311,7 +311,7 @@ Input and output names are `[A-Za-z0-9_]+`. Labels are `[A-Za-z0-9._-]+`.
 ```
 An export names the jobs a build is for, and which of their outputs it shows. A job that
 exports only `out` appears at `<job id>`, otherwise each exported output at
-`<job id>/<output>`: `xin-results/report`, `xin-results/plot/pdf`. Output lists are non-empty
+`<job id>/<output>`: `results/report`, `results/plot/pdf`. Output lists are non-empty
 and name declared outputs; nix, fetch, ingest, literal and netbuild nodes have only `out`.
 
 Within one export no job id may be a `prefix/` of another (`a` and `a/b`). Export names share
@@ -347,12 +347,12 @@ end in `-live` or `-partial`; two names whose views collide (`a/b` and `a-b`) ar
    job failed, was skipped or blocked, or whose output is only on a remote are left out. At the
    end the directory becomes `<view>/` when every entry is there (replacing the previous one
    atomically, and removing `<view>-partial/`), and `<view>-partial/` otherwise (`<view>/` keeps the last complete view). `<view>` is
-   `xin-results` for the `default` (or implicit) export, `xin-results-<name with / as ->` for
-   another export, and `xin-results-adhoc` for a union of targets.
+   `results` for the `default` (or implicit) export, `results-<name with / as ->` for
+   another export, and `results-adhoc` for a union of targets.
    `xin snapshot link <snapshot> [dir]` lays out any snapshot the way its build did (`--jobs`: every job at
-   `<job id>/<output>`; default directory `xin-results@<bookmark>` or `xin-results@<8 hex digits>`),
-   and every bookmark has one, `xin-results@<name>/`. Every `xin-results*` directory in the
-   project root keeps its outputs alive in `xin store gc` (D-55).
+   `<job id>/<output>`; default directory `results@<bookmark>` or `results@<8 hex digits>`),
+   and every bookmark has one, `results@<name>/`. Every view directory in the
+   project root (`results/`, `results-*/`, `results@*/`) keeps its outputs alive in `xin store gc` (D-55).
 
 ## Not yet
 

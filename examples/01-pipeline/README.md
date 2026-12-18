@@ -5,7 +5,7 @@
 ```sh
 xin build                       # 3 built
 xin build                       # everything cached
-cat xin-results/report/report.md
+cat results/report/report.md
 ```
 
 Now change the data in a way that doesn't change the results: write `7.40` instead of

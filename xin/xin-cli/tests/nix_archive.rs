@@ -82,7 +82,7 @@ fn archive_copies_what_a_nix_node_was_made_from() {
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/use/f")).unwrap(),
+        fs::read_to_string(dir.join("results/use/f")).unwrap(),
         "downloaded, noted\n"
     );
 
@@ -182,7 +182,7 @@ fn archive_copies_what_a_nix_node_was_made_from() {
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/use/g")).unwrap(),
+        fs::read_to_string(dir.join("results/use/g")).unwrap(),
         "downloaded, noted\n"
     );
     let store = Store::open(&dir.join(".xin/store"), None).unwrap();

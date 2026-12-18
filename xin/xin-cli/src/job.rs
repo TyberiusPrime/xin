@@ -46,8 +46,8 @@ pub(crate) enum JobCmd {
     /// The run list and headers go to stderr, the log itself to stdout. With `--stdout` or
     /// `--stderr`, only that log is shown.
     Log {
-        /// `<job id>[:<output>]`, a path into the store (in `xin-results/` or any other result
-        /// view, e.g. `xin-results-<export>/…`), or a hash prefix of an object or job (`oh_…`,
+        /// `<job id>[:<output>]`, a path into the store (in `results/` or any other result
+        /// view, e.g. `results-<export>/…`), or a hash prefix of an object or job (`oh_…`,
         /// `ih_…`, or bare hex).
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         what: String,
@@ -106,7 +106,7 @@ pub(crate) enum JobCmd {
     ///
     /// With a glob (quoted: `'align/*'`), every matching job's.
     History {
-        /// A job id, a glob, or a path into the store (in `xin-results/` or any other result
+        /// A job id, a glob, or a path into the store (in `results/` or any other result
         /// view): the job that has it as an output.
         #[arg(add = ArgValueCompleter::new(complete::jobs))]
         job: String,

@@ -11,7 +11,7 @@ None of them gives a hash. The first build downloads them and pins what it got i
 
 ```sh
 xin build
-cat xin-results/compare/verdict.txt
+cat results/compare/verdict.txt
 xin lock list
 xin build                       # "in store": no network at all
 xin job log dl/repo             # the git commands that ran

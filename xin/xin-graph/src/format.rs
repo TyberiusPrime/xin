@@ -108,8 +108,8 @@ pub struct Leaf {
 /// What a build targets (D-60, D-61): a view and the jobs it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// The view's directory in the project root: `xin-results`, `xin-results-<export>` or
-    /// `xin-results-adhoc`.
+    /// The view's directory in the project root: `results`, `results-<export>` or
+    /// `results-adhoc`.
     pub view: String,
     pub leaves: Vec<Leaf>,
     /// The jobs the leaves need (sorted).
@@ -117,17 +117,17 @@ pub struct Target {
 }
 
 /// The default view's directory.
-pub const RESULTS_DIR: &str = "xin-results";
+pub const RESULTS_DIR: &str = "results";
 /// The view of a union of targets.
-pub const ADHOC_VIEW: &str = "xin-results-adhoc";
+pub const ADHOC_VIEW: &str = "results-adhoc";
 
 /// xin's own exports (D-112): an IFD round's (D-59) and the editors' (D-102).
 pub const OWN_EXPORTS: &[&str] = &["xin-ifd", "xin-editor"];
 /// Where their views are, in the project root: out of the user's way (D-112).
 pub const OWN_VIEWS: &str = ".xin/views";
 
-/// The view directory of export `name`: `xin-results` for `default`, `.xin/views/<name>` for
-/// xin's own (D-112), else `xin-results-<name, / as ->`.
+/// The view directory of export `name`: `results` for `default`, `.xin/views/<name>` for
+/// xin's own (D-112), else `results-<name, / as ->`.
 pub fn view_name(name: &str) -> String {
     if name == DEFAULT_EXPORT {
         RESULTS_DIR.to_owned()
@@ -476,7 +476,7 @@ impl Graph {
     /// What a build of `targets` (job ids or export names) targets (D-61): without targets, the
     /// `default` export, else every node no other node uses; one export, that export;
     /// otherwise the union (a job named on its own with all its outputs), in
-    /// `xin-results-adhoc`.
+    /// `results-adhoc`.
     /// The ephemeral jobs (D-115), sorted.
     pub fn ephemeral_jobs(&self) -> Vec<String> {
         let mut v: Vec<String> = self
@@ -2906,23 +2906,23 @@ mod tests {
         assert_eq!(
             (t.view.as_str(), at(&t), t.jobs.clone()),
             (
-                "xin-results",
+                "results",
                 vec!["a/pdf".to_owned(), "u".into()],
                 vec!["a".to_owned(), "u".into()]
             )
         );
-        assert_eq!(ok.target(&["default".into()]).unwrap().view, "xin-results");
+        assert_eq!(ok.target(&["default".into()]).unwrap().view, "results");
         let qc = ok.target(&["qc/x".into()]).unwrap();
         assert_eq!(
             (qc.view.as_str(), at(&qc)),
-            ("xin-results-qc-x", vec!["a/c".to_owned(), "b".into()])
+            ("results-qc-x", vec!["a/c".to_owned(), "b".into()])
         );
         // A union: a named job with all its outputs, merged with the export's.
         let adhoc = ok.target(&["default".into(), "a".into()]).unwrap();
         assert_eq!(
             (adhoc.view.as_str(), at(&adhoc)),
             (
-                "xin-results-adhoc",
+                "results-adhoc",
                 vec!["a/out".to_owned(), "a/pdf".into(), "u".into()]
             )
         );
@@ -2966,7 +2966,7 @@ mod tests {
         exports.d.nope: no such node
         exports.u: a node has this id too (exports share the namespace of job ids)
         exports.d-live: export names can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)
-        exports.p/q: its view xin-results-p-q is also "p-q"'s
+        exports.p/q: its view results-p-q is also "p-q"'s
         x.drv.inputs.i: "e" is an export: exports can't be inputs
         graph: "a/c" lies inside "a", which is exported too: without a `default` export, every node nothing uses is shown by its job id; declare one
         "#);

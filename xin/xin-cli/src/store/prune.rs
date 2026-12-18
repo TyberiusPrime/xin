@@ -58,7 +58,7 @@ fn local_time_ms(s: &str) -> Res<i64> {
 }
 
 /// The snapshots the result views of the project and its clones are named after
-/// (`xin-results@<8 hex>/`; bookmarks are kept anyway).
+/// (`results@<8 hex>/`; bookmarks are kept anyway).
 fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
     let mut roots: Vec<PathBuf> = cx.root().into_iter().collect();
     roots.extend(s.worktrees().pass()?.into_iter().filter_map(|w| w.root));

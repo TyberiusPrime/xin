@@ -22,7 +22,7 @@ FAILED    report
 ```
 
 Jobs that need its output are *skipped*; everything else is still built. The results that
-could be made are in `xin-results-partial/`; `xin-results/` keeps the last complete ones.
+could be made are in `results-partial/`; `results/` keeps the last complete ones.
 
 ## Read the log
 
@@ -38,8 +38,8 @@ Each run in the list shows its wall time, CPU time and peak memory; `--run N` al
 everything the run used (CPU, memory against what was reserved, I/O, processes).
 `xin job show report` does the same for the latest run.
 
-`xin job log` also takes a path into the store, through any result view (`xin-results/…`,
-`xin-results-<export>/…`, `xin-results@<bookmark>/…`, a file inside an output), or an `oh_…`
+`xin job log` also takes a path into the store, through any result view (`results/…`,
+`results-<export>/…`, `results@<bookmark>/…`, a file inside an output), or an `oh_…`
 hash: it finds the run that made that output. `xin job history` takes such a path too.
 
 ## See what the job was given

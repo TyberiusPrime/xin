@@ -55,7 +55,7 @@ only the `png` of a plot isn't rerun when only the `pdf` changes.
 
 A third name is the one you write: the *job id*, `align/sample_07`. It isn't part of either
 hash. It's how xin follows a job through versions of your program: `xin job history`,
-`xin snapshot diff`, the layout of `xin-results/`, the time and memory estimates, all go by job
+`xin snapshot diff`, the layout of `results/`, the time and memory estimates, all go by job
 id.
 
 Since the job id isn't in the hash, renaming a job costs nothing: its result is found by its

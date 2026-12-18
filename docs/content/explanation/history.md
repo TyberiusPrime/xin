@@ -39,7 +39,7 @@ uses unless you say so, because it may be the only copy.
 ## Bookmarks
 
 A bookmark is a name for a snapshot, like a git tag. It keeps that snapshot's results
-alive and lays them out in `xin-results@<name>/`. Bookmark what you submitted, what you
+alive and lays them out in `results@<name>/`. Bookmark what you submitted, what you
 showed at a meeting, what a figure in a draft was made from.
 
 ## Going back

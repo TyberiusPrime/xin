@@ -78,12 +78,12 @@ Before you change anything else, give the current state a name:
 ```console
 $ xin snapshot bookmark first-results
 first-results → f62b87d8
-…/weights/xin-results@first-results/: 1 entry of snapshot f62b87d8
+…/weights/results@first-results/: 1 entry of snapshot f62b87d8
 protected: `xin store gc` keeps what it links to (a view in the project root)
 ```
 
 A bookmark can be used wherever a snapshot can (`xin snapshot show first-results`). xin
-also linked that snapshot's results into `xin-results@first-results/`, and the garbage
+also linked that snapshot's results into `results@first-results/`, and the garbage
 collector keeps them as long as the bookmark is there.
 
 Any older build's results can be laid out the same way, into a directory you name:
@@ -122,7 +122,7 @@ FAILED    report
           script: "xin job show 'report'"
           inspect: "xin job enter 'report'"
 --- graph done: ✘ 5 nodes (1 failed) in 0.4s; snapshot e45bccee
-    xin-results-partial/: 0 of 1 entries; left out:
+    results-partial/: 0 of 1 entries; left out:
       report: failed
 ```
 
@@ -130,8 +130,8 @@ The failure names the line of your program that declared the job and shows the e
 what the script printed to stderr. Your inputs are seen through relative paths
 (`../../08/088e…`): that's how a job sees the store.
 
-`xin-results/` still shows the last complete results. What this build could make went into
-`xin-results-partial/`, which is empty here.
+`results/` still shows the last complete results. What this build could make went into
+`results-partial/`, which is empty here.
 
 The failure suggests three commands. The log:
 
@@ -186,7 +186,7 @@ cached    means  e29be97667bb
 cached    sizes  088e2facb9ee
 cached    report  e3bb0fa8acea
 --- graph done: ✔ 5 nodes in 0.4s; snapshot 78c0831b
-    xin-results/: 1 entry
+    results/: 1 entry
 ```
 
 `report` is *cached*: its script is the same as before the typo again, and so are its inputs,

@@ -1,0 +1,718 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ Let's change the output names. with 'xin' prefix, the shell's auto complete's 
+  terminaly confused by xinfile/xin.json/.xin ...                               
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Looking at where the result-view names (xin-results*) are defined before
+  picking a replacement.
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Loaded ../CLAUDE.md
+
+● Renaming the result views means changing the two constants RESULTS_DIR and
+  VIEW_PREFIX in xin-graph. A generic base name like results would also capture
+  the user's own results_old/ directories, so I'll pick something more
+  distinctive and make the prefix match stricter. · summary
+
+● Answered Claude's questions:
+  ⎿  · Result views are currently named xin-results/, xin-results-<export>/, 
+     xin-results@<snap>/. Every directory in the project root with that prefix 
+     is treated as a view (a GC root that xin manages), so the new name must not
+     clash with users' own folders. Which base name should replace xin-results?
+     → results
+
+● I'll use results. Let me check the remaining spots: the .gitignore patterns,
+  any xin_results spellings, and the design.md conventions.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Now the rename. Historical text stays as it is: earlier decisions in
+  design.md, the api_questions.md log and refactor-plan.md. The code, tests,
+  user docs and examples all get the new name.
+
+● Bash(files=$(grep -rl "xin-results" xin docs/content examples README*
+      2>/dev/null | grep -v "/target") && echo "$files" && sed -i
+      's/xin-results/results/g' $files &&…)
+  ⎿  xin/xin-cli/src/log.rs
+     xin/xin-cli/tests/snapshot.rs
+     xin/xin-py/py/xin/_core.py
+     … +49 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/log.rs +1 -1
+      207  }
+      208 
+      209  /// The object a path points into, following its links: `what`
+            as given (relative to the current
+      210 -/// directory: any result view, `xin-results-<export>/…`, `xin
+          --results@<snap>/…`, or a path into a                          
+      210 +/// directory: any result view, `results-<export>/…`, `results
+          +@<snap>/…`, or a path into a                                  
+      211  /// store), else `what` inside the default view `results`. A p
+           ath inside an object counts too.
+      212  pub(crate) fn path_object(results: &Path, what: &str) -> Optio
+           n<Oh> {
+      213      [Path::new(what).to_path_buf(), results.join(what)]
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +2 -2
+      317      let o = xin(dir, &["build"]);
+      318      assert!(o.status.success(), "{}", text(&o));
+      319      assert_eq!(
+      320 -        fs::read_to_string(dir.join("xin-results/top/f")).unwr
+          -ap(),                                                         
+      320 +        fs::read_to_string(dir.join("results/top/f")).unwrap()
+          +,                                                             
+      321          "top\n"
+      322      );
+      323  }
+     ...
+      384          "{line}"
+      385      );
+      386      assert_eq!(
+      387 -        fs::read_to_string(dir.join("xin-results/top/f"))     
+      387 +        fs::read_to_string(dir.join("results/top/f"))         
+      388              .unwrap()
+      389              .lines()
+      390              .count(),
+  ⎿  Updated xin/xin-py/py/xin/_core.py +1 -1
+      1696 
+      1697  def export(name: str, *what: Exportable) -> None:
+      1698      """Add to the export `name`: what `xin build <name>` buil
+            ds, and shows in
+      1699 -    `xin-results-<name>/` (`default`: what `xin build` builds
+           -, in `xin-results/`).                                        
+      1699 +    `results-<name>/` (`default`: what `xin build` builds, in
+           + `results/`).                                                
+      1700 
+      1701      Each of `what` is a node (its output `out`), an output (`
+            node.out("pdf")`), a job id, or
+      1702      `xin.tree["qc/*"]` (each match's `out`); ids and globs ar
+            e resolved when the graph is
+  ⎿  Updated xin/xin-cli/src/build.rs +2 -2
+      36      file: Option<PathBuf>,
+      37      /// Exports, job ids or globs (quoted: `'align/*'`, `'qc/**
+          '`, as in `xin.tree`) to
+      38      /// build, with what they need. Default: the `default` expo
+          rt (without one, every node
+      39 -    /// nothing uses), in `xin-results/`. One export: `xin-resu
+         -lts-<name>/`; else their                                       
+      40 -    /// union, in `xin-results-adhoc/`.                        
+      39 +    /// nothing uses), in `results/`. One export: `results-<nam
+         +e>/`; else their                                               
+      40 +    /// union, in `results-adhoc/`.                            
+      41      #[arg(add = ArgValueCompleter::new(complete::jobs))]
+      42      targets: Vec<String>,
+      43      /// Use at most this many CPUs for builds (default: all thi
+          s process may use).
+  ⎿  Updated xin/xin-py/templates/xinfile.py +2 -2
+      1  """A xin project: this program declares the jobs, xin runs them.
+      2 
+      3 -    xin build            # run this file, build the `default` ex
+        -port, link it into xin-results/                                 
+      4 -    xin build species    # the export `species`, into xin-result
+        -s-species/                                                      
+      3 +    xin build            # run this file, build the `default` ex
+        +port, link it into results/                                     
+      4 +    xin build species    # the export `species`, into results-sp
+        +ecies/                                                          
+      5      xin watch            # the same, and again on every save (of
+          this file or of the data)
+      6      xin job log <id>     # what a job printed; `xin --help` for 
+         the rest
+      7 
+  ⎿  … +41 files changed
+     xin/xin-cli/tests/check.rs
+     xin/xin-cli/src/job.rs
+     xin/xin-py/py/xin/__init__.py
+     +38 more
+
+● Next I'll tighten the prefix matching. First, every place that checks for the
+  view prefix:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I'll add a single is_view_name helper that matches only results, results-… and
+  results@…, and use it in both places.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  439:            .is_some_and(xin_graph::results::is_view_name)
+     457:             (views it keeps: <project>/{r}/, {r}-*/ and {r}@*/)",
+             }
+     … +52 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/snapshot.rs +3 -3
+      436          let canon = |p: &Path| fs::canonicalize(p).ok();
+      437          dir.file_name()
+      438              .and_then(|n| n.to_str())
+      439 -            .is_some_and(|n| n.starts_with(xin_graph::results:
+          -:RESULTS_DIR))                                                
+      439 +            .is_some_and(xin_graph::results::is_view_name)    
+      440              && dir
+      441                  .parent()
+      442                  .map(|p| {
+     ...
+      454      } else {
+      455          println!(
+      456              "not protected: `xin store gc` doesn't know this d
+           irectory, so what it links to can be collected \
+      457 -             (views it keeps: <project>/{}*/)",               
+      458 -            xin_graph::results::RESULTS_DIR                   
+      457 +             (views it keeps: <project>/{r}/, {r}-*/ and {r}@*
+          +/)",                                                          
+      458 +            r = xin_graph::results::RESULTS_DIR               
+      459          );
+      460      }
+      461      Ok(())
+  ⎿  Updated xin/xin-graph/src/results.rs +9 -2
+      389      Ok(links.len())
+      390  }
+      391 
+      392 -/// The project's views: every `results*/` directory in `root`
+          - (the default view, other                                     
+      392 +/// Whether `name`, a directory in the project root, is a view
+          +'s: `results`, `results-<…>` or                               
+      393 +/// `results@<…>` (D-142). Not every `results*`: a user's own 
+          +`results_old/` is no view.                                    
+      394 +pub fn is_view_name(name: &str) -> bool {                     
+      395 +    name.strip_prefix(RESULTS_DIR)                            
+      396 +        .is_some_and(|rest| rest.is_empty() || rest.starts_wit
+          +h(['-', '@']))                                                
+      397 +}                                                             
+      398 +                                                              
+      399 +/// The project's views: every view directory ([`is_view_name`
+          +]) in `root` (the default view, other                         
+      400  /// exports' views, their `-live` and `-partial` states, snaps
+           hot views `results@<name>/`),
+      401  /// and every directory in `.xin/views/` (xin's own, D-112).
+      402  pub fn view_dirs(root: &Path) -> io::Result<Vec<PathBuf>> {
+     ...
+      415              let named = !wanted
+      416                  || e.file_name()
+      417                      .to_str()
+      411 -                    .is_some_and(|n| n.starts_with(RESULTS_DIR
+          -));                                                           
+      418 +                    .is_some_and(is_view_name);               
+      419              if named && e.file_type()?.is_dir() {
+      420                  dirs.push(e.path());
+      421              }
+  ⎿  Updated xin/xin-py/src/init.rs +10 -6
+      17  /// Where editors find the `xin` stubs and the `xin.use` module
+          s.
+      18  const PY_TREE: &str = ".xin/py";
+      19  /// Lines `.gitignore` gets: generated files. (`xin.lock` is co
+          mmitted, D-23.)
+      20 -const IGNORED: &[&str] = &["results*", "xin.json"];            
+      20 +const IGNORED: &[&str] = &["/results/", "/results-*/", "/result
+         +s@*/", "/xin.json"];                                           
+      21 
+      22  /// What `xin init` did, as lines for the user, and what it war
+          ns about.
+      23  #[derive(Debug, Default)]
+     ...
+      380      fn gitignore_lines() {
+      381          insta::assert_snapshot!(gitignore(""), @"
+      382          # xin: generated (xin.lock is not: commit it)
+      383 -        results*                                              
+      384 -        xin.json                                              
+      383 +        /results/                                             
+      384 +        /results-*/                                           
+      385 +        /results@*/                                           
+      386 +        /xin.json                                             
+      387          ");
+      388          insta::assert_snapshot!(gitignore("target"), @"
+      389          target
+      390          # xin: generated (xin.lock is not: commit it)
+      389 -        results*                                              
+      390 -        xin.json                                              
+      391 +        /results/                                             
+      392 +        /results-*/                                           
+      393 +        /results@*/                                           
+      394 +        /xin.json                                             
+      395          ");
+      392 -        let both = "xin.json\nresults*\n";                    
+      396 +        let both = "/xin.json\n/results/\n/results-*/\n/result
+          +s@*/\n";                                                      
+      397          assert_eq!(gitignore(both), both);
+      398      }
+      399 
+
+● I'll leave xin.json unanchored so existing .gitignore files don't pick up a
+  duplicate entry. Then I'll fix the test expectation and the docs that describe
+  what .gitignore contains:
+
+● Bash(sed -i 's|"/results@\*/", "/xin.json"\]|"/results@*/", "xin.json"]|; s|^
+            /xin.json$|        xin.json|; s|let both = "/xin.json|let both =
+      "xin.json|' xin…)
+  ⎿  20:const IGNORED: &[&str] = &["/results/", "/results-*/", "/results@*/
+     ", "xin.json"];
+     383:        /results/
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-py/src/init.rs +4 -4
+      17  /// Where editors find the `xin` stubs and the `xin.use` module
+          s.
+      18  const PY_TREE: &str = ".xin/py";
+      19  /// Lines `.gitignore` gets: generated files. (`xin.lock` is co
+          mmitted, D-23.)
+      20 -const IGNORED: &[&str] = &["/results/", "/results-*/", "/result
+         -s@*/", "/xin.json"];                                           
+      20 +const IGNORED: &[&str] = &["/results/", "/results-*/", "/result
+         +s@*/", "xin.json"];                                            
+      21 
+      22  /// What `xin init` did, as lines for the user, and what it war
+          ns about.
+      23  #[derive(Debug, Default)]
+     ...
+      383          /results/
+      384          /results-*/
+      385          /results@*/
+      386 -        /xin.json                                             
+      386 +        xin.json                                              
+      387          ");
+      388          insta::assert_snapshot!(gitignore("target"), @"
+      389          target
+     ...
+      391          /results/
+      392          /results-*/
+      393          /results@*/
+      394 -        /xin.json                                             
+      394 +        xin.json                                              
+      395          ");
+      396 -        let both = "/xin.json\n/results/\n/results-*/\n/result
+          -s@*/\n";                                                      
+      396 +        let both = "xin.json\n/results/\n/results-*/\n/results
+          +@*/\n";                                                       
+      397          assert_eq!(gitignore(both), both);
+      398      }
+      399 
+  ⎿  Updated xin/xin-cli/tests/program.rs +1 -1
+      2790      snap!(out, @"
+      2791      xinfile.py: an example (`xin build` runs it)
+      2792      pyproject.toml: written (type checkers and ruff)
+      2793 -    .gitignore: ignores results*, xin.json                   
+      2793 +    .gitignore: ignores /results/, /results-*/, /results@*/, 
+           +xin.json                                                     
+      2794      .xin/py/xin: stubs for editors and type checkers
+      2795      next: cd project && xin build
+      2796      ");
+
+● Bash(cd /project/xin && sed -i 's|\.gitignore: ignores results\*,
+      xin.json|.gitignore: ignores /results/, /results-*/, /results@*/,
+      xin.json|' docs/content/tutorials…)
+  ⎿  docs/content/reference/other-software.md:21:The `results*/` directorie
+     s hold only symlinks: relative ones into the store, which start
+     docs/content/how-to/start-project.md:31:Don't commit `xin.json` (writt
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/tutorials/first-pipeline.md +1 -1
+      15  $ xin init weights
+      16  xinfile.py: an example (`xin build` runs it)
+      17  pyproject.toml: written (type checkers and ruff)
+      18 -.gitignore: ignores results*, xin.json                         
+      18 +.gitignore: ignores /results/, /results-*/, /results@*/, xin.js
+         +on                                                             
+      19  .xin/py/xin: stubs for editors and type checkers
+      20  next: cd weights && xin build
+      21  $ cd weights
+  ⎿  Updated docs/content/how-to/start-project.md +1 -1
+      16  - `xinfile.py`: an example program, if there is none. It's neve
+          r overwritten.
+      17  - `pyproject.toml`: settings for editors and checkers (pyright,
+           ty, ruff): Python 3.14 and
+      18    the `xin` stubs in `.xin/py/`.
+      19 -- `.gitignore` entries for what xin generates: `results*` and `
+         -xin.json`. `.xin/`                                             
+      19 +- `.gitignore` entries for what xin generates: the views (`/res
+         +ults/`, `/results-*/`, `/results@*/`) and `xin.json`. `.xin/`  
+      20    ignores itself.
+      21 
+      22  `xin init` is safe to run again, for example in a fresh clone,
+          where `.xin/py/` is missing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i '354s|Every `results\*` directory in the|Every view directory in
+      the|; 355s|project root keeps|project root (`results/`, `results-*/`,
+      `results@*/`) keep…)
+  ⎿     and every bookmark has one, `results@<name>/`. Every view directory
+      in the
+        project root (`results/`, `results-*/`, `results@*/`) keeps its out
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/graph-format.md +2 -2
+      351     another export, and `results-adhoc` for a union of targets.
+      352     `xin snapshot link <snapshot> [dir]` lays out any snapshot
+           the way its build did (`--jobs`: every job at
+      353     `<job id>/<output>`; default directory `results@<bookmark>`
+            or `results@<8 hex digits>`),
+      354 -   and every bookmark has one, `results@<name>/`. Every `resul
+          -ts*` directory in the                                         
+      355 -   project root keeps its outputs alive in `xin store gc` (D-5
+          -5).                                                           
+      354 +   and every bookmark has one, `results@<name>/`. Every view d
+          +irectory in the                                               
+      355 +   project root (`results/`, `results-*/`, `results@*/`) keeps
+          + its outputs alive in `xin store gc` (D-55).                  
+      356 
+      357  ## Not yet
+      358 
+  ⎿  Updated docs/content/how-to/free-space.md +1 -1
+      25  - today's builds, and the last earlier day with changes;
+      26  - the first and the median build of each earlier day with chang
+          es, for 30 such days
+      27    (`--days 60` keeps more);
+      28 -- whatever a directory `results*` in the project links to.     
+      28 +- whatever a view in the project root (`results/`, `results-*/`
+         +, `results@*/`) links to.                                      
+      29 
+      30  A project that's built on a schedule, or a test project, may wa
+          nt other rules. The program
+      31  declares them, and `xin store gc` and `xin store prune` follow
+          them:
+
+● Now a unit test for is_view_name, and the D-142 entry in the design doc:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/results.rs'; s=open(p).read()…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.58
+     s
+     … +30 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/results.rs +20 -4
+      412          };
+      413          for e in it {
+      414              let e = e?;
+      415 -            let named = !wanted                               
+      416 -                || e.file_name()                              
+      417 -                    .to_str()                                 
+      418 -                    .is_some_and(is_view_name);               
+      415 +            let named = !wanted || e.file_name().to_str().is_s
+          +ome_and(is_view_name);                                        
+      416              if named && e.file_type()?.is_dir() {
+      417                  dirs.push(e.path());
+      418              }
+     ...
+      633              ".xin/views/xin-editor-partial",
+      634              ".xin/store",
+      635              "data",
+      636 +            "results_old",                                    
+      637 +            "resultsets",                                     
+      638          ] {
+      639              fs::create_dir_all(root.join(d)).unwrap();
+      640          }
+     ...
+      661          assert_eq!(crate::format::view_name("default"), "resul
+           ts");
+      662      }
+      663 
+      664 +    /// D-142: only `results`, `results-…` and `results@…` are
+          + views.                                                       
+      665 +    #[test]                                                   
+      666 +    fn view_names() {                                         
+      667 +        for n in ["results", "results-qc", "results-adhoc-live
+          +", "results@v1"] {                                            
+      668 +            assert!(is_view_name(n), "{n}");                  
+      669 +        }                                                     
+      670 +        for n in [                                            
+      671 +            "results_old",                                    
+      672 +            "resultsets",                                     
+      673 +            "results.bak",                                    
+      674 +            "my-results",                                     
+      675 +            "xin-results",                                    
+      676 +        ] {                                                   
+      677 +            assert!(!is_view_name(n), "{n}");                 
+      678 +        }                                                     
+      679 +    }                                                         
+      680 +                                                              
+      681      /// D-138: after a move, broken links into a store outside
+            the project and to referenced
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +14
+      4349    the overridden inputs' sources are archived.
+      4350  - **Not:** overriding a flake's inputs by `follow`. `follow`
+            stays the global switch by name
+      4351    (Q-19).
+      4352 +                                                             
+      4353 +**D-142. Result views are `results/`, `results-<export>/`, `r
+           +esults@<snapshot>/`** (implemented:                          
+      4354 +`RESULTS_DIR`, `ADHOC_VIEW` in `xin-graph/src/format.rs`, `VI
+           +EW_PREFIX` and `is_view_name` in                             
+      4355 +`xin-graph/src/results.rs`; the test `view_names`; renames D-
+           +54, D-55, D-60's views). They were                           
+      4356 +`xin-results…`: next to `xinfile.py`, `xin.json`, `xin.lock` 
+           +and `.xin/`, every name in the project                       
+      4357 +root began with `xin`, and a shell's completion stopped after
+           + `xin` each time.                                            
+      4358 +- **Which directories are views:** `results`, and `results-` 
+           +or `results@` followed by anything.                          
+      4359 +  Before, every `xin-results*` was one; with the plainer name
+           +, a user's own `results_old/` or                             
+      4360 +  `resultsets/` would have become a GC root (and a view `xin`
+           + rewrites), so it no longer matches.                         
+      4361 +  A user directory `results-<something>/` still does: don't k
+           +eep one in the project root.                                 
+      4362 +- **`xin init`** ignores `/results/`, `/results-*/`, `/result
+           +s@*/` (root-anchored, directories                            
+      4363 +  only) instead of `xin-results*`.                           
+      4364 +- **No migration:** old `xin-results*/` directories are no lo
+           +nger views (nor GC roots); delete them.                      
+      4365 +  The next build writes `results/`.                          
+  ⎿  Updated xin/xin-cli/tests/program.rs +4 -11
+      2038      assert_eq!(graph.matches(&"x".repeat(1100)).count(), 2, "
+            {graph}");
+      2039      for n in ["a", "b", "c"] {
+      2040          for job in ["long", "args"] {
+      2041 -            let got =                                        
+      2042 -                fs::read_to_string(dir.join(format!("results/
+           -{job}/{n}/out.txt"))).unwrap();                              
+      2041 +            let got = fs::read_to_string(dir.join(format!("re
+           +sults/{job}/{n}/out.txt"))).unwrap();                        
+      2042              assert_eq!(got, format!("{n}\n"), "{job}/{n}");
+      2043          }
+      2044      }
+     ...
+      2524      );
+      2525      assert!(out.contains("got A B"), "{out}"); // a one-file 
+            literal is its file, for reads too
+      2526      // D-112: the round's view is xin's own, not in the proje
+            ct root.
+      2527 +    assert!(dir.join(".xin/views/xin-ifd/a.txt").exists() && 
+           +!dir.join("results-xin-ifd").exists());                      
+      2528      assert!(
+      2529 -        dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir
+           -.join("results-xin-ifd").exists()                            
+      2530 -    );                                                       
+      2531 -    assert!(                                                 
+      2529          out.contains("xin.read_text(Node('a.txt'), 'a.txt') w
+            as never awaited")
+      2530              && out.contains("xinfile.py:12"),
+      2531          "{out}"
+     ...
+      3134      );
+      3135      assert!(!out.contains(&format!("in {site}/")), "{out}");
+      3136      assert!(
+      3140 -        dir.join(".xin/views/xin-editor/env").exists()       
+      3141 -            && !dir.join("results-xin-editor").exists()      
+      3137 +        dir.join(".xin/views/xin-editor/env").exists() && !di
+           +r.join("results-xin-editor").exists()                        
+      3138      );
+      3139 
+      3140      // Again: nothing changes, nothing said.
+     ...
+      3226      .unwrap();
+      3227      let o = xin(dir, &["eval"]);
+      3228      assert!(o.status.success(), "{}", text(&o));
+      3233 -    assert!(                                                 
+      3234 -        !dir.join("results-xin-ifd").exists()                
+      3235 -            && !dir.join("results-xin-ifd-partial").exists() 
+      3236 -    );                                                       
+      3229 +    assert!(!dir.join("results-xin-ifd").exists() && !dir.joi
+           +n("results-xin-ifd-partial").exists());                      
+      3230      assert!(!dir.join("results-xin-editor/link").exists());
+      3231      assert_eq!(
+      3232          fs::read_to_string(dir.join("results-xin-editor/mine.
+            txt")).unwrap(),
+  ⎿  Updated xin/xin-graph/tests/graph.rs +1 -4
+      586      // An export and a job id: their union, the job with all i
+           ts outputs.
+      587      p.eval(&graph(ok), &["qc/all", "plot"]);
+      588      assert_eq!(read(&p, "results-adhoc/qc/a/report.txt"), "a\n
+           ");
+      589 -    assert!(                                                  
+      590 -        p.exists("results-adhoc/plot/pdf/fig.pdf")            
+      591 -            && p.exists("results-adhoc/plot/out/log")         
+      592 -    );                                                        
+      589 +    assert!(p.exists("results-adhoc/plot/pdf/fig.pdf") && p.ex
+          +ists("results-adhoc/plot/out/log"));                          
+      590  }
+      591 
+      592  #[test]
+
+● All 323 tests pass. Next: clippy, regenerating the reference pages, then the
+  commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(ls -la target_claude/debug/xin && python3 docs/gen_reference.py
+      target_claude/debug/xin 2>&1 | tail -3; jj diff --stat | tail -2; grep -rn
+      "xin-results" docs/co…)
+  ⎿  -rwxr-xr-x 2 finkernagel zti 239262928 Dec 18 11:42 target_claude/debu
+     g/xin
+     wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +8 -8
+      186    [TARGETS]...
+      187            Exports, job ids or globs (quoted: `'align/*'`, `'qc
+           /**'`, as in `xin.tree`) to build,
+      188            with what they need. Default: the `default` export (
+           without one, every node nothing uses),
+      189 -          in `results/`. One export: `results-<name>/`; else t
+          -heir union, in                                                
+      190 -          `results-adhoc/`                                    
+      189 +          in `xin-results/`. One export: `xin-results-<name>/`
+          +; else their union, in                                        
+      190 +          `xin-results-adhoc/`                                
+      191 
+      192  Options:
+      193    -f, --file <FILE>
+     ...
+      351 
+      352  Arguments:
+      353    <WHAT>
+      354 -          `<job id>[:<output>]`, a path into the store (in `re
+          -sults/` or any other result view,                             
+      355 -          e.g. `results-<export>/…`), or a hash prefix of an o
+          -bject or job (`oh_…`, `ih_…`, or                              
+      354 +          `<job id>[:<output>]`, a path into the store (in `xi
+          +n-results/` or any other result view,                         
+      355 +          e.g. `xin-results-<export>/…`), or a hash prefix of 
+          +an object or job (`oh_…`, `ih_…`, or                          
+      356            bare hex)
+      357 
+      358  Options:
+     ...
+      484 
+      485  Arguments:
+      486    <JOB>
+      487 -          A job id, a glob, or a path into the store (in `resu
+          -lts/` or any other result view):                              
+      487 +          A job id, a glob, or a path into the store (in `xin-
+          +results/` or any other result view):                          
+      488            the job that has it as an output
+      489 
+      490  Options:
+     ...
+      822  ```text
+      823  Link a snapshot's results into a directory, laid out like that
+            build's view.
+      824 
+      825 -Default directory: `results@<bookmark>` or `results@<hash>` in
+          - the project root; those keep                                 
+      825 +Default directory: `xin-results@<bookmark>` or `xin-results@<h
+          +ash>` in the project root; those keep                         
+      826  their outputs alive in `xin store gc`. Entries no longer in th
+           e store are listed. Run again to
+      827  update it: stale links are replaced, while files and directori
+           es you added there are left alone.
+      828 
+     ...
+      896  Name a snapshot (default: HEAD); without arguments, list bookm
+           arks.
+      897 
+      898  An existing name is only moved with `--force`. In a project, t
+           he bookmark's outputs are linked in
+      899 -`results@<name>/`; deleting the bookmark removes that view.   
+     … +12 lines (ctrl+o to expand)
+
+● The binary in target_claude is stale, so the generated reference still shows
+  the old names. Rebuilding into that directory:
+
+● Bash(cd /project/xin/xin && echo "CTD=$CARGO_TARGET_DIR"; date;
+      CARGO_TARGET_DIR=/project/xin/target_claude cargo build -p xin-cli 2>&1 |
+      tail -1 && cd .. && python3…)
+  ⎿  CTD=target_claude
+     Fri Dec 18 12:38:27 PM CET 2026
+         Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.76
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/cli.md +10 -12
+      186    [TARGETS]...
+      187            Exports, job ids or globs (quoted: `'align/*'`, `'qc
+           /**'`, as in `xin.tree`) to build,
+      188            with what they need. Default: the `default` export (
+           without one, every node nothing uses),
+      189 -          in `xin-results/`. One export: `xin-results-<name>/`
+          -; else their union, in                                        
+      190 -          `xin-results-adhoc/`                                
+      189 +          in `results/`. One export: `results-<name>/`; else t
+          +heir union, in `results-adhoc/`                               
+      190 
+      191  Options:
+      192    -f, --file <FILE>
+     ...
+      350 
+      351  Arguments:
+      352    <WHAT>
+      354 -          `<job id>[:<output>]`, a path into the store (in `xi
+          -n-results/` or any other result view,                         
+      355 -          e.g. `xin-results-<export>/…`), or a hash prefix of 
+          -an object or job (`oh_…`, `ih_…`, or                          
+      356 -          bare hex)                                           
+      353 +          `<job id>[:<output>]`, a path into the store (in `re
+          +sults/` or any other result view, e.g.                        
+      354 +          `results-<export>/…`), or a hash prefix of an object
+          + or job (`oh_…`, `ih_…`, or bare hex)                         
+      355 
+      356  Options:
+      357        --stdout
+     ...
+      482 
+      483  Arguments:
+      484    <JOB>
+      487 -          A job id, a glob, or a path into the store (in `xin-
+          -results/` or any other result view):                          
+      488 -          the job that has it as an output                    
+      485 +          A job id, a glob, or a path into the store (in `resu
+          +lts/` or any other result view): the                          
+      486 +          job that has it as an output                        
+      487 
+      488  Options:
+      489    -n, --limit <LIMIT>
+     ...
+      820  ```text
+      821  Link a snapshot's results into a directory, laid out like that
+            build's view.
+      822 
+      825 -Default directory: `xin-results@<bookmark>` or `xin-results@<h
+          -ash>` in the project root; those keep                         
+      826 -their outputs alive in `xin store gc`. Entries no longer in th
+          -e store are listed. Run again to                              
+      827 -update it: stale links are replaced, while files and directori
+          -es you added there are left alone.                            
+      823 +Default directory: `results@<bookmark>` or `results@<hash>` in
+          + the project root; those keep their                           
+      824 +outputs alive in `xin store gc`. Entries no longer in the stor
+          +e are listed. Run again to update it:                         
+      825 +stale links are replaced, while files and directories you adde
+          +d there are left alone.                                       
+      826 
+     … +18 lines (ctrl+o to expand)
+
+● The reference pages now use the new names. Committing:
+  Ran 1 shell command (ctrl+o to expand)
+
+● Result views now use results instead of xin-results, so nothing xin writes
+  into the project root starts with xin except xinfile.py, xin.json, xin.lock
+  and .xin/. Tests (323 passed, 2 skipped) and clippy pass with no warnings, and
+  it's committed with jj.
+
+  New names
+  - results/: the default view
+  - results-<export>/ and results-adhoc/, plus their -live and -partial variants
+  - results@<snapshot>/: snapshot views
+
+  What changed besides the rename
+  - Which folders count as views: before, any folder in the project root whose
+    name started with xin-results was one, and views are kept by xin store gc.
+    With a common word like results, the same rule would have caught a user's
+    own results_old/ or resultsets/. Now only results, results-… and results@…
+    count. The new is_view_name in xin-graph/src/results.rs does the check, and
+    xin snapshot link uses it when it says whether a view is protected from gc.
+  - xin init now adds /results/, /results-*/ and /results@*/ to .gitignore
+    instead of xin-results*, so a stray results.csv isn't ignored.
+  - Docs: I updated the user docs, the examples, the Python docstrings and the
+    generated CLI and Python reference pages. I recorded the change as D-142 in
+    design.md. I left the older design entries, api_questions.md and
+    refactor-plan.md unchanged because they're historical records.
+
+  Things to watch for
+  - A user folder named results-<something>/ in the project root would still
+    count as a view. D-142 says not to keep one there.
+  - Old xin-results*/ folders in existing projects are no longer views, so gc no
+    longer keeps what they link to. They have to be deleted by hand, including
+    the ones in /project/dev; the next build writes results/. I didn't add any
+    automatic migration.
+  - The "xin-result is a bad name for autocomplete" item in /project/todo.txt is
+    done, but I didn't edit that file.
+
+✻ Baked for 2m 2s · done 12:38 PM

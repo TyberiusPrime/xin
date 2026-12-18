@@ -137,7 +137,7 @@ fn a_lock_update_is_a_new_version() {
     assert!(line.contains("xin.lock changed for dl"), "{line}");
     w.until("--- graph done", 60);
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/dl")).unwrap(),
+        fs::read_to_string(dir.join("results/dl")).unwrap(),
         "second\n"
     );
     let repinned = fs::read_to_string(dir.join("xin.lock")).unwrap();
@@ -258,7 +258,7 @@ async def main():
         w.seen.join("\n")
     );
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/slow/out.txt")).unwrap(),
+        fs::read_to_string(dir.join("results/slow/out.txt")).unwrap(),
         "v2\n"
     );
 }
@@ -328,12 +328,12 @@ async def main():
     let mut w = Watching::start(dir);
     w.until("--- IFD: building slow", 30);
     fs::write(dir.join("a.txt"), "a1").unwrap();
-    w.until_result(&dir.join("xin-results/seen/seen"), "a1", 60);
+    w.until_result(&dir.join("results/seen/seen"), "a1", 60);
 
     // A run that reads a source the last version didn't have.
     fs::write(dir.join("xinfile.py"), program("b.txt")).unwrap();
     w.until("running xinfile.py", 10);
     w.until("--- IFD: building slow", 10);
     fs::write(dir.join("b.txt"), "b1").unwrap();
-    w.until_result(&dir.join("xin-results/seen/seen"), "b1", 60);
+    w.until_result(&dir.join("results/seen/seen"), "b1", 60);
 }

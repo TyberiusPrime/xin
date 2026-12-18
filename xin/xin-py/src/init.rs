@@ -17,7 +17,7 @@ const PYTHON: &str = "3.14";
 /// Where editors find the `xin` stubs and the `xin.use` modules.
 const PY_TREE: &str = ".xin/py";
 /// Lines `.gitignore` gets: generated files. (`xin.lock` is committed, D-23.)
-const IGNORED: &[&str] = &["xin-results*", "xin.json"];
+const IGNORED: &[&str] = &["/results/", "/results-*/", "/results@*/", "xin.json"];
 
 /// What `xin init` did, as lines for the user, and what it warns about.
 #[derive(Debug, Default)]
@@ -380,16 +380,20 @@ python-version = "3.12"
     fn gitignore_lines() {
         insta::assert_snapshot!(gitignore(""), @"
         # xin: generated (xin.lock is not: commit it)
-        xin-results*
+        /results/
+        /results-*/
+        /results@*/
         xin.json
         ");
         insta::assert_snapshot!(gitignore("target"), @"
         target
         # xin: generated (xin.lock is not: commit it)
-        xin-results*
+        /results/
+        /results-*/
+        /results@*/
         xin.json
         ");
-        let both = "xin.json\nxin-results*\n";
+        let both = "xin.json\n/results/\n/results-*/\n/results@*/\n";
         assert_eq!(gitignore(both), both);
     }
 

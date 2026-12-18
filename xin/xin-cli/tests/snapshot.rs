@@ -317,7 +317,7 @@ fn older_snapshots_keep_only_what_their_targets_need() {
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/top/f")).unwrap(),
+        fs::read_to_string(dir.join("results/top/f")).unwrap(),
         "top\n"
     );
 }
@@ -384,7 +384,7 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
         "{line}"
     );
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/top/f"))
+        fs::read_to_string(dir.join("results/top/f"))
             .unwrap()
             .lines()
             .count(),

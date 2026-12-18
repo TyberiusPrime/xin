@@ -68,7 +68,7 @@ another disk or code linked in for `xin.use`, is left alone. Give such links abs
 or fix them after the move: a relative target that leaves the project breaks when the project
 moves.
 
-**Result views.** The links in `xin-results*/` are relative. When they lead out of the project
+**Result views.** The links in `results*/` are relative. When they lead out of the project
 (`.xin/store` on another disk, a shared store, referenced data elsewhere), the move breaks
 them, and `xin store attach` points them at their targets again. A link it can't place is
 listed; the next `xin build` of that export rewrites it.

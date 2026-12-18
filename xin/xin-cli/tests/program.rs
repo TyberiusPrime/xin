@@ -1178,7 +1178,7 @@ plain.source_node(export="source")
     .unwrap();
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let read = |p: &str| fs::read_to_string(dir.join("xin-results").join(p)).unwrap();
+    let read = |p: &str| fs::read_to_string(dir.join("results").join(p)).unwrap();
     assert_eq!(read("ext/tool"), "base");
     assert_eq!(
         read("patched/tool"),
@@ -1191,14 +1191,14 @@ plain.source_node(export="source")
     let o = xin(dir, &["build", "plain-default"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results-plain-default/plain")).unwrap(),
+        fs::read_to_string(dir.join("results-plain-default/plain")).unwrap(),
         "the default"
     );
     // The flake's source, as a job.
     let o = xin(dir, &["build", "source"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results-source/flakes/plain/flake.nix")).unwrap(),
+        fs::read_to_string(dir.join("results-source/flakes/plain/flake.nix")).unwrap(),
         PLAIN_FLAKE
     );
 
@@ -1357,10 +1357,10 @@ sh.build("use", script=t"""
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/use/out.txt")).unwrap(),
+        fs::read_to_string(dir.join("results/use/out.txt")).unwrap(),
         "A\n1\n"
     );
-    let top = fs::read_to_string(dir.join("xin-results/cfg/top.txt")).unwrap();
+    let top = fs::read_to_string(dir.join("results/cfg/top.txt")).unwrap();
     let lines: Vec<&str> = top.lines().collect();
     assert_eq!(lines.len(), 5, "{top}");
     assert!(
@@ -1379,7 +1379,7 @@ sh.build("use", script=t"""
     assert_eq!(lines[4], "  indented", "{top}");
 
     // Outside the sandbox, from where the file is.
-    let deep = fs::canonicalize(dir.join("xin-results/cfg/etc/deep")).unwrap();
+    let deep = fs::canonicalize(dir.join("results/cfg/etc/deep")).unwrap();
     let rel = fs::read_to_string(deep.join("x.txt")).unwrap();
     let rel = rel.trim_end();
     assert!(rel.starts_with("../../../../"), "{rel}");
@@ -1445,22 +1445,22 @@ py.script("tools/pyqc", t"print(open({data / 'a.txt'}).read())", name="pyqc", ex
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/run/out.txt")).unwrap(),
+        fs::read_to_string(dir.join("results/run/out.txt")).unwrap(),
         "A\ngreeted\none\nA\ngreeted\ntwo\n"
     );
-    let launcher = fs::read_to_string(dir.join("xin-results/tools/qc/bin/qc")).unwrap();
+    let launcher = fs::read_to_string(dir.join("results/tools/qc/bin/qc")).unwrap();
     assert!(launcher.starts_with("#!/bin/sh\n"), "{launcher}");
     assert!(
         launcher.contains(r#"exec /bin/sh "$_xin_here/.qc-wrapped" "$@""#),
         "{launcher}"
     );
-    let py = fs::read_to_string(dir.join("xin-results/tools/pyqc/bin/.pyqc-wrapped")).unwrap();
+    let py = fs::read_to_string(dir.join("results/tools/pyqc/bin/.pyqc-wrapped")).unwrap();
     assert!(py.starts_with("import os as _xin_os\n"), "{py}");
     assert!(
         py.contains(r#"print(open(_xin_p("../../../"#) && py.contains(r#"/a.txt")).read())"#),
         "{py}"
     );
-    let launcher = fs::read_to_string(dir.join("xin-results/tools/pyqc/bin/pyqc")).unwrap();
+    let launcher = fs::read_to_string(dir.join("results/tools/pyqc/bin/pyqc")).unwrap();
     assert!(
         launcher.contains(r#"exec "$(_xin_p '../../../"#),
         "{launcher}"
@@ -1491,10 +1491,10 @@ sh.build("use", script=t"cat {both}/bin/x {both}/bin/y {both}/share/a {farm}/cfg
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/use/out.txt")).unwrap(),
+        fs::read_to_string(dir.join("results/use/out.txt")).unwrap(),
         "a-x\nb-y\na\n1\nA\na-x\n"
     );
-    let farm = fs::canonicalize(dir.join("xin-results/farm")).unwrap();
+    let farm = fs::canonicalize(dir.join("results/farm")).unwrap();
     let link = fs::read_link(farm.join("d/a.txt")).unwrap();
     assert!(link.to_str().unwrap().starts_with("../../../"), "{link:?}");
     assert_eq!(fs::read_to_string(farm.join("d/a.txt")).unwrap(), "A\n");
@@ -2038,8 +2038,7 @@ sh.build("short", script=t"echo short > out.txt", export=True)
     assert_eq!(graph.matches(&"x".repeat(1100)).count(), 2, "{graph}");
     for n in ["a", "b", "c"] {
         for job in ["long", "args"] {
-            let got =
-                fs::read_to_string(dir.join(format!("xin-results/{job}/{n}/out.txt"))).unwrap();
+            let got = fs::read_to_string(dir.join(format!("results/{job}/{n}/out.txt"))).unwrap();
             assert_eq!(got, format!("{n}\n"), "{job}/{n}");
         }
     }
@@ -2122,7 +2121,7 @@ sh.build("file", script=xin.ingest("each.sh"), args=args, export=True)
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     for job in ["inline", "file"] {
-        let got = fs::read_to_string(dir.join(format!("xin-results/{job}/out.txt"))).unwrap();
+        let got = fs::read_to_string(dir.join(format!("results/{job}/out.txt"))).unwrap();
         let lines: Vec<&str> = got.lines().collect();
         assert_eq!(
             lines[..4],
@@ -2525,9 +2524,7 @@ async def main() -> None:
     );
     assert!(out.contains("got A B"), "{out}"); // a one-file literal is its file, for reads too
     // D-112: the round's view is xin's own, not in the project root.
-    assert!(
-        dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir.join("xin-results-xin-ifd").exists()
-    );
+    assert!(dir.join(".xin/views/xin-ifd/a.txt").exists() && !dir.join("results-xin-ifd").exists());
     assert!(
         out.contains("xin.read_text(Node('a.txt'), 'a.txt') was never awaited")
             && out.contains("xinfile.py:12"),
@@ -2790,7 +2787,7 @@ fn init_is_idempotent() {
     snap!(out, @"
     xinfile.py: an example (`xin build` runs it)
     pyproject.toml: written (type checkers and ruff)
-    .gitignore: ignores xin-results*, xin.json
+    .gitignore: ignores /results/, /results-*/, /results@*/, xin.json
     .xin/py/xin: stubs for editors and type checkers
     next: cd project && xin build
     ");
@@ -2855,12 +2852,12 @@ fn example_builds() {
     assert!(xin(dir, &["init"]).status.success());
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
-    let report = fs::read_to_string(dir.join("xin-results/report/report.md")).unwrap();
+    let report = fs::read_to_string(dir.join("results/report/report.md")).unwrap();
     assert!(report.contains("| Gentoo | 119 |"), "{report}");
     let o = xin(dir, &["build", "species"]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(
-        dir.join("xin-results-species/species/Adelie/stats/mass.tsv")
+        dir.join("results-species/species/Adelie/stats/mass.tsv")
             .exists()
     );
     Command::new("chmod")
@@ -2982,7 +2979,7 @@ fn fork_host_lines_and_logs() {
         "{out}"
     );
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/align/r2/f")).unwrap(),
+        fs::read_to_string(dir.join("results/align/r2/f")).unwrap(),
         "42two"
     );
 
@@ -3137,8 +3134,7 @@ xin.editor(xin.with_base(env).builder(mods, "bar.py", lang="python"), root="./sc
     );
     assert!(!out.contains(&format!("in {site}/")), "{out}");
     assert!(
-        dir.join(".xin/views/xin-editor/env").exists()
-            && !dir.join("xin-results-xin-editor").exists()
+        dir.join(".xin/views/xin-editor/env").exists() && !dir.join("results-xin-editor").exists()
     );
 
     // Again: nothing changes, nothing said.
@@ -3215,14 +3211,14 @@ fn old_views_of_xins_own_exports_go() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     for d in [
-        "xin-results-xin-ifd/x",
-        "xin-results-xin-ifd-partial",
-        "xin-results-xin-editor",
+        "results-xin-ifd/x",
+        "results-xin-ifd-partial",
+        "results-xin-editor",
     ] {
         fs::create_dir_all(dir.join(d)).unwrap();
         fs_err::os::unix::fs::symlink("/nowhere", dir.join(d).join("link")).unwrap();
     }
-    fs::write(dir.join("xin-results-xin-editor/mine.txt"), "kept").unwrap();
+    fs::write(dir.join("results-xin-editor/mine.txt"), "kept").unwrap();
     fs::write(
         dir.join("xinfile.py"),
         "import xin\nxin.literal(\"a\", \"A\")\n",
@@ -3230,13 +3226,10 @@ fn old_views_of_xins_own_exports_go() {
     .unwrap();
     let o = xin(dir, &["eval"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(
-        !dir.join("xin-results-xin-ifd").exists()
-            && !dir.join("xin-results-xin-ifd-partial").exists()
-    );
-    assert!(!dir.join("xin-results-xin-editor/link").exists());
+    assert!(!dir.join("results-xin-ifd").exists() && !dir.join("results-xin-ifd-partial").exists());
+    assert!(!dir.join("results-xin-editor/link").exists());
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results-xin-editor/mine.txt")).unwrap(),
+        fs::read_to_string(dir.join("results-xin-editor/mine.txt")).unwrap(),
         "kept"
     );
 }

@@ -41,7 +41,7 @@ $ xin snapshot bookmark draft HEAD~4
 $ xin snapshot bookmark                   # list them
 ```
 
-A bookmark's results are linked into `xin-results@<name>/`, and the garbage collector keeps
+A bookmark's results are linked into `results@<name>/`, and the garbage collector keeps
 them.
 
 ## Look at old results
@@ -50,7 +50,7 @@ them.
 $ xin snapshot link HEAD~5 old-results
 ```
 
-lays out that build's results as its `xin-results/` was. That directory is not protected:
+lays out that build's results as its `results/` was. That directory is not protected:
 `xin store gc` may collect what it points to. Bookmark the snapshot if you want to keep it.
 
 ## Work on an old version

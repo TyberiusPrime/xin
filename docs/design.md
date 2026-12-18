@@ -4349,3 +4349,17 @@ belongs to the flake's declaration, not to `follow`.
   the overridden inputs' sources are archived.
 - **Not:** overriding a flake's inputs by `follow`. `follow` stays the global switch by name
   (Q-19).
+
+**D-142. Result views are `results/`, `results-<export>/`, `results@<snapshot>/`** (implemented:
+`RESULTS_DIR`, `ADHOC_VIEW` in `xin-graph/src/format.rs`, `VIEW_PREFIX` and `is_view_name` in
+`xin-graph/src/results.rs`; the test `view_names`; renames D-54, D-55, D-60's views). They were
+`xin-results…`: next to `xinfile.py`, `xin.json`, `xin.lock` and `.xin/`, every name in the project
+root began with `xin`, and a shell's completion stopped after `xin` each time.
+- **Which directories are views:** `results`, and `results-` or `results@` followed by anything.
+  Before, every `xin-results*` was one; with the plainer name, a user's own `results_old/` or
+  `resultsets/` would have become a GC root (and a view `xin` rewrites), so it no longer matches.
+  A user directory `results-<something>/` still does: don't keep one in the project root.
+- **`xin init`** ignores `/results/`, `/results-*/`, `/results@*/` (root-anchored, directories
+  only) instead of `xin-results*`.
+- **No migration:** old `xin-results*/` directories are no longer views (nor GC roots); delete them.
+  The next build writes `results/`.

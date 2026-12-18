@@ -1,7 +1,7 @@
 """A xin project: this program declares the jobs, xin runs them.
 
-    xin build            # run this file, build the `default` export, link it into xin-results/
-    xin build species    # the export `species`, into xin-results-species/
+    xin build            # run this file, build the `default` export, link it into results/
+    xin build species    # the export `species`, into results-species/
     xin watch            # the same, and again on every save (of this file or of the data)
     xin job log <id>     # what a job printed; `xin --help` for the rest
 

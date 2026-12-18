@@ -449,7 +449,7 @@ fn a_kept_result_ingested_replaces_a_nondeterministic_job() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", text(&o));
-    let before = fs::read_to_string(dir.join("xin-results/after/f")).unwrap();
+    let before = fs::read_to_string(dir.join("results/after/f")).unwrap();
     let o = xin(dir, &["check"]);
     assert!(text(&o).contains("DIFFERS   rand"), "{}", text(&o));
     // The conflict blocks what uses it.
@@ -472,7 +472,7 @@ fn a_kept_result_ingested_replaces_a_nondeterministic_job() {
         "after is not run again: {out}"
     );
     assert_eq!(
-        fs::read_to_string(dir.join("xin-results/after/f")).unwrap(),
+        fs::read_to_string(dir.join("results/after/f")).unwrap(),
         before
     );
     // Nothing left that differs: the ingest isn't a job to check, `after` is reproducible.

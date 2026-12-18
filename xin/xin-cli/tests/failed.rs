@@ -189,7 +189,7 @@ fn a_path_into_the_store_names_its_job() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     project(dir, &[("j", "r1", "echo made; cat $in_r > f")]);
-    // A view other than xin-results/: an export's.
+    // A view other than results/: an export's.
     let graph = fs_err::read_to_string(dir.join("xin.json")).unwrap();
     let graph = graph.replacen(
         "{\"xin\": 1,",
@@ -203,7 +203,7 @@ fn a_path_into_the_store_names_its_job() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("xin-results-"));
+        .find(|n| n.starts_with("results-"));
     let view = link.unwrap_or_else(|| panic!("no export view: {}", text(&o)));
     // The link itself, and a path inside the object it points to.
     for path in [format!("{view}/j"), format!("{view}/j/f")] {

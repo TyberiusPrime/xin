@@ -15,7 +15,7 @@ it often doesn't need to run them at all.
 $ xin init weights
 xinfile.py: an example (`xin build` runs it)
 pyproject.toml: written (type checkers and ruff)
-.gitignore: ignores xin-results*, xin.json
+.gitignore: ignores /results/, /results-*/, /results@*/, xin.json
 .xin/py/xin: stubs for editors and type checkers
 next: cd weights && xin build
 $ cd weights
@@ -123,7 +123,7 @@ built     means  e9c52915563a  0.0s
 built     sizes  088e2facb9ee  0.0s
 built     report  f39f8b06a2a0  0.0s
 --- graph done: ✔ 5 nodes in 0.4s; snapshot ec4fceda
-    xin-results/: 1 entry
+    results/: 1 entry
 ```
 
 The first time, resolving nixpkgs can take a minute. Then xin copied the table into the
@@ -134,9 +134,9 @@ content.
 Look at the result:
 
 ```console
-$ ls -l xin-results/
+$ ls -l results/
 report -> ../.xin/store/o/f3/f39f8b06a2a091b54d2e577da9a25ab43005bac61fe704780b02f5643973148f
-$ cat xin-results/report/report.md
+$ cat results/report/report.md
 # Group sizes
 control	2
 treated	3
@@ -145,7 +145,7 @@ control	4.0
 treated	7.1
 ```
 
-`xin-results/` holds a link for each job of the export, named by its job id. The link points
+`results/` holds a link for each job of the export, named by its job id. The link points
 into the store, where results are read-only. You never write there; xin does.
 
 The project has a few new files too: `xin.json` is the graph your program declared (xin
@@ -162,7 +162,7 @@ cached    means  e9c52915563a
 cached    sizes  088e2facb9ee
 cached    report  f39f8b06a2a0
 --- graph done: ✔ 5 nodes in 0.4s; snapshot 06f01bfa
-    xin-results/: 1 entry
+    results/: 1 entry
 ```
 
 Nothing ran. Every job's script and inputs were the same as before, so xin already had
@@ -181,7 +181,7 @@ built     sizes  088e2facb9ee  0.0s  (same output as before)
 built     means  e9c52915563a  0.0s  (same output as before)
 cached    report  f39f8b06a2a0
 --- graph done: ✔ 5 nodes in 0.4s; snapshot 99d430f3
-    xin-results/: 1 entry
+    results/: 1 entry
 ```
 
 The table has a new hash, so both jobs that read it ran again. But they gave the same output
@@ -203,8 +203,8 @@ built     sizes  088e2facb9ee  0.0s  (same output as before)
 built     means  e29be97667bb  0.0s
 built     report  e3bb0fa8acea  0.0s
 --- graph done: ✔ 5 nodes in 0.4s; snapshot f62b87d8
-    xin-results/: 1 entry
-$ cat xin-results/report/report.md
+    results/: 1 entry
+$ cat results/report/report.md
 # Group sizes
 control	2
 treated	3
@@ -221,7 +221,7 @@ ran but gave the same output as before.
 - A project is a program, `xinfile.py`, that declares jobs; `xin build` runs them.
 - Data comes in with `xin.ingest`; tools come from a pinned nixpkgs.
 - An input is whatever you put into a script with `{…}`.
-- The results are in the store, and `xin-results/` links to the exported ones.
+- The results are in the store, and `results/` links to the exported ones.
 - A job runs again only when its script or the content of its inputs changes.
 
 Every build you just made was recorded. In the [next tutorial](../history-and-failures/)

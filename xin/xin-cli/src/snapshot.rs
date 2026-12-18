@@ -60,7 +60,7 @@ pub(crate) enum SnapshotCmd {
     // D-55, D-60
     /// Link a snapshot's results into a directory, laid out like that build's view.
     ///
-    /// Default directory: `xin-results@<bookmark>` or `xin-results@<hash>` in the project root;
+    /// Default directory: `results@<bookmark>` or `results@<hash>` in the project root;
     /// those keep their outputs alive in `xin store gc`. Entries no longer in the store are listed. Run
     /// again to update it: stale links are replaced, while files and directories you added there
     /// are left alone.
@@ -86,7 +86,7 @@ pub(crate) enum SnapshotCmd {
     /// Name a snapshot (default: HEAD); without arguments, list bookmarks.
     ///
     /// An existing name is only moved with `--force`. In a project, the bookmark's outputs are
-    /// linked in `xin-results@<name>/`; deleting the bookmark removes that view.
+    /// linked in `results@<name>/`; deleting the bookmark removes that view.
     Bookmark {
         name: Option<String>,
         #[arg(add = ArgValueCompleter::new(complete::snapshots))]
@@ -436,7 +436,7 @@ pub fn view(
         let canon = |p: &Path| fs::canonicalize(p).ok();
         dir.file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(xin_graph::results::RESULTS_DIR))
+            .is_some_and(xin_graph::results::is_view_name)
             && dir
                 .parent()
                 .map(|p| {
@@ -454,8 +454,8 @@ pub fn view(
     } else {
         println!(
             "not protected: `xin store gc` doesn't know this directory, so what it links to can be collected \
-             (views it keeps: <project>/{}*/)",
-            xin_graph::results::RESULTS_DIR
+             (views it keeps: <project>/{r}/, {r}-*/ and {r}@*/)",
+            r = xin_graph::results::RESULTS_DIR
         );
     }
     Ok(())
