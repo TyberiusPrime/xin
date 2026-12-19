@@ -144,6 +144,7 @@ impl Run {
     pub(super) fn evaluation(
         &self,
         store: &Store,
+        attached: &[(String, Store)],
         transfers: &mut Transfers,
         superseded: bool,
     ) -> Evaluation {
@@ -158,10 +159,34 @@ impl Run {
                         }
                     });
                     let s = match s {
-                        Status::Cached { ih, outputs, from }
-                            if !outputs.values().all(|oh| store.available(oh)) =>
-                        {
-                            Status::Known { ih, outputs, from }
+                        Status::Cached {
+                            ih,
+                            outputs,
+                            from,
+                            into,
+                        } if !outputs.values().all(|oh| store.available(oh)) => Status::Known {
+                            ih,
+                            outputs,
+                            from,
+                            into,
+                        },
+                        // Its bytes came in another object's closure, which went where that
+                        // one's producer is placed (Q-23): say where they are.
+                        Status::Cached {
+                            ih,
+                            outputs,
+                            from,
+                            into: Some(name),
+                        } => {
+                            let there = attached.iter().any(|(n, s)| {
+                                *n == name && outputs.values().all(|oh| s.has_object(oh))
+                            });
+                            Status::Cached {
+                                ih,
+                                outputs,
+                                from,
+                                into: there.then_some(name),
+                            }
                         }
                         s => s,
                     };
@@ -241,7 +266,8 @@ pub(super) fn supersede(
                 } => Status::Cached {
                     ih,
                     outputs,
-                    from: into,
+                    from: into.clone(),
+                    into,
                 },
                 Status::Ingested {
                     oh,
@@ -256,13 +282,19 @@ pub(super) fn supersede(
                     how: Referenced::Unchanged,
                 },
                 Status::Fetched {
-                    oh, ih, pin, from, ..
+                    oh,
+                    ih,
+                    pin,
+                    from,
+                    into,
+                    ..
                 } => Status::Fetched {
                     oh,
                     ih,
                     how: xin_sandbox::fetch::How::Cached,
                     pin,
                     from,
+                    into,
                 },
                 s => s,
             };

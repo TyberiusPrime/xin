@@ -1,0 +1,31 @@
+# D-146: a pinned fetch only builds use is known without its bytes; it is downloaded again
+# (from upstream, there is no remote) only when a build that uses it runs. Once its URL
+# serves other content, that download fails the pin, and so does the build.
+seeds 5
+confluent
+fetch f
+node b <- f
+run
+expect ok
+expect f fetched
+expect fetches 1
+
+trash f
+run
+expect ok
+expect f known
+expect fetches 0
+
+change b
+run
+expect ok
+expect b built
+expect f fetched
+expect fetches 1
+
+trash f
+upstream f changes
+change b
+run
+expect not ok
+expect b failed its input f had to run again

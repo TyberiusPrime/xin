@@ -349,7 +349,7 @@ source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: downlo
   are demanded, they come from our stores and remotes before upstream (O-6: upstream
   bitrots). An unpinned fetch must download (its identity is its content); once pinned, it
   is a pinned fetch.
-- **Placement (Q-23, proposed):** bytes go where their producer is placed (D-43): the project
+- **Placement (Q-23, decided, implemented):** bytes go where their producer is placed (D-43): the project
   store by default, the job's `store` if it names one, for downloads and remakes alike. So an
   attached store that GC emptied fills again with what its projects demand.
 - **Nix nodes stay as they are:** they are resolved (realised) eagerly. D-50's argument that
@@ -430,22 +430,36 @@ readable.
   referring to inputs, so objects have closures, and commits and claims them through the
   store. `SimRemote` answers lookups from its store (claims whose outputs it has, with their
   closure) and downloads by copying the closure; scripted: down for given lookups or from
-  one on, failing downloads per object. `check` tests a run against L-1, L-2, I-1, I-2,
-  I-3, I-4; `results` gives the end state for C-1 and C-2.
+  one on, failing downloads per object. Fetch nodes are real fetches of `file://` URLs in
+  the world's `upstream/` folder (curl, no sandbox), pinned in the world's lock. `check`
+  tests a run against L-1, L-2, I-1, I-2, I-3, I-4; `results` gives the end state for C-1
+  and C-2. I-2 covers upstream too: a pinned fetch some tier knew before the run
+  (`Outcomes::knowable`) is downloaded from its URL only if needed; a fetch that missed
+  because a remote was down is a soft miss, and may be fetched (from our remotes first).
+  What a superseded or failed job needed includes, through inputs that were only known,
+  what their remakes needed.
 - **Scenarios** (`xin-graph/tests/sim.rs`): plain tests, no sandbox. Each runs under many
   seeds. Removing the O-1 fix makes `a_failed_remake_fails_later_users_too` fail with
   `L-1: top2 waited for objects nothing would bring`.
 - **The language and the fuzzer** (`xin-graph/src/sim/scenario.rs`, `fuzz.rs`): line-based
-  steps (nodes, job behaviours, remotes and attached stores, filling them, collecting
-  outputs, downs, failing downloads, changes, new versions, runs, expectations); each
+  steps (build and fetch nodes, job behaviours, remotes and attached stores, filling them,
+  collecting outputs, downs, failing downloads, URLs that change or go, changes, new
+  versions, runs, expectations); each
   scenario runs under several seeds in fresh worlds, every run checked against the
   properties, `confluent` ones compared across seeds. `sim::generate` writes random small
   scenarios in the same language, so a failure prints a scenario ready for
   `tests/scenarios/`. `XIN_FUZZ=n XIN_FUZZ_SEED=k cargo test -p xin-graph --test sim
   fuzz_small_worlds` runs n of them from k (default: 50 from 0).
-- **Not covered yet:** leaves other than literals (fetch, ingest, Nix), netbuilds, fork
-  hosts, placement into attached stores, checks (D-93), interrupt and drain. O-6 (fetches and
-  the remote tier) needs fetch leaves in the simulator.
+- **Found by the fuzzer with fetches:** a remake was a task of the version that started it,
+  so a new version that didn't keep its job cancelled it, and a job of the new version that
+  waited for its objects failed ("cancelled"). Remakes now go on across versions, as
+  downloads do (`remake-outlives-its-version.scn`).
+- **Placement** (Q-23): `node p <- a in shared` places p (fills place nothing); the sim
+  builder copies what the outputs refer to into the target and glues them home, as the
+  sandbox does. P-1: a cached or built job whose status names an attached store has its
+  bytes there.
+- **Not covered yet:** ingest and Nix leaves, unpinned fetches changing upstream between
+  runs of a version, netbuilds, fork hosts, checks (D-93), interrupt and drain.
 
 ## Part VI. A formal model of D-146 (Quint)
 

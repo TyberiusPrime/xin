@@ -47,6 +47,8 @@ lab = xin.store("lab", "/data/xin/lab", id="…", default=True)   # every build 
 ```
 
 Where a result goes doesn't change what it is: moving a job between stores never rebuilds it.
+A result whose files were removed (the store's garbage collection) and that a build needs
+again goes back to the job's store, whether downloaded from a cache server or built again.
 Results that already exist stay where they are; to move them where the graph now wants them:
 
 ```console

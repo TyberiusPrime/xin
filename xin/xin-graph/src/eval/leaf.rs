@@ -163,6 +163,8 @@ pub(super) fn eval_leaf(
                         ih: f.ih,
                         how: f.how,
                         pin: f.pin,
+                        // Glued in from an attached store: its bytes are there.
+                        into: f.from.clone(),
                         from: f.from,
                     },
                     out(Ref::Object(f.oh)),
@@ -240,6 +242,7 @@ fn from_remotes(
                 how: xin_sandbox::fetch::How::Cached,
                 pin,
                 from: Some(remote.name().to_owned()),
+                into: None,
             },
             out(Ref::Object(oh)),
         )));

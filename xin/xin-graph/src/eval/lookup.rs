@@ -105,31 +105,48 @@ pub(super) fn lookup_wave(
         }
     }
     // A hit: its outputs, from where; the job can make them again if they aren't here.
-    let mut hit =
-        |r: &Ready, outputs: BTreeMap<String, xin_store::Oh>, from: Option<String>| -> Hit {
-            if !outputs.values().all(|oh| cx.store.available(oh)) {
-                transfers.can_make(r, &outputs);
-            }
-            let value = outputs
-                .iter()
-                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
-                .collect();
-            Some((
-                Status::Cached {
-                    ih: r.ih,
-                    outputs,
-                    from,
-                },
-                Some(value),
-            ))
+    // `into`: where its bytes are (`None`: the project store); without them here, they go
+    // where the job is placed (D-43, D-146).
+    let mut hit = |r: &Ready,
+                   outputs: BTreeMap<String, xin_store::Oh>,
+                   from: Option<String>,
+                   into: Option<String>|
+     -> Hit {
+        let into = if outputs.values().all(|oh| cx.store.available(oh)) {
+            // Glued in from where it is placed (downloaded there before, Q-23).
+            into.or_else(|| {
+                let name = r.store.as_ref()?;
+                let (_, s) = cx.attached.iter().find(|(n, _)| n == name)?;
+                outputs
+                    .values()
+                    .all(|oh| s.has_object(oh))
+                    .then(|| name.clone())
+            })
+        } else {
+            transfers.can_make(r, &outputs);
+            r.store.clone()
         };
+        let value = outputs
+            .iter()
+            .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+            .collect();
+        Some((
+            Status::Cached {
+                ih: r.ih,
+                outputs,
+                from,
+                into,
+            },
+            Some(value),
+        ))
+    };
     wave.into_iter()
         .map(|r| {
             let found = match local.get(&r.ih) {
                 Some(real) if real.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                 // A trace is wanted and there is none yet: run it again (D-57).
                 _ if r.trace && !traced(cx.store, &r.ih)? => None,
-                Some(real) if local_hit(&r.ih) => hit(&r, real.outputs.clone(), None),
+                Some(real) if local_hit(&r.ih) => hit(&r, real.outputs.clone(), None, None),
                 _ if elsewhere.contains(&r.ih) => {
                     match cx
                         .store
@@ -138,12 +155,12 @@ pub(super) fn lookup_wave(
                     {
                         AttachedHit::Glued { from, outputs } => {
                             cx.store.put_recipe(&r.identity()).pass()?;
-                            hit(&r, outputs, Some(from))
+                            hit(&r, outputs, Some(from.clone()), Some(from))
                         }
                         // The attached store's GC took the bytes, not the realisation (D-146).
                         AttachedHit::Known { from, outputs } => {
                             cx.store.put_recipe(&r.identity()).pass()?;
-                            hit(&r, outputs, Some(from))
+                            hit(&r, outputs, Some(from), None)
                         }
                         AttachedHit::Blocked => Some((Status::Blocked { ih: r.ih }, None)),
                         AttachedHit::Miss => None,
@@ -154,7 +171,7 @@ pub(super) fn lookup_wave(
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
                         cx.store.put_recipe(&r.identity()).pass()?;
                         let from = Some(cx.remotes[*i].name().to_owned());
-                        hit(&r, h.outputs.clone(), from)
+                        hit(&r, h.outputs.clone(), from, None)
                     }
                     _ => None,
                 },

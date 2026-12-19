@@ -36,18 +36,29 @@ impl Generator {
     }
 }
 
-/// A random scenario: up to 8 nodes, 2 remotes and an attached store, jobs that fail or
-/// don't reproduce, collected outputs, remotes that are down or whose downloads fail, and
-/// new versions arriving while a run goes on. `confluent` when nothing in it may make the
-/// results depend on the order of events (no `differs`, no failing downloads).
+/// A random scenario: up to 8 build nodes and 2 fetches, 2 remotes and an attached store
+/// (some builds placed in it), jobs that fail or don't reproduce, collected outputs, remotes
+/// that are down or whose downloads fail, URLs that change or go, and new versions arriving
+/// while a run goes on. `confluent` when nothing in it may make the results depend on the
+/// order of events (no `differs`, no failing downloads, no URL that changes or goes).
 pub fn generate(g: &mut Generator) -> String {
     let mut s = String::new();
     let n = 2 + g.below(7);
     let ids: Vec<String> = (0..n).map(|i| format!("n{i}")).collect();
     let mut calm = true;
     let mut body = String::new();
+    let fetches: Vec<String> = (0..g.below(3)).map(|i| format!("f{i}")).collect();
+    let attached: Vec<String> = (0..g.below(2)).map(|i| format!("a{i}")).collect();
+    for f in &fetches {
+        let _ = writeln!(body, "fetch {f}");
+    }
     for (i, id) in ids.iter().enumerate() {
         let mut inputs = vec![];
+        for f in &fetches {
+            if g.chance(30) {
+                inputs.push(f.clone());
+            }
+        }
         for earlier in &ids[..i] {
             if inputs.len() < 3 && g.chance(35) {
                 inputs.push(earlier.clone());
@@ -59,6 +70,9 @@ pub fn generate(g: &mut Generator) -> String {
         }
         if g.chance(20) {
             body.push_str(" ephemeral");
+        }
+        if !attached.is_empty() && g.chance(25) {
+            let _ = write!(body, " in {}", g.pick(&attached));
         }
         body.push('\n');
         let behaviour = match g.below(20) {
@@ -82,21 +96,21 @@ pub fn generate(g: &mut Generator) -> String {
     for r in &remotes {
         let _ = writeln!(body, "remote {r}");
     }
-    let attached: Vec<String> = (0..g.below(2)).map(|i| format!("a{i}")).collect();
     for a in &attached {
         let _ = writeln!(body, "attach {a}");
     }
     let stores: Vec<String> = remotes.iter().chain(&attached).cloned().collect();
+    let all: Vec<String> = ids.iter().chain(&fetches).cloned().collect();
     for round in 0..1 + g.below(3) {
         // Set the world up: fill stores, collect outputs, change jobs, script the remotes.
         for _ in 0..g.below(5) {
-            match g.below(6) {
+            match g.below(7) {
                 0 if !stores.is_empty() => {
                     let st = g.pick(&stores).to_owned();
                     let _ = writeln!(body, "fill {st}");
                 }
                 1 if round > 0 || !stores.is_empty() => {
-                    let id = g.pick(&ids).to_owned();
+                    let id = g.pick(&all).to_owned();
                     if !stores.is_empty() && g.chance(30) {
                         let st = g.pick(&stores).to_owned();
                         let _ = writeln!(body, "trash {id} in {st}");
@@ -105,7 +119,7 @@ pub fn generate(g: &mut Generator) -> String {
                     }
                 }
                 2 => {
-                    let id = g.pick(&ids).to_owned();
+                    let id = g.pick(&all).to_owned();
                     let _ = writeln!(body, "change {id}");
                 }
                 3 if !remotes.is_empty() => {
@@ -119,14 +133,27 @@ pub fn generate(g: &mut Generator) -> String {
                 4 if !remotes.is_empty() => {
                     calm = false;
                     let r = g.pick(&remotes).to_owned();
-                    let id = g.pick(&ids).to_owned();
+                    let id = g.pick(&all).to_owned();
                     let _ = writeln!(body, "fail {r} {id} {}", 1 + g.below(2));
+                }
+                5 if !fetches.is_empty() => {
+                    let f = g.pick(&fetches).to_owned();
+                    let what = ["changes", "gone", "back"][g.below(3)];
+                    // Whether a remote that is down for some lookup answered decides then if
+                    // the fetch can be had at all: that depends on the order of events.
+                    calm &= what == "back";
+                    let _ = writeln!(body, "upstream {f} {what}");
                 }
                 _ => {}
             }
         }
         if g.chance(30) {
             let id = g.pick(&ids).to_owned();
+            let id = if g.chance(20) {
+                g.pick(&all).to_owned()
+            } else {
+                id
+            };
             let _ = writeln!(body, "version after {} change {id}", g.below(6));
         }
         if g.chance(20) {

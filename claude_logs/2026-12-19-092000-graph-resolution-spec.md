@@ -235,3 +235,50 @@ round, then fails what waits as a bug in xin, so the version ends. Checked by br
 starts on purpose: the test then fails at once with that message instead of hanging. The
 simulator gets no second round.]
 
+[Simulator extension: fetch nodes are real `file://` fetches from the world's `upstream/`
+folder; the language gains `fetch`, `upstream <id> changes|gone|back` and `expect fetches`;
+the generator makes up to two fetches. I-2 now covers upstream downloads. A lazy fetch
+hidden by a down remote is now a soft miss. The fuzzer found:
+- seed 65: a checker gap (a soft-missed fetch fetched from a remote counted as unneeded);
+- seed 320: a real bug: a remake was a task of the version that started it, so a new
+  version cancelled it and a job of the new version waiting for its objects failed
+  "cancelled". Remakes now go on across versions, like downloads; the seed-1654 arms are
+  gone, since no version takes a remake over any more. Scenario
+  `remake-outlives-its-version.scn`; also a checker gap for inputs of known inputs' remakes.]
+
+[Fuzz seed 663: a generator mistake (a URL that goes makes results depend on whether a
+down remote answered): such scenarios aren't confluent. 1,000 worlds from 663 pass.]
+
+❯ on Q-23, yes place them where their producers say
+
+[Q-23: a placed job's downloaded outputs go into its store (if writable) and are glued
+home; remakes already placed. Statuses cached/known/fetched carry `into`, recorded as the
+snapshot's `store` (fixing a remote hit recording the remote's name there, which `xin
+check` looked for as an attached store). Objects that come in another's closure go with
+it (fuzz seed 35); the status then says where they are. Simulator: placement in the
+builder and the language (`in <store>`, `expect p in <store>`), property P-1,
+`placed-downloads.scn`; a mutation (downloads at home) is caught by P-1.]
+
+❯ what happens when an url delivers the wrong data for a pinned fetch, but we still have
+  further mirrors in the list? I think it should fail, and it be up to the user to remove the
+  offending url if the other mirrors are still good.
+
+● It already fails (D-88): the first URL that downloads is used, and content that differs
+from the pin is an error, not a reason to try the next. But the hint said "upstream
+changed? `xin lock update` to re-pin", which with mirrors would pin the wrong content: with
+mirrors listed it now says to remove that URL if the others still serve the pinned content.
+Test: a bad first URL before a good mirror fails, naming the first.
+
+[Fuzz seed 2451 (with placement): `forget` took a glue stub a glued object still referred
+to (it scanned only manifests here), and with it the only manifest the project could read:
+the closure broke. Glued objects are referrers now; a trashed stub keeps its manifest here.]
+
+[Fuzz seed 2470: a checker false positive (a later version gave f1 another URL; knowable is
+keyed by IH now). Seed 2959: two jobs make the same object and one uses the other; the one
+asked to make it again waited for itself (the stall net caught it as L-1). Every job that
+makes an object is kept as a maker, and one whose remake waits for the object is passed
+over.]
+
+[Fuzz seed 3890: a checker gap (a wanted fetch superseded mid-download: credited by its
+pinned IH now).]
+

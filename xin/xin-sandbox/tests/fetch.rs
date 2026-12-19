@@ -190,8 +190,34 @@ fn url_mirrors_are_tried_in_order() {
     let s2 = store(tmp.path(), "store2");
     assert!(matches!(
         fetch(&s2, &mut lock, &spec, None).as_context(),
-        Err(FetchError::Mismatch { pinned: true, .. })
+        Err(FetchError::Mismatch {
+            pinned: true,
+            others: true,
+            ..
+        })
     ));
+
+    // The first URL serves other content, a later one the pinned content: still a
+    // mismatch, naming the first; the user takes it out of the list (D-88).
+    fs::create_dir_all(gone.parent().unwrap()).unwrap();
+    fs::write(&gone, "wrong\n").unwrap();
+    fs::write(&archive, "x 1.0\n").unwrap();
+    let e = fetch(&s2, &mut lock, &spec, None).unwrap_err();
+    assert!(
+        matches!(
+            e.current_context(),
+            FetchError::Mismatch { others: true, .. }
+        ),
+        "{e:?}"
+    );
+    let e = e.to_string();
+    assert!(
+        e.contains(&format!("sha256 of file://{}", gone.display()))
+            && e.contains("remove this one")
+            && !e.contains("re-pin"),
+        "{e}"
+    );
+    fs::remove_file(&gone).unwrap();
 
     // None downloads: every URL's failure is named.
     let FetchSpec::Url { mirrors, .. } = &mut spec else {

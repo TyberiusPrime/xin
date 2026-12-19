@@ -1149,6 +1149,27 @@ impl Store {
     /// Works for any user with write access. Returns whether there was an object.
     pub fn trash(&self, oh: &Oh) -> Result<bool> {
         self.drop_reference_record(oh)?;
+        // A glue stub's manifest is in the store it points into: keep a copy here, as for an
+        // object of our own.
+        if !self.manifest_path(oh).exists()
+            && let Some(other) = self.glue_store_root(oh)
+        {
+            for (ext, here) in [
+                ("json", self.manifest_path(oh)),
+                ("tree", self.tree_path(oh)),
+            ] {
+                let from = other
+                    .join("m")
+                    .join(format!("{}.{ext}", oh.digest.sharded_path()));
+                match fs::read(&from) {
+                    Ok(b) => {
+                        self.put_immutable(&here, &b)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(passed(e)),
+                }
+            }
+        }
         self.trash_object(oh)
     }
 
@@ -1200,17 +1221,23 @@ impl Store {
         // over the manifests.
         let mut referrers: BTreeMap<Oh, Vec<Oh>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
         let mut within: BTreeMap<Oh, Vec<Oh>> = BTreeMap::new();
-        for e in crate::keep::sharded_entries(self, "m")? {
-            let name = e.file_name();
-            let Some(d) = name
-                .to_str()
-                .and_then(|n| n.strip_suffix(".json"))
-                .and_then(|hex| Digest::from_hex(hex).ok())
-            else {
-                continue;
-            };
-            let other = Oh::new(d);
-            if !self.has_object(&other) {
+        // The objects here: those with a manifest here, and glue stubs, whose manifest is in
+        // the store they point into (their references count as much).
+        let mut here = BTreeSet::new();
+        for (dir, ext) in [("m", ".json"), ("o", "")] {
+            for e in crate::keep::sharded_entries(self, dir)? {
+                let name = e.file_name();
+                if let Some(d) = name
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(ext))
+                    .and_then(|hex| Digest::from_hex(hex).ok())
+                {
+                    here.insert(Oh::new(d));
+                }
+            }
+        }
+        for other in here {
+            if !self.available(&other) {
                 continue;
             }
             for r in self.refs(&other)? {

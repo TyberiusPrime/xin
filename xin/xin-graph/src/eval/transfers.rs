@@ -12,7 +12,7 @@ use std::sync::mpsc;
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Ih, Oh, Report, Store, StoreError, passed_as};
+use xin_store::{Ih, Oh, Pass, Report, Store, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Done, Queued, Work};
@@ -78,15 +78,20 @@ pub(super) struct Transfers {
     probing: BTreeSet<Oh>,
     /// Per remote: objects waiting for a slot, and downloads running.
     queues: Vec<VecDeque<Oh>>,
+    /// Objects whose producer is placed in an attached store (D-43): downloaded there, and
+    /// glued into the project store (Q-23).
+    placed: HashMap<Oh, String>,
     running: Vec<usize>,
     waiters: HashMap<Oh, Vec<String>>,
     pending: HashMap<String, (After, BTreeSet<Oh>)>,
     stats: BTreeMap<String, Fetched>,
     soft_misses: BTreeMap<String, SoftMisses>,
     /// Objects of known jobs, not here (D-146): the job that makes them again.
-    makers: HashMap<Oh, Maker>,
+    /// Every job that makes an object: jobs with the same outputs make the same objects.
+    makers: HashMap<Oh, Vec<Maker>>,
     /// Jobs asked to run again in this version, by job id.
-    making: HashSet<String>,
+    /// The jobs being made again, each with who asked first (a job, or a remake's key).
+    making: HashMap<String, String>,
     /// Those of them to queue.
     to_make: Vec<Maker>,
     /// Objects a remake should have made and didn't, this version: why. A job that needs one
@@ -104,13 +109,14 @@ impl Transfers {
             asked: HashMap::new(),
             probing: BTreeSet::new(),
             queues: vec![VecDeque::new(); remotes],
+            placed: HashMap::new(),
             running: vec![0; remotes],
             waiters: HashMap::new(),
             pending: HashMap::new(),
             stats: BTreeMap::new(),
             soft_misses: BTreeMap::new(),
             makers: HashMap::new(),
-            making: HashSet::new(),
+            making: HashMap::new(),
             to_make: Vec::new(),
             unmade: HashMap::new(),
         }
@@ -131,8 +137,11 @@ impl Transfers {
             ..r.clone()
         }));
         for oh in outputs.values() {
-            self.makers.insert(*oh, maker.clone());
+            add_maker(self.makers.entry(*oh).or_default(), maker.clone());
             self.producer.entry(*oh).or_insert(r.ih);
+            if let Some(name) = &r.store {
+                self.placed.insert(*oh, name.clone());
+            }
         }
     }
 
@@ -194,20 +203,34 @@ impl Transfers {
             self.probing.insert(oh);
             return true;
         }
-        if let Some(maker) = self.makers.get(&oh) {
-            if self.making.insert(maker.id().to_owned()) {
-                let mut m = maker.clone();
-                if let Maker::Build(r) = &mut m
-                    && let Some((_, b)) = &mut r.remake
-                {
-                    b.clear();
-                    b.push_str(remake_of(by).unwrap_or(by));
-                }
-                self.to_make.push(m);
-            }
-            return true;
+        // A job whose remake waits, directly or through others, for this one can't make it:
+        // it would wait for itself (several jobs can make the same object).
+        let mut above = HashSet::new();
+        let mut key = by;
+        while let Some(j) = remake_of(key)
+            && above.insert(j)
+        {
+            key = self.making.get(j).map_or("", String::as_str);
         }
-        false
+        let Some(maker) = self
+            .makers
+            .get(&oh)
+            .and_then(|ms| ms.iter().find(|m| !above.contains(m.id())))
+        else {
+            return false;
+        };
+        if !self.making.contains_key(maker.id()) {
+            self.making.insert(maker.id().to_owned(), by.to_owned());
+            let mut m = maker.clone();
+            if let Maker::Build(r) = &mut m
+                && let Some((_, b)) = &mut r.remake
+            {
+                b.clear();
+                b.push_str(remake_of(by).unwrap_or(by));
+            }
+            self.to_make.push(m);
+        }
+        true
     }
 
     /// The IHs to ask the remotes for now, each with the number of remotes asked for it
@@ -304,7 +327,10 @@ impl Transfers {
 
     /// Keep the makers of objects whose job `keep` says (a new version, D-53).
     pub(super) fn keep_makers(&mut self, keep: impl Fn(&str) -> bool) {
-        self.makers.retain(|_, m| keep(m.id()));
+        self.makers.retain(|_, ms| {
+            ms.retain(|m| keep(m.id()));
+            !ms.is_empty()
+        });
     }
 
     /// A new version was taken (D-53): nobody waits any more; downloads go on.
@@ -447,8 +473,30 @@ impl Transfers {
             {
                 self.running[i] += 1;
                 let tx = tx.clone();
+                // Where its producer is placed, if we can write there (else at home).
+                let into = self
+                    .placed
+                    .get(&oh)
+                    .and_then(|name| cx.attached.iter().find(|(n, _)| n == name))
+                    .map(|(_, s)| s)
+                    .filter(|s| s.writable());
                 tasks.push(Box::new(move || {
-                    let result = remote.fetch_closure(cx.store, oh);
+                    let result = match into {
+                        None => remote.fetch_closure(cx.store, oh),
+                        Some(s) => remote.fetch_closure(s, oh).and_then(|f| {
+                            if cx.store.glue_closure(s, &[oh]).pass()? {
+                                return Ok(f);
+                            }
+                            // Its GC took it as it came: the next source.
+                            Err(Report::new(FetchError::Remote {
+                                name: remote.name().to_owned(),
+                                why: format!(
+                                    "{oh} left {} before it was glued in",
+                                    s.root().display()
+                                ),
+                            }))
+                        }),
+                    };
                     let _ = tx.send(Done::Download {
                         oh,
                         remote: i,
@@ -510,6 +558,7 @@ impl Transfers {
     pub(super) fn expected_of(&self, id: &str) -> BTreeMap<String, Oh> {
         self.makers
             .values()
+            .flatten()
             .find(|m| m.id() == id)
             .map(Maker::expected)
             .unwrap_or_default()
@@ -518,8 +567,8 @@ impl Transfers {
     /// A pinned fetch known without its bytes (D-146): downloading it again gives `oh`, and
     /// its IH is what a remote is asked for it.
     pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: Oh) {
-        self.makers.insert(
-            oh,
+        add_maker(
+            self.makers.entry(oh).or_default(),
             Maker::Fetch {
                 id: id.to_owned(),
                 expected: oh,
@@ -557,6 +606,14 @@ impl Transfers {
             }
         }
         go_on
+    }
+}
+
+/// `m` is (also) a maker: once per job, the latest kept.
+fn add_maker(ms: &mut Vec<Maker>, m: Maker) {
+    match ms.iter_mut().find(|o| o.id() == m.id()) {
+        Some(o) => *o = m,
+        None => ms.push(m),
     }
 }
 

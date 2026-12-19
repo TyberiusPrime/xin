@@ -182,6 +182,9 @@ pub(super) struct Engine<'a, 'f> {
     task_started: HashMap<u64, Instant>,
     next_task: u64,
     cancels: HashMap<u64, Arc<AtomicBool>>,
+    /// Running remakes (D-146): not a version's tasks. Like downloads they serve whoever
+    /// waits for their objects, so a new version neither cancels nor takes them over.
+    remakes: HashMap<u64, String>,
     /// Stops starting new work; running jobs finish, then it is returned.
     fatal: Option<Report<EvalError>>,
     transfers: Transfers,
@@ -285,6 +288,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             task_started: HashMap::new(),
             next_task: 0,
             cancels: HashMap::new(),
+            remakes: HashMap::new(),
             fatal: None,
             transfers: Transfers::new(cx.remotes.len()),
             retried: BTreeSet::new(),
@@ -446,7 +450,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         let mut cancelled = std::mem::take(&mut self.ended_interrupted);
-        for (task, id) in self.run.tasks.drain() {
+        for (task, id) in self.run.tasks.drain().chain(self.remakes.drain()) {
             if let Some(c) = self.cancels.get(&task) {
                 c.store(true, Ordering::Relaxed);
                 cancelled.push(id);
@@ -629,10 +633,12 @@ impl<'a, 'f> Engine<'a, 'f> {
                 }
             }
         }
+        let mut down = vec![];
         if found.is_none() {
             for (i, remote) in cx.remotes.iter().enumerate() {
                 let answer = remote.lookup_many(&[ih]);
-                if answer.down.is_some() {
+                if let Some(why) = answer.down {
+                    down.push((remote.name().to_owned(), why));
                     continue;
                 }
                 self.transfers.answered(i, &[ih], &answer);
@@ -645,13 +651,24 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
         }
         let Some((oh, from)) = found else {
+            // Downloaded, though a remote that was down might have known it: as a build that
+            // runs for that reason, a soft miss.
+            for (name, why) in down {
+                self.transfers.soft_miss(name, why, &[id.to_owned()]);
+            }
             return Ok(None);
         };
         cx.store.put_recipe(&spec.identity(&pin)).pass()?;
         self.transfers.can_fetch(id, ih, oh);
         let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
         Ok(Some((
-            Status::Cached { ih, outputs, from },
+            // Not placed: downloaded again, its bytes go to the project store.
+            Status::Cached {
+                ih,
+                outputs,
+                from,
+                into: None,
+            },
             Some([("out".to_owned(), Ref::Object(oh))].into()),
         )))
     }
@@ -967,7 +984,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         let forbidden = self.forbidden;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancels.insert(task, cancel.clone());
-        self.run.tasks.insert(task, r.id.clone());
+        if r.remake.is_some() {
+            self.remakes.insert(task, r.id.clone());
+        } else {
+            self.run.tasks.insert(task, r.id.clone());
+        }
         let snapshot = self.run.version.snapshot;
         let tx = self.tx.clone();
         self.spawn(scope, move || {
@@ -1024,7 +1045,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.run.reported = true;
         let e = self
             .run
-            .evaluation(self.cx.store, &mut self.transfers, false);
+            .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
@@ -1040,9 +1061,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return false;
         };
         self.run.reported = true;
-        let mut e = self
-            .run
-            .evaluation(self.cx.store, &mut self.transfers, false);
+        let mut e =
+            self.run
+                .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
         e.interrupted = true;
         e.cancelled = cancelled;
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
@@ -1063,9 +1084,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
-        let mut e = self
-            .run
-            .evaluation(self.cx.store, &mut self.transfers, false);
+        let mut e =
+            self.run
+                .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
@@ -1332,10 +1353,15 @@ impl<'a, 'f> Engine<'a, 'f> {
         expected: BTreeMap<String, Oh>,
         by: String,
     ) {
-        let ours = self.run.tasks.remove(&task).is_some();
-        let (status, value) = match &result {
-            Ok((s, v)) => (Some(s.clone()), v.clone()),
-            Err(_) => (None, None),
+        self.remakes.remove(&task);
+        // The job of this version, if it has the remake's IH (as it was evaluated, or as a new
+        // version took its status over): the remake was its.
+        let ours = |ih: &Ih| {
+            self.run.sched.ihs.get(id) == Some(ih)
+                || matches!(
+                    self.run.sched.statuses.get(id),
+                    Some(Status::Cached { ih: i, .. } | Status::Known { ih: i, .. }) if i == ih
+                )
         };
         let built = match &result {
             Ok((
@@ -1348,7 +1374,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     ..
                 },
                 _,
-            )) if ours => Some(Status::Built {
+            )) if ours(ih) => Some(Status::Built {
                 ih: *ih,
                 outputs: outputs.clone(),
                 claim: claim.clone(),
@@ -1373,22 +1399,13 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             self.proceed(wid, after);
         }
-        match (settled, built) {
-            // Settled before, as a hit: now it was made again.
-            (false, Some(s)) if self.run.sched.statuses.contains_key(id) => {
-                (self.on.progress)(id, &s);
-                self.run.sched.statuses.insert(id.to_owned(), s);
-            }
-            // A new version took the running remake over with the job (D-53), and nothing
-            // settled the job in it: this does.
-            (false, Some(s)) => self.finish(id.to_owned(), s, value),
-            // …and it failed: so did the job.
-            (false, None) if ours && !self.run.sched.statuses.contains_key(id) => {
-                if let Some(s) = status {
-                    self.finish(id.to_owned(), s, value);
-                }
-            }
-            _ => {}
+        // Settled before, as a hit: now it was made again. (Not settled yet: it settles from
+        // its lookup, its outputs now here.)
+        if let (false, Some(s)) = (settled, built)
+            && self.run.sched.statuses.contains_key(id)
+        {
+            (self.on.progress)(id, &s);
+            self.run.sched.statuses.insert(id.to_owned(), s);
         }
     }
 
@@ -1446,7 +1463,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.transfers.keep_makers(|id| statuses.contains_key(id));
         self.retried.clear();
         if !old.reported {
-            let mut e = old.evaluation(self.cx.store, &mut self.transfers, true);
+            let mut e = old.evaluation(self.cx.store, self.cx.attached, &mut self.transfers, true);
             e.cancelled = cancelled;
             if let Err(e) = deliver(&mut self.lock, self.on.done, &old.version, e) {
                 self.fatal = Some(e);

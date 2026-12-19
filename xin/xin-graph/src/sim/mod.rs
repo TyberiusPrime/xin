@@ -166,10 +166,17 @@ impl Builder for SimBuilder {
             .cloned()
             .unwrap_or_default();
         let mut tail = String::new();
+        let mut refs = vec![];
         for name in &script.refs {
             if let Some(Input::One(Ref::Object(oh))) = job.inputs.get(name) {
                 tail.push_str(&format!("ref {}\n", oh.digest.to_hex()));
+                refs.push(*oh);
             }
+        }
+        // Placed (D-43): as the sandbox does, what the outputs refer to goes along.
+        let placed = target.header().store_id != store.header().store_id;
+        if placed {
+            target.copy_closure_from(store, refs).pass()?;
         }
         let candidates = store
             .closure(inputs.iter().copied())
@@ -203,6 +210,15 @@ impl Builder for SimBuilder {
             outputs.insert(name.clone(), committed.oh);
         }
         let claim = target.claim(&ih, &outputs, None).pass()?;
+        if placed
+            && !store
+                .glue_closure(target, &outputs.values().copied().collect::<Vec<_>>())
+                .pass()?
+        {
+            return Err(Report::new(ExecError::Invalid(
+                "placed outputs vanished".into(),
+            )));
+        }
         Ok(outcome(ih, BuildStatus::Built { outputs, claim }))
     }
 
@@ -373,6 +389,11 @@ pub struct Outcomes {
     pub versions: Vec<(Version, Evaluation)>,
     /// Statuses as `progress` saw them, in order.
     pub progress: Vec<(String, Status)>,
+    /// The pinned fetches of the first version: job → IH, and whether some tier knew it
+    /// before the run (a realisation in the project store or an attached store, or on a
+    /// remote with its object). Only those may stay known without being downloaded (I-2);
+    /// compared by IH, as a later version may give the same job another URL.
+    pub knowable: BTreeMap<String, (Ih, bool)>,
 }
 
 fn init(dir: &Path) -> Result<Store, Report<StoreError>> {
@@ -444,6 +465,7 @@ impl World {
             interrupt: None,
             drain: None,
         };
+        let knowable = self.knowable(store, &first.graph, &lock, attached, &tiers)?;
         let mut versions = vec![];
         let mut progress = vec![];
         simulate(
@@ -457,7 +479,46 @@ impl World {
                 Ok(())
             },
         )?;
-        Ok(Outcomes { versions, progress })
+        Ok(Outcomes {
+            versions,
+            progress,
+            knowable,
+        })
+    }
+
+    /// See [`Outcomes::knowable`].
+    fn knowable(
+        &self,
+        store: &Store,
+        graph: &Graph,
+        lock: &Path,
+        attached: &[(String, Store)],
+        tiers: &[&dyn RemoteTier],
+    ) -> Result<BTreeMap<String, (Ih, bool)>, Report<EvalError>> {
+        let lock = xin_store::LockFile::load(lock).pass()?;
+        let mut out = BTreeMap::new();
+        for (id, node) in &graph.nodes {
+            let crate::format::Node::Fetch(spec) = node else {
+                continue;
+            };
+            let Some(pin) = xin_sandbox::fetch::pin_of(&lock, spec).ok().flatten() else {
+                continue;
+            };
+            let ih = xin_sandbox::fetch::ih_of(spec, &pin);
+            let mut known = store.lookup(&ih).pass()?.is_some();
+            for (_, s) in attached {
+                known |= s.lookup(&ih).pass()?.is_some();
+            }
+            for r in &self.remotes {
+                if tiers.iter().any(|t| t.name() == r.name)
+                    && let Some(real) = r.store.lookup(&ih).pass()?
+                {
+                    known |= real.outputs.values().all(|oh| r.store.available(oh));
+                }
+            }
+            out.insert(id.clone(), (ih, known));
+        }
+        Ok(out)
     }
 
     /// Evaluate `graph` (its `targets`, or all) in the world's project store.
@@ -518,6 +579,35 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
             }
         }
     }
+    // P-1 (Q-23): the bytes of a job placed in an attached store are there, whether built,
+    // downloaded or made again.
+    if let Some((_, e)) = out.versions.last() {
+        for (id, s) in &e.nodes {
+            let (Status::Cached {
+                into: Some(name),
+                outputs,
+                ..
+            }
+            | Status::Built {
+                into: Some(name),
+                outputs,
+                ..
+            }) = s
+            else {
+                continue;
+            };
+            let Some((_, st)) = world.attached.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            for oh in outputs.values() {
+                if world.store.available(oh) && !st.has_object(oh) {
+                    wrong.push(format!(
+                        "P-1: {id} is placed in {name}, but its {oh} isn't there"
+                    ));
+                }
+            }
+        }
+    }
     // I-1: a build ran only with its inputs here.
     for r in world.builder.runs() {
         if !r.absent.is_empty() {
@@ -528,10 +618,10 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
         }
     }
     // I-3: an object is downloaded (successfully) once.
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     for r in &world.remotes {
         for oh in r.downloaded() {
-            if !seen.insert(oh) {
+            if seen.insert(oh, r.name.as_str()).is_some() {
                 wrong.push(format!("I-3: {oh} was downloaded twice"));
             }
         }
@@ -564,6 +654,7 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
                     | Status::Built { outputs, .. } => {
                         Some(outputs.values().copied().collect::<Vec<_>>())
                     }
+                    Status::Fetched { oh, .. } => Some(vec![*oh]),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -574,7 +665,13 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
             }
             // A wanted remote hit of a superseded version may have been downloading: its
             // outputs are those of its IH, where the remotes have it.
-            if let Status::Superseded { ih: Some(ih) } = s
+            // A fetch has no IH in its status: a pinned one's is known.
+            let ih = match s {
+                Status::Superseded { ih: Some(ih) } => Some(*ih),
+                Status::Superseded { ih: None } => out.knowable.get(id).map(|(ih, _)| *ih),
+                _ => None,
+            };
+            if let Some(ih) = &ih
                 && wanted.contains(id.as_str())
             {
                 for r in &world.remotes {
@@ -586,11 +683,40 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
             // A job of a superseded version that didn't finish may have missed: its inputs
             // were demanded, and their downloads go on (D-53). So were a failed job's: it
             // ran, or failed waiting for one of them while the others came.
+            // An input that was known only had to be made again for it, which demanded its
+            // own inputs, and so on (D-146).
             if matches!(s, Status::Superseded { .. } | Status::Failed { .. }) {
-                for d in v.graph.nodes[id].deps() {
+                let mut todo: Vec<&str> = v.graph.nodes[id].deps().into_iter().collect();
+                let mut done = BTreeSet::new();
+                while let Some(d) = todo.pop() {
+                    if !done.insert(d) {
+                        continue;
+                    }
                     needed.extend(outputs_of(d));
+                    let known = e
+                        .nodes
+                        .iter()
+                        .any(|(i, s)| i == d && matches!(s, Status::Known { .. }));
+                    if known {
+                        todo.extend(v.graph.nodes[d].deps());
+                    }
                 }
             }
+        }
+    }
+    // A fetch that missed because a remote was down is fetched, as a build in its place
+    // runs: from our remotes first (resolution spec O-6), so what that downloads is needed.
+    let soft: BTreeSet<&str> = out
+        .versions
+        .iter()
+        .flat_map(|(_, e)| e.soft_misses.values().flat_map(|m| &m.jobs))
+        .map(String::as_str)
+        .collect();
+    for (id, s) in &out.progress {
+        if soft.contains(id.as_str())
+            && let Status::Fetched { oh, .. } = s
+        {
+            needed.insert(*oh);
         }
     }
     // The closure of what is here (an object that never came has no manifest here).
@@ -606,12 +732,52 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
         }
     };
     closure.extend(needed.iter().copied());
-    for oh in &seen {
+    for (oh, remote) in &seen {
         if !closure.contains(oh) {
-            wrong.push(format!("I-2: {oh} was downloaded, but nothing needed it"));
+            // Whose output it is, as the run reported it.
+            let whose: BTreeSet<String> = out
+                .progress
+                .iter()
+                .filter(|(_, s)| outputs(s).values().any(|o| o == oh))
+                .map(|(id, s)| format!("{id} ({})", s.state()))
+                .collect();
+            wrong.push(format!(
+                "I-2: {oh} was downloaded from {remote}, but nothing needed it (an output of {whose:?})"
+            ));
+        }
+    }
+    // …and so was what came from upstream: a pinned fetch some tier knew is downloaded only
+    // when needed (D-146).
+    let knowable: BTreeSet<Ih> = out
+        .knowable
+        .values()
+        .filter(|(_, known)| *known)
+        .map(|(ih, _)| *ih)
+        .collect();
+    for (id, ih, oh) in upstream_downloads(out) {
+        if knowable.contains(&ih) && !closure.contains(&oh) {
+            wrong.push(format!(
+                "I-2: {id} was downloaded from upstream, but nothing needed it"
+            ));
         }
     }
     wrong
+}
+
+/// The fetches a run downloaded from their URLs (pinned or not): job, IH, what they gave.
+pub fn upstream_downloads(out: &Outcomes) -> BTreeSet<(String, Ih, Oh)> {
+    out.progress
+        .iter()
+        .filter_map(|(id, s)| match s {
+            Status::Fetched {
+                oh,
+                ih,
+                how: xin_sandbox::fetch::How::Downloaded | xin_sandbox::fetch::How::Pinned,
+                ..
+            } => Some((id.clone(), *ih, *oh)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The result of a run, to compare runs (C-1): per job of the last version, whether it
@@ -622,19 +788,21 @@ pub fn results(out: &Outcomes) -> BTreeMap<String, (bool, BTreeMap<String, Oh>)>
     };
     e.nodes
         .iter()
-        .map(|(id, s)| {
-            let outputs = match s {
-                Status::Cached { outputs, .. }
-                | Status::Known { outputs, .. }
-                | Status::Built { outputs, .. }
-                | Status::Placed { outputs, .. } => outputs.clone(),
-                Status::Ingested { oh, .. }
-                | Status::Written { oh, .. }
-                | Status::Referenced { oh, .. }
-                | Status::Fetched { oh, .. } => [("out".to_owned(), *oh)].into(),
-                _ => BTreeMap::new(),
-            };
-            (id.clone(), (s.ok(), outputs))
-        })
+        .map(|(id, s)| (id.clone(), (s.ok(), outputs(s))))
         .collect()
+}
+
+/// A status's outputs.
+fn outputs(s: &Status) -> BTreeMap<String, Oh> {
+    match s {
+        Status::Cached { outputs, .. }
+        | Status::Known { outputs, .. }
+        | Status::Built { outputs, .. }
+        | Status::Placed { outputs, .. } => outputs.clone(),
+        Status::Ingested { oh, .. }
+        | Status::Written { oh, .. }
+        | Status::Referenced { oh, .. }
+        | Status::Fetched { oh, .. } => [("out".to_owned(), *oh)].into(),
+        _ => BTreeMap::new(),
+    }
 }

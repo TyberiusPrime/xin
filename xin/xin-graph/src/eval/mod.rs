@@ -71,28 +71,36 @@ pub enum Status {
         path: NixPath,
         how: How,
     },
-    /// `from`: the attached store it was glued in from (D-42).
+    /// `from`: the attached store it was glued in from (D-42), or the remote it came from
+    /// (D-146). `into`: the attached store its bytes are in (`None`: the project store).
     Fetched {
         oh: Oh,
         ih: Ih,
         how: xin_sandbox::fetch::How,
         pin: String,
         from: Option<String>,
+        into: Option<String>,
     },
     /// A realisation existed and all its outputs are present; `from` names the attached
-    /// store it was found in (its outputs are glued into the project store, D-42).
+    /// store or remote it was found in (an attached store's outputs are glued into the
+    /// project store, D-42). `into`: the attached store the bytes are in (`None`: the
+    /// project store): where they were found, or, downloaded or made again, where the job
+    /// is placed (D-43, D-146).
     Cached {
         ih: Ih,
         outputs: BTreeMap<String, Oh>,
         from: Option<String>,
+        into: Option<String>,
     },
     /// A realisation existed, and its outputs are not all here at the version's end (D-146,
     /// Q-22): nothing needed their bytes. `from`: the attached store or remote that has the
-    /// realisation (`None`: the project store, its outputs collected). A success.
+    /// realisation (`None`: the project store, its outputs collected). `into`: where its
+    /// bytes would go, if needed: where the job is placed (D-43). A success.
     Known {
         ih: Ih,
         outputs: BTreeMap<String, Oh>,
         from: Option<String>,
+        into: Option<String>,
     },
     /// `into`: the attached store the outputs were placed into (D-43).
     /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
@@ -171,8 +179,11 @@ impl Status {
                 how: xin_store::Ingested::Glued { from },
                 ..
             } => Some(from),
-            Status::Fetched { from, .. } | Status::Cached { from, .. } => from.as_deref(),
-            Status::Built { into, .. } | Status::Placed { into, .. } => into.as_deref(),
+            Status::Fetched { into, .. }
+            | Status::Cached { into, .. }
+            | Status::Known { into, .. }
+            | Status::Built { into, .. }
+            | Status::Placed { into, .. } => into.as_deref(),
             _ => None,
         }
     }

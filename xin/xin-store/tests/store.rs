@@ -1452,6 +1452,38 @@ fn protect_waits_for_a_running_gc() {
     assert_eq!(roots, vec![format!("{oh}\n"); 2]);
 }
 
+/// D-146: glued objects count as referrers for `forget`, and a forgotten stub keeps its
+/// manifest here (it lived in the store the stub pointed into), as an object of our own does.
+#[test]
+fn forget_sees_glue_stubs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = shared_store(tmp.path());
+    let project = Store::init(&tmp.path().join("proj/.xin/store"), InitOptions::default()).unwrap();
+    let dep = commit_with_refs(&shared, "dep", &[]);
+    let user = commit_with_refs(&shared, "user", &[dep]);
+    assert!(project.glue_closure(&shared, &[user]).unwrap());
+    assert!(project.is_glue(&dep) && project.is_glue(&user));
+    let set = |ids: &[Oh]| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<Oh>>()
+    };
+
+    // The glued user still refers to dep: dep stays.
+    assert_eq!(
+        project.forget(&set(&[dep]), false, false).unwrap()[&dep],
+        vec![user]
+    );
+    assert!(project.available(&dep));
+
+    // The user goes: its manifest stays here, so its references are still known.
+    let done = project.forget(&set(&[user]), false, false).unwrap();
+    assert!(done[&user].is_empty(), "{done:?}");
+    assert!(!project.available(&user));
+    assert_eq!(project.refs(&user).unwrap(), vec![dep]);
+    assert!(project.manifest_path(&user).exists());
+}
+
 #[test]
 fn a_commit_replaces_a_glue_stub() {
     let tmp = tempfile::tempdir().unwrap();

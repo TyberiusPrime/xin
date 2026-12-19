@@ -916,13 +916,17 @@ impl Progress<'_> {
         // A hit whose outputs aren't here (now) is known (D-146), also as it settles.
         let known;
         let st = match st {
-            Status::Cached { ih, outputs, from }
-                if !outputs.values().all(|oh| store.available(oh)) =>
-            {
+            Status::Cached {
+                ih,
+                outputs,
+                from,
+                into,
+            } if !outputs.values().all(|oh| store.available(oh)) => {
                 known = Status::Known {
                     ih: *ih,
                     outputs: outputs.clone(),
                     from: from.clone(),
+                    into: into.clone(),
                 };
                 &known
             }
@@ -1334,6 +1338,7 @@ mod tests {
             ih,
             outputs: Default::default(),
             from: from.map(str::to_owned),
+            into: None,
         };
         assert!(unremarkable(&cached(None)));
         assert!(!unremarkable(&cached(Some("shared"))));

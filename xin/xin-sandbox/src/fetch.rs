@@ -40,16 +40,33 @@ pub enum FetchError {
     // The command, then its error on lines of their own: it is shown as a job's failure.
     #[error("`{cmd}`\n{stderr}")]
     Failed { cmd: String, stderr: String },
-    #[error("{what}: expected {expected}, got {got}{}", if *pinned { " (pinned in xin.lock: upstream changed? `xin lock update <job>` to re-pin)" } else { "" })]
+    #[error("{what}: expected {expected}, got {got}{}", mismatch_hint(*pinned, *others))]
     Mismatch {
         what: String,
         expected: String,
         got: String,
         pinned: bool,
+        /// Other URLs (mirrors, D-88) are listed: they aren't tried, as content that differs
+        /// from the pin is an error, but they may still serve it.
+        others: bool,
     },
 }
 
 type Result<T, E = Report<FetchError>> = std::result::Result<T, E>;
+
+/// What to do about a mismatch: a mirror that serves other content is taken out of the list
+/// by hand (D-88); re-pinning would pin that content.
+fn mismatch_hint(pinned: bool, others: bool) -> &'static str {
+    match (pinned, others) {
+        (_, true) => {
+            " (this URL serves other content, which isn't a reason to try the next: if another URL in the list still serves the pinned content, remove this one)"
+        }
+        (true, false) => {
+            " (pinned in xin.lock: upstream changed? `xin lock update <job>` to re-pin)"
+        }
+        (false, false) => "",
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -737,6 +754,7 @@ fn download(
                     expected: exp.to_owned(),
                     got,
                     pinned: from_lock,
+                    others: !mirrors.is_empty(),
                 }));
             }
             match unpack {
@@ -830,6 +848,7 @@ fn download(
                     expected: commit,
                     got: head,
                     pinned: from_lock,
+                    others: false,
                 }));
             }
             if *submodules {

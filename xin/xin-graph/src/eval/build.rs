@@ -35,6 +35,9 @@ pub(super) struct Ready {
     /// An ephemeral job run again because a job that uses it has to run (D-115): the
     /// outputs it is expected to make, and the first job that needed them.
     pub(super) remake: Option<(BTreeMap<String, Oh>, String)>,
+    /// The attached store it is placed in (`meta.store`, D-43): where its outputs go, built,
+    /// downloaded or made again (D-146).
+    pub(super) store: Option<String>,
 }
 
 impl Ready {

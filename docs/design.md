@@ -1262,7 +1262,8 @@ of IH (D-2).
 - **Changing `meta.store` moves nothing by itself;** `xin store locations` verifies and fixes (D-45).
 - **Snapshots record where each job's outputs are:** `store` in every job entry with outputs,
   the store's name or null for the project store (built into, or found in, D-38).
-- **Only a build places.** A result that already exists (in the project store or an attached
+- **Only a build places, and demanded bytes** (Q-23, D-146): a result whose bytes are
+  downloaded or made again goes where its job is placed. A result that already exists (in the project store or an attached
   one) is used where it is; placement doesn't move it.
 - **The job runs as usual** against the project store: inputs, mounts, logs, execution
   record and a failed attempt all live there (`xin job log`, `xin job enter` work unchanged;
@@ -2687,7 +2688,9 @@ later (a new store, a GC'd object) must find the file where it is now. Nix's `fe
   Python: `xin.fetch(id, url=[…])`.
 - **Tried in order:** the first that downloads is used. A download whose content differs
   from the pin is a mismatch, as for one URL: a mirror with other content is an error, not
-  skipped. When none downloads, the error lists every URL's failure.
+  skipped. When none downloads, the error lists every URL's failure. With mirrors, the
+  error names the URL and says to remove it from the list if the others still serve the
+  pinned content, not to re-pin (which would pin the wrong content).
 - **Identity and lock:** the identity is the content (D-17), as before. The lock key is the
   first URL only: adding or reordering mirrors keeps the pin.
 
@@ -4220,9 +4223,9 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-21~~ GC keeps the manifests of the objects it collects; `xin store prune` removes those of
   absent objects no kept snapshot needs (D-146).
 - ~~Q-22~~ A node whose outputs are known but not here at the version's end is `known` (D-146).
-- **Q-23. Where demanded bytes go** (D-146): proposed, where their producer is placed (D-43):
+- **Q-23. Where demanded bytes go** (D-146): decided, where their producer is placed (D-43):
   the project store, or the job's `store`, for downloads and remakes alike, so an attached
-  store that GC emptied fills again.
+  store that GC emptied fills again. Implemented (D-146).
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
@@ -4551,6 +4554,31 @@ remotes have one integration test.
 - **Fetches and downloads start last in the evaluator's round**, after lookups, probes and
   remakes have queued theirs: starting them earlier left one queued with nothing running,
   and without fork hosts or an interrupt flag the loop then waited for good.
+- **Remakes outlive the version that started them**, as downloads do (D-53): they serve
+  whoever waits for their objects, which are content-addressed, so a new version neither
+  cancels nor takes them over. The job is reported `built` again by the version whose job
+  has the remake's IH. An interrupt still cancels them.
+- **A lazy fetch that a down remote hid is a soft miss**, as a build is: it is fetched (our
+  remotes first), and the remote shows in the soft misses.
+- **Demanded bytes go where their producer is placed** (Q-23, D-43): a placed job's outputs,
+  downloaded, go into its store (if we can write there; else the project store) and are
+  glued into the project store; made again, they go there as any placed build's do. An
+  object that comes in another object's closure goes with that closure. Statuses `cached`,
+  `known` and `fetched` carry `into`, the store their bytes are in (or go to), and snapshots
+  record that as the job's `store`: before, a remote hit recorded the remote's name there,
+  which `xin check` then looked for as an attached store. (A remote hit isn't claimed
+  locally, so `xin check` still finds no result for one.) Simulator: `node p <- a in
+  shared`, `expect p in shared`, property P-1, `placed-downloads.scn`.
+- **Glue stubs in `forget` and GC's trash:** `forget` found referrers among objects with a
+  manifest here only, so it removed an object a glued one still referred to; glued objects
+  are referrers now. A trashed stub keeps a copy of its manifest here (it lived in the store
+  the stub pointed into), as an object of our own keeps its manifest (fuzz seed 2451,
+  `forget-glued.scn`).
+- **Every job that makes an object is a maker:** jobs with the same outputs make the same
+  objects, and one whose remake waits for the object (directly or through other remakes)
+  can't make it. Such a maker is passed over for the next; with only one maker, it is
+  skipped and the jobs waiting fail. Before, the last one registered was asked, and could
+  wait for itself (fuzz seed 2959, `same-object-two-makers.scn`, caught by the stall net).
 - **A stalled loop fails instead of hanging**: when nothing runs, work waits to start and no
   delay will end, no message would ever come. The loop takes one more round (to start what
   was queued late); if that starts nothing, the waiting work fails as a bug in xin, and what
@@ -4559,4 +4587,4 @@ remotes have one integration test.
 - Implemented: all of the above. `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
   --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
   manifest removes it (a stub reads its manifest from the other store).
-- Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).
+- Q-23, placement of demanded bytes: decided and implemented (where their producer is placed).

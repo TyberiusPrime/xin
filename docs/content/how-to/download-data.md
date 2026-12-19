@@ -39,6 +39,10 @@ pkg = xin.fetch("src/pkg", url=[
 They're tried in order until one downloads; the pin holds for all of them. The URLs aren't
 part of the data's identity: moving to another mirror with the same content changes nothing.
 
+A URL that downloads other content than the pin fails the download: the next one isn't
+tried, as a mirror that serves something else is worth knowing about. The error names the
+URL; if the others still serve the pinned content, take it out of the list.
+
 ## A server that turns xin away
 
 xin says it is `xin/<version>`. Some servers refuse that, or want a header a browser would

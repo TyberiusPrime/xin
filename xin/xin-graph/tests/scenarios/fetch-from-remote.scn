@@ -1,0 +1,23 @@
+# D-146, resolution spec O-6: a pinned fetch comes from our remotes before upstream, which
+# bitrots. lab fetched f (and pinned it); here f is known from lab, and when b must run,
+# f's bytes come from lab, though its URL is gone.
+seeds 5
+confluent
+fetch f
+node b <- f
+remote lab
+fill lab
+upstream f gone
+run
+expect ok
+expect f known from lab
+expect b cached from lab
+expect fetches 0
+
+change b
+run
+expect ok
+expect b built
+expect f cached from lab
+expect downloads lab 1
+expect fetches 0

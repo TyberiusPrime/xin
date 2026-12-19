@@ -1,0 +1,22 @@
+# Fuzz seed 2451: n1, placed in a0, refers to f0; its closure is glued in from a0, f0 as a
+# stub. `trash f0` (as `xin store forget`) took that stub, though the glued n1 still refers
+# to it (forget saw only objects with a manifest here), and with it the only manifest the
+# project could read for f0: n1's closure couldn't be read. Glued objects are referrers now,
+# and a forgotten stub keeps its manifest here.
+seeds 3
+fetch f0
+node n0
+job n0 fails
+node n1 <- f0 in a0
+job n1 ok refs f0
+remote r0
+remote r1
+attach a0
+change n1
+fill r1
+down r1 from 2
+version after 2 change n0
+run
+trash f0
+fail r0 n1 1
+run

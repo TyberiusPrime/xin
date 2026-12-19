@@ -1,0 +1,40 @@
+# Q-23 (D-146): demanded bytes go where their producer is placed. p is placed in the
+# attached store shared; known from lab, its bytes are downloaded into shared when u must
+# run, and glued into the project store. After shared's GC took them, the same again.
+# (P-1 checks every run: a placed job's bytes are in its store.)
+seeds 5
+confluent
+node a
+node p <- a in shared
+node u <- p
+attach shared
+remote lab
+fill lab
+run
+expect ok
+expect u cached from lab
+expect p known from lab
+expect downloads lab 1
+
+change u
+run
+expect ok
+expect u built
+expect p cached from lab
+expect downloads lab 1
+
+# Glued in from shared now: the snapshot says its bytes are there.
+change u
+run
+expect ok
+expect p in shared
+expect downloads lab 0
+
+trash p in shared
+trash p
+change u
+run
+expect ok
+expect u built
+expect p cached from lab
+expect downloads lab 1

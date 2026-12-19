@@ -1,5 +1,6 @@
 //! Scenarios: a small language for simulated evaluations (resolution spec, Part IV). A
-//! scenario is a graph of build nodes over a literal base, and steps that set up the world,
+//! scenario is a graph of build and fetch nodes over a literal base, and steps that set up
+//! the world,
 //! evaluate, and say what must come out. It runs once per seed, each time in a fresh world;
 //! every evaluation is checked against the spec's properties ([`super::check`]).
 //!
@@ -11,6 +12,11 @@
 //! node a                        # a build node; its script is its id
 //! node b <- a                   # b's input `a` is a's output
 //! node e <- a ephemeral         # D-115
+//! node p <- a in shared         # placed in the attached store `shared` (D-43)
+//! fetch f                       # a fetch node: a `file://` URL in the world's upstream
+//!                               # folder, pinned in the lock when first fetched
+//! node c <- f                   # builds take fetches as inputs
+//! upstream f changes            # f's URL serves other content (also: gone, back)
 //! job b refs a                  # b's outputs refer to its input `a` (closures)
 //! job c fails                   # also: ok, differs, fixed <text>; `refs` after any
 //! remote lab                    # a remote, asked after the others
@@ -23,7 +29,8 @@
 //! down lab 0                    # lab is down for its lookup 0 (counted from 0)
 //! down lab from 2               # …from its lookup 2 on
 //! fail lab c 2                  # the first 2 downloads of c's outputs from lab fail
-//! change b                      # b's script changes (a new recipe) from now on
+//! change b                      # b's script changes (a new recipe) from now on; a
+//!                               # fetch's URL changes (new content, not pinned yet)
 //! version after 3 change c      # the next run gets a new version after 3 tasks ended
 //! run                           # evaluate everything (or: run c d — those targets)
 //! expect c cached from lab      # state (`Status::state`), and where from (`here`: none)
@@ -32,6 +39,9 @@
 //! expect ok                     # every node succeeded (`expect not ok`: one didn't)
 //! expect runs 2                 # builds the last run ran
 //! expect downloads lab 1        # objects downloaded from lab in the last run
+//! expect fetches 1              # fetches downloaded from upstream in the last run
+//! expect p in shared            # the store p's bytes are in, as snapshots record it
+//!                               # (`home`: the project store)
 //! expect soft lab a b           # the jobs that missed while lab was down
 //! ```
 
@@ -79,6 +89,17 @@ struct NodeDef {
     id: String,
     inputs: Vec<String>,
     ephemeral: bool,
+    fetch: bool,
+    /// The attached store it is placed in (D-43).
+    store: Option<String>,
+}
+
+/// What a fetch's URL serves from now on.
+#[derive(Clone, Copy)]
+enum Upstream {
+    Changes,
+    Gone,
+    Back,
 }
 
 enum Expect {
@@ -94,6 +115,11 @@ enum Expect {
     },
     Ok(bool),
     Runs(usize),
+    Fetches(usize),
+    In {
+        id: String,
+        store: Option<String>,
+    },
     Downloads {
         remote: String,
         n: usize,
@@ -130,6 +156,10 @@ enum Step {
         times: usize,
     },
     Change(Vec<String>),
+    Upstream {
+        id: String,
+        what: Upstream,
+    },
     Version {
         after: usize,
         change: Vec<String>,
@@ -194,6 +224,10 @@ impl Scenario {
                     continue;
                 }
                 ["node", id, rest @ ..] => {
+                    let (rest, store) = match rest {
+                        [r @ .., "in", st] => (r, Some((*st).to_owned())),
+                        r => (r, None),
+                    };
                     let (inputs, ephemeral) = match rest {
                         [] => (vec![], false),
                         ["ephemeral"] => (vec![], true),
@@ -201,15 +235,41 @@ impl Scenario {
                             [ins @ .., "ephemeral"] => (ids(ins), true),
                             ins => (ids(ins), false),
                         },
-                        _ => return Err(err(n, "expected `node <id> [<- <inputs>] [ephemeral]`")),
+                        _ => {
+                            return Err(err(
+                                n,
+                                "expected `node <id> [<- <inputs>] [ephemeral] [in <store>]`",
+                            ));
+                        }
                     };
                     s.nodes.push(NodeDef {
                         id: (*id).to_owned(),
                         inputs,
                         ephemeral,
+                        fetch: false,
+                        store,
                     });
                     continue;
                 }
+                ["fetch", id] => {
+                    s.nodes.push(NodeDef {
+                        id: (*id).to_owned(),
+                        inputs: vec![],
+                        ephemeral: false,
+                        fetch: true,
+                        store: None,
+                    });
+                    continue;
+                }
+                ["upstream", id, what] => Step::Upstream {
+                    id: (*id).to_owned(),
+                    what: match *what {
+                        "changes" => Upstream::Changes,
+                        "gone" => Upstream::Gone,
+                        "back" => Upstream::Back,
+                        _ => return Err(err(n, "expected `upstream <id> changes|gone|back`")),
+                    },
+                },
                 ["job", id, rest @ ..] => {
                     let (behaviour, rest) = match rest {
                         ["ok", r @ ..] => (Behaviour::Ok, r),
@@ -271,6 +331,7 @@ impl Scenario {
                 ["expect", "ok"] => Step::Expect(Expect::Ok(true)),
                 ["expect", "not", "ok"] => Step::Expect(Expect::Ok(false)),
                 ["expect", "runs", k] => Step::Expect(Expect::Runs(number(n, Some(k))?)),
+                ["expect", "fetches", k] => Step::Expect(Expect::Fetches(number(n, Some(k))?)),
                 ["expect", "downloads", remote, k] => Step::Expect(Expect::Downloads {
                     remote: (*remote).to_owned(),
                     n: number(n, Some(k))?,
@@ -278,6 +339,10 @@ impl Scenario {
                 ["expect", "soft", remote, rest @ ..] => Step::Expect(Expect::Soft {
                     remote: (*remote).to_owned(),
                     ids: ids(rest),
+                }),
+                ["expect", id, "in", st] => Step::Expect(Expect::In {
+                    id: (*id).to_owned(),
+                    store: (*st != "home").then(|| (*st).to_owned()),
                 }),
                 ["expect", id, "failed", rest @ ..] if !rest.is_empty() => {
                     Step::Expect(Expect::Failed {
@@ -327,21 +392,47 @@ impl Scenario {
         Ok(s)
     }
 
-    /// The graph, each node's script changed `gens[id]` times.
-    fn graph(&self, gens: &BTreeMap<String, usize>) -> Result<Graph, ScenarioError> {
-        let mut text = String::from(
-            r#"{"xin": 1, "nodes": {"base": {"kind": "literal", "drv": {"files": {"f": "base"}}}"#,
+    /// The graph, each node's script (a fetch: its URL, in `upstream`) changed `gens[id]`
+    /// times; with `place`, jobs placed where the scenario says (a fill places nothing: its
+    /// store has no attached ones).
+    fn graph(
+        &self,
+        gens: &BTreeMap<String, usize>,
+        upstream: &Path,
+        place: bool,
+    ) -> Result<Graph, ScenarioError> {
+        // The stores jobs are placed in, declared (the world opens them, `attach`).
+        let store_of = |d: &NodeDef| d.store.clone().filter(|_| place);
+        let stores: BTreeSet<String> = self.nodes.iter().filter_map(store_of).collect();
+        let stores: Vec<String> = stores
+            .iter()
+            .map(|s| format!(r#"{{"name": "{s}", "path": "{s}"}}"#))
+            .collect();
+        let mut text = format!(
+            r#"{{"xin": 1, "stores": [{}], "nodes": {{"base": {{"kind": "literal", "drv": {{"files": {{"f": "base"}}}}}}"#,
+            stores.join(", ")
         );
         for d in &self.nodes {
+            if d.fetch {
+                let g = gens.get(&d.id).copied().unwrap_or(0);
+                text.push_str(&format!(
+                    r#", "{}": {{"kind": "fetch", "drv": {{"url": "file://{}/{}.{g}"}}}}"#,
+                    d.id,
+                    upstream.display(),
+                    d.id
+                ));
+                continue;
+            }
             let inputs: Vec<String> = d
                 .inputs
                 .iter()
                 .map(|i| format!(r#""{i}": "{i}""#))
                 .collect();
-            let meta = if d.ephemeral {
-                r#", "meta": {"ephemeral": true}"#
-            } else {
-                ""
+            let meta = match (d.ephemeral, store_of(d).as_deref()) {
+                (false, None) => String::new(),
+                (true, None) => r#", "meta": {"ephemeral": true}"#.to_owned(),
+                (false, Some(s)) => format!(r#", "meta": {{"store": "{s}"}}"#),
+                (true, Some(s)) => format!(r#", "meta": {{"ephemeral": true, "store": "{s}"}}"#),
             };
             let script = match gens.get(&d.id) {
                 Some(g) if *g > 0 => format!("{} v{g}", d.id),
@@ -420,6 +511,10 @@ impl Scenario {
         let mut versions: Vec<(usize, Vec<String>)> = vec![];
         let mut last: Option<Outcomes> = None;
         let mut all = vec![];
+        // What each fetch's URL serves: how often it changed, and whether it is gone.
+        let upstream = dir.join("upstream");
+        fs_err::create_dir_all(&upstream).map_err(|e| io(e.to_string()))?;
+        let mut served: BTreeMap<String, (usize, bool)> = BTreeMap::new();
         for (n, step) in &self.steps {
             let n = *n;
             let remote = |w: &World, name: &str| {
@@ -438,7 +533,9 @@ impl Scenario {
                 }
                 Step::Fill(name) => {
                     forget(&w);
-                    let g = self.graph(&gens)?;
+                    self.serve(&upstream, &gens, &served)
+                        .map_err(|e| err(n, e))?;
+                    let g = self.graph(&gens, &upstream, false)?;
                     let store = match remote(&w, name) {
                         Ok(i) => &w.remotes[i].store,
                         Err(_) => w
@@ -508,10 +605,18 @@ impl Scenario {
                         *gens.entry(id.clone()).or_default() += 1;
                     }
                 }
+                Step::Upstream { id, what } => {
+                    let e = served.entry(id.clone()).or_default();
+                    match what {
+                        Upstream::Changes => e.0 += 1,
+                        Upstream::Gone => e.1 = true,
+                        Upstream::Back => e.1 = false,
+                    }
+                }
                 Step::Version { after, change } => versions.push((*after, change.clone())),
                 Step::Run(targets) => {
                     forget(&w);
-                    let first = Version::new(self.graph(&gens)?, targets.clone());
+                    let first = Version::new(self.graph(&gens, &upstream, true)?, targets.clone());
                     let mut script = Script {
                         seed,
                         versions: vec![],
@@ -520,10 +625,13 @@ impl Scenario {
                         for id in change {
                             *gens.entry(id).or_default() += 1;
                         }
-                        script
-                            .versions
-                            .push((after, Version::new(self.graph(&gens)?, targets.clone())));
+                        script.versions.push((
+                            after,
+                            Version::new(self.graph(&gens, &upstream, true)?, targets.clone()),
+                        ));
                     }
+                    self.serve(&upstream, &gens, &served)
+                        .map_err(|e| err(n, e))?;
                     let expected = 1 + script.versions.len();
                     let out = w
                         .run_in(&w.store, first, script)
@@ -545,6 +653,34 @@ impl Scenario {
             }
         }
         Ok(all)
+    }
+}
+
+impl Scenario {
+    /// Write what each fetch's URLs serve: every generation so far (a new version may still
+    /// use an older one), unless gone.
+    fn serve(
+        &self,
+        upstream: &Path,
+        gens: &BTreeMap<String, usize>,
+        served: &BTreeMap<String, (usize, bool)>,
+    ) -> Result<(), String> {
+        for d in self.nodes.iter().filter(|d| d.fetch) {
+            let (edits, gone) = served.get(&d.id).copied().unwrap_or_default();
+            for g in 0..=gens.get(&d.id).copied().unwrap_or(0) {
+                let p = upstream.join(format!("{}.{g}", d.id));
+                let r = if gone {
+                    match fs_err::remove_file(&p) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        r => r,
+                    }
+                } else {
+                    fs_err::write(&p, format!("{} {g} {edits}\n", d.id))
+                };
+                r.map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -628,6 +764,21 @@ fn expect(w: &World, out: &Outcomes, x: &Expect) -> Result<(), String> {
             if runs.len() != *k {
                 let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
                 return Err(format!("{} builds ran ({ids:?}), not {k}", runs.len()));
+            }
+        }
+        Expect::Fetches(k) => {
+            let got = super::upstream_downloads(out);
+            if got.len() != *k {
+                return Err(format!(
+                    "{} fetches from upstream ({got:?}), not {k}",
+                    got.len()
+                ));
+            }
+        }
+        Expect::In { id, store } => {
+            let s = status(id)?;
+            if s.store() != store.as_deref() {
+                return Err(format!("{id} is in {:?}, not {store:?}: {s:?}", s.store()));
             }
         }
         Expect::Downloads { remote, n } => {

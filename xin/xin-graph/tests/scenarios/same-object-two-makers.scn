@@ -1,0 +1,29 @@
+# Fuzz seed 2959: n0 and n2 give the same object X (fixed x1), and n2 uses n0. X's download
+# fails, no other remote has it: it is made again. n2 can't make it, as its remake needs X
+# itself; it waited for itself, and n3 for good. Every job that makes an object is a maker;
+# one whose remake waits (through others too) for the object isn't asked.
+seeds 3
+node n0
+job n0 fixed x1
+node n1 in a0
+job n1 ok
+node n2 <- n0
+job n2 fixed x1
+node n3 <- n0 n1 n2
+job n3 fixed x1
+node n4 <- n1 ephemeral in a0
+job n4 differs
+node n5 <- n1 n2
+job n5 ok refs n1 n2
+node n6 <- n2 n5 ephemeral
+job n6 ok
+remote r0
+remote r1
+attach a0
+version after 3 change n6
+run n4
+change n3
+fill r1
+fail r1 n2 2
+run
+expect ok

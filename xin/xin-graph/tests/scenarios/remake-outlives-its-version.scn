@@ -1,0 +1,23 @@
+# Fuzz seed 320 (resolution spec, D-146): n2 must run and needs n1, which is only known: n1
+# is made again, and n0 is downloaded for that. Meanwhile a new version changes n0's recipe
+# (same bytes), so n1 and n2 aren't kept. The remake must go on, as downloads do: it was
+# cancelled with the old version's jobs, and n2 in the new one, which waited for n1's
+# objects, failed with "cancelled".
+seeds 5
+fetch f0
+fetch f1
+node n0
+job n0 fixed x1
+node n1 <- f1 n0
+job n1 ok
+node n2 <- f1 n1
+job n2 fails
+remote r0
+fill r0
+run n2
+fail r0 n1 1
+trash n1
+version after 3 change n0
+run n2
+expect n2 failed exit
+expect runs 3

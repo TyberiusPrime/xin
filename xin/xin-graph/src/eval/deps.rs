@@ -155,6 +155,7 @@ impl Sched {
                     fork: None,
                     checked: None,
                     remake: None,
+                    store: b.store.clone(),
                 });
             }
             Node::NixExpr { inputs, .. } | Node::Nix { inputs, .. } => {
