@@ -501,7 +501,7 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
             if let Status::Failed { why, .. } = s
                 && why.contains("a bug in xin")
             {
-                wrong.push(format!("L-1: {id} waited for objects nothing would bring"));
+                wrong.push(format!("L-1: {id}: {why}"));
             }
             // I-4: a skipped node has an input that didn't succeed.
             if let Status::Skipped { .. } = s {

@@ -4551,6 +4551,11 @@ remotes have one integration test.
 - **Fetches and downloads start last in the evaluator's round**, after lookups, probes and
   remakes have queued theirs: starting them earlier left one queued with nothing running,
   and without fork hosts or an interrupt flag the loop then waited for good.
+- **A stalled loop fails instead of hanging**: when nothing runs, work waits to start and no
+  delay will end, no message would ever come. The loop takes one more round (to start what
+  was queued late); if that starts nothing, the waiting work fails as a bug in xin, and what
+  waits for it fails or is skipped, so the version still ends. The simulator gets no second
+  round: there, a late start is itself a bug to report.
 - Implemented: all of the above. `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
   --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
   manifest removes it (a stub reads its manifest from the other store).

@@ -223,3 +223,15 @@ fork hosts or interrupt flag the loop blocks in `recv()` for good: fetches and d
 start last in the round. Tests: `a_collected_fetch_is_downloaded_again_only_when_needed`,
 the remote test extended.]
 
+❯ I want the safety net, then the simulator extension. For Q-23, tell me what's a producer
+
+● An object's producer is the job whose run made it (build, fetch, ingest): the node whose
+realisation maps its IH to outputs including the object. "Bytes go where their producer is
+placed" means a build with `store=` (D-43) gets its outputs back into that attached store
+when they are downloaded or made again, closure first; without `store=`, the project store.
+
+[Safety net: with nothing running, work queued and no delay pending, the loop takes one more
+round, then fails what waits as a bug in xin, so the version ends. Checked by breaking fetch
+starts on purpose: the test then fails at once with that message instead of hanging. The
+simulator gets no second round.]
+

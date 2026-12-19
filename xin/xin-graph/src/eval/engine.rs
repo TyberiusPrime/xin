@@ -187,6 +187,8 @@ pub(super) struct Engine<'a, 'f> {
     transfers: Transfers,
     /// Builds run again alone after an OOM kill (D-51).
     retried: BTreeSet<String>,
+    /// The last round ended with work queued and nothing running (see [`Engine::stalled`]).
+    stalled_once: bool,
     /// More versions may come (a watcher runs).
     more: bool,
     /// Interrupted (`cx.interrupt`): the builds cancelled then, until the version is reported.
@@ -286,6 +288,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             fatal: None,
             transfers: Transfers::new(cx.remotes.len()),
             retried: BTreeSet::new(),
+            stalled_once: false,
             more,
             interrupted: None,
             ended_interrupted: Vec::new(),
@@ -355,6 +358,18 @@ impl<'a, 'f> Engine<'a, 'f> {
                     }
                     continue;
                 }
+                // Work queued, nothing running: nothing would ever wake us. One more round
+                // starts what was queued late in this one; if even that starts nothing, it is
+                // a bug, and what waits fails so the version still ends (resolution spec, L-1).
+                // The simulator gets no second round: a late start is a bug it should report.
+                if self.stalled() {
+                    if self.sim.is_none() && !std::mem::replace(&mut self.stalled_once, true) {
+                        continue;
+                    }
+                    self.fail_stalled();
+                    continue;
+                }
+                self.stalled_once = false;
                 self.report_if_done();
                 self.report_load(0);
                 if idle && self.report_interrupted() {
@@ -1061,6 +1076,50 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// No task, fetch or download runs.
     fn idle(&self) -> bool {
         self.fetches_running == 0 && self.admission.idle() && !self.transfers.downloading()
+    }
+
+    /// Nothing runs, yet work waits to start, and no delay will end: no message would come.
+    fn stalled(&self) -> bool {
+        self.idle()
+            && self.fatal.is_none()
+            && self.interrupted.is_none()
+            && !self.draining()
+            && !self.nothing_left()
+            && self.delay_over().is_none()
+    }
+
+    /// The work that waits to start fails, as does what waits for it: nothing would start it.
+    fn fail_stalled(&mut self) {
+        let why =
+            "waited to start, but nothing would start it: this is a bug in xin, please report it";
+        let failed = || failed_status(None, why);
+        let mut jobs: Vec<String> = std::mem::take(&mut self.fetches).into();
+        jobs.extend(
+            std::mem::take(&mut self.queue)
+                .into_iter()
+                .map(|q| match q.work {
+                    Work::Build(r) if r.remake.is_some() => again(&r.id),
+                    Work::Build(r) => r.id,
+                    Work::Leaf(id) => id,
+                }),
+        );
+        jobs.extend(std::mem::take(&mut self.run.sched.leaves));
+        for key in jobs {
+            match remake_of(&key) {
+                Some(job) => {
+                    let job = job.to_owned();
+                    for (w, a) in self.transfers.unmake(self.cx.store, &job, why) {
+                        self.proceed(w, a);
+                    }
+                }
+                None => self.finish(key, failed(), None),
+            }
+        }
+        // What waits for downloads queued and never started (then those go).
+        for (id, after) in self.transfers.abandon() {
+            self.proceed(id, after);
+        }
+        self.transfers.stop();
     }
 
     /// Nothing waits to start.
