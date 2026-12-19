@@ -200,3 +200,8 @@ its IH and downloads the closure from the first that has it, before upstream (`l
 `from_remotes`). Still eager: a pinned fetch known without its bytes is left for later.
 Test: upstream deleted, the fetch comes from the remote; without the remote it fails.]
 
+[Fuzzing 1,500 more worlds found one stall (seed 1654): a wanted job made again while a new
+version arrives that keeps it; the new version takes the running remake over, nothing in it
+waits for the outputs, and the job never settled. Now the remake settles it (built, or
+failed). Kept as `remake-taken-over.scn`; the 1,500 worlds pass.]
+

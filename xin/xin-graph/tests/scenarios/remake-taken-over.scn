@@ -1,0 +1,17 @@
+# Fuzz seed 1654: the wanted n3, its output collected, is made again; a new version
+# arrives meanwhile and keeps n3, taking the running remake over. Nothing waits for it in
+# the new version: the remake itself must settle n3, or the version never ends.
+seeds 3
+confluent
+node n0
+job n0 fails
+node n1
+job n1 fixed x1
+node n2 <- n0
+job n2 ok
+node n3
+job n3 ok
+run
+trash n3
+version after 2 change n1
+run

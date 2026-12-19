@@ -1187,6 +1187,10 @@ impl<'a, 'f> Engine<'a, 'f> {
         by: String,
     ) {
         let ours = self.run.tasks.remove(&task).is_some();
+        let (status, value) = match &result {
+            Ok((s, v)) => (Some(s.clone()), v.clone()),
+            Err(_) => (None, None),
+        };
         let built = match &result {
             Ok((
                 Status::Built {
@@ -1223,12 +1227,22 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             self.proceed(wid, after);
         }
-        // Settled before, as a hit: now it was made again.
-        if let (false, Some(s)) = (settled, built)
-            && self.run.sched.statuses.contains_key(id)
-        {
-            (self.on.progress)(id, &s);
-            self.run.sched.statuses.insert(id.to_owned(), s);
+        match (settled, built) {
+            // Settled before, as a hit: now it was made again.
+            (false, Some(s)) if self.run.sched.statuses.contains_key(id) => {
+                (self.on.progress)(id, &s);
+                self.run.sched.statuses.insert(id.to_owned(), s);
+            }
+            // A new version took the running remake over with the job (D-53), and nothing
+            // settled the job in it: this does.
+            (false, Some(s)) => self.finish(id.to_owned(), s, value),
+            // …and it failed: so did the job.
+            (false, None) if ours && !self.run.sched.statuses.contains_key(id) => {
+                if let Some(s) = status {
+                    self.finish(id.to_owned(), s, value);
+                }
+            }
+            _ => {}
         }
     }
 
