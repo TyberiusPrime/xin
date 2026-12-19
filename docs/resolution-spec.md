@@ -490,6 +490,10 @@ the object is gone for this version, and its users fail naming it; the conflict 
 store, so the next version's lookup blocks the job. The engine already behaves like this
 (the failed remake marks the object unmade, O-1's fix).
 
-The simulator's properties (Part V) and the model's are the same list; when D-146 is
-implemented, its scenarios should cover each witness above.
+The simulator's properties (Part V) and the model's are the same list. With D-146
+implemented, scenarios cover each witness: a job known without its bytes
+(`remote-chain.scn`, `ephemeral.scn`), a download from the next remote after a failure
+(`failing-download.scn`), a successful remake (`failing-download.scn`,
+`o3-attached-hides-remote.scn`), a finished second version (`a_new_version_at_any_moment`
+in `tests/sim.rs`).
 
