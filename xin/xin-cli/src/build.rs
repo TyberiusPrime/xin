@@ -913,6 +913,21 @@ impl Progress<'_> {
     /// A job's line (D-78); `None` for a superseded one, which has none.
     fn line(&self, id: &str, st: &Status) -> Option<String> {
         let store = self.store;
+        // A hit whose outputs aren't here (now) is known (D-146), also as it settles.
+        let known;
+        let st = match st {
+            Status::Cached { ih, outputs, from }
+                if !outputs.values().all(|oh| store.available(oh)) =>
+            {
+                known = Status::Known {
+                    ih: *ih,
+                    outputs: outputs.clone(),
+                    from: from.clone(),
+                };
+                &known
+            }
+            st => st,
+        };
         Some(match st {
             Status::Ingested { oh, how } => status(
                 "ingested",
@@ -1003,17 +1018,10 @@ impl Progress<'_> {
                 from: Some(s),
                 outputs,
                 ..
-            } if self.remotes.contains(s) => {
-                let here = outputs.values().all(|oh| store.available(oh));
-                status(
-                    "cached",
-                    &format!(
-                        "{id}  {}  (on remote {s}{})",
-                        outs(outputs),
-                        if here { ", downloaded" } else { "" }
-                    ),
-                )
-            }
+            } if self.remotes.contains(s) => status(
+                "cached",
+                &format!("{id}  {}  (on remote {s}, downloaded)", outs(outputs)),
+            ),
             Status::Cached {
                 from: Some(s),
                 outputs,

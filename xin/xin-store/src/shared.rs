@@ -423,7 +423,7 @@ impl Store {
         // in its place.
         let replaces_object = !self.is_glue(oh);
         if replaces_object {
-            self.trash(oh)?;
+            self.trash_with_manifest(oh)?;
         }
         let content = Content::Symlink(&target);
         place_atomically_overwrite(&sibling_tmp(&link), &link, content, Opts::default()).pass()?;

@@ -354,13 +354,18 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
         text(&o)
     );
     assert!(xin(dir, &["store", "gc"]).status.success());
-    // Nothing needs it: it isn't made again.
+    // Nothing needs it: it isn't made again. It is known (D-146).
     let o = xin(dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
         !out.lines()
             .any(|l| l.contains("built") && l.contains("mid")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("known     mid ") && l.ends_with("(its bytes collected)")),
         "{out}"
     );
     let o = xin(dir, &["store", "gc", "-n"]);
@@ -390,6 +395,86 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
             .count(),
         3000
     );
+}
+
+/// Whether the project store has a manifest for the object whose short hash is `short`.
+fn has_manifest(dir: &Path, short: &str) -> bool {
+    fn find(p: &Path, short: &str) -> bool {
+        fs::read_dir(p).is_ok_and(|it| {
+            it.flatten().any(|e| {
+                if e.path().is_dir() {
+                    find(&e.path(), short)
+                } else {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.starts_with(short) && name.ends_with(".json")
+                }
+            })
+        })
+    }
+    find(&dir.join(".xin/store/m"), short)
+}
+
+/// The short output hash on job `id`'s line of a build's output.
+fn output_of(out: &str, id: &str) -> String {
+    out.lines()
+        .find(|l| l.split_whitespace().nth(1) == Some(id))
+        .and_then(|l| l.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("no line for {id}:\n{out}"))
+        .to_owned()
+}
+
+/// D-146: GC collects an output but keeps its manifest; the job is known without its bytes.
+/// Prune removes the manifests of outputs no kept snapshot names.
+#[test]
+fn gc_keeps_manifests_and_prune_removes_them() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo one > f")]);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v1 = output_of(&text(&o), "j");
+    project(dir, &[("j", "r1", "echo two > f")]);
+    let o = xin(dir, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v2 = output_of(&text(&o), "j");
+
+    // Version 1's snapshot goes, then its output: its manifest stays.
+    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(dir, &["store", "gc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(has_manifest(dir, &v1) && has_manifest(dir, &v2));
+
+    // Version 1 again: known from its realisation, nothing runs; its bytes come only when
+    // something needs them. It is the target here, so it runs again for them.
+    project(dir, &[("j", "r1", "echo one > f")]);
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("built     j ") && l.ends_with("same output as before)")),
+        "{out}"
+    );
+    assert_eq!(output_of(&out, "j"), v1);
+
+    // Back to version 2 and its output collected: prune removes version 1's manifest (only
+    // pruned snapshots named it) once its output is gone.
+    project(dir, &[("j", "r1", "echo two > f")]);
+    assert!(xin(dir, &["build"]).status.success());
+    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(xin(dir, &["store", "gc"]).status.success());
+    assert!(has_manifest(dir, &v1), "GC keeps it");
+    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // Also those of what else only pruned snapshots had (their graphs).
+    assert!(out.contains("manifests: "), "{out}");
+    assert!(!has_manifest(dir, &v1) && has_manifest(dir, &v2));
 }
 
 /// D-116: the program's `xin.retention` decides which snapshots GC and prune keep: here the

@@ -4484,7 +4484,7 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   its latest run. `--script` still says it has none.
 
 **D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided;
-implemented in the evaluator, not yet in the store (manifests) or for fetches; spec:
+implemented, but for fetches; spec:
 `docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
 for waves, tiers, downloads, ephemeral remakes and new versions were spread over many
 decisions and barely tested: `lookup.rs`, `engine.rs` and `run.rs` have no unit tests, and
@@ -4536,7 +4536,10 @@ remotes have one integration test.
 - **A job made again waits apart from the job itself**, which may wait for its own outputs
   (a wanted job known without them). If the remake's inputs can't be had, what waited for
   its outputs fails.
-- Implemented (evaluator): all of the above but the store's manifests and fetches. Not yet:
-  GC keeping manifests, `forget --include-manifests`, prune of absent manifests; pinned
-  fetches in the remote tier (O-6).
+- **Build lines say `known`** for a hit whose outputs aren't here as it settles, not only at
+  the version's end.
+- Implemented: all of the above but fetches. Not yet: pinned fetches in the remote tier
+  (O-6). `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
+  --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
+  manifest removes it (a stub reads its manifest from the other store).
 - Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).

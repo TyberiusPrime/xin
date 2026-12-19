@@ -95,7 +95,7 @@ says so:
 ## Remove particular results
 
 ```console
-$ xin store forget 'align/*'      # these jobs' outputs: the next build runs them again
+$ xin store forget 'align/*'      # these jobs' outputs: back when a build needs them
 $ xin store forget report -n      # only say what would go
 ```
 

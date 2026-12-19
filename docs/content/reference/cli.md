@@ -1049,7 +1049,8 @@ Commands:
   list          List the project's stores: its own and those its graph (`xin.json`) declares
   roots         List the project roots registered in a store (at --store)
   unroot        Remove a project's root from a store (at --store)
-  forget        Remove jobs' outputs from the store, so that the next build runs them again
+  forget        Remove jobs' outputs from the store: a build brings them back when it needs them
+                (from a remote, or by running the job again)
   gc            Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts
   prune         Forget old snapshots, and the records and logs only they needed
   pruned-clone  Make a new store with only what building some targets needs, as of one snapshot
@@ -1176,7 +1177,11 @@ Options:
 ### xin store forget {#xin-store-forget}
 
 ```text
-Remove jobs' outputs from the store, so that the next build runs them again.
+Remove jobs' outputs from the store: a build brings them back when it needs them (from a remote, or
+by running the job again).
+
+Their manifests stay, so builds still know what the outputs referred to; --include-manifests removes
+them too (also of outputs already gone).
 
 Takes exports (their jobs, not what they need) and globs over job ids as `xin build` does
 (`'align/*'`, `'qc/**'`): build jobs only, from the latest build (or --snap). And what `xin job log`
@@ -1208,6 +1213,9 @@ Options:
           Resolve exports and globs in this snapshot instead of the latest build
           
           [alias: --snapshot]
+
+      --include-manifests
+          Remove the outputs' manifests too (D-146)
 
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)

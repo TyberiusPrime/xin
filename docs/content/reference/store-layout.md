@@ -97,7 +97,11 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   read-only, and mtimes are normalized to 1980-01-01 (315532800). Ownership, xattrs and ACLs are not part of
   the object (D-26).
 - **An object exists if and only if its manifest exists.** A directory in `o/` without a manifest is a
-  leftover from a crash, and the next writer of the same object repairs it.
+  leftover from a crash, and the next writer of the same object repairs it. A manifest without
+  its object is not an object: it describes one that GC or `xin store forget` removed (they keep
+  manifests, so what it referred to stays known, D-146), or that a pruned clone left out
+  (D-144). `xin store prune` removes those no kept snapshot names;
+  `xin store forget --include-manifests` removes them at once.
 - The manifest is deterministic: a pure function of the object's bytes and the scan rules.
   ```json
   {"v":1,"oh":"oh_…","size":1234,"files":3,
@@ -341,9 +345,10 @@ These directories are created by `xin store init` but nothing writes to them yet
 ## Removing things
 
 Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
-other processes hold leases. Use `xin failed gc` for kept failures. To make a job run again,
-`xin store forget <job|export|glob>` removes their outputs (manifest first, as GC does; D-92); an object
-deleted by hand counts as absent and is put back by the next build that makes it.
+other processes hold leases. Use `xin failed gc` for kept failures. `xin store forget <job|export|glob>` removes their outputs as GC does, keeping their manifests
+(D-92, D-146); a build brings them back when it needs them, from a remote or by running the job
+again. `--include-manifests` removes the manifests too. An object deleted by hand counts as
+absent and is put back by the next build that makes it.
 
 `xin store gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
 snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canon::Value;
 use crate::codec::{from_slice, to_value};
-use crate::hash::{Digest, Ih, Log, Snap};
+use crate::hash::{Digest, Ih, Log, Oh, Snap};
 use crate::history::HistoryEntry;
 use crate::keep::{Keep, Policy, Window, ids_in, job_ih, obj, sharded_entries, str_of};
 use crate::place::{Opts, place_atomically_overwrite, sibling_tmp};
@@ -56,6 +56,8 @@ pub struct PruneReport {
     pub log_bytes: u64,
     /// Kept failed attempts (`failed/`) removed with their records.
     pub attempts: usize,
+    /// Manifests of absent objects (GC keeps them, D-146) that nothing kept names, removed.
+    pub manifests: usize,
 }
 
 /// A gap in a history (D-105): `count` snapshots made between `first_ms` and `last_ms`
@@ -313,6 +315,8 @@ impl Store {
             .collect();
         report.logs = logs.len();
         report.log_bytes = logs.iter().map(|(_, b)| b).sum();
+        let manifests = self.unneeded_manifests(&keep, &snaps, &live)?;
+        report.manifests = manifests.len();
         if opts.dry_run {
             return Ok(report);
         }
@@ -361,7 +365,57 @@ impl Store {
         for (l, _) in &logs {
             remove_file(&self.log_path(l))?;
         }
+        for oh in &manifests {
+            self.remove_manifest(oh)?;
+        }
         Ok(report)
+    }
+
+    /// The manifests of absent objects (D-146) that neither a kept snapshot nor a job still
+    /// needed (`live`) reaches, through the manifests' `refs`.
+    fn unneeded_manifests(
+        &self,
+        keep: &BTreeMap<Snap, BTreeSet<Keep>>,
+        snaps: &BTreeMap<Snap, BTreeMap<String, Value>>,
+        live: &BTreeSet<Ih>,
+    ) -> Result<Vec<Oh>> {
+        let mut roots: BTreeSet<Oh> = BTreeSet::new();
+        for snap in keep.keys() {
+            match snaps.get(snap) {
+                Some(m) => ids_in(&Value::Object(m.clone()), &mut roots),
+                None => {
+                    if let Ok(v) = self.snapshot(snap) {
+                        ids_in(&v, &mut roots);
+                    }
+                }
+            }
+        }
+        for ih in live {
+            if let Some(r) = self.lookup(ih)? {
+                roots.extend(r.outputs.values().copied());
+            }
+        }
+        // A manifest that can't be read refers to nothing.
+        let needed = crate::walk::reach(roots, |oh| {
+            Ok::<_, std::convert::Infallible>(self.refs(oh).unwrap_or_default())
+        })
+        .unwrap_or_else(|e| match e {});
+        let mut out = vec![];
+        for e in sharded_entries(self, "m")? {
+            let name = e.file_name();
+            let Some(oh) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".json"))
+                .and_then(|hex| Digest::from_hex(hex).ok())
+                .map(Oh::new)
+            else {
+                continue;
+            };
+            if !needed.contains(&oh) && !self.available(&oh) {
+                out.push(oh);
+            }
+        }
+        Ok(out)
     }
 
     /// Write a marker for each run of pruned entries in one history.

@@ -753,6 +753,10 @@ impl Store {
         let target = fs::canonicalize(other.object_path(oh)).pass()?;
         let link = self.object_path(oh);
         self.ensure_dir(link.parent().expect("sharded path"))?;
+        // A stub reads its manifest from the other store: one GC kept here goes (D-146).
+        if !self.has_object(oh) {
+            self.remove_manifest(oh)?;
+        }
         match fs_err::os::unix::fs::symlink(&target, &link) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -1139,10 +1143,25 @@ impl Store {
         }))
     }
 
-    /// Logical deletion (§6.2 phase 1): remove the manifest, then move the object
-    /// aside within its shard directory. Works for any user with write access.
+    /// Logical deletion (§6.2 phase 1): move the object aside within its shard directory.
+    /// Its manifest stays (D-146): the object's `refs` and size stay known, so the evaluator
+    /// can plan its closure before the bytes come again; [`Store::has_object`] needs both.
+    /// Works for any user with write access. Returns whether there was an object.
     pub fn trash(&self, oh: &Oh) -> Result<bool> {
         self.drop_reference_record(oh)?;
+        self.trash_object(oh)
+    }
+
+    /// [`Store::trash`], and the manifest too (`xin store forget --include-manifests`, an
+    /// object replaced: D-146): first the manifest, then the object.
+    pub fn trash_with_manifest(&self, oh: &Oh) -> Result<bool> {
+        self.drop_reference_record(oh)?;
+        self.remove_manifest(oh)?;
+        self.trash_object(oh)
+    }
+
+    /// Remove `oh`'s manifest and its tree file, if there are any.
+    pub(crate) fn remove_manifest(&self, oh: &Oh) -> Result<()> {
         for m in [self.manifest_path(oh), self.tree_path(oh)] {
             match fs::remove_file(&m) {
                 Ok(()) => {}
@@ -1150,6 +1169,11 @@ impl Store {
                 Err(e) => return Err(passed(e)),
             }
         }
+        Ok(())
+    }
+
+    /// Move the object (or glue stub) aside: the sweep removes it.
+    fn trash_object(&self, oh: &Oh) -> Result<bool> {
         let o = self.object_path(oh);
         let t = o.with_file_name(format!(".trash-{}-{}", oh.digest.to_hex(), random_hex(4)));
         match fs::rename(&o, &t) {
@@ -1159,13 +1183,19 @@ impl Store {
         }
     }
 
-    /// Remove committed objects (`xin store forget`, D-92): each one's manifest, then the
-    /// object, as GC's first phase does ([`Store::trash`]). An object another committed object
+    /// Remove committed objects (`xin store forget`, D-92), as GC's first phase does
+    /// ([`Store::trash`]): their manifests stay unless `include_manifests` (D-146); then also
+    /// the manifests of those among `ohs` that are absent already go. An object another committed object
     /// still references is kept (that closure would break): one outside `ohs`, or one of `ohs`
     /// that is kept itself; so within `ohs`, dependents may go with what they reference.
     /// Returned: for each of `ohs`, what keeps it (empty: removed, or with `dry_run` it would
     /// be). Claims that name them stay: a job whose output is gone runs again.
-    pub fn forget(&self, ohs: &BTreeSet<Oh>, dry_run: bool) -> Result<BTreeMap<Oh, Vec<Oh>>> {
+    pub fn forget(
+        &self,
+        ohs: &BTreeSet<Oh>,
+        dry_run: bool,
+        include_manifests: bool,
+    ) -> Result<BTreeMap<Oh, Vec<Oh>>> {
         // Who refers to each of them, and what each of them refers to among them: one pass
         // over the manifests.
         let mut referrers: BTreeMap<Oh, Vec<Oh>> = ohs.iter().map(|oh| (*oh, vec![])).collect();
@@ -1210,7 +1240,11 @@ impl Store {
                 .filter(|o| !ohs.contains(o) || kept.contains(o))
                 .collect();
             if keeping.is_empty() && !dry_run {
-                self.trash(&oh)?;
+                if include_manifests {
+                    self.trash_with_manifest(&oh)?;
+                } else {
+                    self.trash(&oh)?;
+                }
             }
             out.insert(oh, keeping);
         }

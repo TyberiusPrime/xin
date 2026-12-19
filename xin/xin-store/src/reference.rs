@@ -309,7 +309,7 @@ impl Store {
             .map(|(o, _)| o)
             .collect();
         for o in &stale {
-            self.trash(o)?;
+            self.trash_with_manifest(o)?;
         }
         if !stale.is_empty() {
             self.sweep_trash();

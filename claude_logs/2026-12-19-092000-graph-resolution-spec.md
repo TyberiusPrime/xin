@@ -188,3 +188,10 @@ wait for its outputs; downloads queued by a remake started only after the next e
 simulator, never: the run ended unreported; with threads, after a timeout); a probe marked
 all remotes as asked although it stops at the first hit, so O-7 failed again on that path.
 
+[Then the store's half: GC keeps manifests (`Store::trash`), `trash_with_manifest` for
+`xin store forget --include-manifests` and objects replaced; `xin store prune` removes the
+manifests of absent objects no kept snapshot or needed job reaches. Build lines say `known`
+as a job settles without its bytes. Test: `gc_keeps_manifests_and_prune_removes_them`.]
+
+❯ continue
+

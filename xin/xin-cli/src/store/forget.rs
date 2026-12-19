@@ -1,5 +1,5 @@
-//! `xin store forget` (D-92): remove jobs' outputs from the store, so that the next build runs
-//! them again.
+//! `xin store forget` (D-92): remove jobs' outputs from the store; a build brings them back
+//! when it needs them (D-146). Their manifests stay, unless `--include-manifests`.
 
 use crate::err;
 use crate::format::short;
@@ -24,6 +24,7 @@ pub fn forget(
     what: &[String],
     given: Option<&Snap>,
     dry_run: bool,
+    include_manifests: bool,
 ) -> Res<ExitCode> {
     let snap = match given {
         Some(s) => Some(*s),
@@ -112,17 +113,20 @@ pub fn forget(
     for n in &notes {
         println!("{n}");
     }
+    // With --include-manifests, also outputs already gone whose manifest stayed.
     let here: BTreeSet<Oh> = wanted
         .keys()
         .copied()
-        .filter(|oh| store.has_object(oh))
+        .filter(|oh| {
+            store.has_object(oh) || (include_manifests && store.manifest_path(oh).exists())
+        })
         .collect();
     for (oh, w) in &wanted {
         if !here.contains(oh) {
             println!("{w}: {} is not here", short(oh));
         }
     }
-    let result = store.forget(&here, dry_run).pass()?;
+    let result = store.forget(&here, dry_run, include_manifests).pass()?;
     let mut ok = true;
     let verb = if dry_run { "would go" } else { "forgot   " };
     for (oh, by) in &result {

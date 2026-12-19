@@ -478,7 +478,8 @@ impl Scenario {
                     };
                     // As GC: an object that another one still refers to stays.
                     let ohs = outputs.values().copied().collect();
-                    s.forget(&ohs, false).map_err(|e| err(n, e.to_string()))?;
+                    s.forget(&ohs, false, false)
+                        .map_err(|e| err(n, e.to_string()))?;
                 }
                 Step::Down { remote: r, at } => {
                     let i = remote(&w, r)?;

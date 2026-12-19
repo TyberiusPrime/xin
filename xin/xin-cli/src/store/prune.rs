@@ -151,6 +151,12 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
     if r.attempts > 0 {
         println!("failed:    {} kept attempt(s) {would}removed", r.attempts);
     }
+    if r.manifests > 0 {
+        println!(
+            "manifests: {} of outputs no longer here {would}removed",
+            r.manifests
+        );
+    }
     // D-113: the pins only pruned snapshots used.
     let pins = match cx.lock().filter(|l| l.exists()) {
         Some(_) if keep_pins => {
@@ -174,7 +180,13 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
         None => None,
     };
     let no_pins = pins.as_ref().is_none_or(|(_, p)| p.gone.is_empty());
-    if r.pruned.is_empty() && r.records == 0 && r.logs == 0 && r.attempts == 0 && no_pins {
+    if r.pruned.is_empty()
+        && r.records == 0
+        && r.logs == 0
+        && r.attempts == 0
+        && r.manifests == 0
+        && no_pins
+    {
         println!("nothing to prune");
         return Ok(ExitCode::SUCCESS);
     }

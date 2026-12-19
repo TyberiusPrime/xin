@@ -365,15 +365,24 @@ fn forget_refuses_referenced_objects() {
             .collect::<std::collections::BTreeSet<Oh>>()
     };
 
-    assert_eq!(s.forget(&set(&[dep]), false).unwrap()[&dep], vec![user]);
+    assert_eq!(
+        s.forget(&set(&[dep]), false, false).unwrap()[&dep],
+        vec![user]
+    );
     assert!(s.has_object(&dep));
     // A dry run removes nothing.
-    let plan = s.forget(&set(&[dep, user]), true).unwrap();
+    let plan = s.forget(&set(&[dep, user]), true, false).unwrap();
     assert!(plan.values().all(Vec::is_empty) && s.has_object(&dep) && s.has_object(&user));
     // Both at once: the user goes, so its dependency can.
-    let done = s.forget(&set(&[dep, user]), false).unwrap();
+    let done = s.forget(&set(&[dep, user]), false, false).unwrap();
     assert!(done.values().all(Vec::is_empty), "{done:?}");
     assert!(!s.has_object(&user) && !s.object_path(&user).exists() && !s.has_object(&dep));
+    // Their manifests stay (D-146): what they referred to is still known.
+    assert!(s.manifest_path(&user).exists() && s.manifest_path(&dep).exists());
+    assert_eq!(s.refs(&user).unwrap(), vec![dep]);
+    // --include-manifests: also of objects gone already.
+    s.forget(&set(&[dep, user]), false, true).unwrap();
+    assert!(!s.manifest_path(&user).exists() && !s.manifest_path(&dep).exists());
 }
 
 #[test]
@@ -517,6 +526,9 @@ fn trash_and_owner_sweep() {
     assert!(s.trash(&c.oh).unwrap());
     assert!(!s.has_object(&c.oh));
     assert!(!s.object_path(&c.oh).exists());
+    // The manifest stays (D-146); `trash_with_manifest` removes it.
+    assert!(s.manifest_path(&c.oh).exists() && s.tree_path(&c.oh).exists());
+    assert!(!s.trash_with_manifest(&c.oh).unwrap(), "no object any more");
     assert!(!s.manifest_path(&c.oh).exists() && !s.tree_path(&c.oh).exists());
     let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
     assert_eq!(

@@ -1,7 +1,6 @@
 # Resolution: a specification of the evaluator's semantics
 
-Status: draft (D-146: decided; implemented in the evaluator, not yet in the store or for
-fetches, see D-146). Prose and pseudocode. It is the reference that tests, the simulator and
+Status: draft (D-146: decided; implemented, but for pinned fetches (O-6), see D-146). Prose and pseudocode. It is the reference that tests, the simulator and
 the fuzzer check the evaluator against, and the source of a machine-checked model later.
 
 Part I specifies the evaluator **as implemented** (`xin-graph/src/eval/`), abstracted from
