@@ -4220,6 +4220,9 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 - ~~Q-21~~ GC keeps the manifests of the objects it collects; `xin store prune` removes those of
   absent objects no kept snapshot needs (D-146).
 - ~~Q-22~~ A node whose outputs are known but not here at the version's end is `known` (D-146).
+- **Q-23. Where demanded bytes go** (D-146): proposed, where their producer is placed (D-43):
+  the project store, or the job's `store`, for downloads and remakes alike, so an attached
+  store that GC emptied fills again.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,
@@ -4513,3 +4516,12 @@ remotes have one integration test.
   store removes them.
 - **State `known`** (Q-22): a node resolved without its outputs here at the version's end;
   it counts as a success. Snapshots record it.
+- **An attached store's realisation counts without its bytes** (spec O-3): after an attached
+  store's own GC (which keeps manifests) the node is known, and demanded bytes come from
+  the attached store, a remote, or the job run again.
+- **Pinned fetches: our stores and remotes before upstream**, also when the bytes are needed
+  (spec O-6): upstream bitrots, our remotes keep what we used. Upstream is the last source.
+- **A failed download asks the next remote** (spec O-7): when no other remote announced the
+  object, the later remotes are asked for its producer's IH, all such IHs of a wave at once;
+  the jobs fail (or the producer runs again) only when no remote is left.
+- Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).

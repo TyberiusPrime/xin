@@ -249,6 +249,11 @@ Found by reading. Each is the first scenario to write; confirmed ones say so.
   whose objects are gone (or whose output names differ) removes the node from `R0`. The
   remotes are not asked for it, and rule c gives a MISS: the job runs although a remote has it.
   The same applies to a lazy job (rule e is never reached).
+  **Not a corner case:** it is every attached store after its own GC, which keeps manifests
+  (Q-21) and realisations but not bytes. Under D-146 the attached realisation gives the
+  identity (the node is known), and the bytes, if demanded, take the usual way: the
+  attached store if it still has them, a remote, or the job run again; where they go is
+  placement (Q-23).
 - **O-4 (unsourced objects are dropped):** `need` silently drops missing objects that have
   neither a source nor a maker, and the job goes on. This is safe only under A-1 and only if
   every missing input really is announced by a remote or made by a lazy job. A violation
@@ -266,15 +271,22 @@ Found by reading. Each is the first scenario to write; confirmed ones say so.
   checks that those still work.
 - **O-6 (a pinned fetch never asks the remotes):** `fetch_from` looks at the project and
   attached stores only. A pinned fetch whose object is gone downloads from upstream, even
-  when a remote has the realisation and nothing downstream needs the bytes. (Part III.)
+  when a remote has it. That costs bytes nothing may need, but worse: **upstream bitrots**
+  (URLs move, data portals retire releases), and our remotes keep what we used. So a pinned
+  fetch asks our stores and remotes first, always, also when its bytes are needed;
+  upstream comes last. (Part III.)
 
 - **O-7 (the download fallback rarely has anywhere to go):** D-50 says a failed download
   tries "the next remote that announced the object". But remotes are asked in order, and only
   for what the earlier tiers lacked: once r1 has a hit, r2 is never asked for it and so never
   announces its objects. The fallback only works for an object that happens to be in the
   closure of hits from two remotes. A failed download thus fails its jobs (the next run asks
-  again). Scenario `failing-download.scn` shows it. To decide: ask the next remote for the
-  IHs whose downloads failed, or accept it.
+  again). Scenario `failing-download.scn` shows it.
+  **Decided: ask the next remote.** When a download fails and no other remote announced the
+  object, the remotes after the one that failed are asked for the IH of the object's
+  producer (one `lookup_many` per remote, for all such IHs at once, as a wave); a hit there
+  with the same outputs gives a new source. Only when no remote is left do the waiting jobs
+  fail (or, under D-146, the producer runs again).
 
 ---
 
@@ -308,10 +320,13 @@ demand     : set OH, grows monotonically during a version:
 source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: download first):
                an attached store has it      → glue           (free)
                a remote announced it         → download       (D-50; a remote that is down
-                                                               is skipped)
+                                                               is skipped; one that fails:
+                                                               the next remote is asked, O-7)
                its producer is known locally → run it again   (a remake; a pinned fetch
                                                                downloads from upstream,
-                                                               checked against its pin)
+                                                               checked against its pin:
+                                                               upstream bitrots, so it is
+                                                               last, O-6)
                none                          → the nodes that need it fail, naming it
 ```
 
@@ -328,8 +343,13 @@ source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: downlo
   running again. This is the general case of D-115. D-115's `lazy` becomes the default for
   every build. `ephemeral` keeps only its GC meaning (its outputs are no root).
 - **Fetches get the remote tier:** a pinned fetch has its IH before downloading. It is
-  looked up in the waves like a build, and a hit gives its OH without bytes. An unpinned fetch
-  must download (its identity is its content).
+  looked up in the waves like a build, and a hit gives its OH without bytes. When its bytes
+  are demanded, they come from our stores and remotes before upstream (O-6: upstream
+  bitrots). An unpinned fetch must download (its identity is its content); once pinned, it
+  is a pinned fetch.
+- **Placement (Q-23, proposed):** bytes go where their producer is placed (D-43): the project
+  store by default, the job's `store` if it names one, for downloads and remakes alike. So an
+  attached store that GC emptied fills again with what its projects demand.
 - **Nix nodes stay as they are:** they are resolved (realised) eagerly. D-50's argument that
   remote results need no Nix transfer relies on that.
 - **A remake that differs is a conflict (D-4):** the producer is `Blocked`, and every node
