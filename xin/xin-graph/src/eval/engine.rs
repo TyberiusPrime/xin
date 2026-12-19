@@ -239,9 +239,21 @@ impl<'a, 'f> Engine<'a, 'f> {
                     self.reprioritize();
                     self.admit(scope);
                 }
+                let idle = self.idle();
+                if idle
+                    && self.fatal.is_none()
+                    && self.interrupted.is_none()
+                    && !self.draining()
+                    && self.nothing_left()
+                    && self.transfers.waiting() > 0
+                {
+                    for (id, after) in self.transfers.abandon() {
+                        self.proceed(id, after);
+                    }
+                    continue;
+                }
                 self.report_if_done();
                 self.report_load(0);
-                let idle = self.idle();
                 if idle && self.report_interrupted() {
                     break;
                 }

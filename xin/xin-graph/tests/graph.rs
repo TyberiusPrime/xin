@@ -2394,3 +2394,52 @@ fn a_drain_finishes_what_runs_and_starts_nothing() {
     };
     assert!(e.drained);
 }
+
+/// D-115, resolution spec O-1: an ephemeral job made again gives other outputs. The job that
+/// needed it fails; so does a job that needs it later in the same version (here: after a
+/// slow input), instead of waiting forever for a remake that won't come again.
+#[test]
+fn a_failed_remake_fails_later_users_too() {
+    if !scoped("a_failed_remake_fails_later_users_too") {
+        return;
+    }
+    let p = project();
+    fs_err::os::unix::fs::symlink("busybox", p.root.join("base/bin/od")).unwrap();
+    fs::write(p.root.join("data/r.txt"), "r\n").unwrap();
+    let graph = |v: &str| {
+        format!(
+            r#"{{"xin": 1, "nodes": {{
+  "base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+  "r1": {{"kind": "ingest", "drv": {{"path": "data"}}}},
+  "mid": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "r1"}}, "script": "od -An -N16 -tx1 /dev/urandom > big"}}, "meta": {{"ephemeral": true}}}},
+  "slow": {{"kind": "build", "drv": {{"base": "base", "script": "sleep 2; echo {v} > f"}}}},
+  "top1": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "mid"}}, "script": "cat $in_r/big > f; echo {v} >> f"}}}},
+  "top2": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "mid", "s": "slow"}}, "script": "cat $in_r/big > f; echo {v} >> f"}}}}
+}}}}"#
+        )
+    };
+    let e = p.eval(&graph("v1"), &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    let Status::Built { outputs, .. } = status(&e, "mid") else {
+        panic!("{:?}", status(&e, "mid"))
+    };
+    // GC collects an ephemeral job's outputs.
+    for oh in outputs.values() {
+        assert!(p.store.trash(oh).unwrap());
+    }
+
+    // Both users change and must run: mid is made again, and differs.
+    let e = p.eval(&graph("v2"), &[]);
+    let why = |id: &str| match status(&e, id) {
+        Status::Failed { why, .. } => why.clone(),
+        s => panic!("{id}: {s:?}"),
+    };
+    for id in ["top1", "top2"] {
+        assert!(
+            why(id).contains("its input mid is ephemeral, and its outputs were collected"),
+            "{id}: {}",
+            why(id)
+        );
+    }
+    assert_eq!(kind(status(&e, "slow")), "built");
+}

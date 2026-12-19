@@ -227,7 +227,7 @@ events and the final evaluation.
 
 ## Part II. Divergences, found by reading
 
-These are not yet confirmed by a test. Each is the first scenario to write.
+Found by reading. Each is the first scenario to write; confirmed ones say so.
 
 - **O-1 (hang, then panic): a failed remake leaves `making` set.** E is lazy and collected,
   and B1 and B2 both miss and need E's output. B1 needs it first: E is remade and fails (or
@@ -237,6 +237,11 @@ These are not yet confirmed by a test. Each is the first scenario to write.
   (`Transfers::idle` doesn't count `pending`). `xin build` leaves the loop without reporting the
   version, and `evaluate_with`'s `expect("one version, evaluated")` panics. `xin watch` never
   reports it. This breaks L-1.
+  **Confirmed and fixed:** test `a_failed_remake_fails_later_users_too`. `Transfers` remembers
+  per version what a failed remake didn't make (`unmade`), and a later user fails at once with
+  the same reason. A safety net for L-1 as a whole: when the engine is idle, nothing is
+  queued and jobs still wait for objects, they fail (`Transfers::abandon`), saying it is a
+  bug in xin, so the version still ends.
 - **O-2 (a settled status changes):** E3 replaces E's `Cached` with `Built{…}` after E's users
   started with E's value. This is intended (D-115), but it is the only exception to I-8, so it must
   stay explicit. When the remake conflicts, users that already settled keep their results.

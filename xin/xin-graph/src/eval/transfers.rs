@@ -47,6 +47,9 @@ pub(super) struct Transfers {
     making: HashSet<String>,
     /// Those of them to queue.
     to_make: Vec<Ready>,
+    /// Objects a remake should have made and didn't, this version: why. A job that needs one
+    /// later fails at once (resolution spec, O-1): the remake isn't tried again.
+    unmade: HashMap<Oh, String>,
 }
 
 impl Transfers {
@@ -63,6 +66,7 @@ impl Transfers {
             makers: HashMap::new(),
             making: HashSet::new(),
             to_make: Vec::new(),
+            unmade: HashMap::new(),
         }
     }
 
@@ -98,6 +102,10 @@ impl Transfers {
         if missing.is_empty() {
             return Some(after);
         }
+        if let Some(why) = missing.iter().find_map(|oh| self.unmade.get(oh)) {
+            // As for the jobs that waited for the remake: nothing of this job ran.
+            return Some(After::Finish(failed_status(None, why.clone()), None));
+        }
         for oh in &missing {
             if !self.sources.contains_key(oh) {
                 // Made again by its ephemeral job, once per version (D-115).
@@ -129,6 +137,7 @@ impl Transfers {
         // reports what it made.
         self.making.clear();
         self.to_make.clear();
+        self.unmade.clear();
     }
 
     /// `oh` is here: the jobs that waited for nothing else.
@@ -186,6 +195,24 @@ impl Transfers {
         for q in &mut self.queues {
             q.clear();
         }
+    }
+
+    /// Nothing runs and nothing is queued, yet jobs wait for objects: nothing will bring them
+    /// (a bug: resolution spec, L-1). They fail, so the version still ends.
+    pub(super) fn abandon(&mut self) -> Vec<(String, After)> {
+        let why =
+            "waited for objects that nothing would bring: this is a bug in xin, please report it";
+        self.waiters.clear();
+        let mut out: Vec<(String, After)> = self
+            .pending
+            .drain()
+            .map(|(id, (after, _))| {
+                let ih = ih_of(&after);
+                (id, After::Finish(failed_status(ih, why), None))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// Jobs waiting for downloads.
@@ -265,14 +292,7 @@ impl Transfers {
                     .failed(oh)
                     .into_iter()
                     .map(|(id, after)| {
-                        let ih = match &after {
-                            After::Run(Queued {
-                                work: Work::Build(r),
-                                ..
-                            }) => Some(r.ih),
-                            After::Finish(Status::Cached { ih, .. }, _) => Some(*ih),
-                            _ => None,
-                        };
+                        let ih = ih_of(&after);
                         (id, After::Finish(failed_status(ih, why.clone()), None))
                     })
                     .collect())
@@ -298,6 +318,7 @@ impl Transfers {
                 let why = format!(
                     "its input {id} is ephemeral, and its outputs were collected; run again, {why}"
                 );
+                self.unmade.insert(oh, why.clone());
                 go_on.extend(
                     self.failed(oh).into_iter().map(|(wid, _)| {
                         (wid, After::Finish(failed_status(None, why.clone()), None))
@@ -306,6 +327,18 @@ impl Transfers {
             }
         }
         go_on
+    }
+}
+
+/// The IH of the job waiting with `after`, if it has one.
+fn ih_of(after: &After) -> Option<xin_store::Ih> {
+    match after {
+        After::Run(Queued {
+            work: Work::Build(r),
+            ..
+        }) => Some(r.ih),
+        After::Finish(Status::Cached { ih, .. }, _) => Some(*ih),
+        _ => None,
     }
 }
 
@@ -402,6 +435,20 @@ mod tests {
         assert!(t.failed(a).is_empty(), "tries remote 1");
         assert_eq!(t.queues[1].pop_front(), Some(a));
         assert_eq!(ids(t.failed(a)), ["j"]);
+        assert_eq!(t.waiting(), 0);
+    }
+
+    #[test]
+    fn abandoned_jobs_fail_and_say_it_is_a_bug() {
+        let mut t = Transfers::new(1);
+        let a = oh("a");
+        t.announced(a, 0);
+        assert!(t.need("j".into(), finish(), [a].into()).is_none());
+        let [(id, After::Finish(Status::Failed { why, .. }, None))] = &t.abandon()[..] else {
+            panic!("one failed job")
+        };
+        assert_eq!(id, "j");
+        assert!(why.contains("a bug in xin"), "{why}");
         assert_eq!(t.waiting(), 0);
     }
 
