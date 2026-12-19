@@ -218,6 +218,9 @@ pub struct Evaluation {
     /// Remotes that were down, and the jobs decided while they were (D-47): built here, or
     /// failed, although that remote might have had them.
     pub soft_misses: BTreeMap<String, SoftMisses>,
+    /// Stores jobs are placed in that we can't write to (or that aren't open), with those
+    /// jobs: their downloaded bytes went to the project store instead (Q-23).
+    pub unplaced: BTreeMap<String, BTreeSet<String>>,
     /// A new version was taken before this one was done (D-53).
     pub superseded: bool,
     /// The evaluation was interrupted ([`Context::interrupt`]): what had no status yet is

@@ -1,6 +1,7 @@
 # Q-23 (D-146): demanded bytes go where their producer is placed. p is placed in the
 # attached store shared; known from lab, its bytes are downloaded into shared when u must
-# run, and glued into the project store. After shared's GC took them, the same again.
+# run, and glued into the project store; its result is claimed there. After shared's GC took
+# them, the same again.
 # (P-1 checks every run: a placed job's bytes are in its store.)
 seeds 5
 confluent
@@ -30,11 +31,14 @@ expect ok
 expect p in shared
 expect downloads lab 0
 
+# Its result was claimed in shared when it came (D-50): after shared's GC it is known from
+# there, and the bytes come from lab into shared again.
 trash p in shared
 trash p
 change u
 run
 expect ok
 expect u built
-expect p cached from lab
+expect p cached from shared
+expect p in shared
 expect downloads lab 1

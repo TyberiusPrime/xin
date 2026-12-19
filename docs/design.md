@@ -1471,8 +1471,13 @@ job is built; after `meta.store` changes, results stay where they are until move
 - **The tier:** each wave asks the remotes, in order, for what no local store had (one
   request per remote per wave). A hit signed by a trusted key with the job's outputs is
   **cached, `from` the remote**; a conflicted one blocks (D-22). The recipe is stored in
-  `d/`; no claim is written locally, so the next run asks again (as for attached stores,
-  D-42). The lookup answer's closure (`objects`) records which remote has which object.
+  `d/`. Once its outputs are here (downloaded), the hit is **claimed locally** (D-146): in
+  the store the job is placed in if they went there, else the project store; so the next
+  run finds it at home, and `xin check` has a claim to compare a rerun with (D-93). A hit
+  whose bytes never came is asked again next run. (Before, no claim was written, to keep a
+  remote's results revocable by dropping its key; decided against: a downloaded result
+  counts as built here.) The lookup answer's closure (`objects`) records which remote has
+  which object.
 - **Build without the bytes:** dependents compute their IH from the remote outputs' OHs, so a
   chain of remote hits needs no transfer. Objects are downloaded (D-49, closure included)
   only when (a) a build that missed needs them as inputs: it is queued for the machine only
@@ -4579,6 +4584,12 @@ remotes have one integration test.
   can't make it. Such a maker is passed over for the next; with only one maker, it is
   skipped and the jobs waiting fail. Before, the last one registered was asked, and could
   wait for itself (fuzz seed 2959, `same-object-two-makers.scn`, caught by the stall net).
+- **A placed job whose store can't be written to** (read-only for us, or not open): its
+  downloaded bytes go to the project store, and the evaluation lists it
+  (`Evaluation::unplaced`); `xin build` warns at the top level, naming the store and jobs.
+  Simulator: `attach <name> readonly`, `expect unplaced`, `placed-readonly.scn`.
+- **Remote hits are claimed locally once their outputs are here** (D-50, D-93): see D-50.
+  `remote-hit-claimed.scn`.
 - **A stalled loop fails instead of hanging**: when nothing runs, work waits to start and no
   delay will end, no message would ever come. The loop takes one more round (to start what
   was queued late); if that starts nothing, the waiting work fails as a bug in xin, and what

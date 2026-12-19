@@ -28,7 +28,10 @@ It speaks plain HTTP: put TLS and access control in front of it (a reverse proxy
 cache = xin.remote("cache", "https://xin.example.org", keys=["lab-server-1:Zl4o/57PgeUG6LGQYgzjJe7Kv4KfY2bwq7v8qt2uE2E="])
 ```
 
-It's asked after the project's stores. Results signed by one of `keys` count as built.
+It's asked after the project's stores. Results signed by one of `keys` count as built. A
+result whose files were downloaded is recorded in your store as if built there: later builds
+find it without asking the server, and `xin check` can rebuild and compare it. Dropping a
+key later doesn't undo that.
 
 ## Push results to it
 

@@ -1,0 +1,23 @@
+# Q-23: p is placed in shelf, which we can't write to. Its result is known from lab; when u
+# must run, p's bytes are downloaded into the project store instead, and the evaluation says
+# so (`xin build` warns), and where they are.
+seeds 5
+confluent
+node a
+node p <- a in shelf
+node u <- p
+attach shelf readonly
+remote lab
+fill lab
+run
+expect ok
+expect p known from lab
+expect unplaced shelf
+
+change u
+run
+expect ok
+expect u built
+expect p cached from lab
+expect p in home
+expect unplaced shelf p

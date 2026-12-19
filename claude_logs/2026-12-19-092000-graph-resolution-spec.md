@@ -282,3 +282,17 @@ over.]
 [Fuzz seed 3890: a checker gap (a wanted fetch superseded mid-download: credited by its
 pinned IH now).]
 
+❯ For the remote hits not being 'claimed locally', what's the hold up for xin check? and yes,
+  if we can't write to the remote store, that's certainly a top level warning to the user
+
+● `xin check` compares a rerun with the result's claim in the store, and skips a job without
+one (D-93); D-50 wrote no local claim for remote hits, so trust stayed revocable (drop a
+key, its results stop counting). Asked how check should cover them: "Write plain local
+claims".
+
+[Remote hits are claimed locally once their outputs are here (in the placed store if they
+went there); a hit whose bytes never came is asked again next run. A placed job whose store
+can't be written to gets its bytes in the project store, listed in `Evaluation::unplaced`,
+and `xin build` warns. Simulator: read-only attached stores (fills and GC through a writable
+handle), `expect unplaced`; scenarios `remote-hit-claimed.scn`, `placed-readonly.scn`.]
+

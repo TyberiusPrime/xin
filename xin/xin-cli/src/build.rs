@@ -804,6 +804,14 @@ impl Progress<'_> {
                 human(t.received)
             );
         }
+        for (name, jobs) in &eval.unplaced {
+            let jobs: Vec<&str> = jobs.iter().map(String::as_str).collect();
+            eprintln!(
+                "xin: {} store {name} can't be written to (read-only for us, or not open): the outputs of {} were downloaded into the project store instead",
+                style::warning(),
+                jobs.join(" ")
+            );
+        }
         for (name, m) in &eval.soft_misses {
             eprintln!("xin: remote {name} was down: {}", m.why);
             if !m.jobs.is_empty() {

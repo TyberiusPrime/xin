@@ -1,0 +1,23 @@
+# D-50: a remote hit whose outputs came is claimed here: the next run finds it at home, also
+# with the remote down, and `xin check` has a claim to compare a rerun with. One whose bytes
+# never came (a, b: known) isn't claimed here: with lab down they are built again (soft
+# misses), and c, the same IH, is found at home.
+seeds 5
+confluent
+node a
+node b <- a
+node c <- b
+remote lab
+fill lab
+run
+expect ok
+expect c cached from lab
+expect b known from lab
+expect downloads lab 1
+
+down lab from 0
+run
+expect ok
+expect c cached from here
+expect b built
+expect soft lab a b

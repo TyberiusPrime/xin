@@ -21,6 +21,7 @@
 //! job c fails                   # also: ok, differs, fixed <text>; `refs` after any
 //! remote lab                    # a remote, asked after the others
 //! attach shared                 # an attached store
+//! attach shelf readonly         # …that we can't write to
 //! fill lab                      # evaluate the graph into lab's store (as if built there)
 //! trash c                       # remove c's outputs from the project store, as GC
 //!                               # would (not one that another object refers to); a
@@ -43,6 +44,8 @@
 //! expect p in shared            # the store p's bytes are in, as snapshots record it
 //!                               # (`home`: the project store)
 //! expect soft lab a b           # the jobs that missed while lab was down
+//! expect unplaced shelf p       # the jobs whose bytes couldn't go into the store they are
+//!                               # placed in (it can't be written to)
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,6 +131,10 @@ enum Expect {
         remote: String,
         ids: Vec<String>,
     },
+    Unplaced {
+        store: String,
+        ids: Vec<String>,
+    },
 }
 
 enum Step {
@@ -136,7 +143,7 @@ enum Step {
         job: Job,
     },
     Remote(String),
-    Attach(String),
+    Attach(String, bool),
     Fill(String),
     Trash {
         id: String,
@@ -294,7 +301,8 @@ impl Scenario {
                     }
                 }
                 ["remote", name] => Step::Remote((*name).to_owned()),
-                ["attach", name] => Step::Attach((*name).to_owned()),
+                ["attach", name] => Step::Attach((*name).to_owned(), false),
+                ["attach", name, "readonly"] => Step::Attach((*name).to_owned(), true),
                 ["fill", name] => Step::Fill((*name).to_owned()),
                 ["trash", id] => Step::Trash {
                     id: (*id).to_owned(),
@@ -335,6 +343,10 @@ impl Scenario {
                 ["expect", "downloads", remote, k] => Step::Expect(Expect::Downloads {
                     remote: (*remote).to_owned(),
                     n: number(n, Some(k))?,
+                }),
+                ["expect", "unplaced", store, rest @ ..] => Step::Expect(Expect::Unplaced {
+                    store: (*store).to_owned(),
+                    ids: ids(rest),
                 }),
                 ["expect", "soft", remote, rest @ ..] => Step::Expect(Expect::Soft {
                     remote: (*remote).to_owned(),
@@ -528,8 +540,13 @@ impl Scenario {
                 Step::Remote(name) => {
                     w.remote(name).map_err(|e| err(n, e.to_string()))?;
                 }
-                Step::Attach(name) => {
-                    w.attach(name).map_err(|e| err(n, e.to_string()))?;
+                Step::Attach(name, readonly) => {
+                    let r = if *readonly {
+                        w.attach_readonly(name)
+                    } else {
+                        w.attach(name)
+                    };
+                    r.map_err(|e| err(n, e.to_string()))?;
                 }
                 Step::Fill(name) => {
                     forget(&w);
@@ -544,6 +561,15 @@ impl Scenario {
                             .find(|(a, _)| a == name)
                             .map(|(_, s)| s)
                             .ok_or_else(|| err(n, format!("no remote or attached store {name}")))?,
+                    };
+                    // Filled as by others, who can write there.
+                    let own;
+                    let store = if store.writable() {
+                        store
+                    } else {
+                        own = xin_store::Store::open(store.root(), None)
+                            .map_err(|e| err(n, e.to_string()))?;
+                        &own
                     };
                     let out = w
                         .run_in(
@@ -573,7 +599,16 @@ impl Scenario {
                                 .ok_or_else(|| err(n, format!("no store {name}")))?,
                         },
                     };
-                    // As GC: an object that another one still refers to stays.
+                    // As GC, by someone who can write there: an object that another one
+                    // still refers to stays.
+                    let own;
+                    let s = if s.writable() {
+                        s
+                    } else {
+                        own = xin_store::Store::open(s.root(), None)
+                            .map_err(|e| err(n, e.to_string()))?;
+                        &own
+                    };
                     let ohs = outputs.values().copied().collect();
                     s.forget(&ohs, false, false)
                         .map_err(|e| err(n, e.to_string()))?;
@@ -790,6 +825,24 @@ fn expect(w: &World, out: &Outcomes, x: &Expect) -> Result<(), String> {
             let got = r.downloaded().len();
             if got != *n {
                 return Err(format!("{got} downloads from {remote}, not {n}"));
+            }
+        }
+        Expect::Unplaced { store, ids } => {
+            let got: Vec<String> = out
+                .versions
+                .iter()
+                .flat_map(|(_, e)| e.unplaced.get(store).into_iter().flatten().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let want: Vec<String> = ids
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if got != want {
+                return Err(format!("unplaced in {store}: {got:?}, not {want:?}"));
             }
         }
         Expect::Soft { remote, ids } => {

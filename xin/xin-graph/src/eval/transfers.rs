@@ -81,6 +81,11 @@ pub(super) struct Transfers {
     /// Objects whose producer is placed in an attached store (D-43): downloaded there, and
     /// glued into the project store (Q-23).
     placed: HashMap<Oh, String>,
+    /// Stores jobs are placed in that we can't write to, with those jobs (Q-23).
+    unplaced: BTreeMap<String, BTreeSet<String>>,
+    /// Remote hits used, to claim here once their outputs are (D-50): where (the attached
+    /// store the job is placed in, else the project store).
+    to_claim: HashMap<Ih, (BTreeMap<String, Oh>, Option<String>)>,
     running: Vec<usize>,
     waiters: HashMap<Oh, Vec<String>>,
     pending: HashMap<String, (After, BTreeSet<Oh>)>,
@@ -110,6 +115,8 @@ impl Transfers {
             probing: BTreeSet::new(),
             queues: vec![VecDeque::new(); remotes],
             placed: HashMap::new(),
+            unplaced: BTreeMap::new(),
+            to_claim: HashMap::new(),
             running: vec![0; remotes],
             waiters: HashMap::new(),
             pending: HashMap::new(),
@@ -458,6 +465,7 @@ impl Transfers {
     pub(super) fn take_into(&mut self, e: &mut Evaluation) {
         e.transfers = std::mem::take(&mut self.stats);
         e.soft_misses = std::mem::take(&mut self.soft_misses);
+        e.unplaced = std::mem::take(&mut self.unplaced);
     }
 
     /// The downloads that have a slot, as tasks to start.
@@ -473,13 +481,26 @@ impl Transfers {
             {
                 self.running[i] += 1;
                 let tx = tx.clone();
-                // Where its producer is placed, if we can write there (else at home).
-                let into = self
-                    .placed
-                    .get(&oh)
-                    .and_then(|name| cx.attached.iter().find(|(n, _)| n == name))
-                    .map(|(_, s)| s)
-                    .filter(|s| s.writable());
+                // Where its producer is placed, if we can write there (else at home, and
+                // the user hears of it).
+                let into = self.placed.get(&oh).and_then(|name| {
+                    let s = cx
+                        .attached
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, s)| s)
+                        .filter(|s| s.writable());
+                    if s.is_none() {
+                        let jobs = self
+                            .makers
+                            .get(&oh)
+                            .into_iter()
+                            .flatten()
+                            .map(|m| m.id().to_owned());
+                        self.unplaced.entry(name.clone()).or_default().extend(jobs);
+                    }
+                    s
+                });
                 tasks.push(Box::new(move || {
                     let result = match into {
                         None => remote.fetch_closure(cx.store, oh),
@@ -526,6 +547,7 @@ impl Transfers {
                 t.bytes += f.bytes;
                 t.resumed += f.resumed;
                 t.received += f.received;
+                self.claim_arrived(cx)?;
                 Ok(self.arrived(oh))
             }
             Err(e) if matches!(e.current_context(), FetchError::Store(_)) => {
@@ -562,6 +584,42 @@ impl Transfers {
             .find(|m| m.id() == id)
             .map(Maker::expected)
             .unwrap_or_default()
+    }
+
+    /// A remote hit was used for job `ih` (D-50): it is claimed here as soon as its outputs
+    /// are, in the store the job is placed in (`store`) if they are there, else in the project
+    /// store. A later run finds it here; `xin check` compares with it.
+    pub(super) fn remote_hit(
+        &mut self,
+        cx: &Context,
+        ih: Ih,
+        outputs: BTreeMap<String, Oh>,
+        store: Option<String>,
+    ) -> Result<(), Report<EvalError>> {
+        self.to_claim.insert(ih, (outputs, store));
+        self.claim_arrived(cx)
+    }
+
+    /// Claim the remote hits whose outputs are here now.
+    fn claim_arrived(&mut self, cx: &Context) -> Result<(), Report<EvalError>> {
+        let mut done = vec![];
+        for (ih, (outputs, store)) in &self.to_claim {
+            let has = |s: &Store| outputs.values().all(|oh| s.has_object(oh));
+            let placed = store
+                .as_ref()
+                .and_then(|name| cx.attached.iter().find(|(n, _)| n == name))
+                .map(|(_, s)| s)
+                .filter(|s| s.writable() && has(s));
+            let Some(target) = placed.or_else(|| Some(cx.store).filter(|s| has(s))) else {
+                continue;
+            };
+            target.claim(ih, outputs, None).pass()?;
+            done.push(*ih);
+        }
+        for ih in done {
+            self.to_claim.remove(&ih);
+        }
+        Ok(())
     }
 
     /// A pinned fetch known without its bytes (D-146): downloading it again gives `oh`, and

@@ -97,7 +97,8 @@ pub fn generate(g: &mut Generator) -> String {
         let _ = writeln!(body, "remote {r}");
     }
     for a in &attached {
-        let _ = writeln!(body, "attach {a}");
+        let readonly = if g.chance(20) { " readonly" } else { "" };
+        let _ = writeln!(body, "attach {a}{readonly}");
     }
     let stores: Vec<String> = remotes.iter().chain(&attached).cloned().collect();
     let all: Vec<String> = ids.iter().chain(&fetches).cloned().collect();

@@ -140,7 +140,10 @@ pub(super) fn lookup_wave(
             Some(value),
         ))
     };
-    wave.into_iter()
+    // Remote hits used: claimed here once their outputs are (D-50).
+    let mut used = vec![];
+    let out = wave
+        .into_iter()
         .map(|r| {
             let found = match local.get(&r.ih) {
                 Some(real) if real.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
@@ -171,6 +174,7 @@ pub(super) fn lookup_wave(
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
                         cx.store.put_recipe(&r.identity()).pass()?;
                         let from = Some(cx.remotes[*i].name().to_owned());
+                        used.push((r.ih, h.outputs.clone(), r.store.clone()));
                         hit(&r, h.outputs.clone(), from, None)
                     }
                     _ => None,
@@ -178,7 +182,11 @@ pub(super) fn lookup_wave(
             };
             Ok((r, found))
         })
-        .collect()
+        .collect();
+    for (ih, outputs, store) in used {
+        transfers.remote_hit(cx, ih, outputs, store)?;
+    }
+    out
 }
 
 /// Whether `ih` has a successful traced run in `store` (D-57).

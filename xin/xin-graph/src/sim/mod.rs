@@ -433,6 +433,15 @@ impl World {
         Ok(&self.attached.last().expect("pushed").1)
     }
 
+    /// An attached store we can read but not write to (no lease, as without permission).
+    pub fn attach_readonly(&mut self, name: &str) -> Result<&Store, Report<StoreError>> {
+        let root = self.root.join("../stores").join(name);
+        drop(init(&root)?);
+        self.attached
+            .push((name.to_owned(), Store::open_unleased(&root)?));
+        Ok(&self.attached.last().expect("pushed").1)
+    }
+
     /// Evaluate `first` (then the script's versions) with `store` as the project store: the
     /// world's own, or a remote's or attached store's to fill it.
     pub fn run_in(
