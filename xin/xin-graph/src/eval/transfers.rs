@@ -86,24 +86,33 @@ impl Transfers {
         }
     }
 
-    /// Job `id` needs `missing` before `after`. Objects no remote announced can't be
-    /// downloaded and are left out; if that leaves nothing, `after` is returned to go on now.
+    /// Job `id` needs `missing` (objects no store here has) before `after`: they are
+    /// downloaded, or made again. If nothing is missing, `after` is returned to go on now; if
+    /// something can't be had, a failure is returned (resolution spec, O-4).
     pub(super) fn need(
         &mut self,
         id: String,
         after: After,
         missing: BTreeSet<Oh>,
     ) -> Option<After> {
-        let missing: BTreeSet<Oh> = missing
-            .into_iter()
-            .filter(|o| self.sources.contains_key(o) || self.makers.contains_key(o))
-            .collect();
         if missing.is_empty() {
             return Some(after);
         }
         if let Some(why) = missing.iter().find_map(|oh| self.unmade.get(oh)) {
             // As for the jobs that waited for the remake: nothing of this job ran.
             return Some(After::Finish(failed_status(None, why.clone()), None));
+        }
+        let lost: Vec<String> = missing
+            .iter()
+            .filter(|o| !self.sources.contains_key(o) && !self.makers.contains_key(o))
+            .map(Oh::to_string)
+            .collect();
+        if !lost.is_empty() {
+            let why = format!(
+                "needs {}, which no store here has, no remote has announced and no job here makes again",
+                lost.join(", ")
+            );
+            return Some(After::Finish(failed_status(ih_of(&after), why), None));
         }
         for oh in &missing {
             if !self.sources.contains_key(oh) {
@@ -126,6 +135,11 @@ impl Transfers {
         }
         self.pending.insert(id, (after, missing));
         None
+    }
+
+    /// Keep the makers of collected objects whose job `keep` says (a new version, D-53).
+    pub(super) fn keep_makers(&mut self, keep: impl Fn(&str) -> bool) {
+        self.makers.retain(|_, r| keep(&r.id));
     }
 
     /// A new version was taken (D-53): nobody waits any more; downloads go on.
@@ -418,10 +432,19 @@ mod tests {
     }
 
     #[test]
-    fn objects_no_remote_announced_are_not_waited_for() {
+    fn objects_nothing_can_bring_fail_the_job_at_once() {
         let mut t = Transfers::new(1);
-        assert!(t.need("j".into(), finish(), [oh("x")].into()).is_some());
-        assert!(t.idle());
+        let Some(After::Finish(Status::Failed { why, .. }, None)) =
+            t.need("j".into(), finish(), [oh("x")].into())
+        else {
+            panic!("fails")
+        };
+        assert!(why.contains("no remote has announced"), "{why}");
+        assert!(t.idle() && t.waiting() == 0);
+        assert!(
+            t.need("j".into(), finish(), BTreeSet::new()).is_some(),
+            "nothing missing"
+        );
     }
 
     #[test]

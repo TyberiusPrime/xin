@@ -209,9 +209,22 @@ fn host_events<'c>(cx: &'c Context) -> impl FnMut(HostEvent) + 'c {
     }
 }
 
-/// Which of `ohs` the project store can't give a job.
-fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Oh>) -> BTreeSet<Oh> {
-    ohs.filter(|oh| !cx.store.available(oh)).copied().collect()
+/// Which of `ohs` the project store can't give a job, after gluing in what an attached
+/// store has (D-42): those must come from a remote or be made again.
+fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Oh>) -> EvalResult<BTreeSet<Oh>> {
+    let mut out = BTreeSet::new();
+    for oh in ohs {
+        if !cx.store.available(oh)
+            && cx
+                .store
+                .glue_from_attached(cx.attached, oh)
+                .pass()?
+                .is_none()
+        {
+            out.insert(*oh);
+        }
+    }
+    Ok(out)
 }
 
 /// How many CPUs a job with `req` gets from `budget`.
@@ -620,7 +633,13 @@ impl<'a, 'f> Engine<'a, 'f> {
             Status::Cached { outputs, .. }
                 if self.run.wanted.contains(&ready.id) && !self.run.lazy.contains(&ready.id) =>
             {
-                absent(cx, outputs.values())
+                match absent(cx, outputs.values()) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        self.fatal.get_or_insert(e);
+                        return;
+                    }
+                }
             }
             _ => BTreeSet::new(),
         };
@@ -637,7 +656,13 @@ impl<'a, 'f> Engine<'a, 'f> {
         let Node::Build(b) = &graph.nodes[&ready.id] else {
             unreachable!()
         };
-        let missing = absent(cx, job_objects(&ready.job).iter());
+        let missing = match absent(cx, job_objects(&ready.job).iter()) {
+            Ok(m) => m,
+            Err(e) => {
+                self.fatal.get_or_insert(e);
+                return;
+            }
+        };
         let id = ready.id.clone();
         let q = Queued {
             cpus: check::cpus(cx, &id, b),
@@ -1158,6 +1183,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.queue.clear();
         self.fetches.clear();
         self.transfers.forget_jobs();
+        // An ephemeral job's run again belongs to its version: it is kept only for a job the
+        // new version took over as it was (resolution spec, O-5).
+        let (statuses, lazy) = (&self.run.sched.statuses, &self.run.lazy);
+        self.transfers
+            .keep_makers(|id| statuses.contains_key(id) && lazy.contains(id));
         self.retried.clear();
         if !old.reported {
             let mut e = old.evaluation(&mut self.transfers, true);

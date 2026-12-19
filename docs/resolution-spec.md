@@ -253,10 +253,17 @@ Found by reading. Each is the first scenario to write; confirmed ones say so.
   neither a source nor a maker, and the job goes on. This is safe only under A-1 and only if
   every missing input really is announced by a remote or made by a lazy job. A violation
   turns into a build failure at mount time, with an unhelpful message.
+  **Fixed:** a missing object is first glued in from an attached store (as D-146's sources
+  say); one that no store, remote or maker can bring fails the job at once, naming it.
+  (Test `a_maker_of_an_old_version_is_not_used`.)
 - **O-5 (`makers` outlives its version):** `makers` holds `Ready`s of earlier versions. A
   remake started from one indexes `run.priority[id]` and `graph.nodes[id]` of the current
   version (`queue_build`) and panics if that job is gone. This needs an object that is still
   needed in a later version that no longer has its maker (e.g. a literal `oh_…` reference).
+  **Confirmed and fixed:** `a_maker_of_an_old_version_is_not_used` panicked
+  (`graph.nodes[id]`). A new version keeps only the makers of ephemeral jobs it took over as
+  they were (`Transfers::keep_makers`); `a_kept_ephemeral_job_is_made_again_for_the_new_version`
+  checks that those still work.
 - **O-6 (a pinned fetch never asks the remotes):** `fetch_from` looks at the project and
   attached stores only. A pinned fetch whose object is gone downloads from upstream, even
   when a remote has the realisation and nothing downstream needs the bytes. (Part III.)

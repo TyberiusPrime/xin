@@ -264,3 +264,79 @@ fn a_new_version_at_any_moment() {
         }
     }
 }
+
+/// Resolution spec O-5: `makers` outlives its version. Version 1 knows E (ephemeral, its
+/// outputs collected) as the maker of its output; version 2 has no E, but a job that names
+/// that output literally (`oh_…`) and must run.
+#[test]
+fn a_maker_of_an_old_version_is_not_used() {
+    for after in 1..4 {
+        for seed in 0..5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = World::new(tmp.path()).unwrap();
+            let g1 = graph(&[("e", &[]), ("u", &["e"])], &["e"]);
+            let out = w.run(&g1, None, seed).unwrap();
+            let Status::Built { outputs, .. } = status(&out, "e") else {
+                panic!()
+            };
+            let oh = outputs["out"];
+            assert!(w.store.trash(&oh).unwrap());
+            let g2 = parse(&format!(
+                r#"{{"xin": 1, "nodes": {{
+  "base": {{"kind": "literal", "drv": {{"files": {{"f": "base"}}}}}},
+  "x": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"e": "{oh}"}}, "script": "x"}}}}
+}}}}"#
+            ))
+            .unwrap();
+            let script = Script {
+                seed,
+                versions: vec![(after, Version::new(g2, None))],
+            };
+            let out = w
+                .run_in(&w.store, Version::new(g1.clone(), None), script)
+                .unwrap();
+            assert_holds(&w, &out, 2);
+            let Status::Failed { why, .. } = status(&out, "x") else {
+                panic!("after {after}, seed {seed}: {:?}", status(&out, "x"))
+            };
+            assert!(
+                why.contains(&format!("needs {oh}, which no store here has")),
+                "{why}"
+            );
+        }
+    }
+}
+
+/// O-5's other side: a new version that keeps the ephemeral job as it was keeps its maker, so
+/// a job of the new version that must run gets its outputs made again.
+#[test]
+fn a_kept_ephemeral_job_is_made_again_for_the_new_version() {
+    let nodes: &[(&str, &[&str])] = &[("e", &[]), ("u", &["e"])];
+    let g1 = graph(nodes, &["e"]);
+    let g2 = changed(nodes, &["e"], &["u"]);
+    for after in 0..4 {
+        for seed in 0..5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = World::new(tmp.path()).unwrap();
+            let out = w.run(&g1, None, seed).unwrap();
+            let Status::Built { outputs, .. } = status(&out, "e") else {
+                panic!()
+            };
+            assert!(w.store.trash(&outputs["out"]).unwrap());
+            let script = Script {
+                seed,
+                versions: vec![(after, Version::new(g2.clone(), None))],
+            };
+            let out = w
+                .run_in(&w.store, Version::new(g1.clone(), None), script)
+                .unwrap();
+            assert_holds(&w, &out, 2);
+            assert_eq!(state(&out, "u"), "built", "after {after}, seed {seed}");
+            assert!(
+                matches!(status(&out, "e"), Status::Built { again_for: Some(u), .. } if u == "u"),
+                "after {after}, seed {seed}: {:?}",
+                status(&out, "e")
+            );
+        }
+    }
+}
