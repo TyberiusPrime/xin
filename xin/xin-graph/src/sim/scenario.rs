@@ -587,7 +587,7 @@ fn expect(w: &World, out: &Outcomes, x: &Expect) -> Result<(), String> {
             }
             if let Some(from) = from {
                 let got = match s {
-                    Status::Cached { from, .. } => from.clone(),
+                    Status::Cached { from, .. } | Status::Known { from, .. } => from.clone(),
                     Status::Built { into, .. } => into.clone(),
                     _ => None,
                 };

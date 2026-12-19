@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use petgraph::Direction::Incoming;
-use xin_store::{Ingested, Pass, Referenced, Report};
+use xin_store::{Ingested, Pass, Referenced, Report, Store};
 
 use super::deps::Sched;
 use super::estimates::{Estimates, critical_paths, learn};
@@ -21,9 +21,9 @@ pub(super) struct Run {
     pub(super) order: Vec<String>,
     pub(super) sched: Sched,
     pub(super) priority: HashMap<String, u64>,
-    pub(super) wanted: BTreeSet<String>,
-    /// Ephemeral jobs that may stay without their outputs (D-115): only builds use them, and
-    /// the view doesn't link them.
+    /// Builds that may stay without their outputs here (D-146, generalising D-115): only
+    /// builds use them, and they aren't wanted. Their bytes come when a job that runs needs
+    /// them.
     pub(super) lazy: HashSet<String>,
     /// Running tasks that belong to this version, by task number.
     pub(super) tasks: HashMap<u64, String>,
@@ -48,14 +48,11 @@ impl Run {
         *estimates = learn(cx.store, &graph, &order);
         let mut priority = critical_paths(&graph, &needs, &order, estimates);
         check::priorities(cx, &mut priority);
-        let wanted = wanted(&needs, &order, targets);
-        // Ephemeral builds only builds use: made only when one of those runs (D-115).
+        let wanted = wanted(&needs, &order, &version.linked);
+        // Builds only builds use: their bytes come only when one of those runs (D-146).
         let lazy = order
             .iter()
-            .filter(|id| {
-                matches!(&graph.nodes[*id], Node::Build(b) if b.ephemeral && !b.net)
-                    && !version.linked.contains(*id)
-            })
+            .filter(|id| matches!(&graph.nodes[*id], Node::Build(_)) && !wanted.contains(*id))
             .filter(|id| {
                 let mut users = needs.neighbors_directed(id, Incoming).peekable();
                 users.peek().is_some() && users.all(|u| matches!(graph.nodes[u], Node::Build(_)))
@@ -85,7 +82,6 @@ impl Run {
             version,
             order,
             priority,
-            wanted,
             lazy,
             tasks: HashMap::new(),
             reported: false,
@@ -139,8 +135,14 @@ impl Run {
         self.sched.statuses.len() == self.order.len()
     }
 
-    /// The evaluation so far; nodes without a status are `superseded`.
-    pub(super) fn evaluation(&self, transfers: &mut Transfers, superseded: bool) -> Evaluation {
+    /// The evaluation so far; nodes without a status are `superseded`. A hit whose outputs
+    /// aren't all here is `known` (D-146).
+    pub(super) fn evaluation(
+        &self,
+        store: &Store,
+        transfers: &mut Transfers,
+        superseded: bool,
+    ) -> Evaluation {
         let mut e = Evaluation {
             nodes: self
                 .order
@@ -151,6 +153,14 @@ impl Run {
                             ih: self.sched.ihs.get(id).copied(),
                         }
                     });
+                    let s = match s {
+                        Status::Cached { ih, outputs, from }
+                            if !outputs.values().all(|oh| store.available(oh)) =>
+                        {
+                            Status::Known { ih, outputs, from }
+                        }
+                        s => s,
+                    };
                     (id.clone(), s)
                 })
                 .collect(),
@@ -164,9 +174,11 @@ impl Run {
 
 /// Take a new version while `old` runs (D-53). A node is kept if the old version evaluated a
 /// node of that job id with the same recipe, its dependencies are kept and its source didn't
-/// change: then a finished, successful status carries over, and a running task finishes into
+/// change: then a finished, successful status carries over (unless the new version wants the
+/// bytes of a job's outputs and they aren't here, D-146), and a running task finishes into
 /// the new version. Other running builds are cancelled; returned: the job ids.
 pub(super) fn supersede(
+    store: &Store,
     old: &mut Run,
     new: &mut Run,
     cancels: &HashMap<u64, Arc<AtomicBool>>,
@@ -206,7 +218,18 @@ pub(super) fn supersede(
         if !kept.contains(id.as_str()) {
             continue;
         }
-        if let Some(s) = old.sched.statuses.get(id).filter(|s| s.ok()) {
+        let bytes_missing = |s: &Status| match s {
+            Status::Cached { outputs, .. } | Status::Built { outputs, .. } => {
+                !new.lazy.contains(id) && !outputs.values().all(|oh| store.available(oh))
+            }
+            _ => false,
+        };
+        if let Some(s) = old
+            .sched
+            .statuses
+            .get(id)
+            .filter(|s| s.ok() && !bytes_missing(s))
+        {
             // Nothing was done for it in this version: what it was, it is now from the store.
             let s = match s.clone() {
                 Status::Built {
@@ -247,16 +270,19 @@ pub(super) fn supersede(
     cancelled
 }
 
-/// The nodes whose results the user wants on disk (D-50): the targets, or without targets
-/// the nodes nothing else in the graph depends on. Remote hits of other nodes stay remote
-/// until a local build needs them.
-fn wanted(needs: &Needs, order: &[String], targets: Option<&[String]>) -> BTreeSet<String> {
-    if let Some(targets) = targets {
-        return targets.iter().cloned().collect();
-    }
+/// The nodes whose results the user wants on disk (D-50, D-146): those the view links, and
+/// the nodes nothing else evaluated depends on. Not the whole input tree of a target: other
+/// nodes need only be known, and their bytes come when a job that runs needs them.
+fn wanted(needs: &Needs, order: &[String], linked: &BTreeSet<String>) -> BTreeSet<String> {
+    let evaluated: HashSet<&str> = order.iter().map(String::as_str).collect();
     order
         .iter()
-        .filter(|id| needs.neighbors_directed(id, Incoming).next().is_none())
+        .filter(|id| {
+            linked.contains(*id)
+                || !needs
+                    .neighbors_directed(id, Incoming)
+                    .any(|u| evaluated.contains(u))
+        })
         .cloned()
         .collect()
 }

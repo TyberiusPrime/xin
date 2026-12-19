@@ -1,4 +1,5 @@
-# D-50: a chain of remote hits needs no bytes but its end's (with its closure).
+# D-50: a chain of remote hits needs no bytes but its end's (with its closure); a is
+# known, its bytes on lab only (D-146).
 seeds 10
 confluent
 node a
@@ -8,7 +9,7 @@ job c refs b
 remote lab
 fill lab
 run
-expect a cached from lab
+expect a known from lab
 expect b cached from lab
 expect c cached from lab
 expect runs 0

@@ -411,7 +411,7 @@ fn a_build_in_a_clone_without_build_outputs_reproduces_them() {
         assert!(
             out.lines()
                 .any(|l| l.starts_with(&format!("built     {job} "))
-                    && l.ends_with("(same output as before)")),
+                    && l.ends_with("same output as before)")),
             "{job}: {out}"
         );
     }
@@ -458,8 +458,11 @@ fn a_build_that_finds_a_conflict_runs_nothing_that_uses_it() {
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("CONFLICT"), "{out}");
+    // after is known, its bytes pruned: made again, it needs rand's, which come out other.
     assert!(
-        out.contains("skipped   after: its input rand is conflicted"),
+        out.contains("FAILED    after")
+            && out.contains("its input rand had to run again")
+            && out.contains("it gave other outputs"),
         "{out}"
     );
     assert!(!dir.join("results").exists(), "{out}");
@@ -534,7 +537,7 @@ fn a_clone_without_downloads_downloads_them_again_and_compares() {
     assert!(out.contains("fetched   src"), "{out}");
     assert!(
         out.lines()
-            .any(|l| l.starts_with("built     use ") && l.ends_with("(same output as before)")),
+            .any(|l| l.starts_with("built     use ") && l.ends_with("same output as before)")),
         "{out}"
     );
 }

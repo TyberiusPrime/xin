@@ -1,6 +1,6 @@
 //! Looking up ready builds in waves (D-47): is there a result already, or must it run?
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use xin_sandbox::Ref;
 use xin_store::{AttachedHit, Ih, LockFile, Pass, Report, Store, Value};
@@ -40,33 +40,43 @@ pub(super) fn pin_netbuilds(
 
 /// Look up one wave of ready builds (D-47): the project store for all of them, then each
 /// attached store once for what the project store lacks, then each remote for what is still
-/// missing. Hits in an attached store are glued into the project store (D-42); remote hits
-/// are not downloaded here: the closure the remote announced is noted in `transfers`
-/// (D-50). A remote that is down answers soft misses, noted there too.
+/// missing. A realisation counts whether or not its outputs are here (D-146): a hit gives the
+/// job's outputs, and their bytes come only when something demands them ([`Transfers`]). Hits
+/// in an attached store are glued into the project store if it has their outputs (D-42);
+/// remote hits are not downloaded here: the closure the remote announced is noted in
+/// `transfers` (D-50). A remote that is down answers soft misses, noted there too.
 pub(super) fn lookup_wave(
     cx: &Context,
     wave: Vec<Ready>,
-    lazy: &HashSet<String>,
     transfers: &mut Transfers,
 ) -> Result<Vec<(Ready, Hit)>, Report<EvalError>> {
     let ihs: Vec<Ih> = wave.iter().map(|r| r.ih).collect();
-    let local = cx.store.lookup_many(&ihs).pass()?;
-    let usable = |r: &Ready| {
-        local.get(&r.ih).is_some_and(|real| {
-            real.conflicted
-                || (real.outputs.keys().eq(r.job.outputs.iter())
-                    && real.outputs.values().all(|oh| cx.store.available(oh)))
-        })
+    let names: HashMap<Ih, Vec<String>> =
+        wave.iter().map(|r| (r.ih, r.job.outputs.clone())).collect();
+    let fits = |ih: &Ih, outputs: &BTreeMap<String, xin_store::Oh>| {
+        names.get(ih).is_some_and(|n| outputs.keys().eq(n.iter()))
     };
-    let mut rest: Vec<Ih> = wave.iter().filter(|r| !usable(r)).map(|r| r.ih).collect();
+    let local = cx.store.lookup_many(&ihs).pass()?;
+    let local_hit = |ih: &Ih| {
+        local
+            .get(ih)
+            .is_some_and(|real| real.conflicted || fits(ih, &real.outputs))
+    };
+    let mut rest: Vec<Ih> = ihs.iter().filter(|ih| !local_hit(ih)).copied().collect();
+    rest.dedup();
     let mut elsewhere = BTreeSet::new();
     for (_, s) in cx.attached {
         if rest.is_empty() {
             break;
         }
         let found = s.lookup_many(&rest).pass()?;
-        rest.retain(|ih| !found.contains_key(ih));
-        elsewhere.extend(found.into_keys());
+        let hits: Vec<Ih> = found
+            .iter()
+            .filter(|(ih, real)| real.conflicted || fits(ih, &real.outputs))
+            .map(|(ih, _)| *ih)
+            .collect();
+        rest.retain(|ih| !hits.contains(ih));
+        elsewhere.extend(hits);
     }
     let mut remote_hits: HashMap<Ih, (usize, xin_remote::Hit)> = HashMap::new();
     let mut down = vec![];
@@ -79,9 +89,7 @@ pub(super) fn lookup_wave(
             down.push((remote.name().to_owned(), why));
             continue;
         }
-        for oh in answer.objects.into_keys() {
-            transfers.announced(oh, i);
-        }
+        transfers.answered(i, &rest, &answer);
         rest.retain(|ih| !answer.hits.contains_key(ih));
         remote_hits.extend(answer.hits.into_iter().map(|(ih, h)| (ih, (i, h))));
     }
@@ -96,27 +104,32 @@ pub(super) fn lookup_wave(
             transfers.soft_miss(name, why, &jobs);
         }
     }
+    // A hit: its outputs, from where; the job can make them again if they aren't here.
+    let mut hit =
+        |r: &Ready, outputs: BTreeMap<String, xin_store::Oh>, from: Option<String>| -> Hit {
+            if !outputs.values().all(|oh| cx.store.available(oh)) {
+                transfers.can_make(r, &outputs);
+            }
+            let value = outputs
+                .iter()
+                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
+                .collect();
+            Some((
+                Status::Cached {
+                    ih: r.ih,
+                    outputs,
+                    from,
+                },
+                Some(value),
+            ))
+        };
     wave.into_iter()
         .map(|r| {
-            let hit = match local.get(&r.ih) {
+            let found = match local.get(&r.ih) {
                 Some(real) if real.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                 // A trace is wanted and there is none yet: run it again (D-57).
                 _ if r.trace && !traced(cx.store, &r.ih)? => None,
-                Some(_) if usable(&r) => {
-                    let outputs = local[&r.ih].outputs.clone();
-                    let value = outputs
-                        .iter()
-                        .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
-                        .collect();
-                    Some((
-                        Status::Cached {
-                            ih: r.ih,
-                            outputs,
-                            from: None,
-                        },
-                        Some(value),
-                    ))
-                }
+                Some(real) if local_hit(&r.ih) => hit(&r, real.outputs.clone(), None),
                 _ if elsewhere.contains(&r.ih) => {
                     match cx
                         .store
@@ -125,18 +138,12 @@ pub(super) fn lookup_wave(
                     {
                         AttachedHit::Glued { from, outputs } => {
                             cx.store.put_recipe(&r.identity()).pass()?;
-                            let value = outputs
-                                .iter()
-                                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
-                                .collect();
-                            Some((
-                                Status::Cached {
-                                    ih: r.ih,
-                                    outputs,
-                                    from: Some(from),
-                                },
-                                Some(value),
-                            ))
+                            hit(&r, outputs, Some(from))
+                        }
+                        // The attached store's GC took the bytes, not the realisation (D-146).
+                        AttachedHit::Known { from, outputs } => {
+                            cx.store.put_recipe(&r.identity()).pass()?;
+                            hit(&r, outputs, Some(from))
                         }
                         AttachedHit::Blocked => Some((Status::Blocked { ih: r.ih }, None)),
                         AttachedHit::Miss => None,
@@ -146,47 +153,13 @@ pub(super) fn lookup_wave(
                     Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
                         cx.store.put_recipe(&r.identity()).pass()?;
-                        let outputs = h.outputs.clone();
-                        let value = outputs
-                            .iter()
-                            .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
-                            .collect();
                         let from = Some(cx.remotes[*i].name().to_owned());
-                        Some((
-                            Status::Cached {
-                                ih: r.ih,
-                                outputs,
-                                from,
-                            },
-                            Some(value),
-                        ))
+                        hit(&r, h.outputs.clone(), from)
                     }
-                    // Ephemeral, its outputs collected (D-115): known, made again if needed.
-                    _ => match local.get(&r.ih) {
-                        Some(real)
-                            if lazy.contains(&r.id)
-                                && real.outputs.keys().eq(r.job.outputs.iter()) =>
-                        {
-                            transfers.can_make(&r, &real.outputs);
-                            let outputs = real.outputs.clone();
-                            let value = outputs
-                                .iter()
-                                .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
-                                .collect();
-                            Some((
-                                Status::Cached {
-                                    ih: r.ih,
-                                    outputs,
-                                    from: None,
-                                },
-                                Some(value),
-                            ))
-                        }
-                        _ => None,
-                    },
+                    _ => None,
                 },
             };
-            Ok((r, hit))
+            Ok((r, found))
         })
         .collect()
 }

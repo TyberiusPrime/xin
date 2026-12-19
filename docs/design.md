@@ -4483,8 +4483,9 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   and recipe if any, `from` (a fetch's URL, an ingest's path), `nix` (a Nix path), outputs and
   its latest run. `--script` still says it has none.
 
-**D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided,
-not implemented; spec: `docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
+**D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided;
+implemented in the evaluator, not yet in the store (manifests) or for fetches; spec:
+`docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
 for waves, tiers, downloads, ephemeral remakes and new versions were spread over many
 decisions and barely tested: `lookup.rs`, `engine.rs` and `run.rs` have no unit tests, and
 remotes have one integration test.
@@ -4524,4 +4525,18 @@ remotes have one integration test.
 - **A failed download asks the next remote** (spec O-7): when no other remote announced the
   object, the later remotes are asked for its producer's IH, all such IHs of a wave at once;
   the jobs fail (or the producer runs again) only when no remote is left.
+- **Wanted** are the jobs the result view links and those nothing evaluated uses, not the
+  whole input tree of an export (which made every remote hit in it download). A build is
+  *lazy* (its bytes come only on demand) unless it is wanted or a node other than a build
+  uses it (a Nix expression reads its input's bytes itself).
+- **Remotes are asked on demand:** a demanded object no remote announced is asked for by its
+  producer's IH, of the remotes not asked yet, in order (a *probe*: one lookup per remote for
+  all such IHs). A known job's realisation here or in an attached store thus still finds its
+  bytes on a remote before it runs again.
+- **A job made again waits apart from the job itself**, which may wait for its own outputs
+  (a wanted job known without them). If the remake's inputs can't be had, what waited for
+  its outputs fails.
+- Implemented (evaluator): all of the above but the store's manifests and fetches. Not yet:
+  GC keeping manifests, `forget --include-manifests`, prune of absent manifests; pinned
+  fetches in the remote tier (O-6).
 - Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).

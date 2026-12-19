@@ -166,7 +166,7 @@ pub fn status(line: &str) -> String {
         "built" | "same" => OK,
         "DIFFERS" => FAILED,
         "unchecked" => SKIPPED,
-        "cached" => DIM,
+        "cached" | "known" => DIM,
         "FAILED" | "BLOCKED" => FAILED,
         "skipped" => SKIPPED,
         "ingested" | "referenced" | "fetched" | "nix" | "placed" | "host" => BLUE,

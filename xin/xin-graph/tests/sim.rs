@@ -128,23 +128,21 @@ fn a_chain_of_remote_hits_downloads_only_its_end() {
         fill(&w, 0, &g);
         let out = w.run(&g, None, seed).unwrap();
         assert_holds(&w, &out, 1);
-        for id in ["a", "b", "c"] {
+        // c, and b in its closure, are here; a stays remote: known (D-146).
+        for id in ["b", "c"] {
             assert!(
                 matches!(status(&out, id), Status::Cached { from: Some(f), .. } if f == "lab"),
                 "{id}: {:?}",
                 status(&out, id)
             );
         }
+        assert!(
+            matches!(status(&out, "a"), Status::Known { from: Some(f), .. } if f == "lab"),
+            "a: {:?}",
+            status(&out, "a")
+        );
         assert!(w.builder.runs().is_empty());
         assert_eq!(w.remotes[0].downloaded().len(), 1, "c, with its closure");
-        let here = |id| {
-            let Status::Cached { outputs, .. } = status(&out, id) else {
-                unreachable!()
-            };
-            w.store.available(&outputs["out"])
-        };
-        assert!(here("c") && here("b"), "c, and b in its closure");
-        assert!(!here("a"), "a stays remote");
     }
 }
 
@@ -180,7 +178,7 @@ fn a_remote_that_is_down_gives_soft_misses() {
     assert_eq!(state(&out, "a"), "built");
     assert!(matches!(
         status(&out, "b"),
-        Status::Cached { from: Some(_), .. }
+        Status::Known { from: Some(_), .. }
     ));
 }
 
@@ -231,7 +229,7 @@ fn a_failed_remake_fails_later_users_too() {
             let Status::Failed { why, .. } = status(&out, id) else {
                 panic!("seed {seed}, {id}: {:?}", status(&out, id))
             };
-            assert!(why.contains("its input mid is ephemeral"), "{why}");
+            assert!(why.contains("its input mid had to run again"), "{why}");
         }
     }
 }
@@ -344,11 +342,18 @@ fn a_kept_ephemeral_job_is_made_again_for_the_new_version() {
 /// Every scenario in `tests/scenarios/` (the scenario language: `xin_graph::sim`'s docs).
 #[test]
 fn scenarios() {
+    use std::ops::Not;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios");
     let mut files: Vec<_> = fs_err::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "scn"))
+        // `XIN_SCN=name`: only the scenarios whose file name contains it.
+        .filter(|p| {
+            std::env::var("XIN_SCN")
+                .is_ok_and(|n| !p.to_string_lossy().contains(&n))
+                .not()
+        })
         .collect();
     files.sort();
     assert!(!files.is_empty());

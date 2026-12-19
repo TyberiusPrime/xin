@@ -1,6 +1,6 @@
-# Resolution spec O-3, as it is today: an attached store with a's realisation but not its
-# objects keeps the remotes from being asked for a, and a is built here although lab has
-# it. D-146 changes this: `expect a cached from lab`.
+# Resolution spec O-3: an attached store after its GC has a's realisation but not its bytes.
+# The realisation gives a's identity (D-146); a is wanted, so its bytes come from lab, asked
+# for a's IH then. Nothing runs.
 seeds 5
 confluent
 node a
@@ -10,5 +10,13 @@ fill shared
 fill lab
 trash a in shared
 run
-expect a built
+expect a cached from shared
+expect runs 0
+expect downloads lab 1
+
+# Without lab, a is made again.
+down lab from 0
+trash a
+run
+expect a built again
 expect runs 1

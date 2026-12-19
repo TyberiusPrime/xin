@@ -19,7 +19,7 @@ use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds};
 use super::run::{Run, supersede};
-use super::transfers::{After, Transfers, remake_failure};
+use super::transfers::{After, Transfers, again, remake_failure, remake_of};
 use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
     Version, Watch, failed_status,
@@ -321,15 +321,24 @@ impl<'a, 'f> Engine<'a, 'f> {
                 if self.fatal.is_none() && self.interrupted.is_none() && !self.draining() {
                     self.queue_leaves();
                     self.spawn_fetches(scope);
-                    for task in self.transfers.spawn(self.cx, &self.tx) {
-                        self.spawn(scope, task);
-                    }
                     if !self.run.sched.lookups.is_empty() {
                         self.look_up();
                         // Finished hits may have readied more nodes: look them up first.
                         continue;
                     }
+                    if self.transfers.probing() {
+                        self.probe();
+                        continue;
+                    }
                     self.queue_remakes();
+                    // Their inputs may need the remotes asked.
+                    if self.transfers.probing() {
+                        continue;
+                    }
+                    // Downloads last: lookups, probes and remakes queue them.
+                    for task in self.transfers.spawn(self.cx, &self.tx) {
+                        self.spawn(scope, task);
+                    }
                     self.reprioritize();
                     self.admit(scope);
                 }
@@ -518,6 +527,20 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// A job whose downloads are done (or not needed) goes on.
     fn proceed(&mut self, id: String, after: After) {
+        if let Some(job) = remake_of(&id) {
+            match after {
+                After::Run(q) => self.queue.push(q),
+                // Its inputs can't be had: what waited for its outputs fails.
+                After::Finish(Status::Failed { why, .. }, _) => {
+                    let job = job.to_owned();
+                    for (w, a) in self.transfers.unmake(self.cx.store, &job, &why) {
+                        self.proceed(w, a);
+                    }
+                }
+                After::Finish(..) => {}
+            }
+            return;
+        }
         match after {
             After::Run(q) => self.queue.push(q),
             After::Finish(s, v) => self.finish(id, s, v),
@@ -585,7 +608,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         let mut wave = std::mem::take(&mut self.run.sched.lookups);
         self.report_load(wave.len());
         let unpinned = pin_netbuilds(&mut self.lock, &mut wave, &mut self.run.sched.ihs);
-        let results = match lookup_wave(self.cx, wave, &self.run.lazy, &mut self.transfers) {
+        let results = match lookup_wave(self.cx, wave, &mut self.transfers) {
             Ok(r) => r,
             Err(e) => {
                 self.fatal = Some(e);
@@ -603,8 +626,35 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
     }
 
-    /// A looked-up build: a hit is done (once a wanted remote hit is downloaded, D-50), a
-    /// miss is queued.
+    /// Ask the remotes not asked yet for the producers of missing objects (D-146; after a
+    /// failed download, resolution spec O-7): one lookup per remote for all of them.
+    fn probe(&mut self) {
+        let asks = self.transfers.probes();
+        let mut found: BTreeSet<Ih> = BTreeSet::new();
+        for (i, remote) in self.cx.remotes.iter().enumerate() {
+            let ihs: Vec<Ih> = asks
+                .iter()
+                .filter(|(ih, asked)| *asked <= i && !found.contains(ih))
+                .map(|(ih, _)| *ih)
+                .collect();
+            if ihs.is_empty() {
+                continue;
+            }
+            let mut answer = remote.lookup_many(&ihs);
+            if answer.down.is_some() {
+                // Down: asked, with nothing in the answer.
+                answer = xin_remote::Lookup::default();
+            }
+            self.transfers.answered(i, &ihs, &answer);
+            found.extend(answer.hits.keys().copied());
+        }
+        for (id, after) in self.transfers.probed() {
+            self.proceed(id, after);
+        }
+    }
+
+    /// A looked-up build: a hit is done (once the bytes of one that isn't lazy are here,
+    /// D-50, D-146), a miss is queued.
     fn decided(&mut self, mut ready: Ready, hit: Hit) {
         let cx = self.cx;
         let Some((s, v)) = hit else {
@@ -628,11 +678,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.queue_build(ready);
             return;
         };
-        // A remote hit: its outputs are only fetched for a target.
+        // A hit: its outputs' bytes come now only if it isn't lazy (D-146).
         let absent = match &s {
-            Status::Cached { outputs, .. }
-                if self.run.wanted.contains(&ready.id) && !self.run.lazy.contains(&ready.id) =>
-            {
+            Status::Cached { outputs, .. } if !self.run.lazy.contains(&ready.id) => {
                 match absent(cx, outputs.values()) {
                     Ok(a) => a,
                     Err(e) => {
@@ -664,6 +712,12 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
         };
         let id = ready.id.clone();
+        // A job made again waits apart from the job itself (which may wait for its outputs).
+        let key = if ready.remake.is_some() {
+            again(&id)
+        } else {
+            id.clone()
+        };
         let q = Queued {
             cpus: check::cpus(cx, &id, b),
             reserve: reservation(b, self.estimates.get(&id, &b.group(&id))),
@@ -671,8 +725,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             alone: false,
             work: Work::Build(Box::new(ready)),
         };
-        if let Some(after) = self.transfers.need(id.clone(), After::Run(q), missing) {
-            self.proceed(id, after);
+        if let Some(after) = self.transfers.need(key.clone(), After::Run(q), missing) {
+            self.proceed(key, after);
         }
     }
 
@@ -870,7 +924,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
-        let e = self.run.evaluation(&mut self.transfers, false);
+        let e = self
+            .run
+            .evaluation(self.cx.store, &mut self.transfers, false);
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
@@ -886,7 +942,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return false;
         };
         self.run.reported = true;
-        let mut e = self.run.evaluation(&mut self.transfers, false);
+        let mut e = self
+            .run
+            .evaluation(self.cx.store, &mut self.transfers, false);
         e.interrupted = true;
         e.cancelled = cancelled;
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
@@ -907,7 +965,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
-        let mut e = self.run.evaluation(&mut self.transfers, false);
+        let mut e = self
+            .run
+            .evaluation(self.cx.store, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
         if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
@@ -1127,8 +1187,8 @@ impl<'a, 'f> Engine<'a, 'f> {
         by: String,
     ) {
         let ours = self.run.tasks.remove(&task).is_some();
-        if ours
-            && let Ok((
+        let built = match &result {
+            Ok((
                 Status::Built {
                     ih,
                     outputs,
@@ -1138,25 +1198,37 @@ impl<'a, 'f> Engine<'a, 'f> {
                     ..
                 },
                 _,
-            )) = &result
-        {
-            let s = Status::Built {
+            )) if ours => Some(Status::Built {
                 ih: *ih,
                 outputs: outputs.clone(),
                 claim: claim.clone(),
                 wall: *wall,
                 into: into.clone(),
                 again_for: Some(by),
-            };
-            (self.on.progress)(id, &s);
-            self.run.sched.statuses.insert(id.to_owned(), s);
-        }
+            }),
+            _ => None,
+        };
         let why = remake_failure(id, &expected, &result);
         if let Err(e) = result {
             self.fatal.get_or_insert(e);
         }
+        let mut settled = false;
         for (wid, after) in self.transfers.remade(self.cx.store, id, expected, &why) {
+            // The job itself waited for its outputs (it is wanted): it settles as made again.
+            if let (true, Some(s), After::Finish(_, v)) = (wid == id, &built, &after) {
+                let v = v.clone();
+                self.finish(wid, s.clone(), v);
+                settled = true;
+                continue;
+            }
             self.proceed(wid, after);
+        }
+        // Settled before, as a hit: now it was made again.
+        if let (false, Some(s)) = (settled, built)
+            && self.run.sched.statuses.contains_key(id)
+        {
+            (self.on.progress)(id, &s);
+            self.run.sched.statuses.insert(id.to_owned(), s);
         }
     }
 
@@ -1177,20 +1249,19 @@ impl<'a, 'f> Engine<'a, 'f> {
         if let Some(d) = self.cx.drain {
             d.store(false, Ordering::Relaxed);
         }
-        let cancelled = supersede(&mut self.run, &mut new, &self.cancels);
+        let cancelled = supersede(self.cx.store, &mut self.run, &mut new, &self.cancels);
         let old = std::mem::replace(&mut self.run, new);
         // What waited for the old version's nodes is evaluated anew.
         self.queue.clear();
         self.fetches.clear();
         self.transfers.forget_jobs();
-        // An ephemeral job's run again belongs to its version: it is kept only for a job the
-        // new version took over as it was (resolution spec, O-5).
-        let (statuses, lazy) = (&self.run.sched.statuses, &self.run.lazy);
-        self.transfers
-            .keep_makers(|id| statuses.contains_key(id) && lazy.contains(id));
+        // A job's run again belongs to its version: it is kept only for a job the new version
+        // took over as it was (resolution spec, O-5).
+        let statuses = &self.run.sched.statuses;
+        self.transfers.keep_makers(|id| statuses.contains_key(id));
         self.retried.clear();
         if !old.reported {
-            let mut e = old.evaluation(&mut self.transfers, true);
+            let mut e = old.evaluation(self.cx.store, &mut self.transfers, true);
             e.cancelled = cancelled;
             if let Err(e) = deliver(&mut self.lock, self.on.done, &old.version, e) {
                 self.fatal = Some(e);

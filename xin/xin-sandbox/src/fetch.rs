@@ -377,7 +377,7 @@ pub fn fetch_from(
                 });
             }
             // A conflict elsewhere doesn't stop us: the download is checked against the pin.
-            AttachedHit::Blocked | AttachedHit::Miss => {}
+            AttachedHit::Blocked | AttachedHit::Known { .. } | AttachedHit::Miss => {}
         }
     }
 

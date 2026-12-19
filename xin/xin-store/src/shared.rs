@@ -88,6 +88,13 @@ pub enum AttachedHit {
     },
     /// The first store with a realisation has conflicting claims for it.
     Blocked,
+    /// A realisation that fits, in `from`, but no attached store has all its outputs (with
+    /// their closure): its outputs are known, their bytes are not here (D-146). Nothing is
+    /// glued.
+    Known {
+        from: String,
+        outputs: BTreeMap<String, Oh>,
+    },
     Miss,
 }
 
@@ -300,6 +307,8 @@ impl Store {
     /// Look `ih` up in the attached stores, in order (D-12, D-42), after a miss in this
     /// one. The first realisation there decides: a conflicted claim blocks (D-22); one whose
     /// outputs `fit` and are all present is glued in (its runtime closure, [`Self::glue_closure`]).
+    /// If no store has the outputs of a fitting realisation, the first such is
+    /// [`AttachedHit::Known`]: an attached store after its own GC (D-146).
     /// The caller copies the recipe. The realisation itself is not copied: the project asks again
     /// next time, which costs one lookup.
     pub fn lookup_attached(
@@ -308,20 +317,28 @@ impl Store {
         ih: &Ih,
         fit: impl Fn(&BTreeMap<String, Oh>) -> bool,
     ) -> Result<AttachedHit> {
+        let mut known = None;
         for (name, other) in attached {
             let Some(r) = other.lookup(ih)? else { continue };
             if r.conflicted {
-                return Ok(AttachedHit::Blocked);
+                return Ok(known.unwrap_or(AttachedHit::Blocked));
+            }
+            if !fit(&r.outputs) {
+                continue;
             }
             let outs: Vec<Oh> = r.outputs.values().copied().collect();
-            if fit(&r.outputs) && self.glue_closure(other, &outs)? {
+            if self.glue_closure(other, &outs)? {
                 return Ok(AttachedHit::Glued {
                     from: name.clone(),
                     outputs: r.outputs,
                 });
             }
+            known.get_or_insert(AttachedHit::Known {
+                from: name.clone(),
+                outputs: r.outputs,
+            });
         }
-        Ok(AttachedHit::Miss)
+        Ok(known.unwrap_or(AttachedHit::Miss))
     }
 
     /// Glue `oh` in from the first attached store that has it (D-42). Returns that store's name.

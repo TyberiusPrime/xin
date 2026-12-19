@@ -168,3 +168,23 @@ interesting states are reached), mutants (planted bugs are caught). The model fo
 thing: a remake that gives other bytes must not block its job within the running version.
 Details in the spec, Part VI.
 
+---
+
+❯ Go on
+
+● Implementing D-146 in the evaluator. On the way: with an export, `wanted` was its whole
+input tree (`target.jobs`), so every remote hit in it was downloaded; now it is the jobs the
+view links and those nothing evaluated uses.
+
+[Changed lookup.rs (a realisation counts without its bytes; an attached one without bytes is
+`AttachedHit::Known`), transfers.rs (sources in D-146 order: announced remote, probe of the
+remotes not asked yet, remake, fail; O-7), engine.rs (probe step; remakes wait apart from the
+job; downloads start after remakes are queued), run.rs (wanted, lazy, `known` at the report,
+supersede doesn't carry a non-lazy job without its bytes). New state `known` in the CLI and
+snapshots.]
+
+Found while doing it: a remake waited under the job's own id and overwrote a wanted job's
+wait for its outputs; downloads queued by a remake started only after the next event (in the
+simulator, never: the run ended unreported; with threads, after a timeout); a probe marked
+all remotes as asked although it stops at the first hit, so O-7 failed again on that path.
+

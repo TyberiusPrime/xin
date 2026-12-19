@@ -86,6 +86,14 @@ pub enum Status {
         outputs: BTreeMap<String, Oh>,
         from: Option<String>,
     },
+    /// A realisation existed, and its outputs are not all here at the version's end (D-146,
+    /// Q-22): nothing needed their bytes. `from`: the attached store or remote that has the
+    /// realisation (`None`: the project store, its outputs collected). A success.
+    Known {
+        ih: Ih,
+        outputs: BTreeMap<String, Oh>,
+        from: Option<String>,
+    },
     /// `into`: the attached store the outputs were placed into (D-43).
     /// `again_for`: an ephemeral job made again (D-115), and one job that needed it.
     Built {
@@ -149,6 +157,7 @@ impl Status {
                     | Status::Fetched { .. }
                     | Status::Resolved { .. }
                     | Status::Cached { .. }
+                    | Status::Known { .. }
                     | Status::Placed { .. }
             ),
         }
@@ -177,6 +186,7 @@ impl Status {
             Status::Fetched { .. } => "fetched",
             Status::Resolved { .. } => "resolved",
             Status::Cached { .. } => "cached",
+            Status::Known { .. } => "known",
             Status::Built { .. } => "built",
             Status::Placed { .. } => "placed",
             Status::Failed { .. } => "failed",

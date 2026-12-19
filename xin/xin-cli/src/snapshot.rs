@@ -837,9 +837,10 @@ fn refs(store: &Store, snap: &Snap, head: Option<Snap>) -> Res<String> {
 
 /// Job states, in the order of `xin snapshot list`'s columns: what ran, then what didn't.
 /// `interrupted` last: piped tables keep their columns where they were.
-const STATES: [&str; 8] = [
+const STATES: [&str; 9] = [
     "built",
     "cached",
+    "known",
     "placed",
     "failed",
     "blocked",
@@ -1437,7 +1438,7 @@ fn diff_header(store: &Store, snap: &Snap, given: &str) -> Res<(String, String)>
 fn is_ok(j: &BTreeMap<String, Value>) -> bool {
     matches!(
         s(j, "state"),
-        "built" | "cached" | "ingested" | "referenced" | "fetched" | "resolved"
+        "built" | "cached" | "known" | "ingested" | "referenced" | "fetched" | "resolved"
     )
 }
 

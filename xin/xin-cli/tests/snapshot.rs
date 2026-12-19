@@ -380,7 +380,7 @@ fn ephemeral_outputs_are_made_again_only_when_needed() {
         .find(|l| l.starts_with("built") && l.contains("mid"))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
-        line.ends_with("(ephemeral, its outputs were collected: top needs them)"),
+        line.ends_with("(its outputs weren't here, top needs them: same output as before)"),
         "{line}"
     );
     assert_eq!(
@@ -473,8 +473,8 @@ fn an_ephemeral_job_that_changes_its_output_fails_loudly() {
         .find(|l| l.starts_with("built") && l.contains("mid"))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(mid.contains("CONFLICT"), "{mid}");
-    assert!(out.contains("its input mid is ephemeral, and its outputs were collected; run again, it gave other outputs (out: oh_"), "{out}");
-    assert!(out.contains("mid isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True"), "{out}");
+    assert!(out.contains("its input mid had to run again (its outputs aren't here, and no remote has them), and it gave other outputs (out: oh_"), "{out}");
+    assert!(out.contains("mid isn't deterministic, so its outputs can't be made again: make it deterministic, or keep its outputs (drop ephemeral=True)"), "{out}");
     assert!(!out.contains("xin job log 'top'"), "top never ran: {out}");
     // From now on its recipe has two results: blocked until resolved (D-4).
     let o = xin(dir, &["build"]);

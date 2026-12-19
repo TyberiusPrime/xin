@@ -1,14 +1,18 @@
-//! Remote-only objects and their downloads (D-47, D-50), and the ephemeral jobs that make
-//! collected outputs again (D-115): what a job waits for before it may run or finish. The
-//! scheduler hands each job's missing objects to [`Transfers::need`] and goes on with the
-//! jobs it returns.
+//! The bytes a version demands and doesn't have (D-146): downloads (D-47, D-50) and jobs made
+//! again (D-115), what a job waits for before it may run or finish. The scheduler hands each
+//! job's missing objects to [`Transfers::need`] and goes on with the jobs it returns.
+//!
+//! A missing object's sources, in order (Q-20, download first): a remote that announced it
+//! and hasn't failed for it; else the remotes not asked yet are asked for its producer's IH
+//! (a probe, [`Transfers::probes`]; also after a failed download, resolution spec O-7); else
+//! its producer is made again; else what needs it fails, naming it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::mpsc;
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
-use xin_store::{Oh, Report, Store, StoreError, passed_as};
+use xin_store::{Ih, Oh, Report, Store, StoreError, passed_as};
 
 use super::build::Ready;
 use super::engine::{Done, Queued, Work};
@@ -25,14 +29,22 @@ pub(super) enum After {
     Finish(Status, Option<BTreeMap<String, Ref>>),
 }
 
-/// Remote-only objects and their downloads (D-47, D-50). An object is downloaded once
-/// (with its closure), however many jobs wait for it, from the first remote that
-/// announced it; a failed download tries the next one.
+/// Missing objects and how they come (module docs). An object is downloaded once (with its
+/// closure), however many jobs wait for it.
 pub(super) struct Transfers {
     /// Per object announced in a remote's lookup answer: the remotes that have it.
     sources: HashMap<Oh, Vec<usize>>,
-    /// Per object being downloaded: which of its sources is being tried.
-    tried: HashMap<Oh, usize>,
+    /// Per object being downloaded: from which remote.
+    downloading: HashMap<Oh, usize>,
+    /// Per object, the remotes its download failed from this version, and the last error.
+    failures: HashMap<Oh, (BTreeSet<usize>, String)>,
+    /// Per object: an IH whose lookup announces it (its producer, or a hit whose closure
+    /// it is in).
+    producer: HashMap<Oh, Ih>,
+    /// Per IH: the number of remotes asked for it so far, in order, this version.
+    asked: HashMap<Ih, usize>,
+    /// Objects waiting for their producer's IH to be asked of the remotes not asked yet.
+    probing: BTreeSet<Oh>,
     /// Per remote: objects waiting for a slot, and downloads running.
     queues: Vec<VecDeque<Oh>>,
     running: Vec<usize>,
@@ -40,9 +52,9 @@ pub(super) struct Transfers {
     pending: HashMap<String, (After, BTreeSet<Oh>)>,
     stats: BTreeMap<String, Fetched>,
     soft_misses: BTreeMap<String, SoftMisses>,
-    /// Objects an ephemeral job made, collected since (D-115): the job that makes them again.
+    /// Objects of known jobs, not here (D-146): the job that makes them again.
     makers: HashMap<Oh, Box<Ready>>,
-    /// Ephemeral jobs asked to run again in this version, by job id.
+    /// Jobs asked to run again in this version, by job id.
     making: HashSet<String>,
     /// Those of them to queue.
     to_make: Vec<Ready>,
@@ -55,7 +67,11 @@ impl Transfers {
     pub(super) fn new(remotes: usize) -> Self {
         Transfers {
             sources: HashMap::new(),
-            tried: HashMap::new(),
+            downloading: HashMap::new(),
+            failures: HashMap::new(),
+            producer: HashMap::new(),
+            asked: HashMap::new(),
+            probing: BTreeSet::new(),
             queues: vec![VecDeque::new(); remotes],
             running: vec![0; remotes],
             waiters: HashMap::new(),
@@ -73,9 +89,11 @@ impl Transfers {
         self.running.iter().all(|n| *n == 0)
             && self.queues.iter().all(VecDeque::is_empty)
             && self.to_make.is_empty()
+            && self.probing.is_empty()
     }
 
-    /// An ephemeral job counted as cached without its outputs (D-115): `r` makes them again.
+    /// A job known without its outputs here (D-146): `r` makes them again, and its IH is what
+    /// a remote is asked for them.
     pub(super) fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Oh>) {
         let maker = Box::new(Ready {
             remake: Some((outputs.clone(), String::new())),
@@ -83,7 +101,125 @@ impl Transfers {
         });
         for oh in outputs.values() {
             self.makers.insert(*oh, maker.clone());
+            self.producer.entry(*oh).or_insert(r.ih);
         }
+    }
+
+    /// Remote number `remote` was asked for `asked` and gave `answer`: its hits' closures can
+    /// be downloaded there, and those IHs need not be asked of it again.
+    pub(super) fn answered(&mut self, remote: usize, asked: &[Ih], answer: &xin_remote::Lookup) {
+        for ih in asked {
+            let n = self.asked.entry(*ih).or_default();
+            *n = (*n).max(remote + 1);
+        }
+        for (ih, hit) in &answer.hits {
+            if hit.conflicted {
+                continue;
+            }
+            // The hit's closure, within the answer.
+            let mut todo: Vec<Oh> = hit.outputs.values().copied().collect();
+            while let Some(oh) = todo.pop() {
+                let Some(info) = answer.objects.get(&oh) else {
+                    continue;
+                };
+                self.producer.entry(oh).or_insert(*ih);
+                self.announced(oh, remote);
+                todo.extend(info.refs.iter().copied());
+            }
+        }
+        for oh in answer.objects.keys() {
+            self.announced(*oh, remote);
+        }
+    }
+
+    /// The remote a download of `oh` can be tried from next.
+    fn next_source(&self, oh: &Oh) -> Option<usize> {
+        let failed = self.failures.get(oh).map(|f| &f.0);
+        self.sources
+            .get(oh)?
+            .iter()
+            .copied()
+            .find(|r| failed.is_none_or(|f| !f.contains(r)))
+    }
+
+    /// Whether remotes not asked yet could be asked for `oh`'s producer.
+    fn can_probe(&self, oh: &Oh, remotes: usize) -> bool {
+        self.producer
+            .get(oh)
+            .is_some_and(|ih| self.asked.get(ih).copied().unwrap_or(0) < remotes)
+    }
+
+    /// Bring `oh`, which jobs wait for, in the order of the module docs. False: nothing can.
+    fn seek(&mut self, oh: Oh, by: &str) -> bool {
+        if self.downloading.contains_key(&oh) || self.probing.contains(&oh) {
+            return true;
+        }
+        if let Some(i) = self.next_source(&oh) {
+            self.downloading.insert(oh, i);
+            self.queues[i].push_back(oh);
+            return true;
+        }
+        if self.can_probe(&oh, self.queues.len()) {
+            self.probing.insert(oh);
+            return true;
+        }
+        if let Some(maker) = self.makers.get(&oh) {
+            if self.making.insert(maker.id.clone()) {
+                let mut r = (**maker).clone();
+                if let Some((_, b)) = &mut r.remake {
+                    b.clear();
+                    b.push_str(remake_of(by).unwrap_or(by));
+                }
+                self.to_make.push(r);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The IHs to ask the remotes for now, each with the number of remotes asked for it
+    /// already (those aren't asked again). Then [`Self::answered`] per remote asked, and
+    /// [`Self::probed`].
+    pub(super) fn probes(&self) -> Vec<(Ih, usize)> {
+        let ihs: BTreeSet<Ih> = self
+            .probing
+            .iter()
+            .filter_map(|oh| self.producer.get(oh).copied())
+            .collect();
+        ihs.into_iter()
+            .map(|ih| (ih, self.asked.get(&ih).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    /// The remotes were asked ([`Self::probes`]): each object probed for is downloaded, asked
+    /// of the next remotes, made again, or fails its waiters.
+    pub(super) fn probed(&mut self) -> Vec<(String, After)> {
+        let mut out = vec![];
+        for oh in std::mem::take(&mut self.probing) {
+            // Asked up to the first remote with a hit ([`Self::answered`]): if that one has
+            // nothing for `oh` after all, the probe goes on from the next.
+            let by = self
+                .waiters
+                .get(&oh)
+                .and_then(|w| w.first())
+                .cloned()
+                .unwrap_or_default();
+            if !self.seek(oh, &by) {
+                let why = self.failures.get(&oh).map_or_else(
+                    || {
+                        format!(
+                            "needs {oh}, which no store here has, no remote has and no job here makes again"
+                        )
+                    },
+                    |f| f.1.clone(),
+                );
+                out.extend(self.give_up(oh).into_iter().map(|(id, after)| {
+                    let ih = ih_of(&after);
+                    (id, After::Finish(failed_status(ih, why.clone()), None))
+                }));
+            }
+        }
+        out
     }
 
     /// Job `id` needs `missing` (objects no store here has) before `after`: they are
@@ -102,42 +238,38 @@ impl Transfers {
             // As for the jobs that waited for the remake: nothing of this job ran.
             return Some(After::Finish(failed_status(None, why.clone()), None));
         }
+        let remotes = self.queues.len();
         let lost: Vec<String> = missing
             .iter()
-            .filter(|o| !self.sources.contains_key(o) && !self.makers.contains_key(o))
+            .filter(|o| {
+                !self.downloading.contains_key(o)
+                    && self.next_source(o).is_none()
+                    && !self.can_probe(o, remotes)
+                    && !self.makers.contains_key(o)
+            })
             .map(Oh::to_string)
             .collect();
         if !lost.is_empty() {
-            let why = format!(
-                "needs {}, which no store here has, no remote has announced and no job here makes again",
-                lost.join(", ")
-            );
+            let why = match missing.iter().find_map(|oh| self.failures.get(oh)) {
+                Some((_, why)) => why.clone(),
+                None => format!(
+                    "needs {}, which no store here has, no remote has and no job here makes again",
+                    lost.join(", ")
+                ),
+            };
             return Some(After::Finish(failed_status(ih_of(&after), why), None));
         }
         for oh in &missing {
-            if !self.sources.contains_key(oh) {
-                // Made again by its ephemeral job, once per version (D-115).
-                let maker = &self.makers[oh];
-                if self.making.insert(maker.id.clone()) {
-                    let mut r = (**maker).clone();
-                    if let Some((_, by)) = &mut r.remake {
-                        by.clone_from(&id);
-                    }
-                    self.to_make.push(r);
-                }
-            } else if !self.tried.contains_key(oh) {
-                // Queued or running already (perhaps for a superseded version): wait for it.
-                let i = self.sources[oh][0];
-                self.tried.insert(*oh, 0);
-                self.queues[i].push_back(*oh);
-            }
+            // Queued, running or asked for already (perhaps for a superseded version): wait.
+            let brought = self.seek(*oh, &id);
+            debug_assert!(brought, "checked above");
             self.waiters.entry(*oh).or_default().push(id.clone());
         }
         self.pending.insert(id, (after, missing));
         None
     }
 
-    /// Keep the makers of collected objects whose job `keep` says (a new version, D-53).
+    /// Keep the makers of objects whose job `keep` says (a new version, D-53).
     pub(super) fn keep_makers(&mut self, keep: impl Fn(&str) -> bool) {
         self.makers.retain(|_, r| keep(&r.id));
     }
@@ -151,11 +283,14 @@ impl Transfers {
         self.making.clear();
         self.to_make.clear();
         self.unmade.clear();
+        self.failures.clear();
+        self.asked.clear();
+        self.probing.clear();
     }
 
     /// `oh` is here: the jobs that waited for nothing else.
     fn arrived(&mut self, oh: Oh) -> Vec<(String, After)> {
-        self.tried.remove(&oh);
+        self.downloading.remove(&oh);
         let mut out = vec![];
         for id in self.waiters.remove(&oh).unwrap_or_default() {
             let Some((_, missing)) = self.pending.get_mut(&id) else {
@@ -170,15 +305,27 @@ impl Transfers {
         out
     }
 
-    /// A download of `oh` failed: try its next source, else give up the jobs waiting for it.
-    fn failed(&mut self, oh: Oh) -> Vec<(String, After)> {
-        let next = self.tried.get(&oh).map_or(usize::MAX, |t| t + 1);
-        if let Some(i) = self.sources.get(&oh).and_then(|s| s.get(next)) {
-            self.tried.insert(oh, next);
-            self.queues[*i].push_back(oh);
+    /// A download of `oh` from remote number `remote` failed (`why`): its next source, else
+    /// the jobs waiting for it fail.
+    fn failed(&mut self, oh: Oh, remote: usize, why: String) -> Vec<(String, After)> {
+        self.downloading.remove(&oh);
+        let f = self.failures.entry(oh).or_default();
+        f.0.insert(remote);
+        f.1 = why;
+        let by = self
+            .waiters
+            .get(&oh)
+            .and_then(|w| w.first())
+            .cloned()
+            .unwrap_or_default();
+        if self.waiters.contains_key(&oh) && self.seek(oh, &by) {
             return vec![];
         }
-        self.tried.remove(&oh);
+        self.give_up(oh)
+    }
+
+    /// Nothing brings `oh`: the jobs waiting for it, to fail.
+    fn give_up(&mut self, oh: Oh) -> Vec<(String, After)> {
         self.waiters
             .remove(&oh)
             .unwrap_or_default()
@@ -226,6 +373,11 @@ impl Transfers {
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Whether objects wait for the remotes to be asked ([`Self::probes`]).
+    pub(super) fn probing(&self) -> bool {
+        !self.probing.is_empty()
     }
 
     /// Jobs waiting for downloads.
@@ -303,7 +455,7 @@ impl Transfers {
                     "needs {oh}, which is on remotes only; downloading it from {name} failed: {e}"
                 );
                 Ok(self
-                    .failed(oh)
+                    .failed(oh, remote, why.clone())
                     .into_iter()
                     .map(|(id, after)| {
                         let ih = ih_of(&after);
@@ -314,8 +466,21 @@ impl Transfers {
         }
     }
 
-    /// Ephemeral job `id` was made again: the jobs that waited for its `expected` outputs go
-    /// on, or fail (`why`: what went wrong, see [`remake_failure`]).
+    /// Job `id` couldn't be made again, as its inputs can't be had (`why`): what waited for
+    /// its outputs fails.
+    pub(super) fn unmake(&mut self, store: &Store, id: &str, why: &str) -> Vec<(String, After)> {
+        let expected = self
+            .makers
+            .values()
+            .find(|r| r.id == id)
+            .and_then(|r| r.remake.as_ref())
+            .map(|(o, _)| o.clone())
+            .unwrap_or_default();
+        self.remade(store, id, expected, &format!("it couldn't: {why}"))
+    }
+
+    /// Job `id` was made again: the jobs that waited for its `expected` outputs go on, or
+    /// fail (`why`: what went wrong, see [`remake_failure`]).
     pub(super) fn remade(
         &mut self,
         store: &Store,
@@ -329,19 +494,32 @@ impl Transfers {
                 go_on.extend(self.arrived(oh));
             } else {
                 // Nothing of the waiting job ran: no ih, so no hints at its logs.
-                let why = format!(
-                    "its input {id} is ephemeral, and its outputs were collected; run again, {why}"
+                let theirs = format!(
+                    "its input {id} had to run again (its outputs aren't here, and no remote has them), and {why}"
                 );
-                self.unmade.insert(oh, why.clone());
-                go_on.extend(
-                    self.failed(oh).into_iter().map(|(wid, _)| {
-                        (wid, After::Finish(failed_status(None, why.clone()), None))
-                    }),
+                let own = format!(
+                    "its outputs aren't here, and no remote has them; it had to run again, and {why}"
                 );
+                self.unmade.insert(oh, theirs.clone());
+                go_on.extend(self.give_up(oh).into_iter().map(|(wid, _)| {
+                    let why = if wid == id { &own } else { &theirs };
+                    (wid, After::Finish(failed_status(None, why.clone()), None))
+                }));
             }
         }
         go_on
     }
+}
+
+/// The key a job made again (D-115, D-146) waits under: not a job id, as the job itself may
+/// wait for its outputs too.
+pub(super) fn again(id: &str) -> String {
+    format!("{id}\0again")
+}
+
+/// The job a key of [`again`] is for.
+pub(super) fn remake_of(key: &str) -> Option<&str> {
+    key.strip_suffix("\0again")
 }
 
 /// The IH of the job waiting with `after`, if it has one.
@@ -377,7 +555,7 @@ pub(super) fn remake_failure(
                 })
                 .collect();
             format!(
-                "it gave other outputs ({}).\n{id} isn't deterministic, so it can't be ephemeral: make it deterministic, or drop ephemeral=True",
+                "it gave other outputs ({}).\n{id} isn't deterministic, so its outputs can't be made again: make it deterministic, or keep its outputs (drop ephemeral=True)",
                 changed.join("; ")
             )
         }
@@ -390,7 +568,7 @@ pub(super) fn remake_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xin_store::{Digest, Ih};
+    use xin_store::Digest;
 
     fn oh(s: &str) -> Oh {
         Oh::new(Digest::of(s.as_bytes()))
@@ -439,7 +617,7 @@ mod tests {
         else {
             panic!("fails")
         };
-        assert!(why.contains("no remote has announced"), "{why}");
+        assert!(why.contains("no remote has"), "{why}");
         assert!(t.idle() && t.waiting() == 0);
         assert!(
             t.need("j".into(), finish(), BTreeSet::new()).is_some(),
@@ -455,10 +633,69 @@ mod tests {
         t.announced(a, 1);
         assert!(t.need("j".into(), finish(), [a].into()).is_none());
         assert_eq!(t.queues[0].pop_front(), Some(a));
-        assert!(t.failed(a).is_empty(), "tries remote 1");
+        assert!(t.failed(a, 0, "x".into()).is_empty(), "tries remote 1");
         assert_eq!(t.queues[1].pop_front(), Some(a));
-        assert_eq!(ids(t.failed(a)), ["j"]);
+        assert_eq!(ids(t.failed(a, 1, "y".into())), ["j"]);
         assert_eq!(t.waiting(), 0);
+    }
+
+    fn answer(ih: Ih, a: Oh) -> xin_remote::Lookup {
+        xin_remote::Lookup {
+            hits: [(
+                ih,
+                xin_remote::Hit {
+                    outputs: [("out".to_owned(), a)].into(),
+                    conflicted: false,
+                    key: String::new(),
+                },
+            )]
+            .into(),
+            objects: [(
+                a,
+                xin_remote::ObjectInfo {
+                    size: 0,
+                    files: 0,
+                    refs: vec![],
+                    nix_refs: vec![],
+                },
+            )]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_download_asks_the_remotes_not_asked_yet() {
+        // Resolution spec O-7: remote 0 had the hit, so remote 1 was never asked.
+        let mut t = Transfers::new(2);
+        let (a, ih) = (oh("a"), Ih::new(Digest::of(b"ih")));
+        t.answered(0, &[ih], &answer(ih, a));
+        assert!(t.need("j".into(), finish(), [a].into()).is_none());
+        assert_eq!(t.queues[0].pop_front(), Some(a));
+        assert!(t.failed(a, 0, "x".into()).is_empty(), "asks remote 1");
+        assert_eq!(t.probes(), [(ih, 1)]);
+        t.answered(1, &[ih], &answer(ih, a));
+        assert!(t.probed().is_empty());
+        assert_eq!(t.queues[1].pop_front(), Some(a), "downloads from remote 1");
+        let failed = t.failed(a, 1, "y".into());
+        assert_eq!(ids(failed), ["j"], "nothing left");
+    }
+
+    #[test]
+    fn a_known_object_is_asked_for_before_anyone_gives_up() {
+        // D-146: known here, its bytes not: the remotes are asked for its producer.
+        let mut t = Transfers::new(1);
+        let (a, ih) = (oh("a"), Ih::new(Digest::of(b"ih")));
+        t.producer.insert(a, ih);
+        assert!(t.need("j".into(), finish(), [a].into()).is_none());
+        assert!(!t.idle() && t.probing());
+        assert_eq!(t.probes(), [(ih, 0)]);
+        t.answered(0, &[ih], &xin_remote::Lookup::default());
+        let [(id, After::Finish(Status::Failed { why, .. }, None))] = &t.probed()[..] else {
+            panic!("fails: no remote has it, nothing makes it")
+        };
+        assert_eq!(id, "j");
+        assert!(why.contains("no remote has"), "{why}");
     }
 
     #[test]

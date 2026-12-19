@@ -543,24 +543,25 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
         needed.extend(r.inputs);
     }
     for (v, e) in &out.versions {
-        let wanted: BTreeSet<&str> = match &v.targets {
-            Some(t) => t.iter().map(String::as_str).collect(),
-            None => {
-                let used: BTreeSet<&str> = v.graph.nodes.values().flat_map(|n| n.deps()).collect();
-                v.graph
-                    .nodes
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|id| !used.contains(id))
-                    .collect()
-            }
-        };
+        // D-146: the jobs the view links, and those nothing evaluated depends on.
+        let evaluated: BTreeSet<&str> = e.nodes.iter().map(|(id, _)| id.as_str()).collect();
+        let used: BTreeSet<&str> = evaluated
+            .iter()
+            .flat_map(|id| v.graph.nodes[*id].deps())
+            .collect();
+        let wanted: BTreeSet<&str> = evaluated
+            .iter()
+            .copied()
+            .filter(|id| !used.contains(id) || v.linked.contains(*id))
+            .collect();
         let outputs_of = |id: &str| {
             e.nodes
                 .iter()
                 .find(|(i, _)| i == id)
                 .and_then(|(_, s)| match s {
-                    Status::Cached { outputs, .. } | Status::Built { outputs, .. } => {
+                    Status::Cached { outputs, .. }
+                    | Status::Known { outputs, .. }
+                    | Status::Built { outputs, .. } => {
                         Some(outputs.values().copied().collect::<Vec<_>>())
                     }
                     _ => None,
@@ -624,6 +625,7 @@ pub fn results(out: &Outcomes) -> BTreeMap<String, (bool, BTreeMap<String, Oh>)>
         .map(|(id, s)| {
             let outputs = match s {
                 Status::Cached { outputs, .. }
+                | Status::Known { outputs, .. }
                 | Status::Built { outputs, .. }
                 | Status::Placed { outputs, .. } => outputs.clone(),
                 Status::Ingested { oh, .. }

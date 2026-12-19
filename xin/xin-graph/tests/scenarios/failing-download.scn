@@ -1,6 +1,5 @@
-# D-50: a download that fails tries "the next remote that announced the object". Remotes
-# are asked in order, only for what the earlier ones lacked: r2 is never asked for b once
-# r1 has it, so it never announces b's objects, and b fails (resolution spec O-7).
+# D-50: a download that fails tries the next remote. r2 was never asked for b (r1 had it),
+# so after r1 fails, r2 is asked for b's IH, and b comes from there (resolution spec O-7).
 seeds 10
 node a
 node b <- a
@@ -10,10 +9,17 @@ fill r1
 fill r2
 fail r1 b
 run
-expect b failed downloading it from r1 failed
-expect downloads r2 0
-
-# The next run asks again, and the download (failing only once) succeeds.
-run
 expect ok
 expect b cached from r1
+expect downloads r1 0
+expect downloads r2 1
+
+# Every remote fails: nothing is left but to run b again (D-146), which needs a's bytes:
+# a comes from r1. (b's download from r1 fails twice; r2 once.)
+trash b
+fail r1 b 2
+fail r2 b
+run
+expect ok
+expect b built again
+expect runs 1

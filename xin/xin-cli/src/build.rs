@@ -1022,6 +1022,18 @@ impl Progress<'_> {
                 "cached",
                 &format!("{id}  {}  (from store {s})", outs(outputs)),
             ),
+            Status::Known { from, outputs, .. } => status(
+                "known",
+                &format!(
+                    "{id}  {}  ({})",
+                    outs(outputs),
+                    match from {
+                        Some(s) if self.remotes.contains(s) => format!("on remote {s}"),
+                        Some(s) => format!("in store {s}, without its bytes"),
+                        None => "its bytes collected".to_owned(),
+                    }
+                ),
+            ),
             Status::Built {
                 wall,
                 claim,
@@ -1045,12 +1057,16 @@ impl Progress<'_> {
                 // An early cutoff as it happens: the job ran (its recipe is new) and gave what
                 // it gave the last time, so what uses it stays cached.
                 let same = match self.before.borrow_mut().outputs(id) {
-                    // D-115: why an ephemeral job that counted as cached ran after all.
+                    // D-115, D-146: why a job that counted as known ran after all. Its
+                    // outputs came out the same, or it would be a conflict.
                     _ if again_for.is_some() && conflict.is_empty() => {
-                        format!(
-                            "  (ephemeral, its outputs were collected: {} needs them)",
-                            again_for.as_deref().unwrap_or_default()
-                        )
+                        let s = if outputs.len() == 1 { "" } else { "s" };
+                        match again_for.as_deref() {
+                            Some(by) if by != id => format!(
+                                "  (its outputs weren't here, {by} needs them: same output{s} as before)"
+                            ),
+                            _ => format!("  (its outputs weren't here: same output{s} as before)"),
+                        }
                     }
                     Some(prev) if conflict.is_empty() => {
                         let same: Vec<&str> = outputs
@@ -1251,6 +1267,7 @@ fn view_summary(v: &xin_graph::results::ViewOutcome) {
 fn unremarkable(st: &xin_graph::Status) -> bool {
     match st {
         Status::Cached { from, .. } => from.is_none(),
+        Status::Known { .. } => true,
         Status::Ingested { how, .. } => matches!(how, xin_store::Ingested::Cached),
         Status::Written { new, .. } => !new,
         Status::Referenced { how, .. } => matches!(how, xin_store::Referenced::Unchanged),

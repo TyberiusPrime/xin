@@ -183,6 +183,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Referenced { .. } => "referenced",
         Status::Resolved { .. } => "resolved",
         Status::Fetched { .. } => "fetched",
+        Status::Known { .. } => "known",
         Status::Cached { .. } => "cached",
         Status::Built { .. } => "built",
         Status::Placed { .. } => "placed",
@@ -1459,7 +1460,9 @@ fn remote_hits_build_without_the_bytes() {
         p.remotes.push(r);
     };
     let out = |e: &Evaluation, id: &str| match status(e, id) {
-        Status::Cached { outputs, .. } | Status::Built { outputs, .. } => outputs["out"],
+        Status::Cached { outputs, .. }
+        | Status::Known { outputs, .. }
+        | Status::Built { outputs, .. } => outputs["out"],
         s => panic!("{id}: {s:?}"),
     };
 
@@ -1469,13 +1472,16 @@ fn remote_hits_build_without_the_bytes() {
     client(&mut b);
     let e = b.eval(PIPELINE, &[]);
     assert!(e.ok(), "{:?}", e.nodes);
-    for id in ["count", "report"] {
-        assert!(
-            matches!(status(&e, id), Status::Cached { from: Some(f), .. } if f == "lab"),
-            "{id}: {:?}",
-            status(&e, id)
-        );
-    }
+    assert!(
+        matches!(status(&e, "count"), Status::Known { from: Some(f), .. } if f == "lab"),
+        "count: {:?}",
+        status(&e, "count")
+    );
+    assert!(
+        matches!(status(&e, "report"), Status::Cached { from: Some(f), .. } if f == "lab"),
+        "report: {:?}",
+        status(&e, "report")
+    );
     assert_eq!(b.result("report", "report.txt"), "lines: 3\n");
     assert!(!b.store.available(&out(&e, "count")), "not needed here");
     assert!(!b.root.join(RESULTS_DIR).join("count").exists());
@@ -2437,7 +2443,7 @@ fn a_failed_remake_fails_later_users_too() {
     };
     for id in ["top1", "top2"] {
         assert!(
-            why(id).contains("its input mid is ephemeral, and its outputs were collected"),
+            why(id).contains("its input mid had to run again"),
             "{id}: {}",
             why(id)
         );

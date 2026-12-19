@@ -229,7 +229,7 @@ pub fn job_entry(st: &Status) -> Value {
             m.push(("outputs", Value::object([("out", Value::id(*oh))])));
         }
         Status::Resolved { path, .. } => m.push(("nix_path", Value::str(path.as_str()))),
-        Status::Cached { ih, outputs: o, .. } => {
+        Status::Cached { ih, outputs: o, .. } | Status::Known { ih, outputs: o, .. } => {
             m.push(("ih", Value::id(*ih)));
             m.push(("outputs", outputs(o)));
         }
