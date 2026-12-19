@@ -6,7 +6,9 @@ weight: 51
 # Use a cache server
 
 A xin server makes a store available to other machines. Its results are signed; a project
-that trusts the key counts them as built, and downloads them only when it needs the data.
+that trusts the key counts them as built, and downloads them only when it needs the data: a
+job that has to run uses them, or they are among the results it links. The others show as
+`known` in the build's output. Pinned downloads come from the server too, before their URL.
 
 ## Run a server
 

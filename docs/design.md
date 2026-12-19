@@ -4484,7 +4484,7 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   its latest run. `--script` still says it has none.
 
 **D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided;
-implemented, but for fetches; spec:
+implemented, but lazy pinned fetches; spec:
 `docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
 for waves, tiers, downloads, ephemeral remakes and new versions were spread over many
 decisions and barely tested: `lookup.rs`, `engine.rs` and `run.rs` have no unit tests, and
@@ -4538,8 +4538,13 @@ remotes have one integration test.
   its outputs fails.
 - **Build lines say `known`** for a hit whose outputs aren't here as it settles, not only at
   the version's end.
-- Implemented: all of the above but fetches. Not yet: pinned fetches in the remote tier
-  (O-6). `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
+- **Pinned fetches ask our remotes before upstream** (O-6): a fetch leaf whose pinned
+  content isn't in the project or an attached store asks each remote for its IH and
+  downloads the closure from the first that has it, realising the fetch here; upstream
+  comes after.
+- Implemented: all of the above. Not yet: a pinned fetch known without its bytes (it is
+  still evaluated eagerly, its bytes always brought; laziness needs an upstream download as
+  a kind of remake). `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
   --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
   manifest removes it (a stub reads its manifest from the other store).
 - Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).

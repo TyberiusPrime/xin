@@ -248,7 +248,7 @@ impl FetchSpec {
     }
 
     /// The identity record (its hash is the IH) for content pinned as `pin`.
-    fn identity(&self, pin: &str) -> Value {
+    pub fn identity(&self, pin: &str) -> Value {
         #[derive(Serialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum What<'a> {

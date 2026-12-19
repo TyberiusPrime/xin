@@ -195,3 +195,8 @@ as a job settles without its bytes. Test: `gc_keeps_manifests_and_prune_removes_
 
 ❯ continue
 
+[O-6: a pinned fetch whose content isn't here or in an attached store asks each remote by
+its IH and downloads the closure from the first that has it, before upstream (`leaf.rs`,
+`from_remotes`). Still eager: a pinned fetch known without its bytes is left for later.
+Test: upstream deleted, the fetch comes from the remote; without the remote it fails.]
+

@@ -120,7 +120,8 @@ If the content came out the same, nothing downstream runs.
 
 - `xin job log src/lib` shows what the fetcher did (the git commands, for example).
 - Two nodes that fetch the same URL share one pin; renaming a node keeps its pin.
-- A download that something else needs is in a shared store or on a cache server is taken
-  from there, if its pin is known (see [Share results](../shared-store/)).
+- A download whose pin is known is taken from a shared store or a cache server that has it,
+  before its URL is tried: URLs go away, the servers keep what was used (see
+  [Share results](../shared-store/) and [Use a cache server](../cache-server/)).
 - For what xin can't download (other version control systems, a lookup that needs a
   program), use a [network job](../network-jobs/).

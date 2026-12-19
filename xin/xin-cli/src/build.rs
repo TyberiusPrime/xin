@@ -967,6 +967,7 @@ impl Progress<'_> {
             } => {
                 let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
                 let how = match (how, from) {
+                    (_, Some(s)) if self.remotes.contains(s) => format!("from remote {s}"),
                     (_, Some(s)) => format!("from store {s}"),
                     (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
                     (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),

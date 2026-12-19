@@ -1425,6 +1425,75 @@ fn independent_jobs_run_in_parallel() {
     assert!(matches!(status(&e, "base"), Status::Ingested { .. }));
 }
 
+/// D-146, resolution spec O-6: a pinned fetch whose content isn't here comes from our remote
+/// before upstream, which bitrots: here upstream is gone.
+#[test]
+fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
+    if !scoped("a_pinned_fetch_comes_from_our_remote_before_upstream") {
+        return;
+    }
+    use std::sync::Arc;
+    use xin_remote::{Remote, SecretKey, Server};
+    let a = project();
+    let upstream = a.root.join("upstream.txt");
+    fs::write(&upstream, "from upstream\n").unwrap();
+    let graph = format!(
+        r#"{{"xin": 1, "nodes": {{
+            "tools/base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+            "dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},
+            "use": {{"kind": "build", "drv": {{"base": "tools/base", "inputs": {{"d": "dl"}}, "script": "cat $in_d > f"}}}}
+        }}}}"#,
+        upstream.display()
+    );
+    let e = a.eval(&graph, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    let key = SecretKey::generate("lab-1").unwrap();
+    let public = key.public();
+    let server = Arc::new(
+        Server::bind(
+            "127.0.0.1:0",
+            Store::open(a.store.root(), None).unwrap(),
+            key,
+            2,
+        )
+        .unwrap(),
+    );
+    let url = format!("http://{}", server.addr().unwrap());
+    let running = std::thread::spawn({
+        let s = server.clone();
+        move || s.run()
+    });
+
+    // B has A's pin, and upstream is gone.
+    fs::remove_file(&upstream).unwrap();
+    let mut b = project();
+    fs::copy(a.root.join("xin.lock"), b.root.join("xin.lock")).unwrap();
+    b.remotes.push(
+        Remote::new("lab", &url, vec![public], &a.root.join("marks"))
+            .with_lookup_timeout(std::time::Duration::from_secs(2)),
+    );
+    let e = b.eval(&graph, &["use"]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert!(
+        matches!(status(&e, "dl"), Status::Fetched { from: Some(f), .. } if f == "lab"),
+        "{:?}",
+        status(&e, "dl")
+    );
+    assert_eq!(
+        fs::read_to_string(b.root.join("results-adhoc/use/f")).unwrap(),
+        "from upstream\n"
+    );
+
+    // Without the remote, and upstream gone, the fetch fails.
+    let mut c = project();
+    fs::copy(a.root.join("xin.lock"), c.root.join("xin.lock")).unwrap();
+    c.remotes.clear();
+    let e = c.eval(&graph, &["use"]);
+    assert_eq!(kind(status(&e, "dl")), "failed");
+    server.stop();
+    running.join().unwrap();
+}
+
 #[test]
 fn remote_hits_build_without_the_bytes() {
     if !scoped("remote_hits_build_without_the_bytes") {

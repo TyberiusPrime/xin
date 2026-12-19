@@ -153,6 +153,9 @@ pub(super) fn eval_leaf(
             }
         }
         Node::Fetch(spec) => {
+            if let Some(found) = from_remotes(cx, lock, spec)? {
+                return Ok(found);
+            }
             match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
                 Ok(f) => Ok((
                     Status::Fetched {
@@ -172,6 +175,76 @@ pub(super) fn eval_leaf(
         }
         Node::Build(_) => unreachable!("builds are not leaves"),
     }
+}
+
+/// A pinned fetch whose content isn't here or in an attached store comes from our remotes
+/// before upstream (D-146, resolution spec O-6): upstream bitrots, our remotes keep what we
+/// used. Asked by the fetch's IH, in order; the first with it gives the object and its
+/// closure, and the fetch is realised here. `None`: not pinned, here already, or no remote
+/// has it (then [`xin_sandbox::fetch_from`] goes on as before).
+fn from_remotes(
+    cx: &Context,
+    lock: &LockFile,
+    spec: &xin_sandbox::fetch::FetchSpec,
+) -> Result<Option<super::Settled>, Report<EvalError>> {
+    if cx.remotes.is_empty() {
+        return Ok(None);
+    }
+    // A pin that doesn't parse: `fetch_from` says so.
+    let Some(pin) = xin_sandbox::fetch::pin_of(lock, spec).ok().flatten() else {
+        return Ok(None);
+    };
+    let ih = xin_sandbox::fetch::ih_of(spec, &pin);
+    // What the project store says it is, if it has a realisation (bytes gone).
+    let mine = match cx.store.lookup(&ih).pass()? {
+        Some(r) => match r.outputs.get("out") {
+            Some(oh) if cx.store.available(oh) => return Ok(None),
+            o => o.copied(),
+        },
+        None => None,
+    };
+    for (_, s) in cx.attached {
+        if let Some(r) = s.lookup(&ih).pass()?
+            && r.outputs.get("out").is_some_and(|oh| s.has_object(oh))
+        {
+            return Ok(None);
+        }
+    }
+    for remote in cx.remotes {
+        let answer = remote.lookup_many(&[ih]);
+        let Some(hit) = answer.hits.get(&ih).filter(|h| !h.conflicted) else {
+            continue;
+        };
+        let Some(oh) = hit.outputs.get("out").copied() else {
+            continue;
+        };
+        if mine.is_some_and(|m| m != oh) {
+            continue;
+        }
+        match remote.fetch_closure(cx.store, oh) {
+            Ok(_) => {}
+            Err(e) if matches!(e.current_context(), xin_remote::FetchError::Store(_)) => {
+                return Err(passed_as::<StoreError, _, _>(e));
+            }
+            // The next remote, else upstream.
+            Err(_) => continue,
+        }
+        cx.store.put_recipe(&spec.identity(&pin)).pass()?;
+        cx.store
+            .claim(&ih, &[("out".to_owned(), oh)].into(), None)
+            .pass()?;
+        return Ok(Some((
+            Status::Fetched {
+                oh,
+                ih,
+                how: xin_sandbox::fetch::How::Cached,
+                pin,
+                from: Some(remote.name().to_owned()),
+            },
+            out(Ref::Object(oh)),
+        )));
+    }
+    Ok(None)
 }
 
 /// Write a literal's files (D-85) into a stage and commit them: the object and whether it is new.
