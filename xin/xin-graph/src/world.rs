@@ -1,0 +1,72 @@
+//! What the evaluator asks of the world it doesn't control (resolution spec, Part V): the
+//! sandbox that runs builds, and the remotes. The real ones are [`Supervisor`] and
+//! [`Remote`]; the simulator ([`crate::sim`]) brings its own, so the engine can be run
+//! against a scripted world without bubblewrap, cgroups or HTTP.
+
+use xin_remote::{FetchError, Fetched, Lookup, Remote};
+use xin_sandbox::exec::ExecError;
+use xin_sandbox::{BuildJob, Hints, Outcome, Supervisor};
+use xin_store::{Ih, Oh, Report, Store};
+
+/// Runs a build that missed: in the sandbox, or in the simulator.
+pub trait Builder: Sync {
+    /// Run `job`, commit its outputs into `target` and claim them (as
+    /// [`xin_sandbox::run_build_into`]).
+    fn run_build_into(
+        &self,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+    ) -> Result<Outcome, Report<ExecError>>;
+
+    /// The sandbox's supervisor, which fork hosts (D-91) need; `None`: no fork hosts.
+    fn supervisor(&self) -> Option<&Supervisor>;
+}
+
+impl Builder for Supervisor {
+    fn run_build_into(
+        &self,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+    ) -> Result<Outcome, Report<ExecError>> {
+        xin_sandbox::run_build_into(store, target, self, job, hints)
+    }
+
+    fn supervisor(&self) -> Option<&Supervisor> {
+        Some(self)
+    }
+}
+
+/// A remote store tier (D-47, D-50): a xin server, or a simulated one.
+pub trait RemoteTier: Sync {
+    fn name(&self) -> &str;
+
+    /// The trusted hits among `ihs`, with their outputs' runtime closure; or that the remote
+    /// is down (every miss is then a soft miss).
+    fn lookup_many(&self, ihs: &[Ih]) -> Lookup;
+
+    /// Download `oh` and its runtime closure into `store`.
+    fn fetch_closure(&self, store: &Store, oh: Oh) -> Result<Fetched, Report<FetchError>>;
+}
+
+impl RemoteTier for Remote {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn lookup_many(&self, ihs: &[Ih]) -> Lookup {
+        Remote::lookup_many(self, ihs)
+    }
+
+    fn fetch_closure(&self, store: &Store, oh: Oh) -> Result<Fetched, Report<FetchError>> {
+        Remote::fetch_closure(self, store, [oh])
+    }
+}
+
+/// `remotes` as the tiers a [`crate::Context`] takes.
+pub fn tiers(remotes: &[Remote]) -> Vec<&dyn RemoteTier> {
+    remotes.iter().map(|r| r as &dyn RemoteTier).collect()
+}

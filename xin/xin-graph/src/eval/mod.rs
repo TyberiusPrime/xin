@@ -26,8 +26,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use xin_remote::{Fetched, Remote};
-use xin_sandbox::{How, Ref, Supervisor};
+use xin_remote::Fetched;
+use xin_sandbox::{How, Ref};
 use xin_store::{
     ClaimOutcome, Ih, Ingested, Lock, LockError, NixPath, Oh, Passed, Referenced, Report, Snap,
     Store, StoreError,
@@ -227,7 +227,8 @@ impl Evaluation {
 
 pub struct Context<'a> {
     pub store: &'a Store,
-    pub sup: &'a Supervisor,
+    /// Runs builds: the sandbox's [`xin_sandbox::Supervisor`], or a simulator's.
+    pub sup: &'a dyn crate::world::Builder,
     /// Project root: relative ingest paths and flakes are resolved against it, and it
     /// must not appear in outputs.
     pub root: &'a Path,
@@ -235,7 +236,7 @@ pub struct Context<'a> {
     /// Other stores, by name, in lookup order after `store` (D-12, D-42).
     pub attached: &'a [(String, Store)],
     /// xin servers, in lookup order after `attached` (D-47, D-50).
-    pub remotes: &'a [Remote],
+    pub remotes: &'a [&'a dyn crate::world::RemoteTier],
     /// Told when a fork host started or can't be used (D-91), from the evaluating thread.
     pub hosts: Option<&'a (dyn Fn(&HostEvent) + Sync)>,
     /// A reproducibility check (D-93): run these jobs again although their result exists.

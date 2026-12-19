@@ -76,7 +76,7 @@ pub(super) fn lookup_wave(
         }
         let answer = remote.lookup_many(&rest);
         if let Some(why) = answer.down {
-            down.push((remote.name.clone(), why));
+            down.push((remote.name().to_owned(), why));
             continue;
         }
         for oh in answer.objects.into_keys() {
@@ -151,7 +151,7 @@ pub(super) fn lookup_wave(
                             .iter()
                             .map(|(k, oh)| (k.clone(), Ref::Object(*oh)))
                             .collect();
-                        let from = Some(cx.remotes[*i].name.clone());
+                        let from = Some(cx.remotes[*i].name().to_owned());
                         Some((
                             Status::Cached {
                                 ih: r.ih,

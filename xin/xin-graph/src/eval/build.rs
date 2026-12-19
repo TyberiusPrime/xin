@@ -245,7 +245,7 @@ fn run_build_inner(
         },
     };
     let hints_check = hints.check.is_some();
-    let o = match xin_sandbox::run_build_into(cx.store, target, cx.sup, &r.job, &hints) {
+    let o = match cx.sup.run_build_into(cx.store, target, &r.job, &hints) {
         Ok(o) => o,
         Err(e) if matches!(e.current_context(), xin_sandbox::exec::ExecError::Store(_)) => {
             return Err(passed_as::<StoreError, _, _>(e));

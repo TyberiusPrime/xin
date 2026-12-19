@@ -664,8 +664,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             unreachable!()
         };
         if let Some(f) = &b.fork {
-            r.fork = Some(match r.host {
-                Some(ih) => {
+            // Fork hosts need the sandbox; a simulated builder runs every job cold.
+            r.fork = Some(match (r.host, cx.sup.supervisor()) {
+                (Some(ih), Some(sup)) => {
                     let c = Candidate {
                         job: &r.job,
                         fork: f,
@@ -674,7 +675,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     let plan = self.run.host_plan(&f.host, &r.id);
                     self.hosts.assign(
                         cx.store,
-                        cx.sup,
+                        sup,
                         &mut self.admission,
                         task,
                         c,
@@ -685,7 +686,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                     )
                 }
                 // Placed or traced: `run_build_into` says why it runs cold.
-                None => xin_sandbox::ForkHint {
+                _ => xin_sandbox::ForkHint {
                     fork: f.clone(),
                     host: None,
                     cold: check::cold(cx, &r.id).then(|| CHECKED_COLD.to_owned()),

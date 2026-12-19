@@ -10,6 +10,7 @@ pub mod locations;
 pub mod results;
 pub mod sched;
 pub mod snapshot;
+pub mod world;
 
 /// `s` as one shell word, single-quoted (a `'` inside as `'\''`), for a command in a hint
 /// that is meant to be pasted (D-78).
@@ -25,6 +26,7 @@ pub use format::{
     Resources, StoreDecl, Target, parse, topo_order,
 };
 pub use sched::Budget;
+pub use world::{Builder, RemoteTier};
 
 #[cfg(test)]
 mod tests {

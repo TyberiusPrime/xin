@@ -250,7 +250,7 @@ impl Transfers {
                 self.running[i] += 1;
                 let tx = tx.clone();
                 scope.spawn(move || {
-                    let result = remote.fetch_closure(cx.store, [oh]);
+                    let result = remote.fetch_closure(cx.store, oh);
                     let _ = tx.send(Done::Download {
                         oh,
                         remote: i,
@@ -271,10 +271,10 @@ impl Transfers {
         result: Result<Fetched, Report<FetchError>>,
     ) -> Result<Vec<(String, After)>, Report<EvalError>> {
         self.running[remote] -= 1;
-        let name = &cx.remotes[remote].name;
+        let name = cx.remotes[remote].name();
         match result {
             Ok(f) => {
-                let t = self.stats.entry(name.clone()).or_default();
+                let t = self.stats.entry(name.to_owned()).or_default();
                 t.objects += f.objects;
                 t.bytes += f.bytes;
                 t.resumed += f.resumed;

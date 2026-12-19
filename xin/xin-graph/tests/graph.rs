@@ -87,13 +87,14 @@ impl Project {
         watch: &mut dyn FnMut(&str, &Status),
     ) -> Evaluation {
         let g = parse(graph).unwrap();
+        let remotes = xin_graph::world::tiers(&self.remotes);
         let cx = Context {
             store: &self.store,
             sup: &self.sup,
             root: &self.root,
             lock: &self.root.join("xin.lock"),
             attached: &self.attached,
-            remotes: &self.remotes,
+            remotes: &remotes,
             hosts: None,
             check: None,
             load: None,

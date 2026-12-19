@@ -930,7 +930,8 @@ fn run(
         } else {
             &sc.attached
         };
-        let remotes = sc.graph.open_remotes(&xin_remote::default_marks_dir());
+        let open = sc.graph.open_remotes(&xin_remote::default_marks_dir());
+        let remotes = xin_graph::world::tiers(&open);
         let lock = TempLock(root.join(format!(".xin/check-{session}.lock")));
         if let Some(oh) = &sc.lock {
             fs::write(&lock.0, fs::read(store.object_path(oh)).pass()?).pass()?;

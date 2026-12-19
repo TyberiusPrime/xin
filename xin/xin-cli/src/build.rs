@@ -307,7 +307,8 @@ impl<'a> Rounds<'a> {
         let attached = g
             .open_stores(root, store)
             .map_err(|e| format!("the graph: {e}"))?;
-        let remotes = g.open_remotes(&xin_remote::default_marks_dir());
+        let open = g.open_remotes(&xin_remote::default_marks_dir());
+        let remotes = xin_graph::world::tiers(&open);
         let lock = root.join(LOCK);
         let ecx = xin_graph::Context {
             store,
@@ -573,7 +574,8 @@ fn run(
             );
         }
     }
-    let remotes = graph.open_remotes(&xin_remote::default_marks_dir());
+    let open = graph.open_remotes(&xin_remote::default_marks_dir());
+    let remotes = xin_graph::world::tiers(&open);
     let ecx = xin_graph::Context {
         store: &store,
         sup: &sup,
