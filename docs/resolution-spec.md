@@ -444,3 +444,51 @@ readable.
 - **Not covered yet:** leaves other than literals (fetch, ingest, Nix), netbuilds, fork
   hosts, placement into attached stores, checks (D-93), interrupt and drain. O-6 (fetches and
   the remote tier) needs fetch leaves in the simulator.
+
+## Part VI. A formal model of D-146 (Quint)
+
+`docs/resolution.qnt` models the decided semantics (Part III), before they are implemented:
+the target, not the engine as it is. `tools/resolution_check.py` checks it with `quint run`
+(random simulation; Apalache's exhaustive checking would need Java). Quint is in the dev
+shell.
+
+**What it covers:** a small fixed graph (`a`; `b <- a`; `c <- b`; `d <- a c`; `e <- a`;
+`d` and `e` wanted), refs for closures, a project store, an attached store, two remotes,
+all filled at random. Realisations in the project or attached store count without their
+bytes (O-3). Remotes are down or up at any time, and their downloads can fail. Jobs can
+fail or give other bytes when run again. There can be conflicting claims, and one new
+version (any job changed, with its descendants). Sources follow Part III: attached glue,
+then the first remote not yet tried (O-7: a failed download asks the next one), then a
+remake, else gone.
+
+**Left out:** waves and batching, admission, priorities (they order work, they don't
+decide it), several outputs per job, fetch/nix/ingest leaves (a pinned fetch's upstream is
+a remake here), placement (Q-23), interrupt and drain.
+
+**Properties:**
+- L-1 as progress: until the version is done, some step can be taken.
+- I-2 in two halves: demand is justified, derived from the phases (the inputs of jobs
+  that must run, the closures of wanted outputs, the inputs of remakes), and the bytes
+  here are within the demand.
+- I-1 for runs and remakes, I-3 (one download per object), I-4 (exact skips).
+- At the end, the wanted jobs have their bytes here.
+
+**Checked against itself:**
+- Witnesses: the runs reach a job known without bytes at the end, a download from the
+  next remote after a failure, a successful remake, and a finished second version.
+- Mutants: seven planted bugs (O-1's lost waiters, eager remote hits, a second download,
+  a run before its inputs, skipping on known inputs, a new version keeping a wanted job
+  without its bytes, gone inputs that fail nothing) are each caught. The last-but-one was
+  missed at first: the graph had a single wanted sink, so no wanted job was ever kept
+  across a version; hence `e`.
+
+**What it found:** a remake that gives other bytes must not change its job's status in
+the running version (an earlier draft blocked it, which took the value away from users
+already decided against it, so they could run without it). The job keeps its identity;
+the object is gone for this version, and its users fail naming it; the conflict is in the
+store, so the next version's lookup blocks the job. The engine already behaves like this
+(the failed remake marks the object unmade, O-1's fix).
+
+The simulator's properties (Part V) and the model's are the same list; when D-146 is
+implemented, its scenarios should cover each witness above.
+

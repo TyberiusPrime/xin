@@ -144,3 +144,27 @@ simulator (see the following commits).
    collects as GC would). New finding **O-7**: D-50's download fallback to "the next remote
    that announced the object" rarely has anywhere to go, because later remotes are never
    asked for what an earlier one had.
+
+---
+
+❯ o-7: ask the next remote. yeah, that stray file is my bug, I' will clean it up later. O-3.
+  Not sure how that'd be an unusual scenaria, after a gc in an attached store? Then the
+  attached store only provides the manifest, but not the bytes, and we're back to the 'can
+  we download this, do we need to build it, where is it placed' decision. O-6 needs
+  correction - we should prefer our remotes to upstream, upstream bitrots. I think a formal
+  quint model before the implementation might be useful?
+
+● Agreed on all four. Recorded: O-7 decided (a failed download asks the later remotes for the
+producer's IH, one lookup per remote for all such IHs); O-3 reframed as the mainstream case
+of an attached store after its GC; O-6 corrected (our stores and remotes before upstream,
+also when the bytes are needed); placement opened as Q-23 (proposed: where the producer is
+placed, D-43). A Quint model of the target semantics before implementing: yes.
+
+❯ don't forget to add quint to the nix flake then.
+
+● Added `pkgs.quint` to the dev shell. Wrote `docs/resolution.qnt` (D-146 with supersede,
+O-3, O-7) and `tools/resolution_check.py`: properties over random runs, witnesses (the
+interesting states are reached), mutants (planted bugs are caught). The model found one
+thing: a remake that gives other bytes must not block its job within the running version.
+Details in the spec, Part VI.
+

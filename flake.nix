@@ -154,6 +154,7 @@
             mypython
             rust
             hugo-pinned
+            pkgs.quint # the resolution model, docs/resolution.qnt (D-146)
           ];
           # buildInputs = [
           #   # xin's build-sandbox bootstrap: a full static busybox
