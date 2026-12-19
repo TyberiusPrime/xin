@@ -123,5 +123,7 @@ If the content came out the same, nothing downstream runs.
 - A download whose pin is known is taken from a shared store or a cache server that has it,
   before its URL is tried: URLs go away, the servers keep what was used (see
   [Share results](../shared-store/) and [Use a cache server](../cache-server/)).
+- A pinned download that only jobs use isn't downloaded while none of them has to run: it
+  shows as `known`, and comes (from a server, else its URL) when one does.
 - For what xin can't download (other version control systems, a lookup that needs a
   program), use a [network job](../network-jobs/).

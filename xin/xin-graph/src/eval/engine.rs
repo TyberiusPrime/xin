@@ -19,7 +19,7 @@ use super::check::{self, CHECKED_COLD};
 use super::estimates::{Estimates, reservation};
 use super::lookup::{lookup_wave, pin_netbuilds};
 use super::run::{Run, supersede};
-use super::transfers::{After, Transfers, again, remake_failure, remake_of};
+use super::transfers::{After, Maker, Transfers, again, remake_failure, remake_of};
 use super::{
     Carried, Context, EvalError, EvalResult, Evaluation, Hit, Load, NodeResult, Status, Task,
     Version, Watch, failed_status,
@@ -320,7 +320,6 @@ impl<'a, 'f> Engine<'a, 'f> {
                 self.interrupt(&stop);
                 if self.fatal.is_none() && self.interrupted.is_none() && !self.draining() {
                     self.queue_leaves();
-                    self.spawn_fetches(scope);
                     if !self.run.sched.lookups.is_empty() {
                         self.look_up();
                         // Finished hits may have readied more nodes: look them up first.
@@ -335,7 +334,8 @@ impl<'a, 'f> Engine<'a, 'f> {
                     if self.transfers.probing() {
                         continue;
                     }
-                    // Downloads last: lookups, probes and remakes queue them.
+                    // Fetches and downloads last: lookups, probes and remakes queue them.
+                    self.spawn_fetches(scope);
                     for task in self.transfers.spawn(self.cx, &self.tx) {
                         self.spawn(scope, task);
                     }
@@ -551,8 +551,15 @@ impl<'a, 'f> Engine<'a, 'f> {
     fn queue_leaves(&mut self) {
         while let Some(id) = self.run.sched.leaves.pop_front() {
             let reserve = match &self.run.graph().nodes[&id] {
-                Node::Fetch(_) => {
-                    self.fetches.push_back(id);
+                Node::Fetch(spec) => {
+                    let spec = spec.clone();
+                    match self.known_fetch(&id, &spec) {
+                        Ok(Some((s, v))) => self.finish(id, s, v),
+                        Ok(None) => self.fetches.push_back(id),
+                        Err(e) => {
+                            self.fatal.get_or_insert(e);
+                        }
+                    }
                     continue;
                 }
                 Node::Nix { .. } | Node::NixExpr { .. } => NIX_RESERVATION,
@@ -568,6 +575,72 @@ impl<'a, 'f> Engine<'a, 'f> {
         }
     }
 
+    /// A lazy pinned fetch (D-146) whose content isn't here: known from a realisation in the
+    /// project store, an attached store or on a remote (asked by its IH), without its bytes.
+    /// They come, if a job that runs needs them, from a remote or downloaded again. `None`:
+    /// it is fetched now (not lazy, not pinned, here already, or known nowhere).
+    fn known_fetch(
+        &mut self,
+        id: &str,
+        spec: &xin_sandbox::fetch::FetchSpec,
+    ) -> EvalResult<Option<super::Settled>> {
+        let cx = self.cx;
+        if !self.run.lazy.contains(id) || cx.check.is_some_and(|c| c.jobs.contains_key(id)) {
+            return Ok(None);
+        }
+        let Some(pin) = xin_sandbox::fetch::pin_of(&self.lock, spec).ok().flatten() else {
+            return Ok(None);
+        };
+        let ih = xin_sandbox::fetch::ih_of(spec, &pin);
+        let out_of = |r: Option<xin_store::Realisation>| {
+            r.filter(|r| !r.conflicted)
+                .and_then(|r| r.outputs.get("out").copied())
+        };
+        let mut found = None;
+        if let Some(oh) = out_of(cx.store.lookup(&ih).pass()?) {
+            if cx.store.available(&oh) {
+                return Ok(None);
+            }
+            found = Some((oh, None));
+        }
+        if found.is_none() {
+            for (name, s) in cx.attached {
+                if let Some(oh) = out_of(s.lookup(&ih).pass()?) {
+                    if s.has_object(&oh) {
+                        return Ok(None);
+                    }
+                    found = Some((oh, Some(name.clone())));
+                    break;
+                }
+            }
+        }
+        if found.is_none() {
+            for (i, remote) in cx.remotes.iter().enumerate() {
+                let answer = remote.lookup_many(&[ih]);
+                if answer.down.is_some() {
+                    continue;
+                }
+                self.transfers.answered(i, &[ih], &answer);
+                if let Some(h) = answer.hits.get(&ih).filter(|h| !h.conflicted)
+                    && let Some(oh) = h.outputs.get("out")
+                {
+                    found = Some((*oh, Some(remote.name().to_owned())));
+                    break;
+                }
+            }
+        }
+        let Some((oh, from)) = found else {
+            return Ok(None);
+        };
+        cx.store.put_recipe(&spec.identity(&pin)).pass()?;
+        self.transfers.can_fetch(id, ih, oh);
+        let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
+        Ok(Some((
+            Status::Cached { ih, outputs, from },
+            Some([("out".to_owned(), Ref::Object(oh))].into()),
+        )))
+    }
+
     /// Start queued fetches, in order, while slots are free: each one whose servers are all
     /// below their limit (D-121); the others wait for a fetch from the same server to end.
     fn spawn_fetches<'s>(&mut self, scope: &'s Scope<'s, '_>)
@@ -577,20 +650,27 @@ impl<'a, 'f> Engine<'a, 'f> {
         let cx = self.cx;
         let mut i = 0;
         while self.fetches_running < FETCH_SLOTS && i < self.fetches.len() {
-            let hosts = self.hosts_of(&self.fetches[i]);
+            // A fetch downloaded again (D-146) is queued under its remake key.
+            let job = remake_of(&self.fetches[i])
+                .unwrap_or(&self.fetches[i])
+                .to_owned();
+            let hosts = self.hosts_of(&job);
             if !self.hosts_free(&hosts) {
                 i += 1;
                 continue;
             }
             let id = self.fetches.remove(i).expect("i is in range");
-            let node = self.run.graph().nodes[&id].clone();
+            let node = self.run.graph().nodes[&job].clone();
             let (mut lock, tx) = (self.lock.fork(), self.tx.clone());
             self.fetches_running += 1;
             let task = self.new_task();
             self.hold_hosts(task, hosts);
-            self.run.tasks.insert(task, id.clone());
+            // Not the version's: like a remake, it reports to whoever waits then.
+            if remake_of(&id).is_none() {
+                self.run.tasks.insert(task, id.clone());
+            }
             self.spawn(scope, move || {
-                let result = check::fetch(cx, &mut lock, &id, &node);
+                let result = check::fetch(cx, &mut lock, &job, &node);
                 let _ = tx.send(Done::Leaf {
                     task,
                     id,
@@ -733,8 +813,11 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// Ephemeral jobs a job that has to run needs (D-115): queued like it, after what they
     /// need in turn.
     fn queue_remakes(&mut self) {
-        while let Some(r) = self.transfers.next_remake() {
-            self.queue_build(r);
+        while let Some(m) = self.transfers.next_remake() {
+            match m {
+                Maker::Build(r) => self.queue_build(*r),
+                Maker::Fetch { id, .. } => self.fetches.push_back(again(&id)),
+            }
         }
     }
 
@@ -1045,6 +1128,10 @@ impl<'a, 'f> Engine<'a, 'f> {
                     None => self.fetches_running -= 1,
                 }
                 self.lock.merge(lock);
+                if let Some(job) = remake_of(&id) {
+                    let job = job.to_owned();
+                    return self.refetched(&job, result);
+                }
                 let Some(result) = self.ours(task, result) else {
                     return;
                 };
@@ -1243,6 +1330,31 @@ impl<'a, 'f> Engine<'a, 'f> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A pinned fetch was downloaded again (D-146): what waited for its content goes on, or
+    /// fails.
+    fn refetched(&mut self, id: &str, result: NodeResult) {
+        let expected = self.transfers.expected_of(id);
+        let why = match &result {
+            Ok((s @ Status::Fetched { oh, .. }, _)) if expected.values().any(|e| e == oh) => {
+                // Settled as known before: now it is fetched (in this version, if still its).
+                if self.run.sched.statuses.contains_key(id) {
+                    (self.on.progress)(id, s);
+                    self.run.sched.statuses.insert(id.to_owned(), s.clone());
+                }
+                String::new()
+            }
+            Ok((Status::Failed { why, .. }, _)) => format!("downloading it again failed: {why}"),
+            Ok((s, _)) => format!("downloading it again gave {}", s.state()),
+            Err(e) => format!("downloading it again failed: {e}"),
+        };
+        if let Err(e) = result {
+            self.fatal.get_or_insert(e);
+        }
+        for (w, a) in self.transfers.remade(self.cx.store, id, expected, &why) {
+            self.proceed(w, a);
         }
     }
 

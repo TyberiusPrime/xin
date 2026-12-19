@@ -29,6 +29,37 @@ pub(super) enum After {
     Finish(Status, Option<BTreeMap<String, Ref>>),
 }
 
+/// What makes a known job's outputs again when no remote has them (D-146).
+#[derive(Clone)]
+pub(super) enum Maker {
+    /// A build, run again: `remake` holds its expected outputs, and one job that needs them.
+    Build(Box<Ready>),
+    /// A pinned fetch, downloaded again (our remotes, then upstream: resolution spec O-6),
+    /// checked against its pin; it gives `expected`.
+    Fetch { id: String, expected: Oh },
+}
+
+impl Maker {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Maker::Build(r) => &r.id,
+            Maker::Fetch { id, .. } => id,
+        }
+    }
+
+    /// The outputs it makes.
+    pub(super) fn expected(&self) -> BTreeMap<String, Oh> {
+        match self {
+            Maker::Build(r) => r
+                .remake
+                .as_ref()
+                .map(|(o, _)| o.clone())
+                .unwrap_or_default(),
+            Maker::Fetch { expected, .. } => [("out".to_owned(), *expected)].into(),
+        }
+    }
+}
+
 /// Missing objects and how they come (module docs). An object is downloaded once (with its
 /// closure), however many jobs wait for it.
 pub(super) struct Transfers {
@@ -53,11 +84,11 @@ pub(super) struct Transfers {
     stats: BTreeMap<String, Fetched>,
     soft_misses: BTreeMap<String, SoftMisses>,
     /// Objects of known jobs, not here (D-146): the job that makes them again.
-    makers: HashMap<Oh, Box<Ready>>,
+    makers: HashMap<Oh, Maker>,
     /// Jobs asked to run again in this version, by job id.
     making: HashSet<String>,
     /// Those of them to queue.
-    to_make: Vec<Ready>,
+    to_make: Vec<Maker>,
     /// Objects a remake should have made and didn't, this version: why. A job that needs one
     /// later fails at once (resolution spec, O-1): the remake isn't tried again.
     unmade: HashMap<Oh, String>,
@@ -95,10 +126,10 @@ impl Transfers {
     /// A job known without its outputs here (D-146): `r` makes them again, and its IH is what
     /// a remote is asked for them.
     pub(super) fn can_make(&mut self, r: &Ready, outputs: &BTreeMap<String, Oh>) {
-        let maker = Box::new(Ready {
+        let maker = Maker::Build(Box::new(Ready {
             remake: Some((outputs.clone(), String::new())),
             ..r.clone()
-        });
+        }));
         for oh in outputs.values() {
             self.makers.insert(*oh, maker.clone());
             self.producer.entry(*oh).or_insert(r.ih);
@@ -164,13 +195,15 @@ impl Transfers {
             return true;
         }
         if let Some(maker) = self.makers.get(&oh) {
-            if self.making.insert(maker.id.clone()) {
-                let mut r = (**maker).clone();
-                if let Some((_, b)) = &mut r.remake {
+            if self.making.insert(maker.id().to_owned()) {
+                let mut m = maker.clone();
+                if let Maker::Build(r) = &mut m
+                    && let Some((_, b)) = &mut r.remake
+                {
                     b.clear();
                     b.push_str(remake_of(by).unwrap_or(by));
                 }
-                self.to_make.push(r);
+                self.to_make.push(m);
             }
             return true;
         }
@@ -271,7 +304,7 @@ impl Transfers {
 
     /// Keep the makers of objects whose job `keep` says (a new version, D-53).
     pub(super) fn keep_makers(&mut self, keep: impl Fn(&str) -> bool) {
-        self.makers.retain(|_, r| keep(&r.id));
+        self.makers.retain(|_, m| keep(m.id()));
     }
 
     /// A new version was taken (D-53): nobody waits any more; downloads go on.
@@ -391,7 +424,7 @@ impl Transfers {
     }
 
     /// An ephemeral job to queue: a job that has to run needs its collected outputs.
-    pub(super) fn next_remake(&mut self) -> Option<Ready> {
+    pub(super) fn next_remake(&mut self) -> Option<Maker> {
         self.to_make.pop()
     }
 
@@ -469,14 +502,30 @@ impl Transfers {
     /// Job `id` couldn't be made again, as its inputs can't be had (`why`): what waited for
     /// its outputs fails.
     pub(super) fn unmake(&mut self, store: &Store, id: &str, why: &str) -> Vec<(String, After)> {
-        let expected = self
-            .makers
-            .values()
-            .find(|r| r.id == id)
-            .and_then(|r| r.remake.as_ref())
-            .map(|(o, _)| o.clone())
-            .unwrap_or_default();
+        let expected = self.expected_of(id);
         self.remade(store, id, expected, &format!("it couldn't: {why}"))
+    }
+
+    /// The outputs job `id`'s maker makes.
+    pub(super) fn expected_of(&self, id: &str) -> BTreeMap<String, Oh> {
+        self.makers
+            .values()
+            .find(|m| m.id() == id)
+            .map(Maker::expected)
+            .unwrap_or_default()
+    }
+
+    /// A pinned fetch known without its bytes (D-146): downloading it again gives `oh`, and
+    /// its IH is what a remote is asked for it.
+    pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: Oh) {
+        self.makers.insert(
+            oh,
+            Maker::Fetch {
+                id: id.to_owned(),
+                expected: oh,
+            },
+        );
+        self.producer.entry(oh).or_insert(ih);
     }
 
     /// Job `id` was made again: the jobs that waited for its `expected` outputs go on, or

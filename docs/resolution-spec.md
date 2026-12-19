@@ -1,6 +1,6 @@
 # Resolution: a specification of the evaluator's semantics
 
-Status: draft (D-146: decided; implemented, but lazy pinned fetches, see D-146). Prose and pseudocode. It is the reference that tests, the simulator and
+Status: draft (D-146: decided and implemented). Part I describes the evaluator before D-146. Prose and pseudocode. It is the reference that tests, the simulator and
 the fuzzer check the evaluator against, and the source of a machine-checked model later.
 
 Part I specifies the evaluator **as implemented** (`xin-graph/src/eval/`), abstracted from
@@ -274,8 +274,9 @@ Found by reading. Each is the first scenario to write; confirmed ones say so.
   when a remote has it. That costs bytes nothing may need, but worse: **upstream bitrots**
   (URLs move, data portals retire releases), and our remotes keep what we used. So a pinned
   fetch asks our stores and remotes first, always, also when its bytes are needed;
-  upstream comes last. (Part III.) **Implemented** (eagerly: the fetch's bytes are always
-  brought); test `a_pinned_fetch_comes_from_our_remote_before_upstream`.
+  upstream comes last. (Part III.) **Implemented**, lazily for pinned fetches only builds use;
+  tests `a_pinned_fetch_comes_from_our_remote_before_upstream`,
+  `a_collected_fetch_is_downloaded_again_only_when_needed`.
 
 - **O-7 (the download fallback rarely has anywhere to go):** D-50 says a failed download
   tries "the next remote that announced the object". But remotes are asked in order, and only

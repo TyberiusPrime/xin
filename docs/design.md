@@ -4483,8 +4483,8 @@ store, and in no snapshot. `xin job show`, `xin job history` and
   and recipe if any, `from` (a fetch's URL, an ingest's path), `nix` (a Nix path), outputs and
   its latest run. `--script` still says it has none.
 
-**D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided;
-implemented, but lazy pinned fetches; spec:
+**D-146. The evaluator's semantics are specified; identity first, bytes on demand** (decided,
+implemented; spec:
 `docs/resolution-spec.md`; refines D-47, D-50, D-53, D-115). The rules
 for waves, tiers, downloads, ephemeral remakes and new versions were spread over many
 decisions and barely tested: `lookup.rs`, `engine.rs` and `run.rs` have no unit tests, and
@@ -4542,9 +4542,16 @@ remotes have one integration test.
   content isn't in the project or an attached store asks each remote for its IH and
   downloads the closure from the first that has it, realising the fetch here; upstream
   comes after.
-- Implemented: all of the above. Not yet: a pinned fetch known without its bytes (it is
-  still evaluated eagerly, its bytes always brought; laziness needs an upstream download as
-  a kind of remake). `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
+- **A pinned fetch only builds use is lazy** like a build: known from a realisation in the
+  project store, an attached store or on a remote (asked by its IH when it is ready), its
+  bytes come only when a job that runs needs them: from a remote, else downloaded again
+  (our remotes, then upstream, checked against the pin). Its "remake" is that download; it
+  then reports `fetched`. Unpinned fetches, wanted ones and those `xin check` checks stay
+  eager.
+- **Fetches and downloads start last in the evaluator's round**, after lookups, probes and
+  remakes have queued theirs: starting them earlier left one queued with nothing running,
+  and without fork hosts or an interrupt flag the loop then waited for good.
+- Implemented: all of the above. `Store::trash` keeps the manifest; `trash_with_manifest` is for `forget
   --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
   manifest removes it (a stub reads its manifest from the other store).
 - Open: Q-23, placement of demanded bytes (proposed: where their producer is placed, D-43).

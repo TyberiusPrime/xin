@@ -205,3 +205,21 @@ version arrives that keeps it; the new version takes the running remake over, no
 waits for the outputs, and the job never settled. Now the remake settles it (built, or
 failed). Kept as `remake-taken-over.scn`; the 1,500 worlds pass.]
 
+❯ "Now it's the jobs the result view links, plus the jobs nothing else uses." - please
+  explain the 'jobs nothing else uses' part, why are they wanted.
+
+● The sinks are D-50's old rule, kept as the fallback for evaluations without a view (the
+library's `evaluate` without targets, the simulator). In the CLI every evaluation names an
+export, evaluates only its input tree, and links its leaves: the jobs nothing else evaluated
+uses are exactly those leaves, so the rule adds nothing there.
+
+❯ that's fine. continue,
+
+[Lazy pinned fetches: a pinned fetch only builds use is known from a realisation (project,
+attached, remote) and its bytes come on demand: from a remote, else downloaded again (our
+remotes, then upstream, against the pin), reported as `fetched`. Makers are builds or
+fetches now. Found: fetches queued by a remake started only in the next round, and with no
+fork hosts or interrupt flag the loop blocks in `recv()` for good: fetches and downloads now
+start last in the round. Tests: `a_collected_fetch_is_downloaded_again_only_when_needed`,
+the remote test extended.]
+

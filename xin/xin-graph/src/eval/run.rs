@@ -49,10 +49,14 @@ impl Run {
         let mut priority = critical_paths(&graph, &needs, &order, estimates);
         check::priorities(cx, &mut priority);
         let wanted = wanted(&needs, &order, &version.linked);
-        // Builds only builds use: their bytes come only when one of those runs (D-146).
+        // Builds and fetches only builds use: their bytes come only when one of those runs
+        // (D-146). A fetch is lazy only if pinned (see `known_fetch`).
         let lazy = order
             .iter()
-            .filter(|id| matches!(&graph.nodes[*id], Node::Build(_)) && !wanted.contains(*id))
+            .filter(|id| {
+                matches!(&graph.nodes[*id], Node::Build(_) | Node::Fetch(_))
+                    && !wanted.contains(*id)
+            })
             .filter(|id| {
                 let mut users = needs.neighbors_directed(id, Incoming).peekable();
                 users.peek().is_some() && users.all(|u| matches!(graph.nodes[u], Node::Build(_)))

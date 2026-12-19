@@ -1464,7 +1464,8 @@ fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
         move || s.run()
     });
 
-    // B has A's pin, and upstream is gone.
+    // B has A's pin, and upstream is gone. `use` is a remote hit, so `dl`'s bytes aren't
+    // needed: it is known on the remote (D-146).
     fs::remove_file(&upstream).unwrap();
     let mut b = project();
     fs::copy(a.root.join("xin.lock"), b.root.join("xin.lock")).unwrap();
@@ -1475,13 +1476,28 @@ fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
     let e = b.eval(&graph, &["use"]);
     assert!(e.ok(), "{:?}", e.nodes);
     assert!(
-        matches!(status(&e, "dl"), Status::Fetched { from: Some(f), .. } if f == "lab"),
+        matches!(status(&e, "dl"), Status::Known { from: Some(f), .. } if f == "lab"),
         "{:?}",
         status(&e, "dl")
     );
     assert_eq!(
         fs::read_to_string(b.root.join("results-adhoc/use/f")).unwrap(),
         "from upstream\n"
+    );
+
+    // `use` changes and must run: `dl`'s bytes come from the remote, not upstream (O-6).
+    let changed = graph.replace("cat $in_d > f", "cat $in_d $in_d > f");
+    let e = b.eval(&changed, &["use"]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(kind(status(&e, "use")), "built");
+    assert!(
+        matches!(status(&e, "dl"), Status::Cached { from: Some(f), .. } if f == "lab"),
+        "{:?}",
+        status(&e, "dl")
+    );
+    assert_eq!(
+        fs::read_to_string(b.root.join("results-adhoc/use/f")).unwrap(),
+        "from upstream\nfrom upstream\n"
     );
 
     // Without the remote, and upstream gone, the fetch fails.
@@ -1492,6 +1508,56 @@ fn a_pinned_fetch_comes_from_our_remote_before_upstream() {
     assert_eq!(kind(status(&e, "dl")), "failed");
     server.stop();
     running.join().unwrap();
+}
+
+/// D-146: a pinned fetch whose bytes GC collected is known; it is downloaded again only when
+/// a job that runs needs it (no remote here: from upstream, checked against its pin).
+#[test]
+fn a_collected_fetch_is_downloaded_again_only_when_needed() {
+    if !scoped("a_collected_fetch_is_downloaded_again_only_when_needed") {
+        return;
+    }
+    let p = project();
+    let upstream = p.root.join("upstream.txt");
+    fs::write(&upstream, "data\n").unwrap();
+    let graph = format!(
+        r#"{{"xin": 1, "nodes": {{
+            "tools/base": {{"kind": "ingest", "drv": {{"path": "base"}}}},
+            "dl": {{"kind": "fetch", "drv": {{"url": "file://{}"}}}},
+            "use": {{"kind": "build", "drv": {{"base": "tools/base", "inputs": {{"d": "dl"}}, "script": "cat $in_d > f"}}}}
+        }}}}"#,
+        upstream.display()
+    );
+    let e = p.eval(&graph, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    let Status::Fetched { oh, .. } = status(&e, "dl") else {
+        panic!("{:?}", status(&e, "dl"))
+    };
+    let oh = *oh;
+    assert!(p.store.trash(&oh).unwrap());
+
+    // Nothing needs it: known, not downloaded.
+    let e = p.eval(&graph, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(kind(status(&e, "dl")), "known");
+    assert!(!p.store.available(&oh));
+
+    // `use` must run: `dl` is downloaded again first.
+    let changed = graph.replace("cat $in_d > f", "cat $in_d $in_d > f");
+    let e = p.eval(&changed, &[]);
+    assert!(e.ok(), "{:?}", e.nodes);
+    assert_eq!(kind(status(&e, "use")), "built");
+    assert!(p.store.available(&oh));
+    assert_eq!(p.result("use", "f"), "data\ndata\n");
+
+    // Collected again, and upstream changed: the download isn't its pin, `use` fails.
+    assert!(p.store.trash(&oh).unwrap());
+    fs::write(&upstream, "other\n").unwrap();
+    let e = p.eval(&graph.replace("cat $in_d > f", "cat $in_d > g"), &[]);
+    let Status::Failed { why, .. } = status(&e, "use") else {
+        panic!("{:?}", status(&e, "use"))
+    };
+    assert!(why.contains("its input dl had to run again"), "{why}");
 }
 
 #[test]
