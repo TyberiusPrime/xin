@@ -1,0 +1,589 @@
+//! A simulated world for the evaluator (resolution spec, Parts IV and V): the real engine,
+//! the real stores (in a directory of the caller's), a scripted builder and scripted remotes,
+//! and the order of events chosen by a seed ([`crate::eval::simulate`]).
+//!
+//! - [`SimBuilder`] "runs" a build by writing its outputs as files whose bytes follow from
+//!   the job (deterministic by default) and committing and claiming them as a build does;
+//!   per job it can fail, or give other bytes each run. Outputs may refer to inputs, so
+//!   objects have runtime closures (found by the store's own reference scan).
+//! - [`SimRemote`] is a store standing in for a xin server: lookups answer its realisations
+//!   whose outputs it has, with their closure; downloads copy the closure. Scripted: down
+//!   for some lookups, failing downloads.
+//! - [`World`] holds a project store, attached stores and remotes, evaluates graphs in it,
+//!   and [`check`] tests a run against the properties of the spec (§6).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use fs_err as fs;
+use xin_remote::{FetchError, Fetched, Hit, Lookup, ObjectInfo};
+use xin_sandbox::exec::ExecError;
+use xin_sandbox::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status as BuildStatus, Usage};
+use xin_store::{Digest, Ih, InitOptions, Log, Oh, Pass, Report, ScanSpec, Store, StoreError};
+
+use crate::eval::{Carried, EvalError, Evaluation, Script, Status, Version, simulate};
+use crate::world::{Builder, RemoteTier};
+use crate::{Context, Graph};
+
+/// What a simulated build does when it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Behaviour {
+    /// Outputs that follow from the IH: the same every run.
+    #[default]
+    Ok,
+    /// Outputs with these bytes (and the references): another IH can give the same outputs,
+    /// for early cutoff.
+    Fixed(String),
+    /// Other bytes every run (a nondeterministic job, D-4).
+    Differs,
+    /// Exits with an error.
+    Fails,
+}
+
+/// A job's script: how it behaves, and which inputs its outputs refer to (by input name).
+#[derive(Clone, Debug, Default)]
+pub struct Job {
+    pub behaviour: Behaviour,
+    pub refs: Vec<String>,
+}
+
+/// A build that ran in the simulator.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub id: String,
+    pub ih: Ih,
+    /// The objects it bound (base and inputs).
+    pub inputs: Vec<Oh>,
+    /// Inputs that were not available when it ran (I-1: should be none).
+    pub absent: Vec<Oh>,
+}
+
+/// Runs builds by writing their outputs ([`Behaviour`]); see the module docs.
+#[derive(Default)]
+pub struct SimBuilder {
+    jobs: Mutex<BTreeMap<String, Job>>,
+    runs: Mutex<Vec<Run>>,
+    counter: AtomicU64,
+}
+
+impl SimBuilder {
+    /// Job `id` behaves as `job` from now on (others: [`Behaviour::Ok`], no references).
+    pub fn script(&self, id: &str, job: Job) {
+        self.jobs.lock().unwrap().insert(id.to_owned(), job);
+    }
+
+    /// The builds that ran so far.
+    pub fn runs(&self) -> Vec<Run> {
+        self.runs.lock().unwrap().clone()
+    }
+
+    /// Forget the builds that ran (after filling a remote, say).
+    pub fn forget_runs(&self) {
+        self.runs.lock().unwrap().clear();
+    }
+}
+
+fn job_objects(job: &BuildJob) -> Vec<Oh> {
+    let refs = job.inputs.values().flat_map(|i| match i {
+        Input::One(r) => vec![r],
+        Input::List(v) => v.iter().collect(),
+        Input::Labelled(m) => m.values().collect(),
+    });
+    std::iter::once(&job.base)
+        .chain(refs)
+        .filter_map(|r| match r {
+            Ref::Object(oh) => Some(*oh),
+            Ref::Nix(_) => None,
+        })
+        .collect()
+}
+
+fn outcome(ih: Ih, status: BuildStatus) -> Outcome {
+    let empty = Log::new(Digest::of(b""));
+    Outcome {
+        ih,
+        status,
+        usage: Usage::default(),
+        wall: Duration::ZERO,
+        record: String::new(),
+        stdout: empty,
+        stderr: empty,
+        failed: None,
+        captures: vec![],
+        captures_total: 0,
+        fork: None,
+    }
+}
+
+impl Builder for SimBuilder {
+    fn run_build_into(
+        &self,
+        store: &Store,
+        target: &Store,
+        job: &BuildJob,
+        hints: &Hints,
+    ) -> Result<Outcome, Report<ExecError>> {
+        if job.net {
+            return Err(Report::new(ExecError::Invalid(
+                "the simulator runs no netbuilds".into(),
+            )));
+        }
+        let ih = store.put_recipe(&job.recipe()).pass()?;
+        if hints
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return Ok(outcome(ih, BuildStatus::Failed(Failure::Cancelled)));
+        }
+        let id = hints.job_id.clone().unwrap_or_default();
+        let inputs = job_objects(job);
+        let absent = inputs
+            .iter()
+            .filter(|oh| !store.available(oh))
+            .copied()
+            .collect();
+        self.runs.lock().unwrap().push(Run {
+            id: id.clone(),
+            ih,
+            inputs: inputs.clone(),
+            absent,
+        });
+        let script = self
+            .jobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let mut tail = String::new();
+        for name in &script.refs {
+            if let Some(Input::One(Ref::Object(oh))) = job.inputs.get(name) {
+                tail.push_str(&format!("ref {}\n", oh.digest.to_hex()));
+            }
+        }
+        let candidates = store
+            .closure(inputs.iter().copied())
+            .pass()?
+            .into_iter()
+            .map(|oh| oh.digest)
+            .collect();
+        let scan = ScanSpec {
+            candidates,
+            nix: Default::default(),
+            forbidden: vec![],
+        };
+        let mut outputs = BTreeMap::new();
+        for name in &job.outputs {
+            let head = match &script.behaviour {
+                Behaviour::Fails => {
+                    return Ok(outcome(ih, BuildStatus::Failed(Failure::Exit(1))));
+                }
+                Behaviour::Ok => format!("{ih} {name}\n"),
+                Behaviour::Fixed(text) => format!("{text}\n"),
+                Behaviour::Differs => format!(
+                    "{ih} {name} run {}\n",
+                    self.counter.fetch_add(1, Ordering::Relaxed)
+                ),
+            };
+            let stage = target.stage().pass()?;
+            let dir = stage.payload();
+            fs::create_dir(&dir).pass()?;
+            fs::write(dir.join("data"), format!("{head}{tail}")).pass()?;
+            let committed = target.commit(&stage, &scan).pass()?;
+            outputs.insert(name.clone(), committed.oh);
+        }
+        let claim = target.claim(&ih, &outputs, None).pass()?;
+        Ok(outcome(ih, BuildStatus::Built { outputs, claim }))
+    }
+
+    fn supervisor(&self) -> Option<&xin_sandbox::Supervisor> {
+        None
+    }
+}
+
+/// When a [`SimRemote`] is down, and which of its downloads fail.
+#[derive(Clone, Debug, Default)]
+pub struct RemoteScript {
+    /// Lookups (counted from 0) for which the remote is down.
+    pub down: BTreeSet<usize>,
+    /// Down from this lookup on.
+    pub down_from: Option<usize>,
+    /// Per object: how many of its downloads fail before one succeeds.
+    pub failing: BTreeMap<Oh, usize>,
+}
+
+/// What a [`SimRemote`] was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteEvent {
+    /// A lookup, and whether the remote was down for it.
+    Lookup {
+        ihs: Vec<Ih>,
+        down: bool,
+    },
+    Download {
+        oh: Oh,
+        ok: bool,
+    },
+}
+
+/// A store standing in for a xin server (see the module docs).
+pub struct SimRemote {
+    pub name: String,
+    pub store: Store,
+    pub script: Mutex<RemoteScript>,
+    log: Mutex<Vec<RemoteEvent>>,
+}
+
+impl SimRemote {
+    pub fn log(&self) -> Vec<RemoteEvent> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Forget what it was asked (after filling it, say).
+    pub fn forget_log(&self) {
+        self.log.lock().unwrap().clear();
+    }
+
+    /// The objects downloaded from it.
+    pub fn downloaded(&self) -> Vec<Oh> {
+        self.log()
+            .into_iter()
+            .filter_map(|e| match e {
+                RemoteEvent::Download { oh, ok: true } => Some(oh),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl RemoteTier for SimRemote {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn lookup_many(&self, ihs: &[Ih]) -> Lookup {
+        let mut log = self.log.lock().unwrap();
+        let n = log
+            .iter()
+            .filter(|e| matches!(e, RemoteEvent::Lookup { .. }))
+            .count();
+        let script = self.script.lock().unwrap();
+        let down = script.down.contains(&n) || script.down_from.is_some_and(|k| n >= k);
+        log.push(RemoteEvent::Lookup {
+            ihs: ihs.to_vec(),
+            down,
+        });
+        if down {
+            return Lookup {
+                down: Some("simulated: down".into()),
+                ..Lookup::default()
+            };
+        }
+        let mut out = Lookup::default();
+        let found = self.store.lookup_many(ihs).expect("the remote's store");
+        for (ih, r) in found {
+            // A server answers only claims whose outputs it has (D-48).
+            if !r.outputs.values().all(|oh| self.store.available(oh)) {
+                continue;
+            }
+            let closure = self
+                .store
+                .closure(r.outputs.values().copied())
+                .expect("the remote's store");
+            for oh in closure {
+                let refs = self.store.refs(&oh).expect("the remote's store");
+                out.objects.insert(
+                    oh,
+                    ObjectInfo {
+                        size: 0,
+                        files: 1,
+                        refs,
+                        nix_refs: vec![],
+                    },
+                );
+            }
+            out.hits.insert(
+                ih,
+                Hit {
+                    outputs: r.outputs,
+                    conflicted: r.conflicted,
+                    key: "sim".into(),
+                },
+            );
+        }
+        out
+    }
+
+    fn fetch_closure(&self, store: &Store, oh: Oh) -> Result<Fetched, Report<FetchError>> {
+        let fail = {
+            let mut script = self.script.lock().unwrap();
+            match script.failing.get_mut(&oh) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    true
+                }
+                _ => false,
+            }
+        };
+        self.log
+            .lock()
+            .unwrap()
+            .push(RemoteEvent::Download { oh, ok: !fail });
+        if fail {
+            return Err(Report::new(FetchError::Remote {
+                name: self.name.clone(),
+                why: "simulated: the download failed".into(),
+            }));
+        }
+        let objects = store.copy_closure_from(&self.store, [oh]).pass()?;
+        Ok(Fetched {
+            objects,
+            ..Fetched::default()
+        })
+    }
+}
+
+/// A project with its stores and remotes, in a directory (see the module docs).
+pub struct World {
+    pub root: PathBuf,
+    pub store: Store,
+    pub attached: Vec<(String, Store)>,
+    pub remotes: Vec<SimRemote>,
+    pub builder: SimBuilder,
+}
+
+/// What one simulated evaluation gave.
+pub struct Outcomes {
+    /// Each version as it was reported, in order.
+    pub versions: Vec<(Version, Evaluation)>,
+    /// Statuses as `progress` saw them, in order.
+    pub progress: Vec<(String, Status)>,
+}
+
+fn init(dir: &Path) -> Result<Store, Report<StoreError>> {
+    Store::init(dir, InitOptions::default())
+}
+
+impl World {
+    /// An empty project in `dir` (which must exist and be empty).
+    pub fn new(dir: &Path) -> Result<World, Report<StoreError>> {
+        let root = dir.join("proj");
+        fs::create_dir_all(&root).pass()?;
+        Ok(World {
+            store: init(&root.join(".xin/store"))?,
+            root,
+            attached: vec![],
+            remotes: vec![],
+            builder: SimBuilder::default(),
+        })
+    }
+
+    /// Add a remote, asked after the others.
+    pub fn remote(&mut self, name: &str) -> Result<&SimRemote, Report<StoreError>> {
+        let store = init(&self.root.join("../remotes").join(name))?;
+        self.remotes.push(SimRemote {
+            name: name.to_owned(),
+            store,
+            script: Mutex::default(),
+            log: Mutex::default(),
+        });
+        Ok(self.remotes.last().expect("pushed"))
+    }
+
+    /// Add an attached store, asked after the others (before the remotes).
+    pub fn attach(&mut self, name: &str) -> Result<&Store, Report<StoreError>> {
+        let store = init(&self.root.join("../stores").join(name))?;
+        self.attached.push((name.to_owned(), store));
+        Ok(&self.attached.last().expect("pushed").1)
+    }
+
+    /// Evaluate `first` (then the script's versions) with `store` as the project store: the
+    /// world's own, or a remote's or attached store's to fill it.
+    pub fn run_in(
+        &self,
+        store: &Store,
+        first: Version,
+        script: Script,
+    ) -> Result<Outcomes, Report<EvalError>> {
+        let tiers: Vec<&dyn RemoteTier> = if std::ptr::eq(store, &self.store) {
+            self.remotes.iter().map(|r| r as &dyn RemoteTier).collect()
+        } else {
+            vec![]
+        };
+        let attached: &[(String, Store)] = if std::ptr::eq(store, &self.store) {
+            &self.attached
+        } else {
+            &[]
+        };
+        let lock = self.root.join("xin.lock");
+        let cx = Context {
+            store,
+            sup: &self.builder,
+            root: &self.root,
+            lock: &lock,
+            attached,
+            remotes: &tiers,
+            hosts: None,
+            check: None,
+            load: None,
+            interrupt: None,
+            drain: None,
+        };
+        let mut versions = vec![];
+        let mut progress = vec![];
+        simulate(
+            &cx,
+            first,
+            script,
+            &mut |id, s| progress.push((id.to_owned(), s.clone())),
+            &mut |_: &Version, _: &[Carried]| {},
+            &mut |v, e| {
+                versions.push((clone_version(v), e));
+                Ok(())
+            },
+        )?;
+        Ok(Outcomes { versions, progress })
+    }
+
+    /// Evaluate `graph` (its `targets`, or all) in the world's project store.
+    pub fn run(
+        &self,
+        graph: &Graph,
+        targets: Option<Vec<String>>,
+        seed: u64,
+    ) -> Result<Outcomes, Report<EvalError>> {
+        let script = Script {
+            seed,
+            versions: vec![],
+        };
+        self.run_in(&self.store, Version::new(graph.clone(), targets), script)
+    }
+}
+
+fn clone_version(v: &Version) -> Version {
+    Version {
+        graph: v.graph.clone(),
+        snapshot: v.snapshot,
+        changed: v.changed.clone(),
+        targets: v.targets.clone(),
+        linked: v.linked.clone(),
+    }
+}
+
+/// The properties of the resolution spec (§6) that one run must have: what is wrong, in
+/// words (empty: none). `expected_versions`: how many versions the run was given.
+pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<String> {
+    let mut wrong = vec![];
+    // L-1, L-2: every version is reported, once.
+    if out.versions.len() != expected_versions {
+        wrong.push(format!(
+            "L-2: {} versions reported, {expected_versions} given",
+            out.versions.len()
+        ));
+    }
+    for (v, e) in &out.versions {
+        for (id, s) in &e.nodes {
+            if let Status::Failed { why, .. } = s
+                && why.contains("a bug in xin")
+            {
+                wrong.push(format!("L-1: {id} waited for objects nothing would bring"));
+            }
+            // I-4: a skipped node has an input that didn't succeed.
+            if let Status::Skipped { .. } = s {
+                let node = &v.graph.nodes[id];
+                let bad = node.deps().into_iter().any(|d| {
+                    e.nodes
+                        .iter()
+                        .find(|(i, _)| i == d)
+                        .is_none_or(|(_, s)| !s.ok())
+                });
+                if !bad && !e.superseded {
+                    wrong.push(format!("I-4: {id} was skipped, but its inputs succeeded"));
+                }
+            }
+        }
+    }
+    // I-1: a build ran only with its inputs here.
+    for r in world.builder.runs() {
+        if !r.absent.is_empty() {
+            wrong.push(format!(
+                "I-1: {} ran without its inputs {:?}",
+                r.id, r.absent
+            ));
+        }
+    }
+    // I-3: an object is downloaded (successfully) once.
+    let mut seen = BTreeSet::new();
+    for r in &world.remotes {
+        for oh in r.downloaded() {
+            if !seen.insert(oh) {
+                wrong.push(format!("I-3: {oh} was downloaded twice"));
+            }
+        }
+    }
+    // I-2: what was downloaded is in the closure of the wanted outputs or of the inputs of
+    // the builds that ran.
+    let mut needed: BTreeSet<Oh> = BTreeSet::new();
+    for r in world.builder.runs() {
+        needed.extend(r.inputs);
+    }
+    for (v, e) in &out.versions {
+        let wanted: BTreeSet<&str> = match &v.targets {
+            Some(t) => t.iter().map(String::as_str).collect(),
+            None => {
+                let used: BTreeSet<&str> = v.graph.nodes.values().flat_map(|n| n.deps()).collect();
+                v.graph
+                    .nodes
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|id| !used.contains(id))
+                    .collect()
+            }
+        };
+        for (id, s) in &e.nodes {
+            if let Status::Cached { outputs, .. } | Status::Built { outputs, .. } = s
+                && wanted.contains(id.as_str())
+            {
+                needed.extend(outputs.values().copied());
+            }
+        }
+    }
+    let closure = world
+        .store
+        .closure(needed.iter().copied())
+        .unwrap_or_default();
+    for oh in &seen {
+        if !closure.contains(oh) {
+            wrong.push(format!("I-2: {oh} was downloaded, but nothing needed it"));
+        }
+    }
+    wrong
+}
+
+/// The result of a run, to compare runs (C-1): per job of the last version, whether it
+/// succeeded and its outputs.
+pub fn results(out: &Outcomes) -> BTreeMap<String, (bool, BTreeMap<String, Oh>)> {
+    let Some((_, e)) = out.versions.last() else {
+        return BTreeMap::new();
+    };
+    e.nodes
+        .iter()
+        .map(|(id, s)| {
+            let outputs = match s {
+                Status::Cached { outputs, .. }
+                | Status::Built { outputs, .. }
+                | Status::Placed { outputs, .. } => outputs.clone(),
+                Status::Ingested { oh, .. }
+                | Status::Written { oh, .. }
+                | Status::Referenced { oh, .. }
+                | Status::Fetched { oh, .. } => [("out".to_owned(), *oh)].into(),
+                _ => BTreeMap::new(),
+            };
+            (id.clone(), (s.ok(), outputs))
+        })
+        .collect()
+}

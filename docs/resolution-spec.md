@@ -367,3 +367,30 @@ be able to say:
 The fuzzer generates scenarios from small worlds (≤ 8 nodes, ≤ 2 attached, ≤ 2 remotes,
 ≤ 2 versions). That is where most protocol bugs show up, and shrinking keeps failing cases
 readable.
+
+---
+
+## Part V. Seams and the simulator (implemented)
+
+- **Seams** (`xin-graph/src/world.rs`): `Context.sup` is a `Builder` (runs a build that missed,
+  commits and claims its outputs; the sandbox's `Supervisor` implements it) and
+  `Context.remotes` a list of `RemoteTier`s (`lookup_many`, `fetch_closure`; `Remote`
+  implements it). Fork hosts need the sandbox: a builder without a supervisor runs every job
+  cold.
+- **Deterministic tasks** (`eval::simulate`, `engine::Sim`): every task the engine starts
+  (fetch, leaf, build, download) goes through one `spawn`. Simulated, it is held; when the
+  engine waits, one held task runs on the evaluating thread, chosen by a seeded generator,
+  and the message it sends is the next event. New versions arrive after a given number of
+  tasks ended. With nothing held and nothing due, the run ends: a version that never ends
+  shows up as one not reported (L-2), not as a hang. The budget is fixed (8 CPUs, 64 GiB).
+- **The simulated world** (`xin-graph/src/sim.rs`): `World` holds real stores in a
+  directory (project, attached, one per remote). `SimBuilder` writes a build's outputs from
+  its IH (or fixed bytes, or other bytes each run, or a failure: `Behaviour`), optionally
+  referring to inputs, so objects have closures, and commits and claims them through the
+  store. `SimRemote` answers lookups from its store (claims whose outputs it has, with their
+  closure) and downloads by copying the closure; scripted: down for given lookups or from
+  one on, failing downloads per object. `check` tests a run against L-1, L-2, I-1, I-2,
+  I-3, I-4; `results` gives the end state for C-1 and C-2.
+- **Scenarios** (`xin-graph/tests/sim.rs`): plain tests, no sandbox. Each runs under many
+  seeds. Removing the O-1 fix makes `a_failed_remake_fails_later_users_too` fail with
+  `L-1: top2 waited for objects nothing would bring`.

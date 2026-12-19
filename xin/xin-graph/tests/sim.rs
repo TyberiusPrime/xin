@@ -1,0 +1,266 @@
+//! The evaluator in a simulated world (resolution spec, Parts IV and V): real engine and
+//! stores, scripted builds and remotes, the order of events chosen by a seed. No sandbox,
+//! so these run anywhere and fast; every run is checked against the spec's properties.
+
+use std::collections::BTreeMap;
+
+use xin_graph::eval::{Script, Version};
+use xin_graph::sim::{Behaviour, Job, Outcomes, World, check, results};
+use xin_graph::{Graph, Status, parse};
+
+/// A graph of build nodes over a literal base: `nodes` is `id: [inputs]` (each input is
+/// another node's `out`); `ephemeral` ones are marked so.
+fn graph(nodes: &[(&str, &[&str])], ephemeral: &[&str]) -> Graph {
+    changed(nodes, ephemeral, &[])
+}
+
+/// [`graph`], with another script (so another recipe) for the nodes in `new`.
+fn changed(nodes: &[(&str, &[&str])], ephemeral: &[&str], new: &[&str]) -> Graph {
+    let mut text = String::from(
+        r#"{"xin": 1, "nodes": {"base": {"kind": "literal", "drv": {"files": {"f": "base"}}}"#,
+    );
+    for (id, inputs) in nodes {
+        let inputs: Vec<String> = inputs.iter().map(|i| format!(r#""{i}": "{i}""#)).collect();
+        let meta = if ephemeral.contains(id) {
+            r#", "meta": {"ephemeral": true}"#
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            r#", "{id}": {{"kind": "build", "drv": {{"base": "base", "inputs": {{{}}}, "script": "{id}{}"}}{meta}}}"#,
+            inputs.join(", "),
+            if new.contains(id) { " v2" } else { "" }
+        ));
+    }
+    text.push_str("}}");
+    parse(&text).unwrap()
+}
+
+fn state(out: &Outcomes, id: &str) -> &'static str {
+    let (_, e) = out.versions.last().expect("a version");
+    let s = &e.nodes.iter().find(|(i, _)| i == id).expect(id).1;
+    s.state()
+}
+
+fn status<'a>(out: &'a Outcomes, id: &str) -> &'a Status {
+    let (_, e) = out.versions.last().expect("a version");
+    &e.nodes.iter().find(|(i, _)| i == id).expect(id).1
+}
+
+fn assert_holds(w: &World, out: &Outcomes, versions: usize) {
+    let wrong = check(w, out, versions);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const PIPELINE: &[(&str, &[&str])] = &[("a", &[]), ("b", &["a"]), ("c", &["b"])];
+
+#[test]
+fn a_pipeline_builds_then_hits_the_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = World::new(tmp.path()).unwrap();
+    let g = graph(PIPELINE, &[]);
+    let out = w.run(&g, None, 0).unwrap();
+    assert_holds(&w, &out, 1);
+    for id in ["a", "b", "c"] {
+        assert_eq!(state(&out, id), "built", "{id}");
+    }
+    let out = w.run(&g, None, 0).unwrap();
+    assert_holds(&w, &out, 1);
+    for id in ["a", "b", "c"] {
+        assert_eq!(state(&out, id), "cached", "{id}");
+    }
+    assert_eq!(w.builder.runs().len(), 3, "nothing ran the second time");
+}
+
+/// C-1: the result doesn't depend on the order in which tasks end.
+#[test]
+fn the_result_does_not_depend_on_the_order_of_events() {
+    let nodes: &[(&str, &[&str])] = &[
+        ("a", &[]),
+        ("b", &[]),
+        ("c", &["a", "b"]),
+        ("d", &["a"]),
+        ("e", &["c", "d"]),
+        ("f", &["b"]),
+        ("g", &["f", "e"]),
+    ];
+    let g = graph(nodes, &[]);
+    let mut first = None;
+    for seed in 0..40 {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = World::new(tmp.path()).unwrap();
+        w.builder.script(
+            "d",
+            Job {
+                behaviour: Behaviour::Fails,
+                ..Job::default()
+            },
+        );
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        assert_eq!(state(&out, "e"), "skipped");
+        assert_eq!(state(&out, "g"), "skipped");
+        let r = results(&out);
+        match &first {
+            None => first = Some(r),
+            Some(f) => assert_eq!(&r, f, "seed {seed}"),
+        }
+    }
+}
+
+/// D-50: a chain of remote hits resolves without bytes; only what the user wants (the end)
+/// is downloaded, with its closure.
+#[test]
+fn a_chain_of_remote_hits_downloads_only_its_end() {
+    let g = graph(PIPELINE, &[]);
+    for seed in 0..10 {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = World::new(tmp.path()).unwrap();
+        w.remote("lab").unwrap();
+        // c's output refers to b's: b is in its closure.
+        w.builder.script(
+            "c",
+            Job {
+                refs: vec!["b".into()],
+                ..Job::default()
+            },
+        );
+        fill(&w, 0, &g);
+        let out = w.run(&g, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        for id in ["a", "b", "c"] {
+            assert!(
+                matches!(status(&out, id), Status::Cached { from: Some(f), .. } if f == "lab"),
+                "{id}: {:?}",
+                status(&out, id)
+            );
+        }
+        assert!(w.builder.runs().is_empty());
+        assert_eq!(w.remotes[0].downloaded().len(), 1, "c, with its closure");
+        let here = |id| {
+            let Status::Cached { outputs, .. } = status(&out, id) else {
+                unreachable!()
+            };
+            w.store.available(&outputs["out"])
+        };
+        assert!(here("c") && here("b"), "c, and b in its closure");
+        assert!(!here("a"), "a stays remote");
+    }
+}
+
+/// Evaluate `g` into remote number `i` (as if it was built there), then forget the runs.
+fn fill(w: &World, i: usize, g: &Graph) {
+    let out = w
+        .run_in(
+            &w.remotes[i].store,
+            Version::new(g.clone(), None),
+            Script::default(),
+        )
+        .unwrap();
+    assert!(out.versions[0].1.ok());
+    w.builder.forget_runs();
+    w.remotes[i].forget_log();
+}
+
+/// D-47: a remote that is down gives soft misses; the job is built here, and reported.
+#[test]
+fn a_remote_that_is_down_gives_soft_misses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = World::new(tmp.path()).unwrap();
+    w.remote("lab").unwrap();
+    let g = graph(PIPELINE, &[]);
+    fill(&w, 0, &g);
+    // Down for the first lookup only: `a` is built here. Its outputs are the remote's (the
+    // job is deterministic), so b and c are remote hits again.
+    w.remotes[0].script.lock().unwrap().down.insert(0);
+    let out = w.run(&g, None, 0).unwrap();
+    assert_holds(&w, &out, 1);
+    let (_, e) = out.versions.last().unwrap();
+    assert_eq!(e.soft_misses["lab"].jobs, ["a"]);
+    assert_eq!(state(&out, "a"), "built");
+    assert!(matches!(
+        status(&out, "b"),
+        Status::Cached { from: Some(_), .. }
+    ));
+}
+
+const O1: &[(&str, &[&str])] = &[
+    ("mid", &[]),
+    ("slow", &[]),
+    ("top1", &["mid"]),
+    ("top2", &["mid", "slow"]),
+];
+
+/// Resolution spec O-1: an ephemeral job made again gives other bytes; the job that needed
+/// it fails, and so does one that needs it later in the same version.
+#[test]
+fn a_failed_remake_fails_later_users_too() {
+    let g1 = graph(O1, &["mid"]);
+    for seed in 0..20 {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = World::new(tmp.path()).unwrap();
+        w.builder.script(
+            "mid",
+            Job {
+                behaviour: Behaviour::Differs,
+                ..Job::default()
+            },
+        );
+        let out = w.run(&g1, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        let Status::Built { outputs, .. } = status(&out, "mid") else {
+            panic!()
+        };
+        for oh in outputs.values() {
+            assert!(w.store.trash(oh).unwrap());
+        }
+        // The users change: they must run, and need mid's outputs.
+        for id in ["top1", "top2", "slow"] {
+            w.builder.script(
+                id,
+                Job {
+                    behaviour: Behaviour::Fixed(format!("{id} v2")),
+                    ..Job::default()
+                },
+            );
+        }
+        let g2 = changed(O1, &["mid"], &["top1", "top2", "slow"]);
+        let out = w.run(&g2, None, seed).unwrap();
+        assert_holds(&w, &out, 1);
+        for id in ["top1", "top2"] {
+            let Status::Failed { why, .. } = status(&out, id) else {
+                panic!("seed {seed}, {id}: {:?}", status(&out, id))
+            };
+            assert!(why.contains("its input mid is ephemeral"), "{why}");
+        }
+    }
+}
+
+/// D-53: a new version arriving at any moment is reported after the old one, and the end
+/// result is that of the new version alone (C-2).
+#[test]
+fn a_new_version_at_any_moment() {
+    let g1 = graph(PIPELINE, &[]);
+    let g2 = changed(PIPELINE, &[], &["b"]);
+    let alone = {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = World::new(tmp.path()).unwrap();
+        results(&w.run(&g2, None, 0).unwrap())
+    };
+    for after in 0..6 {
+        for seed in 0..5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = World::new(tmp.path()).unwrap();
+            let script = Script {
+                seed,
+                versions: vec![(after, Version::new(g2.clone(), None))],
+            };
+            let out = w
+                .run_in(&w.store, Version::new(g1.clone(), None), script)
+                .unwrap();
+            assert_holds(&w, &out, 2);
+            let ok: BTreeMap<_, _> = results(&out);
+            assert_eq!(ok, alone, "after {after}, seed {seed}");
+        }
+    }
+}

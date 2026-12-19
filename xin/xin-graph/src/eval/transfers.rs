@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::mpsc;
-use std::thread::Scope;
 
 use xin_remote::{FetchError, Fetched};
 use xin_sandbox::Ref;
@@ -236,29 +235,30 @@ impl Transfers {
         e.soft_misses = std::mem::take(&mut self.soft_misses);
     }
 
-    /// Start the downloads that have a slot.
-    pub(super) fn spawn<'s, 'a: 's>(
+    /// The downloads that have a slot, as tasks to start.
+    pub(super) fn spawn<'a>(
         &mut self,
-        scope: &'s Scope<'s, '_>,
         cx: &'a Context<'a>,
         tx: &mpsc::Sender<Done>,
-    ) {
+    ) -> Vec<super::engine::TaskFn<'a>> {
+        let mut tasks: Vec<super::engine::TaskFn<'a>> = vec![];
         for (i, remote) in cx.remotes.iter().enumerate() {
             while self.running[i] < DOWNLOAD_SLOTS
                 && let Some(oh) = self.queues[i].pop_front()
             {
                 self.running[i] += 1;
                 let tx = tx.clone();
-                scope.spawn(move || {
+                tasks.push(Box::new(move || {
                     let result = remote.fetch_closure(cx.store, oh);
                     let _ = tx.send(Done::Download {
                         oh,
                         remote: i,
                         result,
                     });
-                });
+                }));
             }
         }
+        tasks
     }
 
     /// The download of `oh` from remote number `remote` ended: the jobs that go on, or

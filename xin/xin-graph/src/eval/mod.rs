@@ -414,7 +414,62 @@ pub fn evaluate_versions(
         done,
     };
     let more = watch.is_some();
-    engine::Engine::new(cx, &forbidden, first, budget, on, tx, more)?.run(watch, rx)
+    engine::Engine::new(
+        cx,
+        &forbidden,
+        first,
+        budget,
+        on,
+        tx,
+        engine::Mode::Threads { more },
+    )?
+    .run(watch, rx)
+}
+
+/// What a simulated evaluation ([`simulate`]) is given beyond the first version.
+#[derive(Default)]
+pub struct Script {
+    /// Chooses the order in which tasks end.
+    pub seed: u64,
+    /// New versions of the graph, each arriving once that many tasks have ended (D-53).
+    pub versions: Vec<(usize, Version)>,
+}
+
+/// [`evaluate_versions`], simulated (resolution spec, Part V): no task runs on a thread of
+/// its own; each is held until the engine waits, then one of them runs, chosen by
+/// `script.seed`. The same seed gives the same order, so a failure can be replayed. Builds
+/// and remotes are `cx.sup` and `cx.remotes`, the simulator's ([`crate::sim`]); the budget
+/// is fixed (8 CPUs, 64 GiB), so the order doesn't depend on the machine.
+pub fn simulate(
+    cx: &Context,
+    first: Version,
+    script: Script,
+    progress: &mut dyn FnMut(&str, &Status),
+    started: &mut dyn FnMut(&Version, &[Carried]),
+    done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
+) -> EvalResult<()> {
+    let forbidden = build::forbidden(cx.root);
+    let (tx, rx) = mpsc::channel();
+    let on = engine::Callbacks {
+        progress,
+        started,
+        done,
+    };
+    let budget = Budget {
+        cpus: (0..8).collect(),
+        memory_bytes: 64 << 30,
+    };
+    let sim = engine::Sim::new(script.seed, script.versions);
+    engine::Engine::new(
+        cx,
+        &forbidden,
+        first,
+        budget,
+        on,
+        tx,
+        engine::Mode::Sim(sim),
+    )?
+    .run(None, rx)
 }
 
 type EvalResult<T> = Result<T, Report<EvalError>>;

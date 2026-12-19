@@ -9,6 +9,7 @@ pub mod hosts;
 pub mod locations;
 pub mod results;
 pub mod sched;
+pub mod sim;
 pub mod snapshot;
 pub mod world;
 

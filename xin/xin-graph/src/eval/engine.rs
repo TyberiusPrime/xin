@@ -79,6 +79,78 @@ pub(super) enum Done {
     NoMore,
 }
 
+/// A task: it sends one [`Done`] when it ends.
+pub(super) type TaskFn<'a> = Box<dyn FnOnce() + Send + 'a>;
+
+/// How tasks run: on threads (`more`: a watcher may bring new versions), or simulated.
+pub(super) enum Mode<'a> {
+    Threads { more: bool },
+    Sim(Sim<'a>),
+}
+
+/// A simulated evaluation (resolution spec, Part V): tasks don't run on threads, they are
+/// held, and [`Engine::wait`] runs one at a time, chosen by a seeded generator. New versions
+/// arrive after a given number of tasks ended. Nothing waits on the clock.
+pub(super) struct Sim<'a> {
+    tasks: Vec<TaskFn<'a>>,
+    rng: u64,
+    /// Tasks that ended so far.
+    ended: usize,
+    /// The versions to come, each after that many tasks ended.
+    versions: VecDeque<(usize, Version)>,
+    /// The last version was handed over: say that there are no more.
+    last: bool,
+}
+
+impl<'a> Sim<'a> {
+    pub(super) fn new(seed: u64, versions: Vec<(usize, Version)>) -> Self {
+        Sim {
+            tasks: vec![],
+            rng: seed,
+            ended: 0,
+            versions: versions.into(),
+            last: false,
+        }
+    }
+
+    /// splitmix64: small, and the same everywhere.
+    fn next(&mut self) -> u64 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// The next event: a version that is due (or anything left, once no task is left), else
+    /// one task, run now. `None`: nothing will ever happen again.
+    fn wait(&mut self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
+        if let Ok(m) = rx.try_recv() {
+            return Some(Some(m));
+        }
+        let due = self
+            .versions
+            .front()
+            .is_some_and(|(after, _)| *after <= self.ended || self.tasks.is_empty());
+        if due {
+            let (_, v) = self.versions.pop_front().expect("due");
+            self.last = self.versions.is_empty();
+            return Some(Some(Done::Version(Box::new(v))));
+        }
+        if std::mem::take(&mut self.last) {
+            return Some(Some(Done::NoMore));
+        }
+        if self.tasks.is_empty() {
+            return None;
+        }
+        let i = (self.next() % self.tasks.len() as u64) as usize;
+        let task = self.tasks.swap_remove(i);
+        task();
+        self.ended += 1;
+        Some(rx.try_recv().ok())
+    }
+}
+
 /// The callbacks of [`super::evaluate_versions`].
 pub(super) struct Callbacks<'f> {
     pub(super) progress: &'f mut dyn FnMut(&str, &Status),
@@ -124,6 +196,8 @@ pub(super) struct Engine<'a, 'f> {
     ended_interrupted: Vec<String>,
     hosts: Hosts,
     tx: mpsc::Sender<Done>,
+    /// Simulated: tasks are held and run one at a time ([`Sim`]).
+    sim: Option<Sim<'a>>,
 }
 
 /// Tell [`Context::hosts`] about fork hosts.
@@ -169,8 +243,12 @@ impl<'a, 'f> Engine<'a, 'f> {
         budget: Budget,
         on: Callbacks<'f>,
         tx: mpsc::Sender<Done>,
-        more: bool,
+        mode: Mode<'a>,
     ) -> EvalResult<Self> {
+        let (more, sim) = match mode {
+            Mode::Threads { more } => (more, None),
+            Mode::Sim(sim) => (!sim.versions.is_empty(), Some(sim)),
+        };
         let lock = LockFile::load(cx.lock).pass()?;
         let mut estimates = Estimates::default();
         let run = Run::new(cx, first, &mut estimates)?;
@@ -200,6 +278,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             ended_interrupted: Vec::new(),
             hosts: Hosts::default(),
             tx,
+            sim,
         })
     }
 
@@ -229,7 +308,9 @@ impl<'a, 'f> Engine<'a, 'f> {
                 if self.fatal.is_none() && self.interrupted.is_none() && !self.draining() {
                     self.queue_leaves();
                     self.spawn_fetches(scope);
-                    self.transfers.spawn(scope, self.cx, &self.tx);
+                    for task in self.transfers.spawn(self.cx, &self.tx) {
+                        self.spawn(scope, task);
+                    }
                     if !self.run.sched.lookups.is_empty() {
                         self.look_up();
                         // Finished hits may have readied more nodes: look them up first.
@@ -297,6 +378,19 @@ impl<'a, 'f> Engine<'a, 'f> {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Start a task: on a thread of `scope`, or held for the simulator.
+    fn spawn<'s>(&mut self, scope: &'s Scope<'s, '_>, task: impl FnOnce() + Send + 'a)
+    where
+        'a: 's,
+    {
+        match &mut self.sim {
+            Some(sim) => sim.tasks.push(Box::new(task)),
+            None => {
+                scope.spawn(task);
+            }
+        }
     }
 
     fn asked(&self) -> bool {
@@ -459,7 +553,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             let task = self.new_task();
             self.hold_hosts(task, hosts);
             self.run.tasks.insert(task, id.clone());
-            scope.spawn(move || {
+            self.spawn(scope, move || {
                 let result = check::fetch(cx, &mut lock, &id, &node);
                 let _ = tx.send(Done::Leaf {
                     task,
@@ -699,7 +793,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.run.tasks.insert(task, r.id.clone());
         let snapshot = self.run.version.snapshot;
         let tx = self.tx.clone();
-        scope.spawn(move || {
+        self.spawn(scope, move || {
             let id = r.id.clone();
             let built = build_task(cx, forbidden, r, &b, cpus, snapshot, cancel);
             let _ = tx.send(Done::Build {
@@ -726,10 +820,14 @@ impl<'a, 'f> Engine<'a, 'f> {
         let inputs = self.run.sched.leaf_inputs.remove(&id);
         self.run.tasks.insert(task, id.clone());
         let tx = self.tx.clone();
-        scope.spawn(move || {
+        // Simulated, the task runs on the evaluating thread: that stays where it is.
+        let pin = self.sim.is_none();
+        self.spawn(scope, move || {
             // Our own hashing, and the `nix` processes we start, stay on the granted CPU
             // (affinity is inherited).
-            pin_thread(&cpus);
+            if pin {
+                pin_thread(&cpus);
+            }
             let result = check::leaf(cx, &mut lock, &id, &node, inputs);
             let _ = tx.send(Done::Leaf {
                 task,
@@ -809,7 +907,10 @@ impl<'a, 'f> Engine<'a, 'f> {
     /// The next message; `Some(None)` after a while without one, `None`: no sender is left.
     /// Hosts are looked at now and then (their preludes finish, they idle), and so is the
     /// interrupt.
-    fn wait(&self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
+    fn wait(&mut self, rx: &mpsc::Receiver<Done>) -> Option<Option<Done>> {
+        if let Some(sim) = &mut self.sim {
+            return sim.wait(rx);
+        }
         let poll = (self.hosts.any() || self.cx.interrupt.is_some() || self.cx.drain.is_some())
             .then_some(250);
         let delay = self
