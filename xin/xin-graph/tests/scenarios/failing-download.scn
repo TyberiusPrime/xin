@@ -1,0 +1,19 @@
+# D-50: a download that fails tries "the next remote that announced the object". Remotes
+# are asked in order, only for what the earlier ones lacked: r2 is never asked for b once
+# r1 has it, so it never announces b's objects, and b fails (resolution spec O-7).
+seeds 10
+node a
+node b <- a
+remote r1
+remote r2
+fill r1
+fill r2
+fail r1 b
+run
+expect b failed downloading it from r1 failed
+expect downloads r2 0
+
+# The next run asks again, and the download (failing only once) succeeds.
+run
+expect ok
+expect b cached from r1

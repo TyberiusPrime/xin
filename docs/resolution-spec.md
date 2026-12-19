@@ -268,6 +268,14 @@ Found by reading. Each is the first scenario to write; confirmed ones say so.
   attached stores only. A pinned fetch whose object is gone downloads from upstream, even
   when a remote has the realisation and nothing downstream needs the bytes. (Part III.)
 
+- **O-7 (the download fallback rarely has anywhere to go):** D-50 says a failed download
+  tries "the next remote that announced the object". But remotes are asked in order, and only
+  for what the earlier tiers lacked: once r1 has a hit, r2 is never asked for it and so never
+  announces its objects. The fallback only works for an object that happens to be in the
+  closure of hits from two remotes. A failed download thus fails its jobs (the next run asks
+  again). Scenario `failing-download.scn` shows it. To decide: ask the next remote for the
+  IHs whose downloads failed, or accept it.
+
 ---
 
 ## Part III. Decided: identity first, bytes on demand (D-146)
@@ -355,6 +363,10 @@ source(oh) : for oh ∈ demand \ available, the first that applies (Q-20: downlo
 
 ## Part IV. What a scenario must express
 
+Implemented as the scenario language of `xin-graph/src/sim/scenario.rs` (its module docs are
+the reference), with scenarios in `xin-graph/tests/scenarios/*.scn` and a generator of random
+ones (`sim::generate`, test `fuzz_small_worlds`). The requirements it was written to:
+
 A scenario is a world (§1), a graph (§2) and a script of the world's behaviour over the run.
 The simulator runs the real engine against it with a seeded order of events. Each run
 checks the properties of §6. Equal scenarios with different seeds check C-1. A scenario must
@@ -401,3 +413,14 @@ readable.
 - **Scenarios** (`xin-graph/tests/sim.rs`): plain tests, no sandbox. Each runs under many
   seeds. Removing the O-1 fix makes `a_failed_remake_fails_later_users_too` fail with
   `L-1: top2 waited for objects nothing would bring`.
+- **The language and the fuzzer** (`xin-graph/src/sim/scenario.rs`, `fuzz.rs`): line-based
+  steps (nodes, job behaviours, remotes and attached stores, filling them, collecting
+  outputs, downs, failing downloads, changes, new versions, runs, expectations); each
+  scenario runs under several seeds in fresh worlds, every run checked against the
+  properties, `confluent` ones compared across seeds. `sim::generate` writes random small
+  scenarios in the same language, so a failure prints a scenario ready for
+  `tests/scenarios/`. `XIN_FUZZ=n XIN_FUZZ_SEED=k cargo test -p xin-graph --test sim
+  fuzz_small_worlds` runs n of them from k (default: 50 from 0).
+- **Not covered yet:** leaves other than literals (fetch, ingest, Nix), netbuilds, fork
+  hosts, placement into attached stores, checks (D-93), interrupt and drain. O-6 (fetches and
+  the remote tier) needs fetch leaves in the simulator.

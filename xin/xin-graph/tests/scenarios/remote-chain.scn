@@ -1,0 +1,23 @@
+# D-50: a chain of remote hits needs no bytes but its end's (with its closure).
+seeds 10
+confluent
+node a
+node b <- a
+node c <- b
+job c refs b
+remote lab
+fill lab
+run
+expect a cached from lab
+expect b cached from lab
+expect c cached from lab
+expect runs 0
+expect downloads lab 1
+
+# c changes: it must run, so b's output (here already, in c's old closure) is used, and
+# nothing more is downloaded.
+change c
+run
+expect c built
+expect runs 1
+expect downloads lab 0

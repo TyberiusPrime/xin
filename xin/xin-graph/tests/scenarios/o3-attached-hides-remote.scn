@@ -1,0 +1,14 @@
+# Resolution spec O-3, as it is today: an attached store with a's realisation but not its
+# objects keeps the remotes from being asked for a, and a is built here although lab has
+# it. D-146 changes this: `expect a cached from lab`.
+seeds 5
+confluent
+node a
+attach shared
+remote lab
+fill shared
+fill lab
+trash a in shared
+run
+expect a built
+expect runs 1

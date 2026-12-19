@@ -1,0 +1,15 @@
+# D-115: an ephemeral job's collected outputs are made again only for a job that must run.
+seeds 10
+confluent
+node e ephemeral
+node u <- e
+run
+trash e
+run
+expect e cached
+expect runs 0
+change u
+run
+expect e built again
+expect u built
+expect runs 2

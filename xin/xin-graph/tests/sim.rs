@@ -340,3 +340,53 @@ fn a_kept_ephemeral_job_is_made_again_for_the_new_version() {
         }
     }
 }
+
+/// Every scenario in `tests/scenarios/` (the scenario language: `xin_graph::sim`'s docs).
+#[test]
+fn scenarios() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios");
+    let mut files: Vec<_> = fs_err::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "scn"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    let mut wrong = vec![];
+    for f in files {
+        let text = fs_err::read_to_string(&f).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let result = xin_graph::sim::Scenario::parse(&text).and_then(|s| s.run(tmp.path()));
+        if let Err(e) = result {
+            wrong.push(format!("{}: {e}", f.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Random small worlds (`xin_graph::sim::generate`), each checked against the spec's
+/// properties under 3 seeds. `XIN_FUZZ=n` runs n of them (default 50), from
+/// `XIN_FUZZ_SEED` (default 0). A failure prints the scenario, ready for `tests/scenarios/`.
+#[test]
+fn fuzz_small_worlds() {
+    let n: u64 = std::env::var("XIN_FUZZ")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+    let from: u64 = std::env::var("XIN_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    for k in from..from + n {
+        let text = xin_graph::sim::generate(&mut xin_graph::sim::Generator::new(k));
+        let s = xin_graph::sim::Scenario::parse(&text)
+            .unwrap_or_else(|e| panic!("XIN_FUZZ_SEED={k}: doesn't parse: {e}\n{text}"));
+        let tmp = tempfile::tempdir().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(tmp.path())));
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => panic!("XIN_FUZZ_SEED={k} XIN_FUZZ=1: {e}\n--- scenario ---\n{text}"),
+            Err(_) => panic!("XIN_FUZZ_SEED={k} XIN_FUZZ=1: panicked\n--- scenario ---\n{text}"),
+        }
+    }
+}

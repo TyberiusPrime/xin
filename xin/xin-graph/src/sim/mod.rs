@@ -28,6 +28,12 @@ use crate::eval::{Carried, EvalError, Evaluation, Script, Status, Version, simul
 use crate::world::{Builder, RemoteTier};
 use crate::{Context, Graph};
 
+mod fuzz;
+mod scenario;
+
+pub use fuzz::{Generator, generate};
+pub use scenario::{Scenario, ScenarioError};
+
 /// What a simulated build does when it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Behaviour {
@@ -260,6 +266,39 @@ impl SimRemote {
     }
 }
 
+impl SimRemote {
+    fn answer(&self, ihs: &[Ih]) -> Result<Lookup, Report<StoreError>> {
+        let mut out = Lookup::default();
+        for (ih, r) in self.store.lookup_many(ihs)? {
+            // A server answers only claims whose outputs it has (D-48).
+            if !r.outputs.values().all(|oh| self.store.available(oh)) {
+                continue;
+            }
+            for oh in self.store.closure(r.outputs.values().copied())? {
+                let refs = self.store.refs(&oh)?;
+                out.objects.insert(
+                    oh,
+                    ObjectInfo {
+                        size: 0,
+                        files: 1,
+                        refs,
+                        nix_refs: vec![],
+                    },
+                );
+            }
+            out.hits.insert(
+                ih,
+                Hit {
+                    outputs: r.outputs,
+                    conflicted: r.conflicted,
+                    key: "sim".into(),
+                },
+            );
+        }
+        Ok(out)
+    }
+}
+
 impl RemoteTier for SimRemote {
     fn name(&self) -> &str {
         &self.name
@@ -283,39 +322,11 @@ impl RemoteTier for SimRemote {
                 ..Lookup::default()
             };
         }
-        let mut out = Lookup::default();
-        let found = self.store.lookup_many(ihs).expect("the remote's store");
-        for (ih, r) in found {
-            // A server answers only claims whose outputs it has (D-48).
-            if !r.outputs.values().all(|oh| self.store.available(oh)) {
-                continue;
-            }
-            let closure = self
-                .store
-                .closure(r.outputs.values().copied())
-                .expect("the remote's store");
-            for oh in closure {
-                let refs = self.store.refs(&oh).expect("the remote's store");
-                out.objects.insert(
-                    oh,
-                    ObjectInfo {
-                        size: 0,
-                        files: 1,
-                        refs,
-                        nix_refs: vec![],
-                    },
-                );
-            }
-            out.hits.insert(
-                ih,
-                Hit {
-                    outputs: r.outputs,
-                    conflicted: r.conflicted,
-                    key: "sim".into(),
-                },
-            );
-        }
-        out
+        // A server whose store fails answers an error: the client takes it as down (D-48).
+        self.answer(ihs).unwrap_or_else(|e| Lookup {
+            down: Some(format!("simulated: the server's store failed: {e}")),
+            ..Lookup::default()
+        })
     }
 
     fn fetch_closure(&self, store: &Store, oh: Oh) -> Result<Fetched, Report<FetchError>> {
@@ -544,18 +555,56 @@ pub fn check(world: &World, out: &Outcomes, expected_versions: usize) -> Vec<Str
                     .collect()
             }
         };
+        let outputs_of = |id: &str| {
+            e.nodes
+                .iter()
+                .find(|(i, _)| i == id)
+                .and_then(|(_, s)| match s {
+                    Status::Cached { outputs, .. } | Status::Built { outputs, .. } => {
+                        Some(outputs.values().copied().collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
         for (id, s) in &e.nodes {
-            if let Status::Cached { outputs, .. } | Status::Built { outputs, .. } = s
+            if wanted.contains(id.as_str()) {
+                needed.extend(outputs_of(id));
+            }
+            // A wanted remote hit of a superseded version may have been downloading: its
+            // outputs are those of its IH, where the remotes have it.
+            if let Status::Superseded { ih: Some(ih) } = s
                 && wanted.contains(id.as_str())
             {
-                needed.extend(outputs.values().copied());
+                for r in &world.remotes {
+                    if let Ok(Some(real)) = r.store.lookup(ih) {
+                        needed.extend(real.outputs.values().copied());
+                    }
+                }
+            }
+            // A job of a superseded version that didn't finish may have missed: its inputs
+            // were demanded, and their downloads go on (D-53). So were a failed job's: it
+            // ran, or failed waiting for one of them while the others came.
+            if matches!(s, Status::Superseded { .. } | Status::Failed { .. }) {
+                for d in v.graph.nodes[id].deps() {
+                    needed.extend(outputs_of(d));
+                }
             }
         }
     }
-    let closure = world
-        .store
-        .closure(needed.iter().copied())
-        .unwrap_or_default();
+    // The closure of what is here (an object that never came has no manifest here).
+    let present = needed
+        .iter()
+        .filter(|oh| world.store.available(oh))
+        .copied();
+    let mut closure = match world.store.closure(present) {
+        Ok(c) => c,
+        Err(e) => {
+            wrong.push(format!("the project store's closures can't be read: {e}"));
+            BTreeSet::new()
+        }
+    };
+    closure.extend(needed.iter().copied());
     for oh in &seen {
         if !closure.contains(oh) {
             wrong.push(format!("I-2: {oh} was downloaded, but nothing needed it"));

@@ -1,0 +1,12 @@
+# D-47: a remote that is down gives soft misses: built here, reported.
+seeds 10
+confluent
+node a
+node b <- a
+remote lab
+fill lab
+down lab 0
+run
+expect soft lab a
+expect a built
+expect b cached from lab

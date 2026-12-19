@@ -117,3 +117,30 @@ shared stores' GC.
 
 ● Recorded in the spec and D-146; committed with this export. Then on to the seams and the
 simulator (see the following commits).
+
+[The user stepped away. Work continued, committed step by step:]
+
+1. **O-1 confirmed and fixed** (`a_failed_remake_fails_later_users_too` in
+   xin-graph/tests/graph.rs reproduced it with the real sandbox: `xin build` panicked).
+   `Transfers` remembers per version what a failed remake didn't make; a later user fails
+   at once. Safety net: jobs still waiting for objects when nothing runs or is queued fail,
+   saying it is a bug in xin, so a version always ends.
+2. **Seams:** `Context.sup` is a `Builder` (Supervisor implements it), `Context.remotes` a
+   list of `RemoteTier`s (Remote implements it). No behaviour change.
+3. **Simulator:** `eval::simulate` holds the engine's tasks and runs one at a time, chosen by
+   a seed; new versions arrive after k tasks. `xin_graph::sim`: a builder writing outputs
+   through the real store (deterministic, fixed, differs, fails; refs for closures),
+   remotes that are stores with a script (down, failing downloads), `World`, and checks of
+   the spec's properties. Removing the O-1 fix makes the simulator report
+   `L-1: top2 waited for objects nothing would bring`.
+4. **O-5 confirmed and fixed** (a new version used an old version's maker and panicked),
+   together with **O-4** (an input nothing can bring is glued from an attached store, or
+   the job fails at once naming it).
+5. **Scenario language and fuzzer:** `xin-graph/src/sim/scenario.rs` (reference in its module
+   docs), scenarios in `xin-graph/tests/scenarios/*.scn`, `sim::generate` for random ones
+   (`fuzz_small_worlds`). The fuzzer's first failures were all in the checker (I-2 too
+   strict for superseded versions and failed waiters; a closure over absent objects), and
+   one unrealistic world (a remote whose objects referred to collected ones: `trash` now
+   collects as GC would). New finding **O-7**: D-50's download fallback to "the next remote
+   that announced the object" rarely has anywhere to go, because later remotes are never
+   asked for what an earlier one had.
