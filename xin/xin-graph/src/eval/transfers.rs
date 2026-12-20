@@ -102,6 +102,9 @@ pub(super) struct Transfers {
     /// Objects a remake should have made and didn't, this version: why. A job that needs one
     /// later fails at once (resolution spec, O-1): the remake isn't tried again.
     unmade: HashMap<Oh, String>,
+    /// What the remotes' lookup answers said of each object: its size and references. A dry
+    /// run (D-147) plans a download's closure and size with it.
+    infos: HashMap<Oh, (u64, Vec<Oh>)>,
 }
 
 impl Transfers {
@@ -126,6 +129,7 @@ impl Transfers {
             making: HashMap::new(),
             to_make: Vec::new(),
             unmade: HashMap::new(),
+            infos: HashMap::new(),
         }
     }
 
@@ -174,8 +178,11 @@ impl Transfers {
                 todo.extend(info.refs.iter().copied());
             }
         }
-        for oh in answer.objects.keys() {
+        for (oh, info) in &answer.objects {
             self.announced(*oh, remote);
+            self.infos
+                .entry(*oh)
+                .or_insert_with(|| (info.size, info.refs.clone()));
         }
     }
 
@@ -475,6 +482,9 @@ impl Transfers {
         tx: &mpsc::Sender<Done>,
     ) -> Vec<super::engine::TaskFn<'a>> {
         let mut tasks: Vec<super::engine::TaskFn<'a>> = vec![];
+        if let Some(plan) = cx.plan {
+            return self.plan_downloads(cx, plan, tx);
+        }
         for (i, remote) in cx.remotes.iter().enumerate() {
             while self.running[i] < DOWNLOAD_SLOTS
                 && let Some(oh) = self.queues[i].pop_front()
@@ -529,6 +539,49 @@ impl Transfers {
         tasks
     }
 
+    /// A dry run (D-147): the queued downloads don't happen. Each object's closure (as the
+    /// remote's answer gave it) counts as here, downloaded from that remote; the tasks only
+    /// say so.
+    fn plan_downloads<'a>(
+        &mut self,
+        cx: &Context,
+        plan: &super::Plan,
+        tx: &mpsc::Sender<Done>,
+    ) -> Vec<super::engine::TaskFn<'a>> {
+        let mut tasks: Vec<super::engine::TaskFn<'a>> = vec![];
+        for (i, remote) in cx.remotes.iter().enumerate() {
+            while let Some(oh) = self.queues[i].pop_front() {
+                self.running[i] += 1;
+                let mut todo = vec![oh];
+                let mut seen = HashSet::new();
+                let mut fetched = Fetched::default();
+                while let Some(o) = todo.pop() {
+                    if !seen.insert(o) || cx.available(&o) {
+                        continue;
+                    }
+                    let (bytes, refs) = self.infos.get(&o).cloned().unwrap_or_default();
+                    let how = super::Source::Download {
+                        remote: remote.name().to_owned(),
+                        bytes,
+                    };
+                    plan.bring([o], &how);
+                    fetched.objects += 1;
+                    fetched.bytes += bytes;
+                    todo.extend(refs);
+                }
+                let tx = tx.clone();
+                tasks.push(Box::new(move || {
+                    let _ = tx.send(Done::Download {
+                        oh,
+                        remote: i,
+                        result: Ok(fetched),
+                    });
+                }));
+            }
+        }
+        tasks
+    }
+
     /// The download of `oh` from remote number `remote` ended: the jobs that go on, or
     /// fail. A store error is returned.
     pub(super) fn downloaded(
@@ -571,9 +624,9 @@ impl Transfers {
 
     /// Job `id` couldn't be made again, as its inputs can't be had (`why`): what waited for
     /// its outputs fails.
-    pub(super) fn unmake(&mut self, store: &Store, id: &str, why: &str) -> Vec<(String, After)> {
+    pub(super) fn unmake(&mut self, cx: &Context, id: &str, why: &str) -> Vec<(String, After)> {
         let expected = self.expected_of(id);
-        self.remade(store, id, expected, &format!("it couldn't: {why}"))
+        self.remade(cx, id, expected, &format!("it couldn't: {why}"))
     }
 
     /// The outputs job `id`'s maker makes.
@@ -602,6 +655,10 @@ impl Transfers {
 
     /// Claim the remote hits whose outputs are here now.
     fn claim_arrived(&mut self, cx: &Context) -> Result<(), Report<EvalError>> {
+        // A dry run claims nothing (D-147).
+        if cx.plan.is_some() {
+            return Ok(());
+        }
         let mut done = vec![];
         for (ih, (outputs, store)) in &self.to_claim {
             let has = |s: &Store| outputs.values().all(|oh| s.has_object(oh));
@@ -639,14 +696,14 @@ impl Transfers {
     /// fail (`why`: what went wrong, see [`remake_failure`]).
     pub(super) fn remade(
         &mut self,
-        store: &Store,
+        cx: &Context,
         id: &str,
         expected: BTreeMap<String, Oh>,
         why: &str,
     ) -> Vec<(String, After)> {
         let mut go_on = vec![];
         for oh in expected.into_values() {
-            if store.available(&oh) {
+            if cx.available(&oh) {
                 go_on.extend(self.arrived(oh));
             } else {
                 // Nothing of the waiting job ran: no ih, so no hints at its logs.

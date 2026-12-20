@@ -20,7 +20,8 @@ pub fn shell_word(s: &str) -> String {
 }
 
 pub use eval::{
-    Check, CheckJob, Context, EvalError, Evaluation, Load, Status, Task, evaluate, evaluate_with,
+    Check, CheckJob, Context, EvalError, Evaluation, Load, Plan, Planned, Source, Status, Task,
+    evaluate, evaluate_with,
 };
 pub use format::{
     BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Leaf, Needs, Node, RefExpr, RemoteDecl,

@@ -219,13 +219,15 @@ fn host_events<'c>(cx: &'c Context) -> impl FnMut(HostEvent) + 'c {
 fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Oh>) -> EvalResult<BTreeSet<Oh>> {
     let mut out = BTreeSet::new();
     for oh in ohs {
-        if !cx.store.available(oh)
-            && cx
-                .store
-                .glue_from_attached(cx.attached, oh)
-                .pass()?
-                .is_none()
-        {
+        if cx.available(oh) {
+            continue;
+        }
+        // A dry run notes the glue instead (D-147).
+        let glued = match cx.plan {
+            Some(plan) => super::plan::glue_from_attached(cx, plan, oh)?,
+            None => cx.store.glue_from_attached(cx.attached, oh).pass()?,
+        };
+        if glued.is_none() {
             out.insert(*oh);
         }
     }
@@ -240,16 +242,19 @@ fn cpu_count(req: Cpus, budget: &Budget) -> usize {
     }
 }
 
-/// Hand a version's evaluation to `done`, after saving the lock file, with the lock keys its
-/// jobs used (D-100).
+/// Hand a version's evaluation to `done`, after saving the lock file (not in a dry run,
+/// D-147), with the lock keys its jobs used (D-100).
 fn deliver(
+    cx: &Context,
     lock: &mut LockFile,
     done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<()>,
     version: &Version,
     mut e: Evaluation,
 ) -> EvalResult<()> {
     e.lock_used = lock.used().clone();
-    lock.save().pass()?;
+    if cx.plan.is_none() {
+        lock.save().pass()?;
+    }
     done(version, e)
 }
 
@@ -415,7 +420,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.fatal.get_or_insert(passed(e));
         }
         if let Some(e) = self.fatal {
-            let _ = self.lock.save();
+            if self.cx.plan.is_none() {
+                let _ = self.lock.save();
+            }
             return Err(e);
         }
         Ok(())
@@ -487,6 +494,10 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// Every one of `hosts` is below its limit, and its delay is over (D-121).
     fn hosts_free(&self, hosts: &BTreeSet<String>) -> bool {
+        // A dry run asks no server (D-147).
+        if self.cx.plan.is_some() {
+            return true;
+        }
         let limits = &self.run.graph().fetch_hosts;
         hosts.iter().all(|h| {
             let limit = limits.get(h).copied().unwrap_or_default();
@@ -515,7 +526,7 @@ impl<'a, 'f> Engine<'a, 'f> {
 
     /// `task` asks `hosts` until it ends.
     fn hold_hosts(&mut self, task: u64, hosts: BTreeSet<String>) {
-        if hosts.is_empty() {
+        if hosts.is_empty() || self.cx.plan.is_some() {
             return;
         }
         let now = Instant::now();
@@ -552,7 +563,7 @@ impl<'a, 'f> Engine<'a, 'f> {
                 // Its inputs can't be had: what waited for its outputs fails.
                 After::Finish(Status::Failed { why, .. }, _) => {
                     let job = job.to_owned();
-                    for (w, a) in self.transfers.unmake(self.cx.store, &job, &why) {
+                    for (w, a) in self.transfers.unmake(self.cx, &job, &why) {
                         self.proceed(w, a);
                     }
                 }
@@ -617,7 +628,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         };
         let mut found = None;
         if let Some(oh) = out_of(cx.store.lookup(&ih).pass()?) {
-            if cx.store.available(&oh) {
+            if cx.available(&oh) {
                 return Ok(None);
             }
             found = Some((oh, None));
@@ -658,7 +669,9 @@ impl<'a, 'f> Engine<'a, 'f> {
             }
             return Ok(None);
         };
-        cx.store.put_recipe(&spec.identity(&pin)).pass()?;
+        if cx.plan.is_none() {
+            cx.store.put_recipe(&spec.identity(&pin)).pass()?;
+        }
         self.transfers.can_fetch(id, ih, oh);
         let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
         Ok(Some((
@@ -680,6 +693,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         let cx = self.cx;
+        if let Some(plan) = cx.plan {
+            self.plan_refetches(plan);
+        }
         let mut i = 0;
         while self.fetches_running < FETCH_SLOTS && i < self.fetches.len() {
             // A fetch downloaded again (D-146) is queued under its remake key.
@@ -711,6 +727,26 @@ impl<'a, 'f> Engine<'a, 'f> {
                     lock,
                 });
             });
+        }
+    }
+
+    /// A dry run (D-147): pinned fetches to download again aren't; their content counts as
+    /// here, made again by the fetch, and what waited for it goes on.
+    fn plan_refetches(&mut self, plan: &super::Plan) {
+        let (again, rest): (VecDeque<String>, VecDeque<String>) = std::mem::take(&mut self.fetches)
+            .into_iter()
+            .partition(|id| remake_of(id).is_some());
+        self.fetches = rest;
+        for key in again {
+            let job = remake_of(&key).expect("partitioned").to_owned();
+            let expected = self.transfers.expected_of(&job);
+            plan.bring(
+                expected.values().copied(),
+                &super::Source::Again(job.clone()),
+            );
+            for (w, a) in self.transfers.remade(self.cx, &job, expected, "") {
+                self.proceed(w, a);
+            }
         }
     }
 
@@ -941,6 +977,11 @@ impl<'a, 'f> Engine<'a, 'f> {
         'a: 's,
     {
         let cx = self.cx;
+        if let Some(plan) = cx.plan {
+            self.admission.release(token);
+            self.task_ended(task);
+            return self.plan_build(plan, *r);
+        }
         // The check's time is up: it keeps its result, unchecked (D-93).
         if let Some((s, v)) = check::expired(cx, &mut r) {
             self.admission.release(token);
@@ -1003,6 +1044,25 @@ impl<'a, 'f> Engine<'a, 'f> {
         });
     }
 
+    /// A dry run (D-147): a build that missed would run, and what needs it is unknown; one made
+    /// again gives its known outputs (D-93: jobs are deterministic), which count as here.
+    fn plan_build(&mut self, plan: &super::Plan, r: Ready) {
+        let Some((expected, _)) = r.remake else {
+            let s = Status::Planned {
+                ih: Some(r.ih),
+                what: super::Planned::Run,
+            };
+            return self.finish(r.id, s, None);
+        };
+        plan.bring(
+            expected.values().copied(),
+            &super::Source::Again(r.id.clone()),
+        );
+        for (w, a) in self.transfers.remade(self.cx, &r.id, expected, "") {
+            self.proceed(w, a);
+        }
+    }
+
     fn start_leaf<'s>(
         &mut self,
         scope: &'s Scope<'s, '_>,
@@ -1043,10 +1103,8 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
-        let e = self
-            .run
-            .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
-        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+        let e = self.run.evaluation(self.cx, &mut self.transfers, false);
+        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1061,12 +1119,10 @@ impl<'a, 'f> Engine<'a, 'f> {
             return false;
         };
         self.run.reported = true;
-        let mut e =
-            self.run
-                .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
+        let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.cancelled = cancelled;
-        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
         true
@@ -1084,12 +1140,10 @@ impl<'a, 'f> Engine<'a, 'f> {
             return;
         }
         self.run.reported = true;
-        let mut e =
-            self.run
-                .evaluation(self.cx.store, self.cx.attached, &mut self.transfers, false);
+        let mut e = self.run.evaluation(self.cx, &mut self.transfers, false);
         e.interrupted = true;
         e.drained = true;
-        if let Err(e) = deliver(&mut self.lock, self.on.done, &self.run.version, e) {
+        if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &self.run.version, e) {
             self.fatal = Some(e);
         }
     }
@@ -1129,7 +1183,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             match remake_of(&key) {
                 Some(job) => {
                     let job = job.to_owned();
-                    for (w, a) in self.transfers.unmake(self.cx.store, &job, why) {
+                    for (w, a) in self.transfers.unmake(self.cx, &job, why) {
                         self.proceed(w, a);
                     }
                 }
@@ -1389,7 +1443,7 @@ impl<'a, 'f> Engine<'a, 'f> {
             self.fatal.get_or_insert(e);
         }
         let mut settled = false;
-        for (wid, after) in self.transfers.remade(self.cx.store, id, expected, &why) {
+        for (wid, after) in self.transfers.remade(self.cx, id, expected, &why) {
             // The job itself waited for its outputs (it is wanted): it settles as made again.
             if let (true, Some(s), After::Finish(_, v)) = (wid == id, &built, &after) {
                 let v = v.clone();
@@ -1429,7 +1483,7 @@ impl<'a, 'f> Engine<'a, 'f> {
         if let Err(e) = result {
             self.fatal.get_or_insert(e);
         }
-        for (w, a) in self.transfers.remade(self.cx.store, id, expected, &why) {
+        for (w, a) in self.transfers.remade(self.cx, id, expected, &why) {
             self.proceed(w, a);
         }
     }
@@ -1463,9 +1517,9 @@ impl<'a, 'f> Engine<'a, 'f> {
         self.transfers.keep_makers(|id| statuses.contains_key(id));
         self.retried.clear();
         if !old.reported {
-            let mut e = old.evaluation(self.cx.store, self.cx.attached, &mut self.transfers, true);
+            let mut e = old.evaluation(self.cx, &mut self.transfers, true);
             e.cancelled = cancelled;
-            if let Err(e) = deliver(&mut self.lock, self.on.done, &old.version, e) {
+            if let Err(e) = deliver(self.cx, &mut self.lock, self.on.done, &old.version, e) {
                 self.fatal = Some(e);
                 return;
             }

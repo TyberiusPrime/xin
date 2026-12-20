@@ -999,6 +999,7 @@ fn run(
                 load: Some(&|l| status.load(l)),
                 interrupt: Some(&interrupt::INTERRUPTED),
                 drain: Some(&interrupt::DRAIN),
+                plan: None,
             };
             let version = xin_graph::eval::Version {
                 graph: std::sync::Arc::new(sc.graph.clone()),

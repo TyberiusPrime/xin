@@ -4600,7 +4600,9 @@ remotes have one integration test.
   manifest removes it (a stub reads its manifest from the other store).
 - Q-23, placement of demanded bytes: decided and implemented (where their producer is placed).
 
-**D-147. `xin build -n`: what a build would do, without doing it** (decided). We can evaluate a
+**D-147. `xin build -n`: what a build would do, without doing it** (implemented:
+`xin-graph/src/eval/plan.rs`, `Context::plan`, `xin-cli/src/plan.rs`; the tests
+`xin-cli/tests/plan.rs`, and `sim::check_plan` in every simulator run). We can evaluate a
 graph (`xin eval`, which writes `xin.json`) and build it, but we can't ask what a build of an
 export would take: what is here already, what comes from an attached store, what from a
 remote, what has to run. Only part of that can be known. Behind the first job that has to
@@ -4609,15 +4611,17 @@ run, every IH waits for that job's outputs, so the rest is unknown until it runs
   file (`xin.json`, or `--file`) and doesn't run the graph program, as that may build
   (`await xin.read…`). A program newer than its `xin.json` gets a warning: run `xin eval`
   first. `xin watch` and `xin check` have no `-n`.
-- **The real evaluator, dry** (`Context::plan`): the waves, store tiers, trusted keys,
+- **The real evaluator, dry** (`Context::plan`, a `Plan`): the waves, store tiers, trusted keys,
   netbuild pins, demand, probes and remakes are those of `xin build` (D-146), so the plan
   can't drift from what a build does. Only the effects are replaced:
-  - a build that misses doesn't run: it is `would run`; what needs it is `unknown`, and says
-    which of those jobs it waits for;
+  - a build that misses doesn't run: it is `would run` (`Status::Planned`); what needs it is
+    `unknown` (`Status::Unknown`, with the nodes it waits for), not skipped;
   - a demanded object isn't glued, downloaded or made again: the plan records where it would
-    come from (glue from attached store *name*, download from remote *name* with its size, the
-    job run again), and the evaluation goes on as if it were here. A job run again is assumed
-    to give its known outputs (D-93: jobs are deterministic);
+    come from (`Source`: glue from attached store *name*, download from remote *name* with its
+    size, the job run again), and from then on the plan counts it as here
+    (`Context::available`), so the evaluation goes on as a build's would. A download brings
+    the closure the remote's lookup answer gave. A job run again is assumed to give its known
+    outputs (D-93: jobs are deterministic);
   - leaves: ingests are hashed through the stat cache, which isn't written, and their sources
     aren't copied. Literals are hashed and not committed. A reference is hashed and compared
     with its pin. A Nix node is known from its pin (a local flake's source is still asked of
@@ -4626,15 +4630,26 @@ run, every IH waits for that job's outputs, so the rest is unknown until it runs
     else, and when unpinned, it is `would fetch`.
 - **Nothing is written**: no store object, glue, recipe, realisation or claim, no lock file,
   no snapshot, no result view, no stat or estimates cache. Remotes are only asked (lookups);
-  nothing is downloaded.
+  nothing is downloaded. A project without a store yet is planned against an empty scratch
+  store, which is thrown away: `-n` creates no `.xin/store`. Fetch servers' limits (D-121)
+  don't apply: no server is asked.
 - **What it says:** a line per node that would do something (glue, download, run again, run,
   fetch, resolve), and per node that would fail or is blocked by a conflict (D-4: conflicts
   show here too). Then a summary: how many nodes are here, glued from each attached store,
   downloaded from each remote (with bytes), run again, known and not needed, would run (with
   the time they took before, where known), unknown. Remotes that were down are named: what
   they might have had counts as `would run`, as in a build (D-47).
-- **Exit code:** 0 when nothing would run or be fetched, 1 when a node would fail or is
-  blocked, 2 otherwise. A script can then ask "is this export up to date?".
-- **Its check** (simulator): for every node the plan calls known, a following build settles it
-  from the same source (here, glued from the same store, downloaded from the same remote, or
-  run again), and every job the plan says would run, runs.
+- **Exit code:** 0 when there is nothing to do (everything is here, or known and not
+  needed), 1 when a node would fail or is blocked (or skipped), 2 when anything would be done
+  (glued, downloaded, ingested or written, run, run again, fetched, resolved). A script can
+  then ask "is this export up to date?".
+- **Its check** (simulator, `sim::check_plan`): every scenario `run` of one version is
+  planned first in the same world. Every object the plan would download from a remote comes
+  from that remote, every one it would glue from a store is glued from there; every job it
+  says would run (or run again) runs, and a fetch it would fetch is fetched; a node it knows
+  settles with the same outputs; one it says fails doesn't succeed. A job that runs although
+  the plan didn't say so must be unknown to it, or known without its bytes (what turned out to
+  run may need them). What it can't foresee is left out: a remote that goes down or fails a
+  download (scripted), and upstream content that changed (the job then fails, and so does
+  what needed it). Making the plan ignore remote hits fails the scenarios ("would run, but
+  didn't").

@@ -55,8 +55,14 @@ pub(crate) struct BuildArgs {
     quiet: bool,
     /// Run the graph program under Python's profiler: show where its time went, and write
     /// the statistics to `.xin/profile.pstats`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "dry_run")]
     profile: bool,
+    /// Only say what the build would do, from the graph `xin eval` wrote: what is
+    /// here, what would be glued from which store or downloaded from which remote, what
+    /// would run, and what is unknown until that ran. Runs nothing and writes nothing. Exit
+    /// code 0: nothing to do, 1: something would fail, 2: something would be done.
+    #[arg(short = 'n', long)]
+    dry_run: bool,
 }
 
 /// `xin watch`'s arguments.
@@ -80,6 +86,9 @@ pub(crate) struct WatchArgs {
 /// `xin build`.
 pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool) -> Res<ExitCode> {
     let budget = xin_graph::Budget::detect().limited(a.cores, a.memory);
+    if a.dry_run {
+        return crate::plan::plan(cx, a.file.as_deref(), &a.targets, budget, a.quiet);
+    }
     let how = How {
         watching: false,
         quiet: a.quiet,
@@ -322,6 +331,7 @@ impl<'a> Rounds<'a> {
             load: None,
             interrupt: Some(stop),
             drain: None,
+            plan: None,
         };
         let first = version_of(g, export)?;
         // A status of its own: the build's line keeps counting the build's jobs.
@@ -588,6 +598,7 @@ fn run(
         load: Some(&|l| status.load(l)),
         interrupt: Some(&interrupt::INTERRUPTED),
         drain: Some(&interrupt::DRAIN),
+        plan: None,
     };
     // The snapshot first: every job then started knows where it comes from (D-53).
     let (snap, _) = xin_graph::snapshot::begin(
@@ -1143,6 +1154,8 @@ impl Progress<'_> {
                 &format!("{id}: the network gave other content than its pin"),
             ),
             Status::Superseded { .. } => return None,
+            // Only a dry run (`xin build -n`, D-147) has these; it says them itself.
+            Status::Planned { .. } | Status::Unknown { .. } => status(st.state(), id),
         })
     }
 

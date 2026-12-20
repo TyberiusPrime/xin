@@ -17,6 +17,7 @@ mod engine;
 mod estimates;
 mod leaf;
 mod lookup;
+mod plan;
 mod run;
 mod transfers;
 
@@ -35,6 +36,7 @@ use xin_store::{
 
 pub use build::describe_failure;
 pub use check::{CHECKED_COLD, Check, CheckJob};
+pub use plan::{Plan, Source};
 
 use crate::format::{FormatError, Graph};
 use crate::hosts::HostEvent;
@@ -140,6 +142,16 @@ pub enum Status {
         now: BTreeMap<String, String>,
         record: Option<String>,
     },
+    /// A dry run (D-147): what would be done for it; what needs it is [`Status::Unknown`].
+    /// `ih` if it has one.
+    Planned {
+        ih: Option<Ih>,
+        what: Planned,
+    },
+    /// A dry run (D-147): unknown until the nodes in `behind` were done ([`Status::Planned`]).
+    Unknown {
+        behind: BTreeSet<String>,
+    },
     /// A dependency did not succeed.
     Skipped {
         because: String,
@@ -205,6 +217,29 @@ impl Status {
             Status::Differs { .. } => "differs",
             Status::Skipped { .. } => "skipped",
             Status::Superseded { .. } => "superseded",
+            Status::Planned { what, .. } => what.state(),
+            Status::Unknown { .. } => "unknown",
+        }
+    }
+}
+
+/// What a dry run (D-147) says would be done for a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planned {
+    /// A build no store has a result for: it would run.
+    Run,
+    /// A fetch not pinned, or pinned and known nowhere: it would be downloaded.
+    Fetch,
+    /// A Nix node not pinned (or a local flake that changed): it would be resolved.
+    Resolve,
+}
+
+impl Planned {
+    pub fn state(self) -> &'static str {
+        match self {
+            Planned::Run => "would run",
+            Planned::Fetch => "would fetch",
+            Planned::Resolve => "would resolve",
         }
     }
 }
@@ -275,6 +310,9 @@ pub struct Context<'a> {
     /// current version is reported to `done` as interrupted and `drained`. With a watcher,
     /// the evaluation then waits for the next version, which clears it; else it ends.
     pub drain: Option<&'a AtomicBool>,
+    /// A dry run (D-147): nothing runs and nothing is written; what would be brought is noted
+    /// here.
+    pub plan: Option<&'a Plan>,
 }
 
 /// What an evaluation is doing at a moment ([`Context::load`]). Counts of the current
@@ -367,6 +405,20 @@ pub trait Watch: Send {
     /// Block until the next version; `None`: there will be none (also once `stop` is set,
     /// which it must check now and then).
     fn next(&mut self, stop: &AtomicBool) -> Option<Version>;
+}
+
+/// How long each build of `ids` took the last time it (or a job of its group, D-53) ran, in
+/// milliseconds, where known: what a dry run (D-147) says a job that would run takes.
+pub fn expected_walls(store: &Store, graph: &Graph, ids: &[String]) -> BTreeMap<String, u64> {
+    let learned = estimates::learn(store, graph, ids);
+    ids.iter()
+        .filter_map(|id| match graph.nodes.get(id) {
+            Some(crate::format::Node::Build(b)) => {
+                Some((id.clone(), learned.get(id, &b.group(id))?.wall_ms?))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`evaluate_with`] the resources of this machine.

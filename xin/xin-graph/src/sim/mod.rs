@@ -24,7 +24,9 @@ use xin_sandbox::exec::ExecError;
 use xin_sandbox::{BuildJob, Failure, Hints, Input, Outcome, Ref, Status as BuildStatus, Usage};
 use xin_store::{Digest, Ih, InitOptions, Log, Oh, Pass, Report, ScanSpec, Store, StoreError};
 
-use crate::eval::{Carried, EvalError, Evaluation, Script, Status, Version, simulate};
+use crate::eval::{
+    Carried, EvalError, Evaluation, Plan, Planned, Script, Source, Status, Version, simulate,
+};
 use crate::world::{Builder, RemoteTier};
 use crate::{Context, Graph};
 
@@ -473,6 +475,7 @@ impl World {
             load: None,
             interrupt: None,
             drain: None,
+            plan: None,
         };
         let knowable = self.knowable(store, &first.graph, &lock, attached, &tiers)?;
         let mut versions = vec![];
@@ -530,6 +533,50 @@ impl World {
         Ok(out)
     }
 
+    /// A dry run of `first` (D-147) in the world's project store: what it says per node, and
+    /// where the objects it would bring come from. Nothing in the world changes but the
+    /// remotes' logs.
+    pub fn plan(
+        &self,
+        first: Version,
+        seed: u64,
+    ) -> Result<(Evaluation, BTreeMap<Oh, Source>), Report<EvalError>> {
+        let tiers: Vec<&dyn RemoteTier> =
+            self.remotes.iter().map(|r| r as &dyn RemoteTier).collect();
+        let lock = self.root.join("xin.lock");
+        let plan = Plan::new();
+        let cx = Context {
+            store: &self.store,
+            sup: &crate::world::Dry,
+            root: &self.root,
+            lock: &lock,
+            attached: &self.attached,
+            remotes: &tiers,
+            hosts: None,
+            check: None,
+            load: None,
+            interrupt: None,
+            drain: None,
+            plan: Some(&plan),
+        };
+        let mut eval = None;
+        simulate(
+            &cx,
+            first,
+            Script {
+                seed,
+                versions: vec![],
+            },
+            &mut |_, _| {},
+            &mut |_: &Version, _: &[Carried]| {},
+            &mut |_, e| {
+                eval = Some(e);
+                Ok(())
+            },
+        )?;
+        Ok((eval.expect("one version, evaluated"), plan.sources()))
+    }
+
     /// Evaluate `graph` (its `targets`, or all) in the world's project store.
     pub fn run(
         &self,
@@ -552,6 +599,152 @@ fn clone_version(v: &Version) -> Version {
         changed: v.changed.clone(),
         targets: v.targets.clone(),
         linked: v.linked.clone(),
+    }
+}
+
+/// D-147: a dry run (`plan`, with the objects it would bring, `sources`) against the build
+/// that followed it in the same world (`out`), the remotes answering as they did: what is
+/// wrong, in words. Every job it says would run, or run again, runs; every object it would
+/// download from a remote comes from that remote, every one it would glue from an attached
+/// store is glued from there; a fetch it would fetch is fetched; a node it knows settles with
+/// the same outputs (or fails: a job run again may), one it says fails fails. What runs that
+/// it didn't say would is unknown to it, or known without its bytes: they may be needed by
+/// what turned out to run.
+pub fn check_plan(
+    world: &World,
+    plan: &Evaluation,
+    sources: &BTreeMap<Oh, Source>,
+    out: &Outcomes,
+) -> Vec<String> {
+    let mut wrong = vec![];
+    let Some((_, e)) = out.versions.last() else {
+        return vec!["D-147: the build reported no version".into()];
+    };
+    let real: BTreeMap<&str, &Status> = e.nodes.iter().map(|(i, s)| (i.as_str(), s)).collect();
+    let ran: BTreeSet<String> = world.builder.runs().into_iter().map(|r| r.id).collect();
+    let fetched_again = |id: &str| {
+        matches!(real.get(id), Some(Status::Fetched { how, from, .. })
+            if *how != xin_sandbox::fetch::How::Cached && from.is_none())
+            || matches!(real.get(id), Some(s) if !s.ok())
+    };
+    let mut said_runs = BTreeSet::new();
+    for (oh, source) in sources {
+        match source {
+            Source::Glue(name) => {
+                let there = world
+                    .attached
+                    .iter()
+                    .any(|(n, s)| n == name && s.has_object(oh));
+                if !there || !world.store.available(oh) {
+                    wrong.push(format!(
+                        "D-147: {oh} would be glued from {name}, but isn't here from there"
+                    ));
+                }
+            }
+            Source::Download { remote, .. } => {
+                let Some(r) = world.remotes.iter().find(|r| r.name == *remote) else {
+                    continue;
+                };
+                let closure = r.store.closure(r.downloaded()).unwrap_or_default();
+                if !closure.contains(oh) {
+                    wrong.push(format!(
+                        "D-147: {oh} would be downloaded from {remote}, but wasn't"
+                    ));
+                }
+            }
+            Source::Again(job) => {
+                said_runs.insert(job.clone());
+            }
+        }
+    }
+    for (id, s) in &plan.nodes {
+        let r = real.get(id.as_str()).copied();
+        match s {
+            Status::Planned {
+                what: Planned::Run, ..
+            } => {
+                said_runs.insert(id.clone());
+            }
+            Status::Planned {
+                what: Planned::Fetch,
+                ..
+            } => {
+                if !fetched_again(id) {
+                    wrong.push(format!(
+                        "D-147: {id} would be fetched, but the build had it as {}",
+                        r.map_or("nothing", Status::state)
+                    ));
+                }
+            }
+            Status::Unknown { .. } | Status::Planned { .. } => {}
+            s if !s.ok() => {
+                if r.is_some_and(Status::ok) {
+                    wrong.push(format!(
+                        "D-147: {id} would be {}, but the build had it {}",
+                        s.state(),
+                        r.map_or("nothing", Status::state)
+                    ));
+                }
+            }
+            s => {
+                let same = match (outputs_of(s), r.and_then(outputs_of)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if r.is_some_and(Status::ok) && !same {
+                    wrong.push(format!(
+                        "D-147: {id} is known to the plan, but the build gave it other outputs"
+                    ));
+                }
+            }
+        }
+    }
+    for id in &said_runs {
+        let fetch = matches!(
+            plan.nodes.iter().find(|(i, _)| i == id),
+            Some((_, Status::Fetched { .. } | Status::Cached { .. }))
+        ) && real
+            .get(id.as_str())
+            .is_some_and(|s| matches!(s, Status::Fetched { .. }));
+        // What it couldn't foresee: upstream changed or went, a job failed (its own status
+        // says so, or that of a job that needed it).
+        let failed_for = !real.get(id.as_str()).is_none_or(|s| s.ok())
+            || real.values().any(|s| {
+                matches!(s, Status::Failed { why, .. } | Status::Skipped { because: why }
+                    if why.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == id))
+            });
+        if !ran.contains(id) && !(fetch && fetched_again(id)) && !failed_for {
+            wrong.push(format!("D-147: {id} would run, but didn't"));
+        }
+    }
+    let plan_states: BTreeMap<&str, &Status> =
+        plan.nodes.iter().map(|(i, s)| (i.as_str(), s)).collect();
+    for id in &ran {
+        let fine = said_runs.contains(id)
+            || matches!(
+                plan_states.get(id.as_str()),
+                Some(Status::Unknown { .. } | Status::Known { .. })
+            );
+        if !fine {
+            wrong.push(format!(
+                "D-147: {id} ran, but the plan had it as {}",
+                plan_states
+                    .get(id.as_str())
+                    .map_or("nothing", |s| s.state())
+            ));
+        }
+    }
+    wrong
+}
+
+/// A settled node's outputs, by name.
+fn outputs_of(s: &Status) -> Option<BTreeMap<String, Oh>> {
+    match s {
+        Status::Cached { outputs, .. }
+        | Status::Known { outputs, .. }
+        | Status::Built { outputs, .. } => Some(outputs.clone()),
+        Status::Fetched { oh, .. } => Some([("out".to_owned(), *oh)].into()),
+        _ => None,
     }
 }
 

@@ -222,6 +222,12 @@ Options:
           Run the graph program under Python's profiler: show where its time went, and write the
           statistics to `.xin/profile.pstats`
 
+  -n, --dry-run
+          Only say what the build would do, from the graph `xin eval` wrote: what is here, what
+          would be glued from which store or downloaded from which remote, what would run, and what
+          is unknown until that ran. Runs nothing and writes nothing. Exit code 0: nothing to do, 1:
+          something would fail, 2: something would be done
+
   -h, --help
           Print help (see a summary with '-h')
 ```

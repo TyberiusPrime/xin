@@ -249,6 +249,25 @@ impl Store {
         src: &Path,
         pin: Option<&Oh>,
     ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
+        self.reference_inner(src, pin, true)
+    }
+
+    /// What [`Self::reference`] would say, for a dry run (D-147): the source hashed with the
+    /// help of the stat cache and compared with `pin`. Nothing is written, the cache neither.
+    pub fn reference_hash(
+        &self,
+        src: &Path,
+        pin: Option<&Oh>,
+    ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
+        self.reference_inner(src, pin, false)
+    }
+
+    fn reference_inner(
+        &self,
+        src: &Path,
+        pin: Option<&Oh>,
+        write: bool,
+    ) -> Result<std::result::Result<(Oh, Referenced), RefChanged>> {
         if self.header().shared {
             return Err(Report::new(StoreError::Invalid(format!(
                 "{}: a shared store can't hold references: it must hold its data itself (use ingest)",
@@ -268,8 +287,10 @@ impl Store {
             let known = (cached_oh == Some(*p)).then_some(&prev);
             return Ok(Err(RefChanged::new(&src, *p, &scan, known)));
         }
-        self.add_reference(&src, &scan)?;
-        if cached_oh != Some(oh) || !scan.read.is_empty() {
+        if write {
+            self.add_reference(&src, &scan)?;
+        }
+        if write && (cached_oh != Some(oh) || !scan.read.is_empty()) {
             let files = still_current(&src, scan.files);
             self.write_cache_entry(&cache_path, &stat_cache_value(&src, oh, &files).pretty())?;
         }

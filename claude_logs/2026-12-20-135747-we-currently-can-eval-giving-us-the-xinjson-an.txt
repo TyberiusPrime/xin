@@ -1,0 +1,2356 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ We currently can eval (giving us the xin.json) and build (giving us the       
+  outputs). What we can't do is ask an existing graph 'given the eval, how far  
+  do we have things in store, other store, remote...'. Now that's obvously      
+  always a subset, given our design, since once we reach a node that nobody     
+  has, everything behind is 'can't tell without building', but I think such a   
+  'xin status <export>' command might be useful?                                
+
+● I'll look at how eval, build, and the store/remote lookups work now before I
+  answer.
+
+  Searched for 1 pattern, listed 1 directory, ran 4 shell commands · 1 failed (ctrl+o to expand)
+
+● Still reading: design doc and the build's resolution loop, to see how far xin 
+  status could reuse them.
+
+  Searched for 1 pattern, listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● Yes, I think it's worth adding, and most of what it needs already exists.
+  Since D-146 the evaluator settles a node's identity before fetching its bytes,
+  and the evaluator runs against a World (xin-graph/src/world.rs) that the
+  simulator already replaces. So a "what would happen" pass is mostly the real
+  engine with two things swapped out: no builder, and transfers that are
+  recorded but never carried out. D-4 even mentions a xin status already, as the
+  place where conflicts should show up, so this would fill a gap the design
+  left open.
+
+  What it would report, per node in the export's closure
+
+  Known (its result exists somewhere, so its outputs are known):
+  - here: the bytes are in the project store.
+  - glue: the bytes are in an attached store; linking them in costs nothing.
+  - download from <remote>: with the size, which the remote's lookup answer
+    already gives.
+  - remake: the result is known but the bytes are gone everywhere. A pinned
+    fetch would download again from its source.
+  - not needed: known, and nothing will ask for its bytes. This is the "build
+    without the bytes" case, and it's worth showing that it's fine.
+
+  Must run: no result in any store. These nodes are the frontier.
+
+  Behind a miss: unknown until something upstream runs. This group also takes:
+  - unpinned fetches and netbuilds
+  - nix nodes with no pin
+  - nodes behind a remote that is down: shown as "unknown (remote down)", not as
+    a miss
+
+  Conflicted: the D-4 case.
+
+  The summary would be counts, bytes to download, and an estimated run time for
+  the frontier from estimates.rs. That data is already kept for queue
+  priorities.
+
+  Points to watch
+
+  1. Use the engine; don't write a second walker. The lookup order across
+     stores, trusted keys, netbuild pins, demand, remakes and placement are all
+     subtle. A separate implementation would drift, and then status would show
+     something different from what build does. Instead, add a dry mode to the
+     engine. It also gives a good fuzz property: for every node status calls
+     known, a following xin build gets it from the same source (here, glue,
+     download or remake).
+  2. Strictly read-only. Today's code writes in several places:
+     - pin_netbuilds changes the lock file.
+     - Hits in an attached store get glued into the project store.
+     - Literals are committed.
+     - Ingest commits sources.
+     - Every build is a snapshot.
+
+     Status must skip all of these: hash sources without committing them, leave
+     the lock alone, and take no snapshot. Hashing large sources is the one cost
+     that can't be avoided.
+  3. Nix nodes resolve eagerly and might need nix build. Status should only use
+     what's pinned, and call the rest unknown.
+  4. An optional "likely" column. Behind a miss, status can't know anything. But
+     the snapshot history knows what that job produced last time. Something
+     like "1 must run; if it produces the same outputs as last time, the 40
+     nodes behind it are hits" captures the common "I only changed a comment"
+     case. It must be clearly labelled as a guess.
+  5. The name. It takes exactly the same arguments as build (export, targets,
+     stores, remotes) and answers "what would build do". The project already
+     uses -n for that elsewhere (gc, forget, nix archive). So I'd make it xin 
+     build -n, and keep xin status for a broader overview of the project later:
+     conflicts, failed jobs, how stale xin.json is. If you prefer xin status 
+     <export> as the entry point, it can call the same code.
+
+  Do you want me to write this up as a decision in docs/design.md (and Part V of
+  the resolution spec) first, or go straight to the dry mode in the engine?
+
+✻ Churned for 58s · done 11:39 AM
+
+❯ glue should show in which attached store. -n is fine, I suppose. Write up the 
+  decision, commit, then implement                                              
+
+  Ran 3 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● First I'll read the engine so the decision describes what will actually be
+  built.
+
+  Ran 6 shell commands (ctrl+o to expand)
+
+● Reading the rest of the evaluator (transfers and leaves), to find where a dry
+  mode has to step in before a store gets written.
+
+  Searched for 1 pattern, listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● I'm still reading the engine to settle on a read-only dry mode with an overlay
+  for planned changes. Next I'll check how the CLI build gets its graph before
+  writing the decision. · summary
+
+  Searched for 3 patterns, ran 4 shell commands (ctrl+o to expand)
+
+● Still in the engine. One more look, at how Nix and fetch leaves use their
+  pins; then I'll write the decision.
+
+  Listed 1 directory (ctrl+o to expand)
+
+● I've read enough of the engine. Writing the decision now.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(cat >> docs/design.md <<'EOF'…)
+  ⎿  Working copy changes:
+     M docs/design.md
+     M docs/resolution-spec.md
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +39
+      4599    --include-manifests`, an object replaced by glue, and stale
+             references; gluing over a kept
+      4600    manifest removes it (a stub reads its manifest from the oth
+            er store).
+      4601  - Q-23, placement of demanded bytes: decided and implemented
+            (where their producer is placed).
+      4602 +                                                             
+      4603 +**D-147. `xin build -n`: what a build would do, without doing
+           + it** (decided). We can evaluate a                           
+      4604 +graph (`xin eval`, which writes `xin.json`) and build it, but
+           + we can't ask what a build of an                             
+      4605 +export would take: what is here already, what comes from an a
+           +ttached store, what from a                                   
+      4606 +remote, what has to run. Only part of that can be known. Behi
+           +nd the first job that has to                                 
+      4607 +run, every IH waits for that job's outputs, so the rest is un
+           +known until it runs.                                         
+      4608 +- **`xin build -n [targets…]`** takes the same targets as `xi
+           +n build`. It reads the graph                                 
+      4609 +  file (`xin.json`, or `--file`) and doesn't run the graph pr
+           +ogram, as that may build                                     
+      4610 +  (`await xin.read…`). A program newer than its `xin.json` ge
+           +ts a warning: run `xin eval`                                 
+      4611 +  first. `xin watch` and `xin check` have no `-n`.           
+      4612 +- **The real evaluator, dry** (`Context::plan`): the waves, s
+           +tore tiers, trusted keys,                                    
+      4613 +  netbuild pins, demand, probes and remakes are those of `xin
+           + build` (D-146), so the plan                                 
+      4614 +  can't drift from what a build does. Only the effects are re
+           +placed:                                                      
+      4615 +  - a build that misses doesn't run: it is `would run`; what 
+           +needs it is `unknown`, and says                              
+      4616 +    which of those jobs it waits for;                        
+      4617 +  - a demanded object isn't glued, downloaded or made again: 
+           +the plan records where it would                              
+      4618 +    come from (glue from attached store *name*, download from
+           + remote *name* with its size, the                            
+      4619 +    job run again), and the evaluation goes on as if it were 
+           +here. A job run again is assumed                             
+      4620 +    to give its known outputs (D-93: jobs are deterministic);
+      4621 +  - leaves: ingests are hashed through the stat cache, which 
+           +isn't written, and their sources                             
+      4622 +    aren't copied. Literals are hashed and not committed. A r
+           +eference is hashed and compared                              
+      4623 +    with its pin. A Nix node is known from its pin (a local f
+           +lake's source is still asked of                              
+      4624 +    Nix, which builds nothing for that); unpinned, it is `wou
+           +ld resolve`, and what needs it is                            
+      4625 +    unknown. A pinned fetch is known from a realisation in an
+           +y tier, as when lazy (D-146);                                
+      4626 +    else, and when unpinned, it is `would fetch`.            
+      4627 +- **Nothing is written**: no store object, glue, recipe, real
+           +isation or claim, no lock file,                              
+      4628 +  no snapshot, no result view, no stat or estimates cache. Re
+           +motes are only asked (lookups);                              
+      4629 +  nothing is downloaded.                                     
+      4630 +- **What it says:** a line per node that would do something (
+           +glue, download, run again, run,                              
+      4631 +  fetch, resolve), and per node that would fail or is blocked
+           + by a conflict (D-4: conflicts                               
+      4632 +  show here too). Then a summary: how many nodes are here, gl
+           +ued from each attached store,                                
+      4633 +  downloaded from each remote (with bytes), run again, known 
+           +and not needed, would run (with                              
+      4634 +  the time they took before, where known), unknown. Remotes t
+           +hat were down are named: what                                
+      4635 +  they might have had counts as `would run`, as in a build (D
+           +-47).                                                        
+      4636 +- **Exit code:** 0 when nothing would run or be fetched, 1 wh
+           +en a node would fail or is                                   
+      4637 +  blocked, 2 otherwise. A script can then ask "is this export
+           + up to date?".                                               
+      4638 +- **Its check** (simulator): for every node the plan calls kn
+           +own, a following build settles it                            
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated docs/resolution-spec.md +4
+      458    builder copies what the outputs refer to into the target and
+            glues them home, as the
+      459    sandbox does. P-1: a cached or built job whose status names
+           an attached store has its
+      460    bytes there.
+      461 +- **A dry run** (D-147, `Context::plan`): the same engine; a m
+          +iss isn't run but settles as                                  
+      462 +  `would run`, and demanded objects are recorded where they wo
+          +uld come from instead of being                                
+      463 +  glued, downloaded or made again. The simulator checks the pl
+          +an against the build that                                     
+      464 +  follows it in the same world.                               
+      465  - **Not covered yet:** ingest and Nix leaves, unpinned fetches
+            changing upstream between
+      466    runs of a version, netbuilds, fork hosts, checks (D-93), int
+           errupt and drain.
+      467 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Committed the decision (D-147). Now implementing; first a check of the store
+  calls the dry mode must avoid.
+
+  Searched for 3 patterns, ran 3 shell commands (ctrl+o to expand)
+
+● Next I'll write the code in this order: store helpers, Nix pins, then the
+  engine's dry mode, then the CLI.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Store helpers first:
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/ingest.rs'…)
+  ⎿  Updated xin/xin-store/src/ingest.rs +10
+      387          Ok((oh, how))
+      388      }
+      389 
+      390 +    /// What [`Self::ingest_from`] would give `src`, for a dry
+          + run (D-147): its OH, hashed with                             
+      391 +    /// the help of the stat cache (only files whose stat chan
+          +ged are read), and whether it is                              
+      392 +    /// unchanged since the last ingest of this path. Nothing 
+          +is written, the cache neither.                                
+      393 +    pub fn ingest_hash(&self, src: &Path) -> Result<(Oh, bool)
+          +> {                                                           
+      394 +        let src = fs::canonicalize(src).pass()?;              
+      395 +        let (cached_oh, cached_files) = read_stat_cache(&self.
+          +ingest_cache_path(&src));                                     
+      396 +        let oh = scan(&src, &cached_files)?.node.oh();        
+      397 +        Ok((oh, cached_oh == Some(oh)))                       
+      398 +    }                                                         
+      399 +                                                              
+      400      /// The stat cache file of the (canonical) source path `sr
+           c`.
+      401      fn ingest_cache_path(&self, src: &Path) -> PathBuf {
+      402          let key = Digest::of(src.as_os_str().as_bytes()).to_he
+           x();
+  ⎿  Updated xin/xin-store/src/reference.rs +24 -2
+      249          src: &Path,
+      250          pin: Option<&Oh>,
+      251      ) -> Result<std::result::Result<(Oh, Referenced), RefChang
+           ed>> {
+      252 +        self.reference_inner(src, pin, true)                  
+      253 +    }                                                         
+      254 +                                                              
+      255 +    /// What [`Self::reference`] would say, for a dry run (D-1
+          +47): the source hashed with the                               
+      256 +    /// help of the stat cache and compared with `pin`. Nothin
+          +g is written, the cache neither.                              
+      257 +    pub fn reference_hash(                                    
+      258 +        &self,                                                
+      259 +        src: &Path,                                           
+      260 +        pin: Option<&Oh>,                                     
+      261 +    ) -> Result<std::result::Result<(Oh, Referenced), RefChang
+          +ed>> {                                                        
+      262 +        self.reference_inner(src, pin, false)                 
+      263 +    }                                                         
+      264 +                                                              
+      265 +    fn reference_inner(                                       
+      266 +        &self,                                                
+      267 +        src: &Path,                                           
+      268 +        pin: Option<&Oh>,                                     
+      269 +        write: bool,                                          
+      270 +    ) -> Result<std::result::Result<(Oh, Referenced), RefChang
+          +ed>> {                                                        
+      271          if self.header().shared {
+      272              return Err(Report::new(StoreError::Invalid(format!
+           (
+      273                  "{}: a shared store can't hold references: it 
+           must hold its data itself (use ingest)",
+     ...
+      287              let known = (cached_oh == Some(*p)).then_some(&pre
+           v);
+      288              return Ok(Err(RefChanged::new(&src, *p, &scan, kno
+           wn)));
+      289          }
+      271 -        self.add_reference(&src, &scan)?;                     
+      272 -        if cached_oh != Some(oh) || !scan.read.is_empty() {   
+      290 +        if !write {                                           
+      291 +        } else if let Some(_) = Some(()) {                    
+      292 +            self.add_reference(&src, &scan)?;                 
+      293 +        }                                                     
+      294 +        if write && (cached_oh != Some(oh) || !scan.read.is_em
+          +pty()) {                                                      
+      295              let files = still_current(&src, scan.files);
+      296              self.write_cache_entry(&cache_path, &stat_cache_va
+           lue(&src, oh, &files).pretty())?;
+      297          }
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-store/src/reference.rs'…)
+  ⎿  xin/xin-sandbox/src/nix/run.rs:132:pub(crate) fn flake_metadata(
+     xin/xin-sandbox/src/nix/mod.rs:208:    pub fn is_local(&self) -> bool
+     {
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-store/src/reference.rs +1 -2
+      287              let known = (cached_oh == Some(*p)).then_some(&pre
+           v);
+      288              return Ok(Err(RefChanged::new(&src, *p, &scan, kno
+           wn)));
+      289          }
+      290 -        if !write {                                           
+      291 -        } else if let Some(_) = Some(()) {                    
+      290 +        if write {                                            
+      291              self.add_reference(&src, &scan)?;
+      292          }
+      293          if write && (cached_oh != Some(oh) || !scan.read.is_em
+           pty()) {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-sandbox/src/nix/mod.rs'…)
+  ⎿  Updated xin/xin-sandbox/src/nix/mod.rs +28
+      480      Ok(resolved)
+      481  }
+      482 
+      483 +/// What [`resolve`] would give, for a dry run (D-147): the pi
+          +nned paths, if the pin holds,                                 
+      484 +/// without building, importing or pinning anything. A local f
+          +lake's source (and its                                        
+      485 +/// overrides) is still asked of Nix, which builds nothing for
+          + that. `None`: it would be                                    
+      486 +/// resolved (no pin, or a local flake that changed).         
+      487 +pub fn planned(lock: &LockFile, spec: &NixSpec) -> Result<Opti
+          +on<Vec<NixPath>>> {                                           
+      488 +    let Some(p) = lock.get(&spec.value()).map(|e| parse_pin(&e
+          +.pin)).transpose()? else {                                    
+      489 +        return Ok(None);                                      
+      490 +    };                                                        
+      491 +    if !spec.is_local() {                                     
+      492 +        return Ok(Some(p.paths));                             
+      493 +    }                                                         
+      494 +    let (_, nar_hash) = run::flake_metadata(spec.dir.as_deref(
+          +), &spec.flake, false)?;                                      
+      495 +    let mut overrides = BTreeMap::new();                      
+      496 +    for (path, r) in &spec.overrides {                        
+      497 +        let (locked, _) = run::flake_metadata(spec.dir.as_dere
+          +f(), r, !is_local_ref(r))?;                                   
+      498 +        overrides.insert(path.clone(), locked);               
+      499 +    }                                                         
+      500 +    Ok((p.source_nar_hash == nar_hash && p.overrides == overri
+          +des).then_some(p.paths))                                      
+      501 +}                                                             
+      502 +                                                              
+      503 +/// What [`resolve_expr`] would give, for a dry run (D-147): t
+          +he pinned paths. `None`: it                                   
+      504 +/// would be evaluated.                                       
+      505 +pub fn planned_expr(lock: &LockFile, spec: &ExprSpec) -> Resul
+          +t<Option<Vec<NixPath>>> {                                     
+      506 +    lock.get(&spec.value())                                   
+      507 +        .map(|e| parse_paths(&e.pin))                         
+      508 +        .transpose()                                          
+      509 +}                                                             
+      510 +                                                              
+      511  /// A flake node's pin in `xin.lock`.
+      512  #[derive(Serialize, Deserialize)]
+      513  struct Pin {
+
+● Now the engine side. First the plan's own module:
+
+● Write(xin/xin-graph/src/eval/plan.rs)
+  ⎿  Wrote 148 lines to xin/xin-graph/src/eval/plan.rs
+      1 //! A dry run (D-147, `xin build -n`): the evaluator as it is, wi
+        th its effects replaced. A build
+      2 //! that misses doesn't run, and what needs it is unknown; a dema
+        nded object isn't glued,
+      3 //! downloaded or made again, but [`Plan`] notes where it would c
+        ome from and counts it as
+      4 //! here from then on, so the evaluation goes on as a build's wou
+        ld. Nothing is written.
+      5 
+      6 use std::collections::{BTreeMap, BTreeSet, HashSet};
+     … +142 lines (ctrl+o to expand)
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/plan.rs'…)
+  ⎿  Updated xin/xin-graph/src/eval/plan.rs +2 -3
+      89          if !ohs.iter().all(|o| s.has_object(o)) {
+      90              continue;
+      91          }
+      92 +        // Its closure is there too: references are committed f
+         +irst (resolution spec, A-1).                                   
+      93          let closure = s.closure(ohs.iter().copied()).pass()?;
+      93 -        if closure.iter().all(|o| s.has_object(o)) {           
+      94 -            return Ok(Some((name.clone(), closure)));          
+      95 -        }                                                      
+      94 +        return Ok(Some((name.clone(), closure)));              
+      95      }
+      96      Ok(None)
+      97  }
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/mod.rs'…)
+  ⎿  22:pub use eval::{
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +38
+      17  mod estimates;
+      18  mod leaf;
+      19  mod lookup;
+      20 +mod plan;                                                      
+      21  mod run;
+      22  mod transfers;
+      23 
+     ...
+      36 
+      37  pub use build::describe_failure;
+      38  pub use check::{CHECKED_COLD, Check, CheckJob};
+      39 +pub use plan::{Plan, Source};                                  
+      40 
+      41  use crate::format::{FormatError, Graph};
+      42  use crate::hosts::HostEvent;
+     ...
+      142          now: BTreeMap<String, String>,
+      143          record: Option<String>,
+      144      },
+      145 +    /// A dry run (D-147): what would be done for it; what nee
+          +ds it is [`Status::Unknown`].                                 
+      146 +    /// `ih` if it has one.                                   
+      147 +    Planned {                                                 
+      148 +        ih: Option<Ih>,                                       
+      149 +        what: Planned,                                        
+      150 +    },                                                        
+      151 +    /// A dry run (D-147): unknown until the nodes in `behind`
+          + were done ([`Status::Planned`]).                             
+      152 +    Unknown {                                                 
+      153 +        behind: BTreeSet<String>,                             
+      154 +    },                                                        
+      155      /// A dependency did not succeed.
+      156      Skipped {
+      157          because: String,
+     ...
+      217              Status::Differs { .. } => "differs",
+      218              Status::Skipped { .. } => "skipped",
+      219              Status::Superseded { .. } => "superseded",
+      220 +            Status::Planned { what, .. } => what.state(),     
+      221 +            Status::Unknown { .. } => "unknown",              
+      222          }
+      223      }
+      224  }
+      225 
+      226 +/// What a dry run (D-147) says would be done for a node.     
+     … +32 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the engine changes: absent, known_fetch, the build start, fetches, hosts
+  and lock saving.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/lib.rs'…)
+  ⎿  Updated xin/xin-graph/src/lib.rs +2 -1
+      20  }
+      21 
+      22  pub use eval::{
+      23 -    Check, CheckJob, Context, EvalError, Evaluation, Load, Stat
+         -us, Task, evaluate, evaluate_with,                             
+      23 +    Check, CheckJob, Context, EvalError, Evaluation, Load, Plan
+         +, Planned, Source, Status, Task,                               
+      24 +    evaluate, evaluate_with,                                   
+      25  };
+      26  pub use format::{
+      27      BuildNode, Cpus, Export, FormatError, Graph, InputExpr, Lea
+          f, Needs, Node, RefExpr, RemoteDecl,
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +86 -26
+      219  fn absent<'a>(cx: &Context, ohs: impl Iterator<Item = &'a Oh>)
+            -> EvalResult<BTreeSet<Oh>> {
+      220      let mut out = BTreeSet::new();
+      221      for oh in ohs {
+      222 -        if !cx.store.available(oh)                            
+      223 -            && cx                                             
+      224 -                .store                                        
+      225 -                .glue_from_attached(cx.attached, oh)          
+      226 -                .pass()?                                      
+      227 -                .is_none()                                    
+      228 -        {                                                     
+      222 +        if cx.available(oh) {                                 
+      223 +            continue;                                         
+      224 +        }                                                     
+      225 +        // A dry run notes the glue instead (D-147).          
+      226 +        let glued = match cx.plan {                           
+      227 +            Some(plan) => super::plan::glue_from_attached(cx, 
+          +plan, oh)?,                                                   
+      228 +            None => cx.store.glue_from_attached(cx.attached, o
+          +h).pass()?,                                                   
+      229 +        };                                                    
+      230 +        if glued.is_none() {                                  
+      231              out.insert(*oh);
+      232          }
+      233      }
+     ...
+      242      }
+      243  }
+      244 
+      243 -/// Hand a version's evaluation to `done`, after saving the lo
+          -ck file, with the lock keys its                               
+      244 -/// jobs used (D-100).                                        
+      245 +/// Hand a version's evaluation to `done`, after saving the lo
+          +ck file (not in a dry run,                                    
+      246 +/// D-147), with the lock keys its jobs used (D-100).         
+      247  fn deliver(
+      248 +    cx: &Context,                                             
+      249      lock: &mut LockFile,
+      250      done: &mut dyn FnMut(&Version, Evaluation) -> EvalResult<(
+           )>,
+      251      version: &Version,
+      252      mut e: Evaluation,
+      253  ) -> EvalResult<()> {
+      254      e.lock_used = lock.used().clone();
+      252 -    lock.save().pass()?;                                      
+      255 +    if cx.plan.is_none() {                                    
+      256 +        lock.save().pass()?;                                  
+     … +198 lines (ctrl+o to expand)
+
+● Now run.rs, transfers.rs, lookup.rs and the skip rule in deps.rs:
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+     use std::sync::Arc;
+     use petgraph::Direction::Incoming;
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/run.rs +3 -4
+      143      /// aren't all here is `known` (D-146).
+      144      pub(super) fn evaluation(
+      145          &self,
+      146 -        store: &Store,                                        
+      147 -        attached: &[(String, Store)],                         
+      146 +        cx: &Context,                                         
+      147          transfers: &mut Transfers,
+      148          superseded: bool,
+      149      ) -> Evaluation {
+     ...
+      163                              outputs,
+      164                              from,
+      165                              into,
+      167 -                        } if !outputs.values().all(|oh| store.
+          -available(oh)) => Status::Known {                             
+      166 +                        } if !outputs.values().all(|oh| cx.ava
+          +ilable(oh)) => Status::Known {                                
+      167                              ih,
+      168                              outputs,
+      169                              from,
+     ...
+      177                              from,
+      178                              into: Some(name),
+      179                          } => {
+      181 -                            let there = attached.iter().any(|(
+          -n, s)| {                                                      
+      180 +                            let there = cx.attached.iter().any
+          +(|(n, s)| {                                                   
+      181                                  *n == name && outputs.values()
+           .all(|oh| s.has_object(oh))
+      182                              });
+      183                              Status::Cached {
+  ⎿  Updated xin/xin-graph/src/eval/transfers.rs +62 -5
+      102      /// Objects a remake should have made and didn't, this ver
+           sion: why. A job that needs one
+      103      /// later fails at once (resolution spec, O-1): the remake
+            isn't tried again.
+      104      unmade: HashMap<Oh, String>,
+      105 +    /// What the remotes' lookup answers said of each object: 
+          +its size and references. A dry                                
+      106 +    /// run (D-147) plans a download's closure and size with i
+          +t.                                                            
+      107 +    infos: HashMap<Oh, (u64, Vec<Oh>)>,                       
+      108  }
+      109 
+      110  impl Transfers {
+     ...
+      129              making: HashMap::new(),
+      130              to_make: Vec::new(),
+      131              unmade: HashMap::new(),
+      132 +            infos: HashMap::new(),                            
+      133          }
+      134      }
+      135 
+     ...
+      178                  todo.extend(info.refs.iter().copied());
+      179              }
+      180          }
+      177 -        for oh in answer.objects.keys() {                     
+      181 +        for (oh, info) in &answer.objects {                   
+      182              self.announced(*oh, remote);
+      183 +            self.infos                                        
+      184 +                .entry(*oh)                                   
+      185 +                .or_insert_with(|| (info.size, info.refs.clone
+          +()));                                                         
+      186          }
+      187      }
+      188 
+     ...
+      482          tx: &mpsc::Sender<Done>,
+      483      ) -> Vec<super::engine::TaskFn<'a>> {
+      484          let mut tasks: Vec<super::engine::TaskFn<'a>> = vec![]
+           ;
+      485 +        if let Some(plan) = cx.plan {                         
+      486 +            return self.plan_downloads(cx, plan, tx);         
+      487 +        }                                                     
+      488          for (i, remote) in cx.remotes.iter().enumerate() {
+      489              while self.running[i] < DOWNLOAD_SLOTS
+      490                  && let Some(oh) = self.queues[i].pop_front()
+     ...
+      539          tasks
+      540      }
+      541 
+     … +83 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/lookup.rs +18 -9
+      112                     from: Option<String>,
+      113                     into: Option<String>|
+      114       -> Hit {
+      115 -        let into = if outputs.values().all(|oh| cx.store.avail
+          -able(oh)) {                                                   
+      115 +        let into = if outputs.values().all(|oh| cx.available(o
+          +h)) {                                                         
+      116              // Glued in from where it is placed (downloaded th
+           ere before, Q-23).
+      117              into.or_else(|| {
+      118                  let name = r.store.as_ref()?;
+     ...
+      151                  _ if r.trace && !traced(cx.store, &r.ih)? => N
+           one,
+      152                  Some(real) if local_hit(&r.ih) => hit(&r, real
+           .outputs.clone(), None, None),
+      153                  _ if elsewhere.contains(&r.ih) => {
+      154 -                    match cx                                  
+      155 -                        .store                                
+      156 -                        .lookup_attached(cx.attached, &r.ih, |
+          -o| o.keys().eq(r.job.outputs.iter()))                         
+      157 -                        .pass()?                              
+      158 -                    {                                         
+      154 +                    let fit = |o: &BTreeMap<String, xin_store:
+          +:Oh>| o.keys().eq(r.job.outputs.iter());                      
+      155 +                    let found = match cx.plan {               
+      156 +                        Some(plan) => super::plan::lookup_atta
+          +ched(cx, plan, &r.ih, fit)?,                                  
+      157 +                        None => cx.store.lookup_attached(cx.at
+          +tached, &r.ih, fit).pass()?,                                  
+      158 +                    };                                        
+      159 +                    match found {                             
+      160                          AttachedHit::Glued { from, outputs } =
+           > {
+      160 -                            cx.store.put_recipe(&r.identity())
+          -.pass()?;                                                     
+      161 +                            put_recipe(cx, &r)?;              
+      162                              hit(&r, outputs, Some(from.clone()
+           ), Some(from))
+      163                          }
+      164                          // The attached store's GC took the by
+           tes, not the realisation (D-146).
+      165                          AttachedHit::Known { from, outputs } =
+           > {
+      165 -                            cx.store.put_recipe(&r.identity())
+          -.pass()?;                                                     
+      166 +                            put_recipe(cx, &r)?;              
+      167                              hit(&r, outputs, Some(from), None)
+      168                          }
+      169                          AttachedHit::Blocked => Some((Status::
+           Blocked { ih: r.ih }, None)),
+     ...
+      173                  _ => match remote_hits.get(&r.ih) {
+      174                      Some((_, h)) if h.conflicted => Some((Stat
+           us::Blocked { ih: r.ih }, None)),
+      175                      Some((i, h)) if h.outputs.keys().eq(r.job.
+           outputs.iter()) => {
+      175 -                        cx.store.put_recipe(&r.identity()).pas
+          -s()?;                                                         
+      176 +                        put_recipe(cx, &r)?;                  
+      177                          let from = Some(cx.remotes[*i].name().
+           to_owned());
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +21 -3
+      123          )
+      124      }
+      125 
+      126 +    /// The status of a node whose dependencies `missing` gave
+          + nothing: unknown in a dry run                                
+      127 +    /// (D-147) if they would be done (or are unknown themselv
+          +es), else skipped.                                            
+      128 +    fn not_started(&self, missing: &[&str]) -> Status {       
+      129 +        let mut behind = BTreeSet::new();                     
+      130 +        for d in missing {                                    
+      131 +            match self.statuses.get(*d) {                     
+      132 +                Some(Status::Planned { .. }) => {             
+      133 +                    behind.insert((*d).to_owned());           
+      134 +                }                                             
+      135 +                Some(Status::Unknown { behind: b }) => behind.
+          +extend(b.iter().cloned()),                                    
+      136 +                _ => {                                        
+      137 +                    return Status::Skipped {                  
+      138 +                        because: self.why_skipped(missing),   
+      139 +                    };                                        
+      140 +                }                                             
+      141 +            }                                                 
+      142 +        }                                                     
+      143 +        Status::Unknown { behind }                            
+      144 +    }                                                         
+      145 +                                                              
+      146      /// Every dependency of `id` is done: queue it, or skip it
+            (returned) if any did not succeed.
+      147      pub(super) fn start(&mut self, id: &str) -> Option<Status>
+            {
+      148          self.begun.insert(id.to_owned());
+     ...
+      153              .filter(|d| !self.values.contains_key(*d))
+      154              .collect();
+      155          if !missing.is_empty() {
+      136 -            return Some(Status::Skipped {                     
+      137 -                because: self.why_skipped(&missing),          
+      138 -            });                                               
+      156 +            return Some(self.not_started(&missing));          
+      157          }
+      158          match node {
+      159              Node::Build(b) => {
+
+● Bash(sed -i 's/^use std::collections::{BTreeMap, HashMap, HashSet,
+      VecDeque};/use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet,
+      VecDeque};/' xin-graph/src…)
+  ⎿  220:    pub(super) fn finish(
+     221-        &mut self,
+     222-        id: String,
+     … +38 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +1 -1
+      2  //! A node starts when its dependencies are done: a build become
+         s a lookup (with its job and
+      3  //! IH), any other node a leaf to run; one whose inputs did not 
+         succeed is skipped.
+      4 
+      5 -use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};   
+      5 +use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, Vec
+        +Deque};                                                         
+      6  use std::sync::Arc;
+      7 
+      8  use petgraph::Direction::Incoming;
+
+● Now the leaves in a dry run (leaf.rs):
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/leaf.rs'…)
+  ⎿  error[E0425]: cannot find function `failed_literal` in this scope
+        --> xin-graph/src/eval/leaf.rs:412:28
+         |
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +292 -13
+       4 
+       5  use fs_err as fs;
+       6  use xin_sandbox::{ExprInput, ExprSpec, NixSpec, Ref};
+       7 -use xin_store::{LockFile, NixPath, Oh, Pass, Report, Store, Sto
+         -reError, Value, passed_as};                                    
+       7 +use xin_store::{                                               
+       8 +    Ingested, LockFile, NixPath, Oh, Pass, Report, Store, Store
+         +Error, Value, passed_as,                                       
+       9 +};                                                             
+      10 
+       9 -use super::{Context, EvalError, NodeResult, Status, failed, out
+         -};                                                             
+      11 +use super::{Context, EvalError, NodeResult, Plan, Planned, Sour
+         +ce, Status, failed, out};                                      
+      12  use crate::format::Node;
+      13 
+      14  /// The error for a `nix` node that selects several outputs of 
+          one package (`perl` gives
+     ...
+      51      node: &Node,
+      52      inputs: Option<BTreeMap<String, ExprInput>>,
+      53  ) -> NodeResult {
+      54 +    if let Some(plan) = cx.plan {                              
+      55 +        return plan_leaf(cx, plan, lock, id, node, inputs);    
+      56 +    }                                                          
+      57      match node {
+      58          Node::Ingest { path } => {
+      59              let p = cx.root.join(path);
+     ...
+      73                  return failed(format!("{} does not exist", p.di
+          splay()));
+      74              }
+      75              // Keyed by the path as written: relative to the pr
+          oject root where it is (D-62).
+      71 -            let spec = Value::object([                         
+      72 -                ("kind", Value::str("reference")),             
+      73 -                ("path", Value::bytes(path.as_os_str().as_encod
+         -ed_bytes())),                                                  
+      74 -            ]);                                                
+      75 -            let pin = lock.get(&spec).and_then(|e| match &e.pin
+         - {                                                             
+      76 -                Value::Object(m) => match m.get("oh") {        
+      77 -                    Some(Value::Str(s)) => Oh::parse(s).ok(),  
+      78 -                    _ => None,                                 
+      79 -                },                                             
+      80 -                _ => None,                                     
+      81 -            });                                                
+      76 +            let spec = reference_key(path);                    
+      77 +            let pin = reference_pin(lock, path);               
+      78              match cx.store.reference(&p, pin.as_ref()).pass()?
+          {
+      79                  Ok((oh, how)) => {
+     … +290 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/snapshot.rs'…)
+  ⎿  let cx = Context {
+                 store,
+                 sup: &self.builder,
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/snapshot.rs +2
+      248                  Value::Bool(matches!(claim, ClaimOutcome::Conf
+           lict { .. })),
+      249              ));
+      250          }
+      251 +        // A dry run (D-147) writes no snapshot.              
+      252 +        Status::Planned { .. } | Status::Unknown { .. } => {} 
+      253          Status::Placed {
+      254              ih,
+      255              outputs: o,
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +3 -2
+      409              d = match e {
+      410                  Entry::Dir(d) => d,
+      411                  Entry::File(_) => {
+      412 -                    return failed_literal(path);              
+      412 +                    let why = format!("literal file {path}: a 
+          +file is in its way");                                         
+      413 +                    return Err(StoreError::Invalid(why)).pass(
+          +);                                                            
+      414                  }
+      415              };
+      416          }
+     ...
+      434              })
+      435              .collect::<Result<Vec<_>, Report<EvalError>>>()?;
+      436          Tree::dir(entries)
+      436 -            .map_err(|e| e.change_context(xin_store::StoreErro
+          -r::Invalid(String::new())))                                   
+      437 +            .map_err(|e| StoreError::Invalid(format!("a litera
+          +l's files: {e}")))                                            
+      438              .pass()
+      439      }
+      440      Ok(tree(root)?.oh())
+
+● Bash(for f in xin-cli/src/build.rs xin-cli/src/check.rs
+      xin-graph/tests/graph.rs xin-graph/src/sim/mod.rs; do perl -0pi -e
+      's/^(\s*)(drain: (?:None|Some\([^\n]*\)),\…)
+  ⎿  11
+  ⎿  Updated xin/xin-cli/src/build.rs +2
+      322              load: None,
+      323              interrupt: Some(stop),
+      324              drain: None,
+      325 +            plan: None,                                       
+      326          };
+      327          let first = version_of(g, export)?;
+      328          // A status of its own: the build's line keeps countin
+           g the build's jobs.
+     ...
+      589          load: Some(&|l| status.load(l)),
+      590          interrupt: Some(&interrupt::INTERRUPTED),
+      591          drain: Some(&interrupt::DRAIN),
+      592 +        plan: None,                                           
+      593      };
+      594      // The snapshot first: every job then started knows where 
+           it comes from (D-53).
+      595      let (snap, _) = xin_graph::snapshot::begin(
+  ⎿  Updated xin/xin-cli/src/check.rs +1
+       999                  load: Some(&|l| status.load(l)),
+      1000                  interrupt: Some(&interrupt::INTERRUPTED),
+      1001                  drain: Some(&interrupt::DRAIN),
+      1002 +                plan: None,                                  
+      1003              };
+      1004              let version = xin_graph::eval::Version {
+      1005                  graph: std::sync::Arc::new(sc.graph.clone()),
+  ⎿  Updated xin/xin-graph/tests/graph.rs +7
+      100              load: None,
+      101              interrupt: None,
+      102              drain: None,
+      103 +            plan: None,                                       
+      104          };
+      105          let targets: Vec<String> = targets.iter().map(|s| s.to
+           _string()).collect();
+      106          let t = g.target(&targets).unwrap();
+     ...
+      1350              load: None,
+      1351              interrupt: None,
+      1352              drain: None,
+      1353 +            plan: None,                                      
+      1354          };
+      1355          let t = std::time::Instant::now();
+      1356          let mut finished = vec![];
+     ...
+      1418          load: None,
+      1419          interrupt: None,
+      1420          drain: None,
+      1421 +        plan: None,                                          
+      1422      };
+      1423      let e = evaluate_with(&cx, &ok, &[], budget.clone(), &mut
+             |_, _| {}).unwrap();
+      1424      assert!(
+     ...
+      1722          load: None,
+      1723          interrupt: None,
+      1724          drain: None,
+      1725 +        plan: None,                                          
+      1726      };
+      1727      let (feed, versions) = std::sync::mpsc::channel();
+      1728      let (events, seen) = std::sync::mpsc::channel::<String>()
+            ;
+     ...
+      2268          load: None,
+      2269          interrupt: None,
+      2270          drain: None,
+      2271 +        plan: None,                                          
+      2272      };
+      2273      let budget = Budget {
+      2274          cpus: vec![0, 1],
+     ...
+      2405          load: None,
+      2406          interrupt: Some(&interrupt),
+      2407          drain: None,
+      2408 +        plan: None,                                          
+      2409      };
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/sim/mod.rs +1
+      473              load: None,
+      474              interrupt: None,
+      475              drain: None,
+      476 +            plan: None,                                       
+      477          };
+      478          let knowable = self.knowable(store, &first.graph, &loc
+           k, attached, &tiers)?;
+      479          let mut versions = vec![];
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Engine compiles. Now the CLI side: a small hook so estimates can say how long
+  a would-run job took before, and the -n command itself.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/mod.rs'…)
+  ⎿  4:mod accessed;
+     5:mod build;
+     6:mod check;
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +18
+      407      fn next(&mut self, stop: &AtomicBool) -> Option<Version>;
+      408  }
+      409 
+      410 +/// How long each build of `ids` took the last time it (or a j
+          +ob of its group, D-53) ran, in                                
+      411 +/// milliseconds, where known: what a dry run (D-147) says a j
+          +ob that would run takes.                                      
+      412 +pub fn expected_walls(                                        
+      413 +    store: &Store,                                            
+      414 +    graph: &Graph,                                            
+      415 +    ids: &[String],                                           
+      416 +) -> BTreeMap<String, u64> {                                  
+      417 +    let learned = estimates::learn(store, graph, ids);        
+      418 +    ids.iter()                                                
+      419 +        .filter_map(|id| match graph.nodes.get(id) {          
+      420 +            Some(crate::format::Node::Build(b)) => {          
+      421 +                Some((id.clone(), learned.get(id, &b.group(id)
+          +)?.wall_ms?))                                                 
+      422 +            }                                                 
+      423 +            _ => None,                                        
+      424 +        })                                                    
+      425 +        .collect()                                            
+      426 +}                                                             
+      427 +                                                              
+      428  /// [`evaluate_with`] the resources of this machine.
+      429  pub fn evaluate(
+      430      cx: &Context,
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +3 -2
+      281                  Err(e) => failed(e.to_string()),
+      282              }
+      283          }
+      284 -        Node::Fetch(spec) => plan_fetch(cx, plan, lock, spec),
+      284 +        Node::Fetch(spec) => plan_fetch(cx, plan, lock, id, sp
+          +ec),                                                          
+      285          Node::Build(_) => unreachable!("builds are not leaves"
+           ),
+      286      }
+      287  }
+     ...
+      304      cx: &Context,
+      305      plan: &Plan,
+      306      lock: &LockFile,
+      307 +    id: &str,                                                 
+      308      spec: &xin_sandbox::fetch::FetchSpec,
+      309  ) -> NodeResult {
+      310      let would = |ih| {
+     ...
+      381      match mine {
+      382          // Known here, its bytes gone: downloaded again from u
+           pstream, checked against its pin.
+      383          Some(oh) => {
+      383 -            plan.bring([oh], &Source::Again(String::new()));  
+      384 +            plan.bring([oh], &Source::Again(id.to_owned()));  
+      385              fetched(oh, None, None)
+      386          }
+      387          None => would(Some(ih)),
+  ⎿  Updated xin/xin-cli/src/build.rs +12 -1
+      55      quiet: bool,
+      56      /// Run the graph program under Python's profiler: show whe
+          re its time went, and write
+      57      /// the statistics to `.xin/profile.pstats`.
+      58 -    #[arg(long)]                                               
+      58 +    #[arg(long, conflicts_with = "dry_run")]                   
+      59      profile: bool,
+      60 +    /// Only say what the build would do (D-147), from the grap
+         +h `xin eval` wrote: what is                                    
+      61 +    /// here, what would be glued from which store or downloade
+         +d from which remote, what                                      
+      62 +    /// would run, and what is unknown until that ran. Runs not
+         +hing and writes nothing. Exit                                  
+      63 +    /// code 0: nothing would run, 1: something would fail, 2: 
+         +something would run.                                           
+      64 +    #[arg(short = 'n', long)]                                  
+      65 +    dry_run: bool,                                             
+      66  }
+      67 
+      68  /// `xin watch`'s arguments.
+     ...
+      86  /// `xin build`.
+      87  pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool)
+          -> Res<ExitCode> {
+      88      let budget = xin_graph::Budget::detect().limited(a.cores, a
+          .memory);
+      89 +    if a.dry_run {                                             
+      90 +        return crate::plan::plan(cx, a.file.as_deref(), &a.targ
+         +ets, budget);                                                  
+      91 +    }                                                          
+      92      let how = How {
+      93          watching: false,
+      94          quiet: a.quiet,
+     ...
+      1154                  &format!("{id}: the network gave other conten
+            t than its pin"),
+      1155              ),
+      1156              Status::Superseded { .. } => return None,
+      1157 +            // Only a dry run (`xin build -n`, D-147) has the
+           +se; it says them itself.                                     
+      1158 +            Status::Planned { .. } | Status::Unknown { .. } =
+           +> status(st.state(), id),                                    
+      1159          })
+      1160      }
+      1161 
+
+● Writing the -n command:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat >> xin-graph/src/world.rs <<'EOF'…)
+  ⎿  [dependencies]
+     clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
+     clap_complete = { version = "4.6.12", features = ["unstable-dynamic"]
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/world.rs +19
+      70  pub fn tiers(remotes: &[Remote]) -> Vec<&dyn RemoteTier> {
+      71      remotes.iter().map(|r| r as &dyn RemoteTier).collect()
+      72  }
+      73 +                                                               
+      74 +/// The builder of a dry run (D-147): the engine never asks it 
+         +to run anything.                                               
+      75 +pub struct Dry;                                                
+      76 +                                                               
+      77 +impl Builder for Dry {                                         
+      78 +    fn run_build_into(                                         
+      79 +        &self,                                                 
+      80 +        _: &Store,                                             
+      81 +        _: &Store,                                             
+      82 +        job: &BuildJob,                                        
+      83 +        _: &Hints,                                             
+      84 +    ) -> Result<Outcome, Report<ExecError>> {                  
+      85 +        unreachable!("a dry run runs no build ({})", job.recipe
+         +())                                                            
+      86 +    }                                                          
+      87 +                                                               
+      88 +    fn supervisor(&self) -> Option<&Supervisor> {              
+      89 +        None                                                   
+      90 +    }                                                          
+      91 +}                                                              
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/world.rs'…)
+  ⎿  xin-py/src/lib.rs:47:pub const PROGRAM: &str = "xinfile.py";
+     13:pub(crate) const LOCK: &str = "xin.lock";
+  ⎿  Updated xin/xin-graph/src/world.rs +2 -2
+      79          &self,
+      80          _: &Store,
+      81          _: &Store,
+      82 -        job: &BuildJob,                                        
+      82 +        _: &BuildJob,                                          
+      83          _: &Hints,
+      84      ) -> Result<Outcome, Report<ExecError>> {
+      85 -        unreachable!("a dry run runs no build ({})", job.recipe
+         -())                                                            
+      85 +        unreachable!("a dry run runs no build")                
+      86      }
+      87 
+      88      fn supervisor(&self) -> Option<&Supervisor> {
+  ⎿  Updated xin/xin-cli/Cargo.toml +1
+      12  fs-err.workspace = true
+      13  jiff.workspace = true
+      14  petgraph = { version = "0.8", default-features = false, feature
+          s = ["graphmap", "std"] }
+      15 +tempfile.workspace = true                                      
+      16  xin-graph = { version = "0.1.0", path = "../xin-graph" }
+      17  xin-py = { version = "0.1.0", path = "../xin-py" }
+      18  xin-remote = { version = "0.1.0", path = "../xin-remote" }
+  ⎿  Updated xin/xin-cli/src/main.rs +1
+      14  mod keys;
+      15  mod lock;
+      16  mod log;
+      17 +mod plan;                                                      
+      18  mod program;
+      19  mod remote;
+      20  mod snapshot;
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Write(xin/xin-cli/src/plan.rs)
+  ⎿  Wrote 446 lines to xin/xin-cli/src/plan.rs
+       1 //! `xin build -n` (D-147): what a build of the graph `xin eval`
+          wrote would do, without doing
+       2 //! it. The evaluator runs dry (`Context::plan`): nothing runs, 
+         nothing is written.
+       3 
+       4 use std::collections::{BTreeMap, BTreeSet};
+       5 use std::path::{Path, PathBuf};
+       6 use std::process::ExitCode;
+       7 use std::sync::Arc;
+       8 use std::time::Duration;
+     … +438 lines (ctrl+o to expand)
+
+● Bash(sed -i 's/        return crate::plan::plan(cx, a.file.as_deref(),
+      &a.targets, budget);/        return crate::plan::plan(cx,
+      a.file.as_deref(), \&a.targets, budg…)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      87  pub(crate) fn build(cx: &Ctx, a: BuildArgs, show_status: bool)
+          -> Res<ExitCode> {
+      88      let budget = xin_graph::Budget::detect().limited(a.cores, a
+          .memory);
+      89      if a.dry_run {
+      90 -        return crate::plan::plan(cx, a.file.as_deref(), &a.targ
+         -ets, budget);                                                  
+      90 +        return crate::plan::plan(cx, a.file.as_deref(), &a.targ
+         +ets, budget, a.quiet);                                         
+      91      }
+      92      let how = How {
+      93          watching: false,
+
+● It builds. Trying it on an example project:
+
+  Ran 5 shell commands · 2 failed (ctrl+o to expand)
+
+● Works on a fresh project. Now a real build, then -n again:
+  Ran 1 shell command (ctrl+o to expand)
+
+● The dry run gives the right answers. Now checking that it really writes
+  nothing (store, lock, stat cache):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Only the process's temp-root marker changes, which every command that opens
+  the store touches. Next, the simulator check that D-147 promised. Reading the
+  simulator:
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● I'm adding the D-147 check to the simulator: each scenario run first does a
+  dry run in the same world, then compares it with what the build does.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/sim/mod.rs'…)
+  ⎿  Updated xin/xin-graph/src/sim/mod.rs +184 -1
+      24  use xin_sandbox::{BuildJob, Failure, Hints, Input, Outcome, Ref
+          , Status as BuildStatus, Usage};
+      25  use xin_store::{Digest, Ih, InitOptions, Log, Oh, Pass, Report,
+           ScanSpec, Store, StoreError};
+      26 
+      27 -use crate::eval::{Carried, EvalError, Evaluation, Script, Statu
+         -s, Version, simulate};                                         
+      27 +use crate::eval::{                                             
+      28 +    Carried, EvalError, Evaluation, Plan, Planned, Script, Sour
+         +ce, Status, Version, simulate,                                 
+      29 +};                                                             
+      30  use crate::world::{Builder, RemoteTier};
+      31  use crate::{Context, Graph};
+      32 
+     ...
+      533          Ok(out)
+      534      }
+      535 
+      536 +    /// A dry run of `first` (D-147) in the world's project st
+          +ore: what it says per node, and                               
+      537 +    /// where the objects it would bring come from. Nothing in
+          + the world changes but the                                    
+      538 +    /// remotes' logs.                                        
+      539 +    pub fn plan(                                              
+      540 +        &self,                                                
+      541 +        first: Version,                                       
+      542 +        seed: u64,                                            
+      543 +    ) -> Result<(Evaluation, BTreeMap<Oh, Source>), Report<Eva
+          +lError>> {                                                    
+      544 +        let tiers: Vec<&dyn RemoteTier> =                     
+      545 +            self.remotes.iter().map(|r| r as &dyn RemoteTier).
+          +collect();                                                    
+      546 +        let lock = self.root.join("xin.lock");                
+      547 +        let plan = Plan::new();                               
+      548 +        let cx = Context {                                    
+      549 +            store: &self.store,                               
+      550 +            sup: &crate::world::Dry,                          
+      551 +            root: &self.root,                                 
+      552 +            lock: &lock,                                      
+      553 +            attached: &self.attached,                         
+      554 +            remotes: &tiers,                                  
+      555 +            hosts: None,                                      
+      556 +            check: None,                                      
+      557 +            load: None,                                       
+      558 +            interrupt: None,                                  
+      559 +            drain: None,                                      
+      560 +            plan: Some(&plan),                                
+      561 +        };                                                    
+      562 +        let mut eval = None;                                  
+     … +163 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/sim/scenario.rs +18 -1
+      667                      }
+      668                      self.serve(&upstream, &gens, &served)
+      669                          .map_err(|e| err(n, e))?;
+      670 +                    // D-147: a dry run first, in the same wor
+          +ld, to compare with the build                                 
+      671 +                    // (one version; remotes that go down or f
+          +ail downloads it can't foresee).                              
+      672 +                    let plan = if script.versions.is_empty() {
+      673 +                        let v = Version::new(self.graph(&gens,
+          + &upstream, true)?, targets.clone());                         
+      674 +                        let p = w.plan(v, seed).map_err(|e| er
+          +r(n, e.to_string()))?;                                        
+      675 +                        forget(&w);                           
+      676 +                        let scripted = w.remotes.iter().any(|r
+          +| {                                                           
+      677 +                            let s = r.script.lock().unwrap(); 
+      678 +                            !s.down.is_empty() || s.down_from.
+          +is_some() || !s.failing.is_empty()                            
+      679 +                        });                                   
+      680 +                        (!scripted).then_some(p)              
+      681 +                    } else {                                  
+      682 +                        None                                  
+      683 +                    };                                        
+      684                      let expected = 1 + script.versions.len();
+      685                      let out = w
+      686                          .run_in(&w.store, first, script)
+      687                          .map_err(|e| err(n, e.to_string()))?;
+      674 -                    let wrong = check(&w, &out, expected);    
+      688 +                    let mut wrong = check(&w, &out, expected);
+      689 +                    if let Some((p, sources)) = &plan {       
+      690 +                        wrong.extend(super::check_plan(&w, p, 
+          +sources, &out));                                              
+      691 +                    }                                         
+      692                      if !wrong.is_empty() {
+      693                          return Err(err(n, wrong.join("; ")));
+      694                      }
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The failing case is one the plan didn't anticipate, since upstream content
+  changed and the re-download breaks before b runs. Next I'll check the fuzzer's
+  timeout. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/sim/mod.rs'…)
+  ⎿  376:fn fuzz_small_worlds() {
+     377-    let n: u64 = std::env::var("XIN_FUZZ")
+     378-        .ok()
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/sim/mod.rs +8 -1
+      706          ) && real
+      707              .get(id.as_str())
+      708              .is_some_and(|s| matches!(s, Status::Fetched { ..
+           }));
+      709 -        if !ran.contains(id) && !(fetch && fetched_again(id)) 
+          -{                                                             
+      709 +        // What it couldn't foresee: upstream changed or went,
+          + a job failed (its own status                                 
+      710 +        // says so, or that of a job that needed it).         
+      711 +        let failed_for = !real.get(id.as_str()).is_none_or(|s|
+          + s.ok())                                                      
+      712 +            || real.values().any(|s| {                        
+      713 +                matches!(s, Status::Failed { why, .. } | Statu
+          +s::Skipped { because: why }                                   
+      714 +                    if why.split(|c: char| c.is_whitespace() |
+          +| c == ',').any(|w| w == id))                                 
+      715 +            });                                               
+      716 +        if !ran.contains(id) && !(fetch && fetched_again(id)) 
+          +&& !failed_for {                                              
+      717              wrong.push(format!("D-147: {id} would run, but did
+           n't"));
+      718          }
+      719      }
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Two fuzz seeds (25 and 29) hang. I'll print their scenarios to see whether the
+  dry run is the cause.
+
+● Bash(sed -i 's|        let tmp = tempfile::tempdir().unwrap();\n        let
+      result|&|' xin-graph/tests/sim.rs && python3 - <<'EOF'
+      p='xin-graph/tests/sim.rs'…)
+  ⎿  running 1 test
+     seeds 3
+     confluent
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/tests/sim.rs +3
+      386          let text = xin_graph::sim::generate(&mut xin_graph::si
+           m::Generator::new(k));
+      387          let s = xin_graph::sim::Scenario::parse(&text)
+      388              .unwrap_or_else(|e| panic!("XIN_FUZZ_SEED={k}: doe
+           sn't parse: {e}\n{text}"));
+      389 +        if std::env::var("XIN_FUZZ_PRINT").is_ok() {          
+      390 +            eprintln!("{text}");                              
+      391 +        }                                                     
+      392          let tmp = tempfile::tempdir().unwrap();
+      393          let result = std::panic::catch_unwind(std::panic::Asse
+           rtUnwindSafe(|| s.run(tmp.path())));
+      394          match result {
+  ⎿  (timeout 5m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(cp /tmp/claude/claude-1001/s/448837561325/scratchpad/s25.scn
+      xin-graph/tests/scenarios/zz-debug.scn && (XIN_SCN=zz-debug timeout 60
+      cargo test -q -p xin-graph -…)
+  ⎿  pid 7922
+  ⎿  Created xin/xin-graph/tests/scenarios/zz-debug.scn +10
+       1 +seeds 1                                                        
+       2 +fetch f0                                                       
+       3 +fetch f1                                                       
+       4 +node n0 <- f0                                                  
+       5 +job n0 ok refs f0                                              
+       6 +node n1 <- f0 ephemeral                                        
+       7 +job n1 ok refs f0                                              
+       8 +attach a0                                                      
+       9 +fill a0                                                        
+      10 +run                                                            
+  ⎿  (timeout 2m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No debugger available, so I'll trace the engine loop to find what spins.
+
+  Read 1 file, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/sim/scenario.rs'…)
+  ⎿  138-}
+     139-
+     140:enum Step {
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/sim/scenario.rs +1
+      529          let mut served: BTreeMap<String, (usize, bool)> = BTre
+           eMap::new();
+      530          for (n, step) in &self.steps {
+      531              let n = *n;
+      532 +            if std::env::var("XIN_DBG").is_ok() { eprintln!("D
+          +BG step {n} {step:?}"); }                                     
+      533              let remote = |w: &World, name: &str| {
+      534                  w.remotes
+      535                      .iter()
+
+● Bash(sed -i 's/eprintln!("DBG step {n} {step:?}");/eprintln!("DBG step
+      {n}");/' xin-graph/src/sim/scenario.rs && (XIN_DBG=1 XIN_SCN=zz-debug
+      timeout 30 cargo test -q…)
+  ⎿        1 DBG step 5
+           1 DBG step 7
+           1 DBG step 8
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/sim/scenario.rs +1 -1
+      529          let mut served: BTreeMap<String, (usize, bool)> = BTre
+           eMap::new();
+      530          for (n, step) in &self.steps {
+      531              let n = *n;
+      532 -            if std::env::var("XIN_DBG").is_ok() { eprintln!("D
+          -BG step {n} {step:?}"); }                                     
+      532 +            if std::env::var("XIN_DBG").is_ok() { eprintln!("D
+          +BG step {n}"); }                                              
+      533              let remote = |w: &World, name: &str| {
+      534                  w.remotes
+      535                      .iter()
+  ⎿  (timeout 3m 20s)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Still chasing the fuzz hang: it's inside the fill step. The engine trace never
+  got inserted (the earlier command was killed), so I'm adding it again.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/engine.rs'…)
+  ⎿        1 DBG step 8
+           1 DBG step 9
+           1 DBG plan=false lookups=0 probing=false fetches=0 queue=0 waiti
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +1
+      329              (self.on.started)(&self.run.version, &[]);
+      330              self.run.start(self.on.progress);
+      331              loop {
+      332 +                if std::env::var("XIN_DBG").is_ok() { eprintln
+          +!("DBG plan={} lookups={} probing={} fetches={} queue={} waiti
+          +ng={} idle={} nothing_left={} done={}", self.cx.plan.is_some()
+          +, self.run.sched.lookups.len(), self.transfers.probing(), self
+          +.fetches.len(), self.queue.len(), self.transfers.waiting(), se
+          +lf.idle(), self.nothing_left(), self.run.done()); }           
+      333                  self.interrupt(&stop);
+      334                  if self.fatal.is_none() && self.interrupted.is
+           _none() && !self.draining() {
+      335                      self.queue_leaves();
+  ⎿  (timeout 3m 20s)
+
+● Found it: a deadlock in my own code. Plan::bring takes the lock and then
+  iterates a lazy iterator whose filter calls cx.available(), which takes the
+  same lock. Fix: collect before locking.
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/plan.rs'…)
+  ⎿  .
+     test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered
+      out; finished in 0.10s
+  ⎿  Updated xin/xin-graph/src/eval/plan.rs +2
+      52 
+      53      /// `ohs` would come this way, and count as here from now o
+          n.
+      54      pub(super) fn bring(&self, ohs: impl IntoIterator<Item = Oh
+          >, how: &Source) {
+      55 +        // Collected first: `ohs` may ask [`Self::has`], which 
+         +takes the lock too.                                            
+      56 +        let ohs: Vec<Oh> = ohs.into_iter().collect();          
+      57          let mut s = self.state();
+      58          for oh in ohs {
+      59              if s.here.insert(oh) {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 300 fuzz seeds pass. Now the full set of scenarios:
+
+● Bash(date; rm xin-graph/tests/scenarios/zz-debug.scn; timeout 900 cargo
+      nextest run -p xin-graph --test sim 2>&1 | tail -8)
+  ⎿  Sun Dec 20 12:07:13 PM CET 2026
+             PASS [   2.600s] ( 5/10) xin-graph::sim a_chain_of_remote_hits
+     _downloads_only_its_end
+     … +10 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-graph/tests/scenarios/zz-debug.scn -10
+       1 -seeds 1                                                        
+       2 -fetch f0                                                       
+       3 -fetch f1                                                       
+       4 -node n0 <- f0                                                  
+       5 -job n0 ok refs f0                                              
+       6 -node n1 <- f0 ephemeral                                        
+       7 -job n1 ok refs f0                                              
+       8 -attach a0                                                      
+       9 -fill a0                                                        
+      10 -run                                                            
+  ⎿  (timeout 10m)
+
+● All pass. To be sure the new check catches anything, a quick mutation: make
+  the dry run ignore attached stores in absent().
+
+  Ran 2 shell commands (ctrl+o to expand)
+● That mutation never comes up in practice: lookups glue attached hits before
+  demand ever reaches absent(). Trying a mutation that does: the dry run ignores
+  remote hits.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The check catches that. Removing my debug traces:
+
+● Bash(sed -i '/XIN_DBG/d' xin-graph/src/eval/engine.rs
+      xin-graph/src/sim/scenario.rs && python3 - <<'EOF'
+      p='xin-graph/tests/sim.rs'…)
+  ⎿  0
+     xin/xin-store/src/ingest.rs         |  10 +
+     xin/xin-store/src/reference.rs      |  25 +-
+     22 files changed, 1454 insertions(+), 67 deletions(-)
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs -1
+      329              (self.on.started)(&self.run.version, &[]);
+      330              self.run.start(self.on.progress);
+      331              loop {
+      332 -                if std::env::var("XIN_DBG").is_ok() { eprintln
+          -!("DBG plan={} lookups={} probing={} fetches={} queue={} waiti
+          -ng={} idle={} nothing_left={} done={}", self.cx.plan.is_some()
+          -, self.run.sched.lookups.len(), self.transfers.probing(), self
+          -.fetches.len(), self.queue.len(), self.transfers.waiting(), se
+          -lf.idle(), self.nothing_left(), self.run.done()); }           
+      332                  self.interrupt(&stop);
+      333                  if self.fatal.is_none() && self.interrupted.is
+           _none() && !self.draining() {
+      334                      self.queue_leaves();
+  ⎿  Updated xin/xin-graph/src/sim/scenario.rs -1
+      529          let mut served: BTreeMap<String, (usize, bool)> = BTre
+           eMap::new();
+      530          for (n, step) in &self.steps {
+      531              let n = *n;
+      532 -            if std::env::var("XIN_DBG").is_ok() { eprintln!("D
+          -BG step {n}"); }                                              
+      532              let remote = |w: &World, name: &str| {
+      533                  w.remotes
+      534                      .iter()
+  ⎿  Updated xin/xin-graph/tests/sim.rs -3
+      386          let text = xin_graph::sim::generate(&mut xin_graph::si
+           m::Generator::new(k));
+      387          let s = xin_graph::sim::Scenario::parse(&text)
+      388              .unwrap_or_else(|e| panic!("XIN_FUZZ_SEED={k}: doe
+           sn't parse: {e}\n{text}"));
+      389 -        if std::env::var("XIN_FUZZ_PRINT").is_ok() {          
+      390 -            eprintln!("{text}");                              
+      391 -        }                                                     
+      389          let tmp = tempfile::tempdir().unwrap();
+      390          let result = std::panic::catch_unwind(std::panic::Asse
+           rtUnwindSafe(|| s.run(tmp.path())));
+      391          match result {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Fine. Now tidying the CLI wording, then tests and docs.
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      p='xin-cli/src/plan.rs'…)
+  ⎿  ingest    raw/samples  (new content)
+     run       groups  (took 0.1s before)
+     run       means  (took 0.0s before)
+     … +6 lines (ctrl+o to expand)
+  ⎿  Shell cwd was reset to /project
+  ⎿  Updated xin/xin-cli/src/plan.rs +3 -5
+      109              );
+      110          }
+      111      }
+      112 +    let what: String = targets.iter().map(|t| format!(" {t}"))
+          +.collect();                                                   
+      113      println!(
+      114          "{}",
+      114 -        style::header(&format!(                               
+      115 -            "--- a build of {} would (nothing done):",        
+      116 -            target.view.trim_start_matches("results-")        
+      117 -        ))                                                    
+      115 +        style::header(&format!("--- xin build{what} would (not
+          +hing was done):"))                                            
+      116      );
+      117      for l in report.summary() {
+      118          println!("    {l}");
+     ...
+      400          }
+      401          if self.unknown > 0 {
+      402              out.push(format!(
+      405 -                "then see: {} unknown until those are done",  
+      403 +                "only then know {}, which wait for those",    
+      404                  nodes(self.unknown)
+      405              ));
+      406          }
+  ⎿  (timeout 5m)
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Read-only. Writing an end-to-end test for xin build -n:
+
+● Write(xin/xin-cli/tests/plan.rs)
+  ⎿  Wrote 87 lines to xin/xin-cli/tests/plan.rs
+       1 //! `xin build -n` (D-147): what a build would do, and that it d
+         oes nothing. Needs the sandbox
+       2 //! for the real builds it is compared with: set `XIN_SKIP_SANDB
+         OX_TESTS=1` where that's not
+       3 //! available.
+       4 
+       5 mod common;
+       6 
+       7 use std::path::Path;
+       8 
+     … +79 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Building the JSON by string surgery was fragile; I'll write the graph out in
+  full.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/plan.rs'…)
+  ⎿    stderr ───
+
+         thread 'a_dry_run_says_what_comes_from_where_and_writes_nothing' (
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/plan.rs +10 -14
+      12  /// A busybox base, `r1`, a job `lab/x` placed in the shared st
+          ore `lab`, and `y` after it.
+      13  fn project(dir: &Path, lab: &Path) {
+      14      common::project(dir, &[]);
+      15 -    let json = fs::read_to_string(dir.join("xin.json")).unwrap(
+         -);                                                             
+      16 -    let jobs = r#""lab/x": {"kind": "build", "drv": {"base": "b
+         -ase", "inputs": {"r": "r1"}, "script": "cat $in_r > f"}, "meta"
+         -: {"store": "lab"}},                                           
+      17 -"y": {"kind": "build", "drv": {"base": "base", "inputs": {"x": 
+         -"lab/x"}, "script": "cat $in_x/f > g"}}"#;                     
+      18 -    let json = json                                            
+      19 -        .replacen(                                             
+      20 -            "{\"xin\": 1, ",                                   
+      21 -            &format!(                                          
+      22 -                "{{\"xin\": 1, \"stores\": [{{\"name\": \"lab\"
+         -, \"path\": \"{}\"}}], ",                                      
+      23 -                lab.display()                                  
+      24 -            ),                                                 
+      25 -            1,                                                 
+      26 -        )                                                      
+      27 -        .replacen("}}}", &format!("}}}},\n{jobs}}}}}"), 1);    
+      15 +    let json = format!(                                        
+      16 +        r#"{{"xin": 1, "stores": [{{"name": "lab", "path": "{}"
+         +}}], "nodes": {{                                               
+      17 +"base": {{"kind": "ingest", "drv": {{"path": "base"}}}},       
+      18 +"r1": {{"kind": "ingest", "drv": {{"path": "r1"}}}},           
+      19 +"lab/x": {{"kind": "build", "drv": {{"base": "base", "inputs": 
+         +{{"r": "r1"}}, "script": "cat $in_r > f"}}, "meta": {{"store": 
+         +"lab"}}}},                                                     
+      20 +"y": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"x
+         +": "lab/x"}}, "script": "cat $in_x/f > g"}}}}                  
+      21 +}}}}"#,                                                        
+      22 +        lab.display()                                          
+      23 +    );                                                         
+      24      fs::write(dir.join("xin.json"), json).unwrap();
+      25  }
+      26 
+     ...
+      62      let o = xin(&two, &["build", "-n"]);
+      63      let t = text(&o);
+      64      assert_eq!(o.status.code(), Some(0), "{t}");
+      69 -    assert!(t.contains("    have 5 nodes here"), "{t}");       
+      65 +    assert!(t.contains("    have 4 nodes here"), "{t}");       
+      66 
+      67      // A source changes: its job runs, and what follows is unkn
+          own until then.
+      68      fs::write(two.join("r1"), "changed").unwrap();
+
+● Correct behaviour: project two never ran lab/x itself, so there's no earlier
+  time to show. Fixing the test:
+
+● Bash(sed -i 's|    assert!(t.contains("run       lab/x  (took "), "{t}");|
+      // Glued from lab, never run here: no time from before.\n
+      assert!(t.contains("run…)
+  ⎿       Summary [   0.564s] 1 test run: 1 passed, 0 skipped
+  ⎿  Updated xin/xin-cli/tests/plan.rs +2 -1
+      70      let t = text(&o);
+      71      assert_eq!(o.status.code(), Some(2), "{t}");
+      72      assert!(t.contains("ingest    r1  (new content)"), "{t}");
+      73 -    assert!(t.contains("run       lab/x  (took "), "{t}");     
+      73 +    // Glued from lab, never run here: no time from before.    
+      74 +    assert!(t.contains("run       lab/x\n"), "{t}");           
+      75      assert!(
+      76          t.contains("only then know the rest: 1 node waits for t
+          hose"),
+      77          "{t}"
+
+● Passes. Two unit tests: a hashed literal must equal the committed one, and
+  nodes behind a would-run job come out as unknown, not skipped.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -n 255,266p xin-graph/src/eval/deps.rs && python3 - <<'EOF'
+      p='xin-graph/src/eval/deps.rs'…)
+  ⎿      use crate::format::{parse, topo_order};
+         use xin_store::{Digest, Ingested, Oh};
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/deps.rs +23
+      335      }
+      336 
+      337      #[test]
+      338 +    fn behind_a_job_that_would_run_is_unknown_not_skipped() { 
+      339 +        // D-147: a dry run's miss gives no outputs; what need
+          +s it waits for it, through c.                                 
+      340 +        let mut s = sched();                                  
+      341 +        let mut seen = BTreeMap::new();                       
+      342 +        let mut progress = |id: &str, st: &Status| {          
+      343 +            seen.insert(id.to_owned(), st.clone());           
+      344 +        };                                                    
+      345 +        let would = Status::Planned {                         
+      346 +            ih: None,                                         
+      347 +            what: super::super::Planned::Run,                 
+      348 +        };                                                    
+      349 +        s.finish("a".into(), would, None, &mut progress);     
+      350 +        let (st, v) = ingested("b");                          
+      351 +        s.finish("b".into(), st, v, &mut progress);           
+      352 +        let behind = |id: &str| match &seen[id] {             
+      353 +            Status::Unknown { behind } => behind.iter().cloned
+          +().collect::<Vec<_>>(),                                       
+      354 +            s => panic!("{id}: {s:?}"),                       
+      355 +        };                                                    
+      356 +        assert_eq!(behind("c"), ["a"]);                       
+      357 +        assert_eq!(behind("d"), ["a"]);                       
+      358 +    }                                                         
+      359 +                                                              
+      360 +    #[test]                                                   
+      361      fn why_skipped_names_two_inputs_at_most() {
+      362          let mut s = sched();
+      363          for id in ["a", "b", "c"] {
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +20
+      556      let c = store.commit(&st, &xin_store::ScanSpec::default())
+           .pass()?;
+      557      Ok((c.oh, !c.already_present))
+      558  }
+      559 +                                                              
+      560 +#[cfg(test)]                                                  
+      561 +mod tests {                                                   
+      562 +    use super::*;                                             
+      563 +                                                              
+      564 +    #[test]                                                   
+      565 +    fn a_literal_is_hashed_as_it_would_be_committed() {       
+      566 +        // D-147: a dry run hashes a literal instead of writin
+          +g it.                                                         
+      567 +        let tmp = tempfile::tempdir().unwrap();               
+      568 +        let store = Store::init(&tmp.path().join("s"), Default
+          +::default()).unwrap();                                        
+      569 +        let files: BTreeMap<String, (String, bool)> = [       
+      570 +            ("run.sh".to_owned(), ("echo hi\n".to_owned(), tru
+          +e)),                                                          
+      571 +            ("conf/a/b.toml".to_owned(), ("x = 1\n".to_owned()
+          +, false)),                                                    
+      572 +            ("conf/c".to_owned(), (String::new(), false)),    
+      573 +        ]                                                     
+      574 +        .into();                                              
+      575 +        let (committed, _) = write_literal(&store, &files).unw
+          +rap();                                                        
+      576 +        assert_eq!(literal_oh(&files).unwrap(), committed);   
+      577 +    }                                                         
+      578 +}                                                             
+  ⎿  (timeout 10m)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/tests/graph.rs'…)
+  ⎿      Starting 2 tests across 3 binaries (76 tests skipped)
+             PASS [   0.004s] (1/2) xin-graph eval::deps::tests::behind_a_j
+     ob_that_would_run_is_unknown_not_skipped
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/tests/graph.rs +2
+      193          Status::Differs { .. } => "differs",
+      194          Status::Skipped { .. } => "skipped",
+      195          Status::Superseded { .. } => "superseded",
+      196 +        Status::Planned { .. } => "planned",                  
+      197 +        Status::Unknown { .. } => "unknown",                  
+      198      }
+      199  }
+      200 
+
+● Tests pass. Now docs: finalize D-147 with what was built, regenerate the CLI
+  reference, and add a user-facing how-to section.
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Bash(cat > docs/content/how-to/dry-run.md <<'EOF'
+      ---…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     docs/content/how-to/_index.md  |  1 +
+     … +4 lines (ctrl+o to expand)
+  ⎿  Created docs/content/how-to/dry-run.md +55
+       1 +---                                                            
+       2 +title: See what a build would do                               
+       3 +weight: 49                                                     
+       4 +---                                                            
+       5 +                                                               
+       6 +# See what a build would do                                    
+       7 +                                                               
+       8 +`xin build -n` says what `xin build` would do, without doing it
+         +: what is here already, what                                   
+       9 +it would glue in from which [shared store](../shared-store/), w
+         +hat it would download from                                     
+      10 +which [cache server](../cache-server/), and what would run. It 
+         +runs nothing and writes                                        
+      11 +nothing, not even the project store or `xin.lock`.             
+      12 +                                                               
+      13 +```console                                                     
+      14 +$ xin build -n                                                 
+      15 +glue      align/s1  from store lab                             
+      16 +download  index  from remote lab-server, 2.1 GiB               
+      17 +run       align/s2  (took 14m05s before)                       
+      18 +--- xin build would (nothing was done):                        
+      19 +    have 12 nodes here                                         
+      20 +    glue 3 objects from store lab                              
+      21 +    download 4 objects, 2.3 GiB, from remote lab-server        
+      22 +    run 1 job (they took 14m05s before, in all)                
+      23 +    only then know the rest: 2 nodes wait for those            
+      24 +```                                                            
+      25 +                                                               
+      26 +It takes the targets `xin build` takes: `xin build -n report` f
+         +or one export.                                                 
+      27 +                                                               
+      28 +## Why it can't say everything                                 
+      29 +                                                               
+      30 +A job's results are found by its recipe, and its recipe holds i
+         +ts inputs' results. So once a                                  
+      31 +job has to run, what comes after it is unknown until it ran: it
+         + might give what it gave                                       
+      32 +before, and everything after it is found, or something new. The
+         + last line counts those                                        
+      33 +nodes. Everything before them is certain: it is exactly what `x
+         +in build` would find.                                          
+      34 +                                                               
+      35 +## What it reads                                               
+      36 +                                                               
+      37 +It reads the graph `xin eval` wrote (`xin.json`), and doesn't r
+         +un `xinfile.py`: running the                                   
+      38 +program can build (`await xin.read…`). If the program changed a
+         +fter `xin.json` was written,                                   
+      39 +it says so; run `xin eval` first.                              
+      40 +                                                               
+     … +15 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/_index.md +1
+      43  - [Compare builds and go back to old results](history/)
+      44 
+      45  **Stores**
+      46 +- [See what a build would do](dry-run/)                        
+      47  - [Share results between projects](shared-store/)
+      48  - [Use a cache server](cache-server/)
+      49  - [Free disk space](free-space/)
+  ⎿  Updated docs/content/reference/cli.md +6
+      222            Run the graph program under Python's profiler: show
+           where its time went, and write the
+      223            statistics to `.xin/profile.pstats`
+      224 
+      225 +  -n, --dry-run                                               
+      226 +          Only say what the build would do (D-147), from the g
+          +raph `xin eval` wrote: what is here,                          
+      227 +          what would be glued from which store or downloaded f
+          +rom which remote, what would run, and                         
+      228 +          what is unknown until that ran. Runs nothing and wri
+          +tes nothing. Exit code 0: nothing                             
+      229 +          would run, 1: something would fail, 2: something wou
+          +ld run                                                        
+      230 +                                                              
+      231    -h, --help
+      232            Print help (see a summary with '-h')
+      233  ```
+
+● Now updating D-147 so it matches what was built:
+
+● Bash(python3 - <<'EOF'
+      p='docs/design.md'…)
+  ⎿  **D-147. `xin build -n`: what a build would do, without doing it** (im
+     plemented:
+     `xin-graph/src/eval/plan.rs`, `Context::plan`, `xin-cli/src/plan.rs`;
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +28 -13
+      4600    manifest removes it (a stub reads its manifest from the oth
+            er store).
+      4601  - Q-23, placement of demanded bytes: decided and implemented
+            (where their producer is placed).
+      4602 
+      4603 -**D-147. `xin build -n`: what a build would do, without doing
+           - it** (decided). We can evaluate a                           
+      4603 +**D-147. `xin build -n`: what a build would do, without doing
+           + it** (implemented:                                          
+      4604 +`xin-graph/src/eval/plan.rs`, `Context::plan`, `xin-cli/src/p
+           +lan.rs`; the tests                                           
+      4605 +`xin-cli/tests/plan.rs`, and `sim::check_plan` in every simul
+           +ator run). We can evaluate a                                 
+      4606  graph (`xin eval`, which writes `xin.json`) and build it, but
+             we can't ask what a build of an
+      4607  export would take: what is here already, what comes from an a
+            ttached store, what from a
+      4608  remote, what has to run. Only part of that can be known. Behi
+            nd the first job that has to
+     ...
+      4611    file (`xin.json`, or `--file`) and doesn't run the graph pr
+            ogram, as that may build
+      4612    (`await xin.read…`). A program newer than its `xin.json` ge
+            ts a warning: run `xin eval`
+      4613    first. `xin watch` and `xin check` have no `-n`.
+      4612 -- **The real evaluator, dry** (`Context::plan`): the waves, s
+           -tore tiers, trusted keys,                                    
+      4614 +- **The real evaluator, dry** (`Context::plan`, a `Plan`): th
+           +e waves, store tiers, trusted keys,                          
+      4615    netbuild pins, demand, probes and remakes are those of `xin
+             build` (D-146), so the plan
+      4616    can't drift from what a build does. Only the effects are re
+            placed:
+      4615 -  - a build that misses doesn't run: it is `would run`; what 
+           -needs it is `unknown`, and says                              
+      4616 -    which of those jobs it waits for;                        
+      4617 +  - a build that misses doesn't run: it is `would run` (`Stat
+           +us::Planned`); what needs it is                              
+      4618 +    `unknown` (`Status::Unknown`, with the nodes it waits for
+           +), not skipped;                                              
+      4619    - a demanded object isn't glued, downloaded or made again:
+            the plan records where it would
+      4618 -    come from (glue from attached store *name*, download from
+           - remote *name* with its size, the                            
+      4619 -    job run again), and the evaluation goes on as if it were 
+           -here. A job run again is assumed                             
+      4620 -    to give its known outputs (D-93: jobs are deterministic);
+      4620 +    come from (`Source`: glue from attached store *name*, dow
+           +nload from remote *name* with its                            
+      4621 +    size, the job run again), and from then on the plan count
+           +s it as here                                                 
+      4622 +    (`Context::available`), so the evaluation goes on as a bu
+           +ild's would. A download brings                               
+      4623 +    the closure the remote's lookup answer gave. A job run ag
+           +ain is assumed to give its known                             
+      4624 +    outputs (D-93: jobs are deterministic);                  
+      4625    - leaves: ingests are hashed through the stat cache, which
+            isn't written, and their sources
+      4626      aren't copied. Literals are hashed and not committed. A r
+            eference is hashed and compared
+      4627      with its pin. A Nix node is known from its pin (a local f
+            lake's source is still asked of
+     ...
+      4630      else, and when unpinned, it is `would fetch`.
+      4631  - **Nothing is written**: no store object, glue, recipe, real
+            isation or claim, no lock file,
+      4632    no snapshot, no result view, no stat or estimates cache. Re
+            motes are only asked (lookups);
+      4629 -  nothing is downloaded.                                     
+      4633 +  nothing is downloaded. A project without a store yet is pla
+           +nned against an empty scratch                                
+      4634 +  store, which is thrown away: `-n` creates no `.xin/store`. 
+           +Fetch servers' limits (D-121)                                
+      4635 +  don't apply: no server is asked.                           
+     … +25 lines (ctrl+o to expand)
+
+● Checking user-facing text for design refs (help text and messages shouldn't
+  cite D-n):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i 's|    /// Only say what the build would do (D-147), from the
+      graph `xin eval` wrote: what is|    /// Only say what the build would do,
+      from the graph `x…)
+  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.52
+     s
+     Modified regular file docs/content/reference/cli.md:
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      57      /// the statistics to `.xin/profile.pstats`.
+      58      #[arg(long, conflicts_with = "dry_run")]
+      59      profile: bool,
+      60 -    /// Only say what the build would do (D-147), from the grap
+         -h `xin eval` wrote: what is                                    
+      60 +    /// Only say what the build would do, from the graph `xin e
+         +val` wrote: what is                                            
+      61      /// here, what would be glued from which store or downloade
+          d from which remote, what
+      62      /// would run, and what is unknown until that ran. Runs not
+          hing and writes nothing. Exit
+      63      /// code 0: nothing would run, 1: something would fail, 2: 
+          something would run.
+  ⎿  Updated xin/xin-cli/src/plan.rs +7 -6
+      27      quiet: bool,
+      28  ) -> Res<ExitCode> {
+      29      let file = graph_file(file)?;
+      30 -    let loaded = load(None, &file, cx.given.as_deref(), targets
+         -, None, false).map_err(|e| e.error)?;                          
+      30 +    let loaded =                                               
+      31 +        load(None, &file, cx.given.as_deref(), targets, None, f
+         +alse).map_err(|e| e.error)?;                                   
+      32      let (graph, target) = (loaded.graph, loaded.target);
+      33      let dir = match file.parent() {
+      34          Some(d) if !d.as_os_str().is_empty() => d,
+     ...
+      296                      let before = match walls.get(id) {
+      297                          Some(ms) => {
+      298                              self.run_ms += ms;
+      298 -                            format!(                          
+      299 -                                "  (took {} before)",         
+      300 -                                duration(Duration::from_millis
+          -(*ms))                                                        
+      301 -                            )                                 
+      299 +                            format!("  (took {} before)", dura
+          +tion(Duration::from_millis(*ms)))                             
+      300                          }
+      301                          None => {
+      302                              self.run_unknown += 1;
+     ...
+      311                  }
+      312                  Planned::Resolve => {
+      313                      self.resolve += 1;
+      316 -                    ("resolve", format!("{id}  (not pinned, or
+          - its flake changed)"))                                        
+      314 +                    (                                         
+      315 +                        "resolve",                            
+      316 +                        format!("{id}  (not pinned, or its fla
+          +ke changed)"),                                                
+      317 +                    )                                         
+      318                  }
+      319              }),
+      320              Status::Unknown { .. } => {
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +3 -9
+      1103              return;
+      1104          }
+      1105          self.run.reported = true;
+      1106 -        let e = self                                         
+      1107 -            .run                                             
+      1108 -            .evaluation(self.cx, &mut self.transfers, false);
+      1106 +        let e = self.run.evaluation(self.cx, &mut self.transf
+           +ers, false);                                                 
+      1107          if let Err(e) = deliver(self.cx, &mut self.lock, self
+            .on.done, &self.run.version, e) {
+      1108              self.fatal = Some(e);
+      1109          }
+     ...
+      1119              return false;
+      1120          };
+      1121          self.run.reported = true;
+      1124 -        let mut e =                                          
+      1125 -            self.run                                         
+      1126 -                .evaluation(self.cx, &mut self.transfers, fal
+           -se);                                                         
+      1122 +        let mut e = self.run.evaluation(self.cx, &mut self.tr
+           +ansfers, false);                                             
+      1123          e.interrupted = true;
+      1124          e.cancelled = cancelled;
+      1125          if let Err(e) = deliver(self.cx, &mut self.lock, self
+            .on.done, &self.run.version, e) {
+     ...
+      1140              return;
+      1141          }
+      1142          self.run.reported = true;
+      1147 -        let mut e =                                          
+      1148 -            self.run                                         
+      1149 -                .evaluation(self.cx, &mut self.transfers, fal
+           -se);                                                         
+      1143 +        let mut e = self.run.evaluation(self.cx, &mut self.tr
+           +ansfers, false);                                             
+      1144          e.interrupted = true;
+      1145          e.drained = true;
+      1146          if let Err(e) = deliver(self.cx, &mut self.lock, self
+            .on.done, &self.run.version, e) {
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +15 -17
+      403          let name = parts.pop().unwrap_or_default();
+      404          let mut d = &mut root;
+      405          for p in parts {
+      406 -            let e = d                                         
+      407 -                .0                                            
+      408 -                .entry(p.to_owned())                          
+      409 -                .or_insert_with(|| Entry::Dir(Dir::default()))
+          -;                                                             
+      406 +            let e =                                           
+      407 +                d.0.entry(p.to_owned())                       
+      408 +                    .or_insert_with(|| Entry::Dir(Dir::default
+          +()));                                                         
+      409              d = match e {
+      410                  Entry::Dir(d) => d,
+      411                  Entry::File(_) => {
+     ...
+      420          );
+      421      }
+      422      fn tree(d: Dir) -> Result<Tree, Report<EvalError>> {
+      424 -        let entries = d                                       
+      425 -            .0                                                
+      426 -            .into_iter()                                      
+      427 -            .map(|(n, e)| {                                   
+      428 -                Ok((                                          
+      429 -                    n.into_bytes(),                           
+      430 -                    match e {                                 
+      431 -                        Entry::File(t) => t,                  
+      432 -                        Entry::Dir(d) => tree(d)?,            
+      433 -                    },                                        
+      434 -                ))                                            
+      435 -            })                                                
+      436 -            .collect::<Result<Vec<_>, Report<EvalError>>>()?; 
+      423 +        let entries =                                         
+      424 +            d.0.into_iter()                                   
+      425 +                .map(|(n, e)| {                               
+      426 +                    Ok((                                      
+      427 +                        n.into_bytes(),                       
+      428 +                        match e {                             
+      429 +                            Entry::File(t) => t,              
+      430 +                            Entry::Dir(d) => tree(d)?,        
+      431 +                        },                                    
+      432 +                    ))                                        
+      433 +                })                                            
+     … +4 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/lookup.rs +2 -1
+      151                  _ if r.trace && !traced(cx.store, &r.ih)? => N
+           one,
+      152                  Some(real) if local_hit(&r.ih) => hit(&r, real
+           .outputs.clone(), None, None),
+      153                  _ if elsewhere.contains(&r.ih) => {
+      154 -                    let fit = |o: &BTreeMap<String, xin_store:
+          -:Oh>| o.keys().eq(r.job.outputs.iter());                      
+      154 +                    let fit =                                 
+      155 +                        |o: &BTreeMap<String, xin_store::Oh>| 
+          +o.keys().eq(r.job.outputs.iter());                            
+      156                      let found = match cx.plan {
+      157                          Some(plan) => super::plan::lookup_atta
+           ched(cx, plan, &r.ih, fit)?,
+      158                          None => cx.store.lookup_attached(cx.at
+           tached, &r.ih, fit).pass()?,
+  ⎿  … +4 files changed
+     xin/xin-graph/src/eval/mod.rs
+     xin/xin-graph/src/sim/mod.rs
+     xin/xin-sandbox/src/nix/mod.rs
+     +1 more
+  ⎿  (timeout 5m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i '63s|.*|    /// code 0: nothing to do, 1: something would fail, 2:
+      something would be done.|' xin-cli/src/build.rs && cargo build 2>&1 |
+      tail -1 && cd ..…)  ⎿      Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.06
+     s
+     228:          is unknown until that ran. Runs nothing and writes nothi
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      60      /// Only say what the build would do, from the graph `xin e
+          val` wrote: what is
+      61      /// here, what would be glued from which store or downloade
+          d from which remote, what
+      62      /// would run, and what is unknown until that ran. Runs not
+          hing and writes nothing. Exit
+      63 -    /// code 0: nothing would run, 1: something would fail, 2: 
+         -something would run.                                           
+      63 +    /// code 0: nothing to do, 1: something would fail, 2: some
+         +thing would be done.                                           
+      64      #[arg(short = 'n', long)]
+      65      dry_run: bool,
+      66  }
+  ⎿  Updated docs/content/reference/cli.md +2 -2
+      225    -n, --dry-run
+      226            Only say what the build would do, from the graph `xi
+           n eval` wrote: what is here, what
+      227            would be glued from which store or downloaded from w
+           hich remote, what would run, and what
+      228 -          is unknown until that ran. Runs nothing and writes n
+          -othing. Exit code 0: nothing would                            
+      229 -          run, 1: something would fail, 2: something would run
+      228 +          is unknown until that ran. Runs nothing and writes n
+          +othing. Exit code 0: nothing to do, 1:                        
+      229 +          something would fail, 2: something would be done    
+      230 
+      231    -h, --help
+      232            Print help (see a summary with '-h')
+
+● Now the full suite: fmt, clippy, all tests.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All 351 tests pass, clippy is clean. One inaccuracy I spotted on review: the
+  summary counted a fetch downloaded again from upstream as a job run again.
+  Fixing:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/plan.rs'…)
+  ⎿       Summary [   1.583s] 1 test run: 1 passed, 0 skipped
+  ⎿  Updated xin/xin-cli/src/plan.rs +18 -11
+      204                      d.0 += 1;
+      205                      d.1 += bytes;
+      206                  }
+      207 -                Source::Again(job) => {                       
+      208 -                    r.again.insert(job.clone());              
+      209 -                }                                             
+      207 +                // Counted per node below: a job runs again, a
+          + fetch downloads again.                                       
+      208 +                Source::Again(_) => {}                        
+      209              }
+      210          }
+      211          for (id, st) in &eval.nodes {
+     ...
+      254                      )
+      255                  }
+      256                  Source::Again(_) => match st {
+      258 -                    Status::Fetched { .. } => (               
+      259 -                        "fetch",                              
+      260 -                        format!("{id}  again (known, its conte
+          -nt isn't here and no remote has it)"),                        
+      261 -                    ),                                        
+      262 -                    _ => (                                    
+      263 -                        "run again",                          
+      264 -                        format!("{id}  (its outputs aren't her
+          -e, and no remote has them)"),                                 
+      265 -                    ),                                        
+      257 +                    Status::Fetched { .. } => {               
+      258 +                        self.fetch += 1;                      
+      259 +                        (                                     
+      260 +                            "fetch",                          
+      261 +                            format!(                          
+      262 +                                "{id}  again (known, its conte
+          +nt isn't here and no remote has it)"                          
+      263 +                            ),                                
+      264 +                        )                                     
+      265 +                    }                                         
+      266 +                    _ => {                                    
+      267 +                        self.again.insert(id.to_owned());     
+      268 +                        (                                     
+      269 +                            "run again",                      
+      270 +                            format!("{id}  (its outputs aren't
+          + here, and no remote has them)"),                             
+      271 +                        )                                     
+      272 +                    }                                         
+      273                  },
+      274              });
+     … +1 line (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+● A lazy pinned fetch settles as cached, not fetched, so the line should go by
+  the node's kind, not its status:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/plan.rs'…)
+  ⎿       Summary [   1.567s] 1 test run: 1 passed, 0 skipped
+  ⎿  Updated xin/xin-cli/src/plan.rs +9 -6
+       95      let eval = eval.expect("one version, evaluated");
+       96      let ids: Vec<String> = eval.nodes.iter().map(|(id, _)| id.
+           clone()).collect();
+       97      let walls = xin_graph::eval::expected_walls(&store, &graph
+           , &ids);
+       98 -    let report = Report::new(&store, &eval, &plan.sources(), &
+          -walls);                                                       
+       98 +    let report = Report::new(&store, &graph, &eval, &plan.sour
+          +ces(), &walls);                                               
+       99      if !quiet {
+      100          for l in &report.lines {
+      101              println!("{}", style::status(l));
+     ...
+      191  impl Report {
+      192      fn new(
+      193          store: &Store,
+      194 +        graph: &xin_graph::Graph,                             
+      195          eval: &Evaluation,
+      196          sources: &BTreeMap<Oh, Source>,
+      197          walls: &BTreeMap<String, u64>,
+     ...
+      210              }
+      211          }
+      212          for (id, st) in &eval.nodes {
+      212 -            if let Some((what, text)) = r.node(store, id, st, 
+          -sources, walls) {                                             
+      213 +            let fetch = matches!(graph.nodes.get(id), Some(xin
+          +_graph::Node::Fetch(_)));                                     
+      214 +            if let Some((what, text)) = r.node(store, id, fetc
+          +h, st, sources, walls) {                                      
+      215                  r.lines.push(status(what, &text));
+      216              }
+      217          }
+      218          r
+      219      }
+      220 
+      219 -    /// The line for node `id`, if it would do something; coun
+          -ts it.                                                        
+      221 +    /// The line for node `id` (`fetch`: a fetch node), if it 
+          +would do something; counts it.                                
+      222      fn node(
+      223          &mut self,
+      224          store: &Store,
+      225          id: &str,
+      226 +        fetch: bool,                                          
+      227          st: &Status,
+      228          sources: &BTreeMap<Oh, Source>,
+      229          walls: &BTreeMap<String, u64>,
+     ...
+      256                          format!("{id}  from remote {remote}, {
+           }", human(bytes)),
+      257                      )
+      258                  }
+     … +15 lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Everything passes. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added xin build -n and committed it in two commits: the decision (D-147)
+  and the implementation. The full test suite passes (351 tests) and clippy
+  reports no warnings.
+
+  Example output (after changing a source in example 01):
+  ingest    raw/samples  (new content)
+  run       groups  (took 0.1s before)
+  run       means  (took 0.0s before)
+  --- xin build would (nothing was done):
+      have 1 node here
+      ingest or write 1 node
+      run 2 jobs (they took 0.1s before, in all)
+      only then know the rest: 1 node waits for those
+  Objects from an attached store show the store: glue  lab/x  from store lab.
+  Downloads show the remote and size: download  index  from remote lab-server, 
+  2.1 GiB. Exit codes: 0 = nothing to do, 1 = something would fail or is
+  blocked, 2 = something would be done.
+
+  How it works
+  - It uses the real evaluator. A dry-run flag on the evaluator's context keeps
+    the lookup order, trust checks, netbuild pins and download/remake rules
+    exactly as in xin build. Only the actions are replaced:
+    - A job with no result anywhere is marked "would run", and everything after
+      it is "unknown".
+    - Anything it would glue, download or run again is recorded with where it
+      would come from, then treated as present so the rest of the evaluation
+      continues.
+    - Sources and literals are hashed but not stored. Nix nodes come from their
+      pins, and fetches from their pins plus a lookup in the stores and remotes.
+  - Nothing is written: no store objects, glue, recipes, claims, lock file,
+    snapshot, result view or caches. A project with no store yet is checked
+    against a throwaway empty store, so no .xin/store is created.
+  - It reads xin.json and doesn't run xinfile.py, since running the program can
+    build. It warns if the program is newer than xin.json.
+
+  Testing
+  - Simulator: every simulated build of one version now gets a dry run first, in
+    the same world, and the build is compared against it. To check that the
+    comparison can fail, I made the dry run ignore remote hits, and the
+    scenarios failed with "would run, but didn't". 300 random-scenario seeds
+    pass.
+  - End-to-end test (xin-cli/tests/plan.rs): a fresh project shows glue from the
+    shared store lab and that no store was created. After a build it exits 0.
+    After a source change the job shows as "would run" and the lock file is
+    unchanged.
+  - Unit tests: a hashed literal gets the same hash as when it is actually
+    stored, and nodes after a job that would run come out as "unknown", not
+    "skipped".
+
+  Limits
+  - The comparison is skipped for things the dry run can't foresee: a remote
+    going down, a failed download, or upstream content changing.
+  - A pinned Nix path that has been garbage-collected from /nix/store still
+    counts as "here", although a real build would have Nix build it again.
+  - Asking a remote that's down can update xin's record of down remotes, which
+    lives outside the project.
+
+  Docs: D-147 is updated to match what was built, the CLI reference is
+  regenerated, and there's a new how-to page, docs/content/how-to/dry-run.md.
+
+✻ Sautéed for 27m 27s · done 12:14 PM

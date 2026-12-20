@@ -12,6 +12,7 @@ libc.workspace = true
 fs-err.workspace = true
 jiff.workspace = true
 petgraph = { version = "0.8", default-features = false, features = ["graphmap", "std"] }
+tempfile.workspace = true
 xin-graph = { version = "0.1.0", path = "../xin-graph" }
 xin-py = { version = "0.1.0", path = "../xin-py" }
 xin-remote = { version = "0.1.0", path = "../xin-remote" }

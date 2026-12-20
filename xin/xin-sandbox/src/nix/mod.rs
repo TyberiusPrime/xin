@@ -480,6 +480,38 @@ pub fn resolve(
     Ok(resolved)
 }
 
+/// What [`resolve`] would give, for a dry run (D-147): the pinned paths, if the pin holds,
+/// without building, importing or pinning anything. A local flake's source (and its
+/// overrides) is still asked of Nix, which builds nothing for that. `None`: it would be
+/// resolved (no pin, or a local flake that changed).
+pub fn planned(lock: &LockFile, spec: &NixSpec) -> Result<Option<Vec<NixPath>>> {
+    let Some(p) = lock
+        .get(&spec.value())
+        .map(|e| parse_pin(&e.pin))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    if !spec.is_local() {
+        return Ok(Some(p.paths));
+    }
+    let (_, nar_hash) = run::flake_metadata(spec.dir.as_deref(), &spec.flake, false)?;
+    let mut overrides = BTreeMap::new();
+    for (path, r) in &spec.overrides {
+        let (locked, _) = run::flake_metadata(spec.dir.as_deref(), r, !is_local_ref(r))?;
+        overrides.insert(path.clone(), locked);
+    }
+    Ok((p.source_nar_hash == nar_hash && p.overrides == overrides).then_some(p.paths))
+}
+
+/// What [`resolve_expr`] would give, for a dry run (D-147): the pinned paths. `None`: it
+/// would be evaluated.
+pub fn planned_expr(lock: &LockFile, spec: &ExprSpec) -> Result<Option<Vec<NixPath>>> {
+    lock.get(&spec.value())
+        .map(|e| parse_paths(&e.pin))
+        .transpose()
+}
+
 /// A flake node's pin in `xin.lock`.
 #[derive(Serialize, Deserialize)]
 struct Pin {

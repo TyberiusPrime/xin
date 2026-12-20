@@ -248,6 +248,8 @@ pub fn job_entry(st: &Status) -> Value {
                 Value::Bool(matches!(claim, ClaimOutcome::Conflict { .. })),
             ));
         }
+        // A dry run (D-147) writes no snapshot.
+        Status::Planned { .. } | Status::Unknown { .. } => {}
         Status::Placed {
             ih,
             outputs: o,

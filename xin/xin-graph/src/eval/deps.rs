@@ -2,7 +2,7 @@
 //! A node starts when its dependencies are done: a build becomes a lookup (with its job and
 //! IH), any other node a leaf to run; one whose inputs did not succeed is skipped.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use petgraph::Direction::Incoming;
@@ -123,6 +123,26 @@ impl Sched {
         )
     }
 
+    /// The status of a node whose dependencies `missing` gave nothing: unknown in a dry run
+    /// (D-147) if they would be done (or are unknown themselves), else skipped.
+    fn not_started(&self, missing: &[&str]) -> Status {
+        let mut behind = BTreeSet::new();
+        for d in missing {
+            match self.statuses.get(*d) {
+                Some(Status::Planned { .. }) => {
+                    behind.insert((*d).to_owned());
+                }
+                Some(Status::Unknown { behind: b }) => behind.extend(b.iter().cloned()),
+                _ => {
+                    return Status::Skipped {
+                        because: self.why_skipped(missing),
+                    };
+                }
+            }
+        }
+        Status::Unknown { behind }
+    }
+
     /// Every dependency of `id` is done: queue it, or skip it (returned) if any did not succeed.
     pub(super) fn start(&mut self, id: &str) -> Option<Status> {
         self.begun.insert(id.to_owned());
@@ -133,9 +153,7 @@ impl Sched {
             .filter(|d| !self.values.contains_key(*d))
             .collect();
         if !missing.is_empty() {
-            return Some(Status::Skipped {
-                because: self.why_skipped(&missing),
-            });
+            return Some(self.not_started(&missing));
         }
         match node {
             Node::Build(b) => {
@@ -314,6 +332,29 @@ mod tests {
         );
         assert!(s.lookups.is_empty());
         assert_eq!(s.statuses.len(), 4);
+    }
+
+    #[test]
+    fn behind_a_job_that_would_run_is_unknown_not_skipped() {
+        // D-147: a dry run's miss gives no outputs; what needs it waits for it, through c.
+        let mut s = sched();
+        let mut seen = BTreeMap::new();
+        let mut progress = |id: &str, st: &Status| {
+            seen.insert(id.to_owned(), st.clone());
+        };
+        let would = Status::Planned {
+            ih: None,
+            what: super::super::Planned::Run,
+        };
+        s.finish("a".into(), would, None, &mut progress);
+        let (st, v) = ingested("b");
+        s.finish("b".into(), st, v, &mut progress);
+        let behind = |id: &str| match &seen[id] {
+            Status::Unknown { behind } => behind.iter().cloned().collect::<Vec<_>>(),
+            s => panic!("{id}: {s:?}"),
+        };
+        assert_eq!(behind("c"), ["a"]);
+        assert_eq!(behind("d"), ["a"]);
     }
 
     #[test]

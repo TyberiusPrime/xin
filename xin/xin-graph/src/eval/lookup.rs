@@ -112,7 +112,7 @@ pub(super) fn lookup_wave(
                    from: Option<String>,
                    into: Option<String>|
      -> Hit {
-        let into = if outputs.values().all(|oh| cx.store.available(oh)) {
+        let into = if outputs.values().all(|oh| cx.available(oh)) {
             // Glued in from where it is placed (downloaded there before, Q-23).
             into.or_else(|| {
                 let name = r.store.as_ref()?;
@@ -151,18 +151,20 @@ pub(super) fn lookup_wave(
                 _ if r.trace && !traced(cx.store, &r.ih)? => None,
                 Some(real) if local_hit(&r.ih) => hit(&r, real.outputs.clone(), None, None),
                 _ if elsewhere.contains(&r.ih) => {
-                    match cx
-                        .store
-                        .lookup_attached(cx.attached, &r.ih, |o| o.keys().eq(r.job.outputs.iter()))
-                        .pass()?
-                    {
+                    let fit =
+                        |o: &BTreeMap<String, xin_store::Oh>| o.keys().eq(r.job.outputs.iter());
+                    let found = match cx.plan {
+                        Some(plan) => super::plan::lookup_attached(cx, plan, &r.ih, fit)?,
+                        None => cx.store.lookup_attached(cx.attached, &r.ih, fit).pass()?,
+                    };
+                    match found {
                         AttachedHit::Glued { from, outputs } => {
-                            cx.store.put_recipe(&r.identity()).pass()?;
+                            put_recipe(cx, &r)?;
                             hit(&r, outputs, Some(from.clone()), Some(from))
                         }
                         // The attached store's GC took the bytes, not the realisation (D-146).
                         AttachedHit::Known { from, outputs } => {
-                            cx.store.put_recipe(&r.identity()).pass()?;
+                            put_recipe(cx, &r)?;
                             hit(&r, outputs, Some(from), None)
                         }
                         AttachedHit::Blocked => Some((Status::Blocked { ih: r.ih }, None)),
@@ -172,7 +174,7 @@ pub(super) fn lookup_wave(
                 _ => match remote_hits.get(&r.ih) {
                     Some((_, h)) if h.conflicted => Some((Status::Blocked { ih: r.ih }, None)),
                     Some((i, h)) if h.outputs.keys().eq(r.job.outputs.iter()) => {
-                        cx.store.put_recipe(&r.identity()).pass()?;
+                        put_recipe(cx, &r)?;
                         let from = Some(cx.remotes[*i].name().to_owned());
                         used.push((r.ih, h.outputs.clone(), r.store.clone()));
                         hit(&r, h.outputs.clone(), from, None)
@@ -187,6 +189,14 @@ pub(super) fn lookup_wave(
         transfers.remote_hit(cx, ih, outputs, store)?;
     }
     out
+}
+
+/// Keep the recipe of a hit found elsewhere in `d/` (not in a dry run, D-147).
+fn put_recipe(cx: &Context, r: &Ready) -> Result<(), Report<EvalError>> {
+    if cx.plan.is_none() {
+        cx.store.put_recipe(&r.identity()).pass()?;
+    }
+    Ok(())
 }
 
 /// Whether `ih` has a successful traced run in `store` (D-57).

@@ -14,6 +14,7 @@ mod job;
 mod keys;
 mod lock;
 mod log;
+mod plan;
 mod program;
 mod remote;
 mod snapshot;

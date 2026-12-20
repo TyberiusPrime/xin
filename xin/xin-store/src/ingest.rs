@@ -387,6 +387,16 @@ impl Store {
         Ok((oh, how))
     }
 
+    /// What [`Self::ingest_from`] would give `src`, for a dry run (D-147): its OH, hashed with
+    /// the help of the stat cache (only files whose stat changed are read), and whether it is
+    /// unchanged since the last ingest of this path. Nothing is written, the cache neither.
+    pub fn ingest_hash(&self, src: &Path) -> Result<(Oh, bool)> {
+        let src = fs::canonicalize(src).pass()?;
+        let (cached_oh, cached_files) = read_stat_cache(&self.ingest_cache_path(&src));
+        let oh = scan(&src, &cached_files)?.node.oh();
+        Ok((oh, cached_oh == Some(oh)))
+    }
+
     /// The stat cache file of the (canonical) source path `src`.
     fn ingest_cache_path(&self, src: &Path) -> PathBuf {
         let key = Digest::of(src.as_os_str().as_bytes()).to_hex();

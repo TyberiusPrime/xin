@@ -43,6 +43,7 @@ In their examples, `sh` is a builder with a base bound, as the
 - [Compare builds and go back to old results](history/)
 
 **Stores**
+- [See what a build would do](dry-run/)
 - [Share results between projects](shared-store/)
 - [Use a cache server](cache-server/)
 - [Free disk space](free-space/)

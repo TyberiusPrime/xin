@@ -143,8 +143,7 @@ impl Run {
     /// aren't all here is `known` (D-146).
     pub(super) fn evaluation(
         &self,
-        store: &Store,
-        attached: &[(String, Store)],
+        cx: &Context,
         transfers: &mut Transfers,
         superseded: bool,
     ) -> Evaluation {
@@ -164,7 +163,7 @@ impl Run {
                             outputs,
                             from,
                             into,
-                        } if !outputs.values().all(|oh| store.available(oh)) => Status::Known {
+                        } if !outputs.values().all(|oh| cx.available(oh)) => Status::Known {
                             ih,
                             outputs,
                             from,
@@ -178,7 +177,7 @@ impl Run {
                             from,
                             into: Some(name),
                         } => {
-                            let there = attached.iter().any(|(n, s)| {
+                            let there = cx.attached.iter().any(|(n, s)| {
                                 *n == name && outputs.values().all(|oh| s.has_object(oh))
                             });
                             Status::Cached {

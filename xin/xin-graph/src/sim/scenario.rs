@@ -667,11 +667,28 @@ impl Scenario {
                     }
                     self.serve(&upstream, &gens, &served)
                         .map_err(|e| err(n, e))?;
+                    // D-147: a dry run first, in the same world, to compare with the build
+                    // (one version; remotes that go down or fail downloads it can't foresee).
+                    let plan = if script.versions.is_empty() {
+                        let v = Version::new(self.graph(&gens, &upstream, true)?, targets.clone());
+                        let p = w.plan(v, seed).map_err(|e| err(n, e.to_string()))?;
+                        forget(&w);
+                        let scripted = w.remotes.iter().any(|r| {
+                            let s = r.script.lock().unwrap();
+                            !s.down.is_empty() || s.down_from.is_some() || !s.failing.is_empty()
+                        });
+                        (!scripted).then_some(p)
+                    } else {
+                        None
+                    };
                     let expected = 1 + script.versions.len();
                     let out = w
                         .run_in(&w.store, first, script)
                         .map_err(|e| err(n, e.to_string()))?;
-                    let wrong = check(&w, &out, expected);
+                    let mut wrong = check(&w, &out, expected);
+                    if let Some((p, sources)) = &plan {
+                        wrong.extend(super::check_plan(&w, p, sources, &out));
+                    }
                     if !wrong.is_empty() {
                         return Err(err(n, wrong.join("; ")));
                     }

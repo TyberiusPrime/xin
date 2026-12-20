@@ -70,3 +70,22 @@ impl RemoteTier for Remote {
 pub fn tiers(remotes: &[Remote]) -> Vec<&dyn RemoteTier> {
     remotes.iter().map(|r| r as &dyn RemoteTier).collect()
 }
+
+/// The builder of a dry run (D-147): the engine never asks it to run anything.
+pub struct Dry;
+
+impl Builder for Dry {
+    fn run_build_into(
+        &self,
+        _: &Store,
+        _: &Store,
+        _: &BuildJob,
+        _: &Hints,
+    ) -> Result<Outcome, Report<ExecError>> {
+        unreachable!("a dry run runs no build")
+    }
+
+    fn supervisor(&self) -> Option<&Supervisor> {
+        None
+    }
+}
