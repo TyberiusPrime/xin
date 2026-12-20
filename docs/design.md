@@ -4599,3 +4599,42 @@ remotes have one integration test.
   --include-manifests`, an object replaced by glue, and stale references; gluing over a kept
   manifest removes it (a stub reads its manifest from the other store).
 - Q-23, placement of demanded bytes: decided and implemented (where their producer is placed).
+
+**D-147. `xin build -n`: what a build would do, without doing it** (decided). We can evaluate a
+graph (`xin eval`, which writes `xin.json`) and build it, but we can't ask what a build of an
+export would take: what is here already, what comes from an attached store, what from a
+remote, what has to run. Only part of that can be known. Behind the first job that has to
+run, every IH waits for that job's outputs, so the rest is unknown until it runs.
+- **`xin build -n [targets…]`** takes the same targets as `xin build`. It reads the graph
+  file (`xin.json`, or `--file`) and doesn't run the graph program, as that may build
+  (`await xin.read…`). A program newer than its `xin.json` gets a warning: run `xin eval`
+  first. `xin watch` and `xin check` have no `-n`.
+- **The real evaluator, dry** (`Context::plan`): the waves, store tiers, trusted keys,
+  netbuild pins, demand, probes and remakes are those of `xin build` (D-146), so the plan
+  can't drift from what a build does. Only the effects are replaced:
+  - a build that misses doesn't run: it is `would run`; what needs it is `unknown`, and says
+    which of those jobs it waits for;
+  - a demanded object isn't glued, downloaded or made again: the plan records where it would
+    come from (glue from attached store *name*, download from remote *name* with its size, the
+    job run again), and the evaluation goes on as if it were here. A job run again is assumed
+    to give its known outputs (D-93: jobs are deterministic);
+  - leaves: ingests are hashed through the stat cache, which isn't written, and their sources
+    aren't copied. Literals are hashed and not committed. A reference is hashed and compared
+    with its pin. A Nix node is known from its pin (a local flake's source is still asked of
+    Nix, which builds nothing for that); unpinned, it is `would resolve`, and what needs it is
+    unknown. A pinned fetch is known from a realisation in any tier, as when lazy (D-146);
+    else, and when unpinned, it is `would fetch`.
+- **Nothing is written**: no store object, glue, recipe, realisation or claim, no lock file,
+  no snapshot, no result view, no stat or estimates cache. Remotes are only asked (lookups);
+  nothing is downloaded.
+- **What it says:** a line per node that would do something (glue, download, run again, run,
+  fetch, resolve), and per node that would fail or is blocked by a conflict (D-4: conflicts
+  show here too). Then a summary: how many nodes are here, glued from each attached store,
+  downloaded from each remote (with bytes), run again, known and not needed, would run (with
+  the time they took before, where known), unknown. Remotes that were down are named: what
+  they might have had counts as `would run`, as in a build (D-47).
+- **Exit code:** 0 when nothing would run or be fetched, 1 when a node would fail or is
+  blocked, 2 otherwise. A script can then ask "is this export up to date?".
+- **Its check** (simulator): for every node the plan calls known, a following build settles it
+  from the same source (here, glued from the same store, downloaded from the same remote, or
+  run again), and every job the plan says would run, runs.

@@ -458,6 +458,10 @@ readable.
   builder copies what the outputs refer to into the target and glues them home, as the
   sandbox does. P-1: a cached or built job whose status names an attached store has its
   bytes there.
+- **A dry run** (D-147, `Context::plan`): the same engine; a miss isn't run but settles as
+  `would run`, and demanded objects are recorded where they would come from instead of being
+  glued, downloaded or made again. The simulator checks the plan against the build that
+  follows it in the same world.
 - **Not covered yet:** ingest and Nix leaves, unpinned fetches changing upstream between
   runs of a version, netbuilds, fork hosts, checks (D-93), interrupt and drain.
 
