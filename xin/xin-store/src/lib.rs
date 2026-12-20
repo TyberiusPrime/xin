@@ -46,7 +46,7 @@ pub use prune::Pruned;
 pub use reference::{RefChanged, Referenced};
 pub use report::{AsContext, Pass, Passed, Report, io_kind, passed, passed_as};
 pub use seal::{Capture, Forbidden, MAX_CAPTURES, NORMALIZED_MTIME, ReadPolicy, ScanSpec};
-pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached};
+pub use shared::{AttachedHit, Attachment, ProjectRoot, open_attached, open_attached_unleased};
 pub use source_check::{SourceChecked, SourceKind, source_identity, source_ih};
 pub use store::{
     ClaimOutcome, Committed, InitOptions, Partial, Producer, Realisation, Stage, Store, StoreError,

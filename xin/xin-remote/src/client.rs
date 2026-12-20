@@ -73,6 +73,8 @@ pub struct Remote {
     /// Claims count only when signed by one of these.
     pub trusted: Vec<PublicKey>,
     marks: PathBuf,
+    /// Down marks are read, not written ([`Remote::reading_marks_only`]).
+    marks_read_only: bool,
     agent: ureq::Agent,
     /// For content streams: no overall timeout.
     transfer: ureq::Agent,
@@ -155,8 +157,15 @@ impl Remote {
             url: url.trim_end_matches('/').to_owned(),
             trusted,
             marks: marks.to_owned(),
+            marks_read_only: false,
             agent,
         }
+    }
+
+    /// Read down marks, but never write or clear one: a dry run (D-147) leaves no trace.
+    pub fn reading_marks_only(mut self) -> Remote {
+        self.marks_read_only = true;
+        self
     }
 
     /// Use another lookup timeout than [`LOOKUP_TIMEOUT`].
@@ -184,6 +193,9 @@ impl Remote {
     /// Mark it down for [`DOWN_FOR`]. Best effort: a mark that can't be written only costs
     /// the next process one more failed attempt.
     fn mark_down(&self, why: &str) {
+        if self.marks_read_only {
+            return;
+        }
         let until = now_s() + DOWN_FOR.as_secs() as i64;
         let mark = DownMark {
             v: 1,
@@ -201,6 +213,9 @@ impl Remote {
     }
 
     fn clear_mark(&self) {
+        if self.marks_read_only {
+            return;
+        }
         let _ = fs::remove_file(self.mark_path());
     }
 

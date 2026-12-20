@@ -8,6 +8,7 @@ mod complete;
 mod context;
 mod error;
 mod failed;
+mod fence;
 mod format;
 mod interrupt;
 mod job;

@@ -453,16 +453,28 @@ impl Graph {
         root: &std::path::Path,
         project: &xin_store::Store,
     ) -> Result<Vec<(String, xin_store::Store)>, xin_store::Report<xin_store::StoreError>> {
-        let list: Vec<xin_store::Attachment> = self
-            .stores
+        xin_store::open_attached(project, &self.attachments(root))
+    }
+
+    /// [`Self::open_stores`] without leases: to read only, leaving no trace (a dry run,
+    /// D-147).
+    pub fn open_stores_unleased(
+        &self,
+        root: &std::path::Path,
+        project: &xin_store::Store,
+    ) -> Result<Vec<(String, xin_store::Store)>, xin_store::Report<xin_store::StoreError>> {
+        xin_store::open_attached_unleased(project, &self.attachments(root))
+    }
+
+    fn attachments(&self, root: &std::path::Path) -> Vec<xin_store::Attachment> {
+        self.stores
             .iter()
             .map(|d| xin_store::Attachment {
                 name: d.name.clone(),
                 store_id: d.id.clone(),
                 path: root.join(&d.path),
             })
-            .collect();
-        xin_store::open_attached(project, &list)
+            .collect()
     }
 
     /// Clients for the declared `remotes`, with down marks in `marks` (D-47).

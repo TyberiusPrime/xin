@@ -16,7 +16,7 @@ use crate::context::{Ctx, LOCK};
 use crate::error::Wrap;
 use crate::format::{duration, human, plural, status};
 use crate::program::load;
-use crate::{Res, err, style};
+use crate::{Res, err, fence, style};
 
 /// `xin build -n [targets…]`.
 pub(crate) fn plan(
@@ -36,31 +36,77 @@ pub(crate) fn plan(
     };
     let root = fs::canonicalize(dir).pass()?;
     // No project store yet: an empty one, thrown away after (nothing is written, D-147).
-    let mut _scratch = None;
-    let store = if cx.given.is_some()
-        || root
+    let scratch = match &cx.given {
+        Some(_) => None,
+        None if root
             .join(".xin/store")
             .join(xin_store::store::HEADER)
-            .exists()
-    {
-        cx.project_store(&root)?
-    } else {
-        let dir = tempfile::tempdir().pass()?;
-        let s = Store::init(&dir.path().join("store"), Default::default()).pass()?;
-        _scratch = Some(dir);
-        s
+            .exists() =>
+        {
+            None
+        }
+        None => {
+            let dir = tempfile::tempdir().pass()?;
+            drop(Store::init(&dir.path().join("store"), Default::default()).pass()?);
+            Some(dir)
+        }
     };
+    let store_dir = match (&cx.given, &scratch) {
+        (Some(p), _) => p.clone(),
+        (None, Some(d)) => d.path().join("store"),
+        (None, None) => root.join(".xin/store"),
+    };
+    // A thread of its own, which can't write (Landlock), nor can the threads it starts: even
+    // a bug writes nothing. This one stays free to remove the scratch store after.
+    let run = || -> Res<ExitCode> {
+        let fenced = fence::no_writes();
+        let store = Store::open_unleased(&store_dir).pass()?;
+        let r = dry_run(
+            &store, &root, &file, &graph, &target, targets, budget, quiet,
+        );
+        if let Err(e) = &r
+            && fenced
+            && xin_store::io_kind(e) == Some(std::io::ErrorKind::PermissionDenied)
+        {
+            eprintln!(
+                "xin: {} permission denied: if xin tried to write there, that is a bug in xin (a dry run writes nothing), please report it",
+                style::warning()
+            );
+        }
+        r
+    };
+    let r = std::thread::scope(|s| s.spawn(run).join());
+    drop(scratch);
+    r.unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// Evaluate `graph`'s `target` dry, in `store`, and say what a build would do.
+#[allow(clippy::too_many_arguments)]
+fn dry_run(
+    store: &Store,
+    root: &Path,
+    file: &Path,
+    graph: &xin_graph::Graph,
+    target: &xin_graph::Target,
+    targets: &[String],
+    budget: xin_graph::Budget,
+    quiet: bool,
+) -> Res<ExitCode> {
     let attached = graph
-        .open_stores(&root, &store)
+        .open_stores_unleased(root, store)
         .wrap(|e| format!("{}: {e}", file.display()))?;
-    let open = graph.open_remotes(&xin_remote::default_marks_dir());
+    let open: Vec<xin_remote::Remote> = graph
+        .open_remotes(&xin_remote::default_marks_dir())
+        .into_iter()
+        .map(xin_remote::Remote::reading_marks_only)
+        .collect();
     let remotes = xin_graph::world::tiers(&open);
     let plan = xin_graph::Plan::new();
     let lock = root.join(LOCK);
     let ecx = xin_graph::Context {
-        store: &store,
+        store,
         sup: &xin_graph::world::Dry,
-        root: &root,
+        root,
         lock: &lock,
         attached: &attached,
         remotes: &remotes,
@@ -94,8 +140,8 @@ pub(crate) fn plan(
     .pass()?;
     let eval = eval.expect("one version, evaluated");
     let ids: Vec<String> = eval.nodes.iter().map(|(id, _)| id.clone()).collect();
-    let walls = xin_graph::eval::expected_walls(&store, &graph, &ids);
-    let report = Report::new(&store, &graph, &eval, &plan.sources(), &walls);
+    let walls = xin_graph::eval::expected_walls(store, graph, &ids);
+    let report = Report::new(store, graph, &eval, &plan.sources(), &walls);
     if !quiet {
         for l in &report.lines {
             println!("{}", style::status(l));

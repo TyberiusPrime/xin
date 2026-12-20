@@ -4633,6 +4633,18 @@ run, every IH waits for that job's outputs, so the rest is unknown until it runs
   nothing is downloaded. A project without a store yet is planned against an empty scratch
   store, which is thrown away: `-n` creates no `.xin/store`. Fetch servers' limits (D-121)
   don't apply: no server is asked.
+- **Fenced off from writing, so even a bug can't** (`xin-cli/src/fence.rs`): stores are opened
+  without a lease (`Store::open_unleased`, `Graph::open_stores_unleased`: no lease, no temp
+  roots; writing through them fails), remotes read down marks but write none
+  (`Remote::reading_marks_only`), and the dry run runs in a thread that puts Landlock on
+  itself first: it and every thread and process it starts can't create, change, remove or
+  rename a file. Landlock is per thread: the main thread stays free to remove the scratch
+  store after. Allowed: `/dev/null`, and Nix's own cache (`~/.cache/nix`: `nix flake
+  metadata` of a local flake). What Nix copies into `/nix/store` goes through its daemon,
+  which the fence doesn't cover. A write the fence stops fails the dry run with the path,
+  and a hint that it is a bug in xin. Without Landlock (kernel before 5.13, or switched off)
+  the dry run warns and goes on. Checked: a write put into the dry run on purpose is refused;
+  under strace a dry run opens no file for writing.
 - **What it says:** a line per node that would do something (glue, download, run again, run,
   fetch, resolve), and per node that would fail or is blocked by a conflict (D-4: conflicts
   show here too). Then a summary: how many nodes are here, glued from each attached store,

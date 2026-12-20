@@ -44,21 +44,51 @@ fn corrupt(path: &Path, why: impl Into<String>) -> StoreError {
 /// another id is an error, never a silent search (D-27); so is declaring the project
 /// store itself or one store twice.
 pub fn open_attached(project: &Store, list: &[Attachment]) -> Result<Vec<(String, Store)>> {
+    open_attached_as(project, list, false)
+}
+
+/// [`open_attached`] without leases ([`Store::open_unleased`]): to read only, leaving no
+/// trace in them (a dry run, D-147).
+pub fn open_attached_unleased(
+    project: &Store,
+    list: &[Attachment],
+) -> Result<Vec<(String, Store)>> {
+    open_attached_as(project, list, true)
+}
+
+fn open_attached_as(
+    project: &Store,
+    list: &[Attachment],
+    unleased: bool,
+) -> Result<Vec<(String, Store)>> {
+    let open = |a: &Attachment| {
+        if !unleased {
+            return Store::open(&a.path, a.store_id.as_deref());
+        }
+        let s = Store::open_unleased(&a.path)?;
+        match a.store_id.as_deref() {
+            Some(exp) if exp != s.header().store_id => Err(Report::new(StoreError::WrongStore {
+                path: a.path.clone(),
+                expected: exp.to_owned(),
+                found: s.header().store_id.clone(),
+            })),
+            _ => Ok(s),
+        }
+    };
     let mut out: Vec<(String, Store)> = Vec::new();
     for a in list {
-        let s =
-            Store::open(&a.path, a.store_id.as_deref()).map_err(|e| match e.current_context() {
-                StoreError::NotAStore(p) => {
-                    let why = format!(
-                        "store {:?}: {} is not a xin store (moved or not mounted?); \
+        let s = open(a).map_err(|e| match e.current_context() {
+            StoreError::NotAStore(p) => {
+                let why = format!(
+                    "store {:?}: {} is not a xin store (moved or not mounted?); \
                      after a move, fix its path in the graph and run `xin store attach`",
-                        a.name,
-                        p.display()
-                    );
-                    e.change_context(StoreError::Invalid(why))
-                }
-                _ => e,
-            })?;
+                    a.name,
+                    p.display()
+                );
+                e.change_context(StoreError::Invalid(why))
+            }
+            _ => e,
+        })?;
         let id = &s.header().store_id;
         if *id == project.header().store_id {
             return Err(Report::new(StoreError::Invalid(format!(

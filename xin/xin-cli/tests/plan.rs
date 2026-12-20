@@ -50,6 +50,8 @@ fn a_dry_run_says_what_comes_from_where_and_writes_nothing() {
     let t = text(&o);
     assert_eq!(o.status.code(), Some(2), "{t}");
     assert!(!two.join(".xin").exists(), "{t}");
+    // Fenced off from writing (Landlock): a kernel without it would say so here.
+    assert!(!t.contains("can't fence itself off"), "{t}");
     assert!(t.contains("ingest    base"), "{t}");
     assert!(t.contains("glue      lab/x  from store lab"), "{t}");
     assert!(t.contains("run       y"), "{t}");

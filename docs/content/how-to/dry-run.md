@@ -8,7 +8,8 @@ weight: 49
 `xin build -n` says what `xin build` would do, without doing it: what is here already, what
 it would glue in from which [shared store](../shared-store/), what it would download from
 which [cache server](../cache-server/), and what would run. It runs nothing and writes
-nothing, not even the project store or `xin.lock`.
+nothing, not even the project store or `xin.lock`. It fences itself off from writing first
+(Linux's Landlock), so not even a bug in xin could; on a kernel without Landlock it says so.
 
 ```console
 $ xin build -n
