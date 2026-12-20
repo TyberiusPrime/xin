@@ -535,7 +535,7 @@ module resolution {
 
   // ---------------------------------------------------------------- witnesses
   // States the properties must be checked in. Each is reachable: `quint run
-  // --invariant=no_<name>` must find a violation (tools/quint-check.sh checks it).
+  // --invariant=no_<name>` must find a violation (tools/resolution_check.py checks it).
   // A job known without its bytes at the end: identity first, bytes on demand.
   val known_without_bytes: bool =
     done and NODES.exists(n => match s.phase.get(n) {
