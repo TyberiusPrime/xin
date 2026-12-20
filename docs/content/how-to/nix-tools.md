@@ -101,6 +101,10 @@ aligner = tools.pkg("aligner")
 local = xin.nix("/tools/mine", flake="path:./nix/mytool")     # a flake in the project
 ```
 
+Keep local flakes of the project in subdirectories, not in the project root: the root changes with
+every eval and build (`xin.json`, `xin.lock`, `.xin/`), so a flake there would be resolved
+again every time.
+
 ## Replace a flake's own inputs
 
 A flake pins its inputs in its `flake.lock`; `labtools` may be built from a nixpkgs other than
