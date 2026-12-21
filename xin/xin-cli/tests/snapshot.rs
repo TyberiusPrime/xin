@@ -599,6 +599,89 @@ fn ephemeral_fetches_are_downloaded_again_only_when_needed() {
     );
 }
 
+/// D-115, D-151 for a fetch placed in a shared store, with the job that reads it placed there
+/// too: the build leaves the download to that store's GC (D-151), and GC there collects it,
+/// while the job's output stays.
+#[test]
+fn an_ephemeral_fetch_placed_in_another_store_goes_with_its_gc() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let lab = tmp.path().join("lab");
+    let o = xin(
+        tmp.path(),
+        &["store", "init", "--shared", lab.to_str().unwrap()],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    project(dir, &[]);
+    let data: String = (1..=3000).map(|i| format!("{i}\n")).collect();
+    fs::write(dir.join("big.txt"), data).unwrap();
+    let url = format!("file://{}", dir.join("big.txt").display());
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    let (head, _) = graph.rsplit_once("}}").unwrap();
+    let head = head.replacen(
+        r#""nodes""#,
+        &format!(
+            r#""stores": [{{"name": "lab", "path": "{}"}}], "nodes""#,
+            lab.display()
+        ),
+        1,
+    );
+    let nodes = format!(
+        r#",
+"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}, "meta": {{"ephemeral": true, "store": "lab"}}}},
+"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {{"r": "dl"}}, "script": "cat $in_r > f"}}, "meta": {{"store": "lab"}}}}"#
+    );
+    fs::write(dir.join("xin.json"), format!("{head}{nodes}}}}}")).unwrap();
+
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("(downloaded into store lab"), "{out}");
+    // Not in the project store: the build leaves it to lab's GC.
+    assert!(!out.contains("removed the outputs of ephemeral"), "{out}");
+    let present = |job: &str| {
+        let o = xin(dir, &["job", "show", "--json", job]);
+        let json = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            o.status.success() && json.contains(&format!("\"store_path\": \"{}\"", lab.display())),
+            "{}",
+            text(&o)
+        );
+        json.contains("\"present\": true")
+    };
+    assert!(present("dl") && present("top"));
+
+    // The project's GC drops its stubs into lab and refreshes its root there; lab's GC then
+    // collects the download, which no snapshot keeps. `top`'s output stays.
+    let o = xin(dir, &["store", "gc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = xin(
+        tmp.path(),
+        &["--store", lab.to_str().unwrap(), "store", "gc"],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(!out.contains(" 0 deleted"), "{out}");
+    assert!(!present("dl"), "the ephemeral download is still in lab");
+    assert!(present("top"));
+    assert_eq!(
+        fs::read_to_string(dir.join("results/top/f"))
+            .unwrap()
+            .lines()
+            .count(),
+        3000
+    );
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(tmp.path())
+        .status()
+        .unwrap();
+}
+
 /// D-115 for a netbuild: GC collects its output even for HEAD; the next build runs it again
 /// only when a job that uses it has to run, and its pin still holds.
 #[test]

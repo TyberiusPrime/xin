@@ -3664,7 +3664,10 @@ not anything needs it, so the next `xin build` would run the job again.
 - **GC:** an ephemeral job's outputs are no root of any snapshot, HEAD and bookmarks included,
   unless they are among its `target_outputs` (a view links them). Nor are they kept as a recipe
   input of the jobs that use them. What a kept output refers to (`refs`) stays, as always.
-  Snapshots record them: `ephemeral`, a list of job ids.
+  Snapshots record them: `ephemeral`, a list of job ids. Nor does the project's root in a
+  store they are placed in list them among the outputs it wants kept there (D-45's `wanted`):
+  that store's GC collects them (test
+  `an_ephemeral_fetch_placed_in_another_store_goes_with_its_gc`).
 - **Builds:** an ephemeral job whose realisation is known but whose outputs are gone counts as
   `cached` (its outputs' hashes are known: the jobs that use it get their recipes and are looked
   up as usual) when only build jobs use it in this evaluation and the view doesn't link it.

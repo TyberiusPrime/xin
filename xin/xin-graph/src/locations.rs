@@ -181,13 +181,15 @@ pub fn locations(
 }
 
 /// The outputs the project wants kept in store `name` although it may have its own copy:
-/// those of jobs placed there whose latest result it holds (for its root there, D-42).
+/// those of jobs placed there whose latest result it holds (for its root there, D-42). Not
+/// those of ephemeral jobs: nothing keeps them (D-115), so that store's GC collects them.
 pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -> Result<BTreeSet<Oh>> {
     let latest = latest_results(project)?;
+    let ephemeral = graph.ephemeral_jobs();
     Ok(graph
         .nodes
         .iter()
-        .filter(|(_, n)| n.placed() == Some(name))
+        .filter(|(job, n)| n.placed() == Some(name) && !ephemeral.contains(job))
         .filter_map(|(job, _)| latest.get(job))
         .flat_map(|(_, outs)| outs.values().copied())
         .collect())
