@@ -4350,7 +4350,8 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 
 **D-153. A `FAILED` block names the run by its ih** (implemented: `Progress::failed` in
 `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`, `show_run` in
-`xin-cli/src/job.rs`; the tests `a_failed_job_shows_the_end_of_its_stderr`,
+`xin-cli/src/job.rs`, `Rounds::ran_summary` in `xin-cli/src/build.rs`; the tests
+`a_failed_job_shows_the_end_of_its_stderr`,
 `a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A job built for a read of the
 graph program (`await xin.read_text(a)`) can fail, or give what makes the program fail (a URL
 built from its output). Then the program writes no graph and no snapshot (D-145), and
@@ -4360,14 +4361,27 @@ build had, not the one the `FAILED` block was about.
   ih_… --stdout`/`--stderr`, `xin job show ih_…`, `xin job enter ih_…`. Each finds exactly the
   run that failed, in a snapshot or not. A block without an ih (nothing ran: a nix node, an
   input that failed to resolve) keeps the job id.
+- **A job built for the program names its ih too:** `built     a (ih_…)  <outputs>  <time>`,
+  for the builds for reads and for the editors (the build's own lines don't: a snapshot has
+  them). A job that builds fine but gives what makes the program fail (B's URL from A's
+  output) gets no `FAILED` block.
+- **A program that fails lists what its reads ran** (built or failed, not cached), under
+  `--- the graph program failed: no snapshot has what its reads ran; their ih finds them`: one
+  status line each, `<state>  <job id>  (ih_…)  "xin job log ih_…"`. Not when it was stopped
+  (Ctrl-C, a save under `xin watch`).
 - **`xin job show ih_…` of a run no snapshot has** shows it from its latest run record: the job
   id, `failed: <status>` or `built`, its outputs and kept attempt; state says `in no snapshot:
   built for the graph program's reads`, and there is no trace, exports or producers of its
   inputs (they come from a snapshot's graph). `--json` has `"snapshot": null`. `xin job
   history ih_…` says it is in no snapshot and points at `xin job log`.
-- **Not done:** writing a snapshot for a program that failed, so the job id would find the run.
-  A partial graph would become HEAD, with views and GC to match; the ih is enough to look at
-  what failed.
+- **Not done: a snapshot for a program that failed**, so that the job id would find the run.
+  Its graph would be partial (what the program declared before it failed): HEAD would be a
+  graph that isn't the project, and GC, `snapshot diff`, `check` and the "same output as
+  before" comparison would each need a rule for it (keep what its reads made, or nothing: then
+  GC can collect the output being debugged). And it would fix only the jobs the program
+  reached: a job declared after the failure would still be found, by its id, as the last full
+  build had it, as unaware of the new program as before. Only the build knows the new ihs, so
+  the build says them.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

@@ -310,6 +310,16 @@ pub(crate) fn run_program_loaded(
             ))
         );
     }
+    // What its reads ran is in no snapshot (D-145): say how to find it (D-153). Not when it
+    // was stopped (Ctrl-C, a save under `xin watch`): it didn't fail.
+    let stopped =
+        crate::interrupt::interrupted() || builds.stopper.as_ref().is_some_and(|s| s.asked());
+    if r.is_err()
+        && !stopped
+        && let Some(summary) = rounds.and_then(build::Rounds::ran_summary)
+    {
+        println!("{summary}");
+    }
     let mut loaded = host.loaded;
     if loaded.is_empty() {
         loaded.insert(

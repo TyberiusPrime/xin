@@ -246,6 +246,37 @@ impl<'a> Rounds<'a> {
         *guard(&self.built) = ProgramBuilds::default();
     }
 
+    /// After the program failed: what its builds ran in this run, which no snapshot will have
+    /// (D-145), each with its ih and the command that shows its log (D-153). `None` if nothing ran.
+    pub(crate) fn ran_summary(&self) -> Option<String> {
+        let built = guard(&self.built);
+        let ran: Vec<(&str, &str, &Ih)> = built
+            .nodes
+            .iter()
+            .filter_map(|(id, st)| match st {
+                Status::Built { ih, .. } => Some((id.as_str(), "built", ih)),
+                Status::Failed { ih: Some(ih), .. } => Some((id.as_str(), "FAILED", ih)),
+                _ => None,
+            })
+            .collect();
+        if ran.is_empty() {
+            return None;
+        }
+        let width = ran.iter().map(|(id, ..)| id.len()).max().unwrap_or(0);
+        let mut out = style::header(
+            "--- the graph program failed: no snapshot has what its reads ran; their ih finds them",
+        );
+        for (id, state, ih) in ran {
+            let at = format!("ih_{}", short(ih));
+            out.push('\n');
+            out += &style::status(&status(
+                state,
+                &format!("{id:<width$}  ({at})  \"xin job log {at}\""),
+            ));
+        }
+        Some(out)
+    }
+
     /// What was built for the program, for the snapshot `snap`: only jobs of its graph.
     fn builds_for(&self, snap: &Snap, graph: &Graph) -> Option<ProgramBuilds> {
         let mut built = guard(&self.built_for).remove(snap)?;
@@ -404,6 +435,7 @@ impl<'a> Rounds<'a> {
             current: RefCell::new(first.graph.clone()),
             before: RefCell::new(snapshot::Before::new(store)),
             rounds: None,
+            for_program: true,
         };
         let r = xin_graph::eval::evaluate_versions(
             &ecx,
@@ -710,6 +742,7 @@ fn run(
         current: RefCell::new(first.graph.clone()),
         before: RefCell::new(snapshot::Before::new(&store)),
         rounds: Some(&rounds),
+        for_program: false,
     };
     let result = xin_graph::eval::evaluate_versions(
         &ecx,
@@ -760,6 +793,9 @@ struct Progress<'a> {
     before: RefCell<snapshot::Before<'a>>,
     /// The program's builds: what they built goes into each version's snapshot (D-145).
     rounds: Option<&'a Rounds<'a>>,
+    /// A build for the program's reads or editors: its runs may end up in no snapshot, so its
+    /// `built` lines name the ih (D-153).
+    for_program: bool,
 }
 
 impl Progress<'_> {
@@ -1212,10 +1248,16 @@ impl Progress<'_> {
                     }
                     _ => String::new(),
                 };
+                // For the program: the ih, which finds this run when no snapshot has it (D-153).
+                let ih = if self.for_program {
+                    format!(" (ih_{})", short(ih))
+                } else {
+                    String::new()
+                };
                 status(
                     "built",
                     &format!(
-                        "{id}  {}  {:.1}s{into}{same}{conflict}",
+                        "{id}{ih}  {}  {:.1}s{into}{same}{conflict}",
                         outs(outputs),
                         wall.as_secs_f64()
                     ),

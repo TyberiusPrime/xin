@@ -21,14 +21,22 @@ FAILED    report (ih_2fc9a945c41e)
           inspect: "xin job enter ih_2fc9a945c41e"
 ```
 
+Jobs that need its output are *skipped*; everything else is still built. The results that
+could be made are in `results-partial/`; `results/` keeps the last complete ones.
+
 The commands name the run by its ih, not by the job id: the job id finds the job as the latest
 snapshot has it, and a job built for a read of the graph program (`await xin.read_text(…)`)
 whose failure stops the program is in no snapshot. There `xin job log report` would show an
 earlier run; `xin job log`, `show` and `enter` take the ih (or any prefix of 4 or more hex
 digits) and find this one.
 
-Jobs that need its output are *skipped*; everything else is still built. The results that
-could be made are in `results-partial/`; `results/` keeps the last complete ones.
+When the program itself fails after its reads ran jobs (a job built fine, but what it gave
+broke the program), the build lists those runs with their ih:
+
+```text
+--- the graph program failed: no snapshot has what its reads ran; their ih finds them
+built     assembly  (ih_c40a5fa76788)  "xin job log ih_c40a5fa76788"
+```
 
 ## Read the log
 

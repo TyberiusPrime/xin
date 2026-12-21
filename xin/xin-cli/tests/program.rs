@@ -2081,7 +2081,8 @@ async def main() -> None:
 
 /// A job built for a read fails, and so does the program: no snapshot records that run (D-145),
 /// so the `FAILED` block names it by its ih, which the commands it gives take (D-153). The job
-/// id would find the earlier run, the one the last snapshot has.
+/// id would find the earlier run, the one the last snapshot has. A job built for a read names
+/// its ih too, and a program that fails lists what its reads ran.
 #[test]
 fn a_failed_read_names_its_run_by_ih() {
     if !sandbox_tests() {
@@ -2102,7 +2103,10 @@ a = sh.build("a", script="{script}")
 
 
 async def main() -> None:
-    xin.literal("note", await xin.read_text(a, "out.txt"), export=True)
+    got = await xin.read_text(a, "out.txt")
+    if got != "1\n":
+        raise ValueError("not what b needs: " + repr(got))
+    xin.literal("note", got, export=True)
 "#
             ),
         )
@@ -2110,7 +2114,34 @@ async def main() -> None:
     };
     program("echo first; echo 1 > out.txt");
     let o = xin(&dir, &["build"]);
-    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // Nothing failed: no list of what the reads ran.
+    assert!(!out.contains("the graph program failed"), "{out}");
+    // A job that builds but gives what makes the program fail: its line and the list name its
+    // run by ih.
+    program("echo other; echo 2 > out.txt");
+    let o = xin(&dir, &["build"]);
+    let out = text(&o);
+    assert!(
+        !o.status.success() && out.contains("not what b needs"),
+        "{out}"
+    );
+    let line = &out[out.find("built     a (ih_").expect(&out)..];
+    let ih = &line["built     a (".len()..][..15];
+    assert!(
+        out.contains(&format!(
+            "--- the graph program failed: no snapshot has what its reads ran; their ih finds them\nbuilt     a  ({ih})  \"xin job log {ih}\"\n"
+        )),
+        "{out}"
+    );
+    let o = xin(&dir, &["job", "log", ih, "--stdout"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "other\n",
+        "{}",
+        text(&o)
+    );
     program("echo second; exit 1");
     let o = xin(&dir, &["build"]);
     let out = text(&o);
@@ -2118,7 +2149,8 @@ async def main() -> None:
     let failed = &out[out.find("FAILED    a (ih_").expect(&out)..];
     let ih = &failed["FAILED    a (".len()..][..15];
     assert!(
-        failed.contains(&format!("\"xin job log {ih} --stdout\"")),
+        failed.contains(&format!("\"xin job log {ih} --stdout\""))
+            && out.contains(&format!("FAILED    a  ({ih})  \"xin job log {ih}\"\n")),
         "{out}"
     );
     // The run that failed, not the one the snapshot has.
