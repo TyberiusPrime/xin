@@ -58,7 +58,7 @@ The *project root* is the directory of `xinfile.py` (or of the graph file given 
 - `used_by` lists the job ids that used the pin. It's a note for people, not part of the key.
 
 `xin lock list` shows the pins; `xin lock update <jobs>` or `--all` forgets them. Builds never
-remove entries; `xin store prune` removes those that only the snapshots it prunes used.
+remove entries; `xin store gc --prune` removes those that only the snapshots it prunes used.
 
 Several processes may write `xin.lock` at once (`xin watch`, the `xin build`s for a
 program's reads under `xin eval`, `xin lock update`): each writes only the pins it made or removed over the file as

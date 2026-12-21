@@ -1,8 +1,7 @@
-//! Small helpers the commands share: the delegated cgroup scope, confirmation, sizes and
+//! Small helpers the commands share: the delegated cgroup scope, the dry-run hint, sizes and
 //! durations on the command line.
 
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -33,17 +32,10 @@ pub(crate) fn supervisor() -> Res<Supervisor> {
     }
 }
 
-pub(crate) fn confirm(question: &str) -> Res<bool> {
-    if !std::io::stdin().is_terminal() {
-        return Err(err!(
-            "refusing without confirmation on a non-terminal; pass --yes"
-        ));
-    }
-    print!("{question} [y/N] ");
-    std::io::stdout().flush().pass()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).pass()?;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+/// The last line of a command that only said what it would do because it wasn't given `--yes`
+/// (D-148).
+pub(crate) fn dry_run_hint() {
+    println!("\ndry run: nothing was deleted; add --yes to do it");
 }
 
 /// A duration on the command line: the graph's (`90s`, `90m`, `2h`, `1d`), or milliseconds

@@ -64,7 +64,7 @@ impl Default for HostLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionDecl {
     pub keep: xin_store::Retention,
-    /// `xin store prune` removes the pins only pruned snapshots used (D-113).
+    /// `xin store gc --prune` removes the pins only pruned snapshots used (D-113).
     pub prune_pins: bool,
 }
 

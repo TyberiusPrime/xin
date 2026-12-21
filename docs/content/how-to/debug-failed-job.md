@@ -85,7 +85,8 @@ Each failed attempt keeps its outputs under `.xin/store/failed/`:
 
 ```console
 $ xin failed list
-$ xin failed gc               # delete them all; --keep 1 keeps the newest per job
+$ xin failed gc               # how many would go
+$ xin failed gc --yes         # delete them all
 ```
 
-`xin store gc` removes them too.
+`xin store gc --failed --yes` does the same.

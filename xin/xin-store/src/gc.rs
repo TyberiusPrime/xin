@@ -1,16 +1,18 @@
-//! Garbage collection of a project store (§8, D-41).
+//! Garbage collection of a store (§8, D-41, D-148).
 //!
-//! Live are the objects that a *kept* snapshot needs, plus the objects behind every
-//! snapshot's graph and lock (they are what lets an old snapshot be rebuilt), plus extra
-//! roots (the result view), all closed over manifest `refs`. Everything else in `o/` is
-//! deleted in two phases (§6.2), except copied ingests whose source no longer holds them:
-//! those may be irreplaceable and are only listed unless `remove_ingested` (D-143). Recipes, realisations, execution records, logs,
-//! snapshots and import records are never collected. `failed/` is emptied.
+//! Live are the build closures of the snapshots that keep their outputs (every snapshot in a
+//! history, or with [`Snapshots::Trim`] and [`Snapshots::Prune`] those a [`Policy`] keeps),
+//! plus the objects behind every snapshot's graph and lock (they are what lets an old snapshot
+//! be rebuilt; with `Prune` only those of the snapshots that stay), plus extra roots (the
+//! result view), all closed over manifest `refs`. Everything else in `o/` is deleted in two
+//! phases (§6.2), except copied ingests whose source no longer holds them: those may be
+//! irreplaceable and are only listed, unless pruning (D-143, D-148). Recipes, realisations,
+//! execution records, logs, snapshots, import records and failed attempts are never collected
+//! here.
 //!
-//! Which snapshots are kept is activity-based, not calendar-based (Q-14):
-//! HEAD, bookmarks, all of today, all of the last earlier day with changes, and the
-//! earliest and the median changing snapshot of each of the `active_days` days with
-//! changes before that.
+//! The policy's window is activity-based, not calendar-based (Q-14): HEAD, bookmarks, all of
+//! today, all of the last earlier day with changes, and the earliest and median changing
+//! snapshot of each of the `days` days with changes before that.
 //!
 //! Stores that projects attach (D-42) also honour the projects' roots and the temp
 //! roots of running processes. A shared store's GC is not exclusive: it takes `gc.lock`,
@@ -19,7 +21,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,29 +29,49 @@ use fs_err as fs;
 use crate::canon::Value;
 use crate::hash::{Digest, Oh, Snap};
 use crate::keep::{
-    Policy, Roots, Sources, Window, job_ih, obj, sharded_entries, snapshot_objects, str_list,
+    Roots, Sources, Window, job_ih, obj, sharded_entries, snapshot_objects, str_list,
 };
 use crate::report::{Pass, Report, passed};
 use crate::store::{Producer, Result, Store, StoreError};
 
-pub use crate::keep::{Keep, Retention};
+pub use crate::keep::{Keep, Policy, Retention};
 
 pub const GC_LOCK: &str = "gc.lock";
+
+/// Which snapshots keep their outputs (D-148).
+#[derive(Clone, Debug, Default)]
+pub enum Snapshots {
+    /// Every snapshot in a history: only what no snapshot reaches goes.
+    #[default]
+    All,
+    /// Those the policy keeps; the others keep their graph, lock and sources (D-41).
+    Trim(Policy),
+    /// Those the policy keeps, after `prune_history` with the same policy: the others' graph,
+    /// lock and sources go too (a dry run sees what the prune would leave), and so does
+    /// ingested data whose source changed or is gone (D-143).
+    Prune(Policy),
+}
+
+impl Snapshots {
+    fn policy(&self) -> Option<&Policy> {
+        match self {
+            Snapshots::All => None,
+            Snapshots::Trim(p) | Snapshots::Prune(p) => Some(p),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct GcOptions {
     /// Only report.
     pub dry_run: bool,
-    /// Delete dead objects that were copied in by `ingest` too.
-    pub remove_ingested: bool,
-    /// Which snapshots keep their outputs (D-41, D-116).
-    pub retention: Retention,
+    pub snapshots: Snapshots,
     /// More live objects (the project's result view).
     pub extra_roots: Vec<Oh>,
     /// Project roots not refreshed for this many days are reported as stale (D-42).
     pub stale_days: i64,
     /// Only these objects may be deleted (`xin store locations makeitso --remove`): liveness is
-    /// computed as always, but nothing else is touched (no Nix roots, no failed attempts).
+    /// computed as always, but nothing else is touched (no Nix roots, no partial downloads).
     pub only: Option<BTreeSet<Oh>>,
 }
 
@@ -58,8 +79,7 @@ impl Default for GcOptions {
     fn default() -> Self {
         GcOptions {
             dry_run: false,
-            remove_ingested: false,
-            retention: Retention::default(),
+            snapshots: Snapshots::All,
             extra_roots: Vec::new(),
             stale_days: 90,
             only: None,
@@ -85,23 +105,20 @@ pub struct RootStatus {
 #[derive(Clone, Debug, Default)]
 pub struct GcReport {
     pub snapshots: usize,
-    /// Kept snapshots, oldest first: (time_ms, snapshot, reasons).
+    /// The snapshots that keep their outputs, oldest first: (time_ms, snapshot, reasons; none
+    /// for [`Snapshots::All`]).
     pub kept: Vec<(i64, Snap, Vec<Keep>)>,
-    /// Those of them that keep their build closure; the others keep only their targets'
-    /// runtime closure (D-114).
-    pub full: BTreeSet<Snap>,
     pub live_objects: usize,
     /// Deleted (or, dry run, deletable) objects and their sizes.
     pub deleted: Vec<(Oh, u64)>,
-    /// Dead copied ingests whose sources changed or are gone: kept unless `remove_ingested`
-    /// (then they are in `deleted` too).
+    /// Dead copied ingests whose sources changed or are gone: kept unless pruning (then they
+    /// are in `deleted` too).
     pub dead_ingests: Vec<DeadIngest>,
     /// Dead copied ingests whose source still holds them (by the ingest stat cache): deleted
     /// like any object, they are in `deleted`.
     pub ingests_at_source: usize,
     /// `roots/nix` links removed: Nix's own GC may now collect these paths.
     pub nix_released: Vec<String>,
-    pub failed_removed: usize,
     /// Partial downloads no process was working on (D-51); not counted in a dry run.
     pub partials_removed: usize,
     /// Project roots registered in this store (D-42).
@@ -149,16 +166,18 @@ impl Store {
 
         let mut report = GcReport::default();
         let now = jiff::Timestamp::now();
-        let policy = Policy {
-            retention: opts.retention,
-            ..Policy::default()
-        };
         let Window {
             histories,
             snaps,
-            keep,
-            full,
-        } = self.window(&policy, now.as_millisecond())?;
+            mut keep,
+        } = self.window(
+            opts.snapshots.policy().unwrap_or(&Policy::default()),
+            now.as_millisecond(),
+        )?;
+        if let Snapshots::All = opts.snapshots {
+            keep = snaps.keys().map(|s| (*s, BTreeSet::new())).collect();
+        }
+        let pruning = matches!(opts.snapshots, Snapshots::Prune(_));
         report.snapshots = snaps.len();
 
         // Roots: the result view, the projects that use this store, running processes.
@@ -177,19 +196,17 @@ impl Store {
         report.temp_roots = temp.len();
         roots.objects.extend(temp);
         roots.nix.extend(temp_nix);
-        // Every snapshot's graph, locks and sources (they let it be rebuilt); a kept one's
-        // results.
+        // Every snapshot's graph, locks and sources (they let it be rebuilt), but those a prune
+        // removes; a kept one's results.
         for (snap, m) in &snaps {
-            roots.objects.extend(snapshot_objects(m, true));
-            if keep.contains_key(snap) {
-                self.snapshot_roots(m, full.contains(snap), &mut roots);
+            let kept = keep.contains_key(snap);
+            if kept || !pruning {
+                roots.objects.extend(snapshot_objects(m, true));
+            }
+            if kept {
+                self.snapshot_roots(m, &mut roots);
             }
         }
-        report.full = full
-            .iter()
-            .filter(|s| keep.contains_key(*s))
-            .copied()
-            .collect();
         let mut all: Vec<(i64, Snap)> = histories
             .iter()
             .flat_map(|(_, h)| h.iter().map(|e| (e.time_ms, e.snap)))
@@ -249,7 +266,7 @@ impl Store {
                 report.ingests_at_source += 1;
             } else if only_ingested {
                 report.dead_ingests.push(DeadIngest { oh, bytes, sources });
-                if !opts.remove_ingested {
+                if !pruning {
                     continue;
                 }
             }
@@ -270,18 +287,6 @@ impl Store {
         }
         release.sort();
         report.nix_released = release.iter().map(|(_, n)| n.clone()).collect();
-        // In a shared store, only our own failed attempts.
-        let uid = unsafe { libc::getuid() };
-        let failed: Vec<String> = self
-            .list_failed()?
-            .into_iter()
-            .map(|(_, _, rel)| rel)
-            .filter(|rel| {
-                !shared || fs::symlink_metadata(self.root().join(rel)).is_ok_and(|m| m.uid() == uid)
-            })
-            .filter(|_| opts.only.is_none())
-            .collect();
-        report.failed_removed = failed.len();
         if opts.dry_run {
             return Ok(report);
         }
@@ -292,38 +297,17 @@ impl Store {
         for (path, _) in &release {
             fs::remove_file(path).pass()?;
         }
-        if shared || opts.only.is_some() {
-            for rel in &failed {
-                crate::store::force_remove(&self.root().join(rel)).pass()?;
-                // The ih directory, once it is empty.
-                if let Some(dir) = Path::new(rel).parent() {
-                    self.remove_failed_dir_if_empty(dir);
-                }
-            }
-        } else {
-            self.gc_failed(0)?;
-        }
         if opts.only.is_none() {
             report.partials_removed = self.clear_partials()?;
         }
         Ok(report)
     }
 
-    /// What a kept snapshot roots: with `full` its build closure, else its targets' runtime
-    /// closure (D-114). The build closure is every job's outputs but ephemeral jobs' the view
-    /// doesn't link (D-115), and what every job's recipe reads, but those.
-    fn snapshot_roots(&self, m: &BTreeMap<String, Value>, full: bool, roots: &mut Roots) {
+    /// What a kept snapshot roots: its build closure, every job's outputs but ephemeral jobs'
+    /// the view doesn't link (D-115), and what every job's recipe reads, but those.
+    fn snapshot_roots(&self, m: &BTreeMap<String, Value>, roots: &mut Roots) {
         let jobs = m.get("jobs").and_then(obj);
         let linked = m.get("target_outputs").and_then(obj);
-        if !full {
-            // Only the targets' outputs: their runtime closure follows from `refs`.
-            for (id, outs) in linked.into_iter().flatten() {
-                if let Some(j) = jobs.and_then(|js| js.get(id)).and_then(obj) {
-                    roots.add_job(j, Some(&str_list(Some(outs)).into_iter().collect()));
-                }
-            }
-            return;
-        }
         let ephemeral: BTreeSet<&str> = str_list(m.get("ephemeral"))
             .into_iter()
             .filter(|id| !linked.is_some_and(|l| l.contains_key(*id)))
@@ -418,10 +402,10 @@ pub(crate) fn wait_for_gc(root: &Path) {
     }
 }
 
-/// What [`Store::sweep_all_trash`] did.
+/// What [`Store::sweep_all_trash`] did (or, dry run, would do).
 #[derive(Debug, Default)]
 pub struct SweepReport {
-    /// Trash entries removed, with their bytes.
+    /// Trash entries removed (or, dry run, there), with their bytes.
     pub removed: usize,
     pub bytes: u64,
     /// Entries that could not be removed (another user's object without root rights).
@@ -450,14 +434,19 @@ impl Store {
         out
     }
 
-    /// Physical reclaim of *all* trash, whoever owns it (§6.2 phase 2, `xin store gc --sweep`,
-    /// D-42): for the trash of users who never open the store again. Only an object's
+    /// Physical reclaim of *all* trash, whoever owns it (§6.2 phase 2, `xin store sweep`,
+    /// D-42, D-148): for the trash of users who never open the store again. Only an object's
     /// owner can make it writable (D-26), so for other users' trash this needs root,
     /// e.g. from cron. Trash is already gone from the store, so no lock is needed.
-    pub fn sweep_all_trash(&self) -> SweepReport {
+    pub fn sweep_all_trash(&self, dry_run: bool) -> SweepReport {
         let mut r = SweepReport::default();
         for (path, _) in self.trash_entries() {
             let bytes = tree_size(&path);
+            if dry_run {
+                r.removed += 1;
+                r.bytes += bytes;
+                continue;
+            }
             match crate::store::force_remove(&path) {
                 Ok(()) => {
                     r.removed += 1;

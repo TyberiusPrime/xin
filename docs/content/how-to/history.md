@@ -51,7 +51,7 @@ $ xin snapshot link HEAD~5 old-results
 ```
 
 lays out that build's results as its `results/` was. That directory is not protected:
-`xin store gc` may collect what it points to. Bookmark the snapshot if you want to keep it.
+`xin store gc --trim` may collect what it points to. Bookmark the snapshot if you want to keep it.
 
 ## Work on an old version
 
@@ -65,8 +65,9 @@ the snapshot. Build there, change things, and delete it with `rm -rf` when you'r
 
 ## How long old results are kept
 
-Snapshots stay until `xin store prune` forgets them, but `xin store gc` keeps the outputs of only some: HEAD, bookmarks,
-today's builds, all of the last earlier day with changes, and the first and the median build
-of each earlier day with changes, for 30 such days (`--days`). An older snapshot's results can
-always be rebuilt: its recipes are kept. Of a kept snapshot other than HEAD or a bookmark,
-only the results themselves stay, not the intermediates that made them. See [Free disk space](../free-space/).
+Every snapshot keeps its outputs until you trim or prune: `xin store gc` deletes only what no
+snapshot has. `xin store gc --trim` keeps the outputs of only some: HEAD, bookmarks, today's
+builds, all of the last earlier day with changes, and the first and the median build of each
+earlier day with changes, for 30 such days (`--days`). An older snapshot's results can always
+be rebuilt: its recipes are kept. `xin store gc --prune` forgets the older snapshots
+themselves. See [Free disk space](../free-space/).

@@ -905,26 +905,32 @@ impl Store {
         }
     }
 
-    /// `xin failed gc`: delete all but the newest `keep` attempts per IH.
-    /// Returns the number of attempts removed.
-    pub fn gc_failed(&self, keep: usize) -> Result<usize> {
-        let all = self.list_failed()?;
-        let mut removed = 0;
-        let mut i = 0;
-        while i < all.len() {
-            let ih = all[i].0;
-            let group: Vec<_> = all[i..].iter().take_while(|(x, _, _)| *x == ih).collect();
-            let n = group.len();
-            for (_, _, rel) in group.iter().take(n.saturating_sub(keep)) {
-                force_remove(&self.root.join(rel)).pass()?;
-                removed += 1;
-            }
-            if let Some(dir) = Path::new(&group[0].2).parent() {
+    /// `xin failed gc`, `xin store gc --failed` (D-148): delete the kept failed attempts; in a
+    /// shared store only our own. Returns the number of attempts removed (dry run: there).
+    pub fn gc_failed(&self, dry_run: bool) -> Result<usize> {
+        let shared = self.header().shared;
+        let uid = unsafe { libc::getuid() };
+        let mine: Vec<String> = self
+            .list_failed()?
+            .into_iter()
+            .map(|(_, _, rel)| rel)
+            .filter(|rel| {
+                !shared
+                    || fs::symlink_metadata(self.root.join(rel))
+                        .is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == uid)
+            })
+            .collect();
+        if dry_run {
+            return Ok(mine.len());
+        }
+        for rel in &mine {
+            force_remove(&self.root.join(rel)).pass()?;
+            // The IH's directory, once it is empty.
+            if let Some(dir) = Path::new(rel).parent() {
                 self.remove_failed_dir_if_empty(dir);
             }
-            i += n;
         }
-        Ok(removed)
+        Ok(mine.len())
     }
 
     /// Record "`ih` produced `outputs`" (§4.5, D-4). All outputs must be committed.

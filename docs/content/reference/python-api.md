@@ -1444,13 +1444,13 @@ def retention(
 ) -> None
 ```
 
-Which builds `xin store gc` keeps the results of, and `xin store prune` keeps at all:
+Which builds `xin store gc --trim` keeps the results of, and `--prune` keeps at all:
 HEAD and bookmarks always, and every snapshot one of these rules keeps:
 - `days`: today's builds, those of the last earlier day with changes, and the first and the
   median build of this many earlier days with changes; `None`: none of these;
 - `last`: the latest builds;
 - `last_per_target`: the latest builds of each set of targets (`xin build qc`, `xin build`).
-`prune_pins=False`: `xin store prune` leaves `xin.lock` alone. Once per program; without
+`prune_pins=False`: `xin store gc --prune` leaves `xin.lock` alone. Once per program; without
 it, `days=30` alone. `xin.retention(days=None, last=10)` keeps the last ten builds.
 
 ### `xin.secret` {#secret}

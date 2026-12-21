@@ -17,18 +17,18 @@ that possible: they connect a job across versions even when everything about it 
 
 ## Keeping a snapshot isn't keeping its results
 
-`xin watch` makes a snapshot on every save. If every snapshot kept its results alive,
-nothing could ever be collected. So snapshots and recipes are kept (they're small, and
-they're enough to rebuild anything) until you prune them with `xin store prune`, but `xin store gc` keeps the *results* of only some:
-HEAD, bookmarks, recent builds, and a thinning sample of older days (the first and the median
-build of each day with changes).
+`xin watch` makes a snapshot on every save. Every snapshot keeps its results alive, so
+`xin store gc` collects only what no snapshot has: you lose nothing by running it. To free
+more, you choose what to give up. `xin store gc --trim` keeps the results of only some
+snapshots, those in the *retention window*: HEAD, bookmarks, recent builds, and a thinning
+sample of older days (the first and the median build of each day with changes). The others
+keep their recipes, graph and lock: they're small, and enough to rebuild anything. `xin store
+gc --prune` forgets the snapshots outside the window altogether.
 
-Even a kept snapshot keeps less than it could. HEAD keeps everything it was built from, so
-the next build is quick. An older one keeps its *results*, the outputs its result view links,
-and whatever those refer to (a script naming its interpreter, a link into another output),
-but not the intermediates that only went into making them: those can be rebuilt from their
-recipes when you go back. What an output refers to, xin finds as Nix does, by looking for
-hashes of other outputs in it.
+A snapshot that keeps its results keeps everything it was built from, intermediates
+included, so going back to it is quick. What an output refers to (a script naming its
+interpreter, a link into another output), xin finds as Nix does, by looking for hashes of
+other outputs in it, and keeps it with the output.
 
 The window is measured in days *with changes*, not calendar days: a project you leave for
 three months still has its last state when you come back.

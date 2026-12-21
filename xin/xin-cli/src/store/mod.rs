@@ -1,5 +1,5 @@
-//! `xin store …`: create, list, remove and repair stores, collect garbage (`gc.rs`), prune the
-//! history (`prune.rs`), make pruned clones (`pruned_clone.rs`), forget results (`forget.rs`),
+//! `xin store …`: create, list, remove and repair stores, collect garbage (`gc.rs`) and prune
+//! the history with it (`prune.rs`), make pruned clones (`pruned_clone.rs`), forget results (`forget.rs`),
 //! check where results are (`locations.rs`), archive Nix paths (`nix.rs`).
 
 mod forget;
@@ -18,10 +18,9 @@ use fs_err as fs;
 use xin_store::{InitOptions, Pass, Store, Value};
 
 use crate::context::{Ctx, Project};
-use crate::util::confirm;
+use crate::util::dry_run_hint;
 use crate::{Res, complete, err, snapshot};
 use gc::GcArgs;
-use prune::PruneArgs;
 
 #[derive(Subcommand)]
 pub(crate) enum StoreCmd {
@@ -79,23 +78,36 @@ pub(crate) enum StoreCmd {
         #[arg(long)]
         include_manifests: bool,
     },
-    // D-41, D-104
-    /// Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
+    // D-41, D-104, D-148
+    /// Collect garbage: what no snapshot reaches.
     ///
-    /// Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest
-    /// and median build of each earlier day with changes (see --days).
+    /// Plain, it deletes only what no snapshot in the history has: ephemeral outputs, the
+    /// objects of forgotten or pruned snapshots, unused Nix roots, unused ingested data still
+    /// unchanged at its source. It keeps ingested data whose source has changed or is gone (it
+    /// may be the only copy).
+    ///
+    /// --trim, --prune and --failed do more, in that order, and only show what they would do
+    /// unless given --yes. The retention window of --trim and --prune: HEAD, bookmarks,
+    /// snapshots a result view is named after (`results@<snapshot>/`), today, the last
+    /// earlier day with changes, and the earliest and median build of each earlier day with
+    /// changes (see --days, and the program's `xin.retention`); or with --before, those made
+    /// since a date. Every snapshot inside it keeps its outputs.
+    ///
+    /// --prune forgets the snapshots outside the window, and with them the recipes, execution
+    /// records and logs of jobs no remaining snapshot has and whose result is gone from the
+    /// store, the failed runs of every job that succeeded later, and the pins in the
+    /// project's `xin.lock` that only pruned snapshots used. The history says where snapshots
+    /// were pruned.
     Gc(GcArgs),
-    // D-105
-    /// Forget old snapshots, and the records and logs only they needed.
+    /// Delete the trash of earlier collections, whoever owns it.
     ///
-    /// By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or
-    /// with --before those made before a date. HEAD, bookmarks and snapshots a result view is
-    /// named after (`results@<snapshot>/`) stay. With them go the recipes, execution records
-    /// and logs of jobs no remaining snapshot has and whose result is gone from the store, and
-    /// the failed runs of every job that succeeded later, and the pins in the project's
-    /// `xin.lock` that only pruned snapshots used. The history says where snapshots were
-    /// pruned. `xin store gc` afterwards collects the objects only they needed.
-    Prune(PruneArgs),
+    /// Each user's own trash goes when they next open the store; this is for the trash of
+    /// users who don't. Other users' trash needs root (e.g. a cron job for a shared store).
+    Sweep {
+        /// Only show what would be deleted.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
     // D-100
     /// Make a new store with only what building some targets needs, as of one snapshot.
     ///
@@ -147,9 +159,14 @@ pub(crate) enum StoreCmd {
     /// the store; an interrupted upgrade goes on when run again.
     Upgrade { path: Option<PathBuf> },
     /// Remove a store and everything in it (at PATH, or at --store).
+    ///
+    /// Only says what it would remove, unless given --yes.
     Rm {
         path: Option<PathBuf>,
-        /// Don't ask for confirmation.
+        /// Only show what would be removed.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Remove it.
         #[arg(short, long)]
         yes: bool,
         /// Remove even if other processes hold a lease on the store.
@@ -186,7 +203,7 @@ pub(crate) fn run(cx: &Ctx, cmd: StoreCmd) -> Res<ExitCode> {
             return forget::forget(&s, &what, snap.as_ref(), dry_run, include_manifests);
         }
         StoreCmd::Gc(a) => return gc::gc(cx, &a),
-        StoreCmd::Prune(a) => return prune::prune(cx, &a),
+        StoreCmd::Sweep { dry_run } => return gc::sweep(&cx.open()?, dry_run),
         StoreCmd::PrunedClone {
             dir,
             targets,
@@ -210,7 +227,12 @@ pub(crate) fn run(cx: &Ctx, cmd: StoreCmd) -> Res<ExitCode> {
         StoreCmd::Nix(cmd) => return nix::run(cx, cmd),
         StoreCmd::Attach => attach(cx)?,
         StoreCmd::Upgrade { path } => upgrade(&cx.path_or(path))?,
-        StoreCmd::Rm { path, yes, force } => return rm(&cx.path_or(path), yes, force),
+        StoreCmd::Rm {
+            path,
+            dry_run,
+            yes,
+            force,
+        } => return rm(&cx.path_or(path), dry_run, yes, force),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -341,8 +363,8 @@ fn upgrade(path: &std::path::Path) -> Res<()> {
     Ok(())
 }
 
-/// `xin store rm`.
-fn rm(path: &std::path::Path, yes: bool, force: bool) -> Res<ExitCode> {
+/// `xin store rm`: dry run unless `--yes` (D-148).
+fn rm(path: &std::path::Path, dry_run: bool, yes: bool, force: bool) -> Res<ExitCode> {
     let s = Store::open(path, None).pass()?;
     let summary = format!(
         "store {} at {} ({} objects)",
@@ -350,9 +372,12 @@ fn rm(path: &std::path::Path, yes: bool, force: bool) -> Res<ExitCode> {
         path.display(),
         s.object_count()
     );
-    if !yes && !confirm(&format!("remove {summary}?"))? {
-        println!("not removed");
-        return Ok(ExitCode::FAILURE);
+    if dry_run || !yes {
+        println!("would remove {summary}");
+        if !dry_run {
+            dry_run_hint();
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     s.destroy(force).pass()?;
     println!("removed {summary}");

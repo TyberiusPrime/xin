@@ -1,11 +1,11 @@
-//! What removal keeps (D-118): one model behind `xin store gc`, `xin store prune`,
+//! What removal keeps (D-118): one model behind `xin store gc` (and its `--trim`, `--prune`),
 //! `xin store forget` and pruned clones (D-100). Each one computes the roots to keep and
 //! closes them over references with the helpers here; then gc and forget sweep the rest of
 //! `o/`, prune sweeps the history, its records and the pins, and a pruned clone copies what is
 //! kept.
 //!
 //! - Which snapshots stay: [`Store::window`] (HEADs, bookmarks, the retention rules of D-41
-//!   and D-116, and `xin store prune`'s cut-off and views, D-105).
+//!   and D-116, and `--before`'s cut-off and views, D-105, D-148).
 //! - What a snapshot roots: [`Roots`], from its own objects ([`snapshot_objects`]) and its
 //!   jobs' entries ([`Roots::add_job`]).
 //! - Closing over references: [`Sources::close`]: objects, Nix paths, and the objects of
@@ -415,7 +415,7 @@ pub enum Keep {
     LastActiveDay,
     Earliest,
     Median,
-    /// Made at or after the cut-off of `xin store prune --before` (D-105).
+    /// Made at or after the cut-off of `--before` (D-105, D-148).
     After,
     /// A result view in the project is named after it (`results@<snap>/`, D-105).
     View,
@@ -493,12 +493,13 @@ fn job_signature(j: &BTreeMap<String, Value>) -> String {
     format!("{ok} {outputs:?} {:?}", str_of(j, "nix_path"))
 }
 
-/// Which snapshots a removal keeps: the retention rules (D-41, D-116), or with `before_ms`
-/// (`xin store prune --before`, D-105) those made at or after it instead; HEADs and bookmarks
-/// always, and `views` (snapshots a result view is named after).
+/// Which snapshots keep their outputs under `xin store gc --trim` and stay under `--prune`
+/// (D-148): the retention rules (D-41, D-116), or with `before_ms` those made at or after it
+/// instead; HEADs and bookmarks always, and `views` (snapshots a result view is named after).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Policy {
+pub struct Policy {
     pub retention: Retention,
+    /// Instead of the retention rules: keep the snapshots made at or after this time (Unix ms).
     pub before_ms: Option<i64>,
     pub views: Vec<Snap>,
 }
@@ -510,9 +511,6 @@ pub(crate) struct Window {
     /// Every snapshot in a history, with its result merged in.
     pub snaps: BTreeMap<Snap, BTreeMap<String, Value>>,
     pub keep: BTreeMap<Snap, BTreeSet<Keep>>,
-    /// The snapshots that keep their build closure (D-114): HEADs, bookmarks, the latest of
-    /// each target set in each history, and those that don't name their targets' outputs.
-    pub full: BTreeSet<Snap>,
 }
 
 impl Store {
@@ -527,7 +525,6 @@ impl Store {
         let mut snaps: BTreeMap<Snap, BTreeMap<String, Value>> = BTreeMap::new();
         let mut keep: BTreeMap<Snap, BTreeSet<Keep>> = BTreeMap::new();
         let mut histories = Vec::new();
-        let mut full = BTreeSet::new();
         for wt in wts {
             let history = self.history_of(wt.as_deref())?;
             for e in &history {
@@ -589,27 +586,11 @@ impl Store {
             }
             if let Some(h) = self.head_of(wt.as_deref())? {
                 keep.entry(h).or_default().insert(Keep::Head);
-                full.insert(h);
             }
-            // The latest snapshot of each target set (D-114): switching between them rebuilds
-            // no intermediates.
-            let mut latest: BTreeMap<Vec<u8>, Snap> = BTreeMap::new();
-            for e in &history {
-                let m = &snaps[&e.snap];
-                latest.insert(
-                    m.get("targets").map(Value::encode).unwrap_or_default(),
-                    e.snap,
-                );
-                if !m.contains_key("target_outputs") {
-                    full.insert(e.snap);
-                }
-            }
-            full.extend(latest.into_values());
             histories.push((wt, history));
         }
         for (_, b) in self.bookmarks()? {
             keep.entry(b).or_default().insert(Keep::Bookmark);
-            full.insert(b);
         }
         if let Some(before) = policy.before_ms {
             keep.retain(|_, why| why.contains(&Keep::Head) || why.contains(&Keep::Bookmark));
@@ -626,7 +607,6 @@ impl Store {
             histories,
             snaps,
             keep,
-            full,
         })
     }
 }
@@ -702,7 +682,7 @@ mod tests {
             utc,
         );
         assert_eq!(k[&id(1)], [Earliest, Median].into());
-        // Idempotent: a day thinned to its earliest and median (`xin store prune`) keeps both.
+        // Idempotent: a day thinned to its earliest and median (`xin store gc --prune`) keeps both.
         let day3 = [
             e(3, 8, 2, true),
             e(3, 11, 4, true),

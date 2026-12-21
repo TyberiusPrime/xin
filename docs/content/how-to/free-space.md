@@ -5,78 +5,105 @@ weight: 52
 
 # Free disk space
 
-xin never deletes anything on its own. To see what can go:
+xin never deletes anything on its own. `xin store gc` deletes what no snapshot in the history
+reaches: the outputs of builds you made and went past without a snapshot (or whose snapshots
+are pruned), outputs of `ephemeral` jobs, Nix roots nothing uses any more. You lose nothing
+a snapshot has, so it doesn't ask:
 
 ```console
-$ xin store gc -n
-snapshots: 10 in the history, keeping the outputs of 10
-objects:   24 live, 0 would be deleted (0 B)
-failed:    1 attempt(s) would be removed
+$ xin store gc -n                 # only say what would go
+snapshots: 10 in the history, all keeping their outputs
+objects:   24 live, 3 would be deleted (1.2 MiB)
+$ xin store gc
 ```
 
-and to delete it, `xin store gc`.
+To free more, it does more, step by step:
 
-## What's kept
+| Command | Deletes | You lose |
+|---|---|---|
+| `xin store gc` | what no snapshot reaches | nothing a snapshot has |
+| `xin store gc --trim` | the outputs of snapshots outside the retention window | old builds' outputs, which can be built again |
+| `xin store gc --prune` | those snapshots themselves | history |
+| `xin store gc --failed` | failed runs (as `xin failed gc`) | the output of failed runs |
+| `xin store forget <jobs>` | those jobs' outputs | those results, until built again |
+| `xin store sweep` | earlier collections' trash, anyone's | nothing |
+| `xin store rm` | the whole store | everything |
 
-Snapshots and recipes are kept until you prune them (below): they're small, and they let you
-rebuild anything. Results are kept for some snapshots only:
+`--trim`, `--prune` and `--failed` can be combined; plain gc runs with them anyway. They (and
+`xin failed gc` and `xin store rm`) only say what they would do, until you add `--yes`:
+
+```console
+$ xin store gc --trim
+retention: today, the last day with changes and 30 earlier ones
+snapshots: 412 in the history, 41 inside the retention window keeping their outputs
+objects:   1830 live, 2207 would be deleted (38.0 GiB)
+
+dry run: nothing was deleted; add --yes to do it
+$ xin store gc --trim --yes
+```
+
+## The retention window
+
+`--trim` and `--prune` share it. Inside are:
 
 - HEAD and every bookmark;
+- snapshots a `results@…/` view in the project is named after;
 - today's builds, and the last earlier day with changes;
 - the first and the median build of each earlier day with changes, for 30 such days
-  (`--days 60` keeps more);
-- whatever a view in the project root (`results/`, `results-*/`, `results@*/`) links to.
+  (`--days 60` keeps more).
+
+Or with `--before 2026-11-30`: every snapshot made since that day (and HEAD, bookmarks and
+views). A snapshot inside the window keeps everything it was built from; one outside keeps
+only its recipe, graph and lock, enough to build it again. Whatever a view in the project root
+(`results/`, `results-*/`, `results@*/`) links to stays in any case.
 
 A project that's built on a schedule, or a test project, may want other rules. The program
-declares them, and `xin store gc` and `xin store prune` follow them:
+declares them, and `--trim` and `--prune` follow them:
 
 ```python
 xin.retention(days=None, last=10)        # the last ten builds, and HEAD and bookmarks
 xin.retention(last_per_target=3)         # the window, and the last three of each `xin build <targets>`
-xin.retention(prune_pins=False)          # prune leaves xin.lock alone
+xin.retention(prune_pins=False)          # --prune leaves xin.lock alone
 ```
 
-A snapshot is kept if any rule keeps it. `--days` on the command line overrides `days`.
-
-HEAD and bookmarks keep everything they were built from. Other kept snapshots keep only their
-results, the outputs their `results*/` view linked, and what those refer to: their
-intermediates are rebuilt if you go back to them. The latest build of each set of targets
-counts as HEAD here, so switching between `xin build qc` and `xin build report` rebuilds
-nothing.
+A snapshot is inside if any rule keeps it. `--days` on the command line overrides `days`.
+`-v` lists the snapshots inside, each with why.
 
 An intermediate too big to keep even for the latest build (an unpacked archive, an unsorted
 BAM): mark its job `ephemeral=True`. `xin store gc` then collects its outputs whenever no
 result view links them. A build doesn't make them again just because they're gone, only when
 a job that uses them has to run.
 
-`xin store gc -v` lists the snapshots it keeps, each with `(build closure)` or `(targets)`.
-Results you want to keep with everything that made them: bookmark their snapshot.
+## Ingested data
 
 Ingested data that nothing uses any more is deleted when its source is still there and unchanged
 (xin checks the files' size, times and inode against what it saw when ingesting, without reading
 them): ingesting again gives it back. If the source has changed or is gone, it stays, because
-it may be the only copy. `--remove-ingested` deletes it too.
+it may be the only copy. Only `--prune` deletes it.
 
 ## Prune old snapshots
 
 The history itself only grows: every build is a snapshot, `xin watch` makes one per change, and
-each keeps its jobs' records and logs. `xin store prune` forgets the snapshots whose results
-`xin store gc` no longer keeps, and what only they needed:
+each keeps its jobs' records and logs. `xin store gc --prune` forgets the snapshots outside the
+retention window, and what only they needed, then collects their outputs:
 
 ```console
-$ xin store prune -n
-snapshots: 412 in the history, 371 would be pruned (2026-09-02 08:12:40 to 2026-12-10 17:55:03 UTC), 41 kept
+$ xin store gc --prune
+retention: today, the last day with changes and 30 earlier ones
+pruned:    371 of 412 snapshot(s) would be forgotten (2026-09-02 08:12:40 to 2026-12-10 17:55:03 UTC)
 records:   1630 execution record(s) (12 of failed runs that later succeeded) and 1540 recipe(s) would be removed
 logs:      2911 would be removed (1.3 GiB)
 pins:      64 in xin.lock, 9 would be removed (used only by pruned snapshots)
-$ xin store prune                 # asks first; -y doesn't
-$ xin store gc                    # then frees what only they needed
+snapshots: 412 in the history, 41 inside the retention window keeping their outputs
+objects:   1830 live, 2207 would be deleted (38.0 GiB)
+
+dry run: nothing was deleted; add --yes to do it
+$ xin store gc --prune --yes
 ```
 
-`--before 2026-11-30` prunes every snapshot made before that day instead. HEAD, bookmarks and
-snapshots a `results@…/` view is named after always stay. Records and logs of jobs whose
-results are still in the store stay too, and so do those of jobs in a kept snapshot, except
-failed runs of a job that later succeeded.
+Records and logs of jobs whose results are still in the store stay, and so do those of jobs in
+a kept snapshot, except failed runs of a job that later succeeded. Ingested data whose source
+changed or is gone goes too (see above).
 
 The project's `xin.lock` loses the pins that only pruned snapshots used (`-v` lists them):
 the URLs, branches and netbuilds you tried and dropped. A pin a kept snapshot used, or one made
@@ -101,14 +128,18 @@ $ xin store forget report -n      # only say what would go
 
 ## Failed attempts
 
+A failed job's run directory is kept for `xin job enter`, until you delete it:
+
 ```console
-$ xin failed gc                   # all; --keep 1 keeps the newest per job
+$ xin failed gc                   # how many would go
+$ xin failed gc --yes             # all of them; the same as `xin store gc --failed --yes`
 ```
 
 ## Remove a whole store
 
 ```console
-$ xin store rm .xin/store
+$ xin store rm .xin/store         # says what it would remove
+$ xin store rm .xin/store --yes
 ```
 
 Objects in a store are read-only, so `rm -rf` fails on them; `xin store rm` doesn't (or

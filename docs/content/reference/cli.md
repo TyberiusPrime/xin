@@ -42,7 +42,7 @@ Every command and its options, as `xin <command> --help` prints them. The [how-t
   - [`xin store unroot`](#xin-store-unroot)
   - [`xin store forget`](#xin-store-forget)
   - [`xin store gc`](#xin-store-gc)
-  - [`xin store prune`](#xin-store-prune)
+  - [`xin store sweep`](#xin-store-sweep)
   - [`xin store pruned-clone`](#xin-store-pruned-clone)
   - [`xin store locations`](#xin-store-locations)
     - [`xin store locations verify`](#xin-store-locations-verify)
@@ -1057,8 +1057,8 @@ Commands:
   unroot        Remove a project's root from a store (at --store)
   forget        Remove jobs' outputs from the store: a build brings them back when it needs them
                 (from a remote, or by running the job again)
-  gc            Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts
-  prune         Forget old snapshots, and the records and logs only they needed
+  gc            Collect garbage: what no snapshot reaches
+  sweep         Delete the trash of earlier collections, whoever owns it
   pruned-clone  Make a new store with only what building some targets needs, as of one snapshot
   locations     Where jobs' results are, compared with where the graph wants them (`meta.store`)
   nix           The Nix paths of the project's `nix` nodes
@@ -1233,12 +1233,90 @@ Options:
 ### xin store gc {#xin-store-gc}
 
 ```text
-Collect garbage: objects no kept snapshot needs, unused Nix roots, failed attempts.
+Collect garbage: what no snapshot reaches.
 
-Snapshots kept: HEAD, bookmarks, today, the last earlier day with changes, and the earliest and
-median build of each earlier day with changes (see --days).
+Plain, it deletes only what no snapshot in the history has: ephemeral outputs, the objects of
+forgotten or pruned snapshots, unused Nix roots, unused ingested data still unchanged at its source.
+It keeps ingested data whose source has changed or is gone (it may be the only copy).
+
+--trim, --prune and --failed do more, in that order, and only show what they would do unless given
+--yes. The retention window of --trim and --prune: HEAD, bookmarks, snapshots a result view is named
+after (`results@<snapshot>/`), today, the last earlier day with changes, and the earliest and median
+build of each earlier day with changes (see --days, and the program's `xin.retention`); or with
+--before, those made since a date. Every snapshot inside it keeps its outputs.
+
+--prune forgets the snapshots outside the window, and with them the recipes, execution records and
+logs of jobs no remaining snapshot has and whose result is gone from the store, the failed runs of
+every job that succeeded later, and the pins in the project's `xin.lock` that only pruned snapshots
+used. The history says where snapshots were pruned.
 
 Usage: xin store gc [OPTIONS]
+
+Options:
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --trim
+          Also delete the outputs of the snapshots outside the retention window: they can be built
+          again. Needs --yes
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --prune
+          Also forget the snapshots outside the retention window, with the records and logs only
+          they needed and the pins only they used, and delete ingested data whose source has changed
+          or is gone. Can't be undone. Needs --yes
+
+      --failed
+          Also delete the kept failed attempts (in a shared store, your own), as `xin failed gc`.
+          Needs --yes
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -n, --dry-run
+          Only show what would be deleted
+
+  -y, --yes
+          Do what --trim, --prune and --failed would do (without it, they only show it)
+
+      --days <DAYS>
+          The retention window of --trim and --prune: how many earlier days with changes keep their
+          earliest and median build (default: the program's `xin.retention`, else 30)
+
+      --before <DATE>
+          Instead of the retention window: the snapshots made before this local date or time
+          (`2026-11-30`, `2026-11-30 14:00`) are outside it
+
+      --keep-pins
+          With --prune: leave `xin.lock` as it is (else the pins only pruned snapshots used go)
+
+  -v, --verbose
+          List every snapshot inside the retention window
+
+      --stale-days <STALE_DAYS>
+          Report project roots (of a shared store) not refreshed for this many days
+          
+          [default: 90]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### xin store sweep {#xin-store-sweep}
+
+```text
+Delete the trash of earlier collections, whoever owns it.
+
+Each user's own trash goes when they next open the store; this is for the trash of users who don't.
+Other users' trash needs root (e.g. a cron job for a shared store).
+
+Usage: xin store sweep [OPTIONS]
 
 Options:
   -n, --dry-run
@@ -1254,82 +1332,8 @@ Options:
           [default: auto]
           [possible values: auto, always, never]
 
-      --remove-ingested
-          Also delete unused objects that were copied in by `ingest` whose source has changed or is
-          gone, so they can be irreplaceable. (Those still unchanged at their source are always
-          deleted.)
-
-      --days <DAYS>
-          How many earlier days with changes keep their earliest and median build (default: the
-          program's `xin.retention`, else 30)
-
       --no-status
           No status line at the bottom of the terminal (`build`, `watch`, `check`)
-
-  -v, --verbose
-          List every kept snapshot
-
-      --stale-days <STALE_DAYS>
-          Report project roots (of a shared store) not refreshed for this many days
-          
-          [default: 90]
-
-      --sweep
-          Don't collect: only delete the trash of earlier collections, whoever owns it. Other users'
-          trash needs root (e.g. a cron job for a shared store)
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-### xin store prune {#xin-store-prune}
-
-```text
-Forget old snapshots, and the records and logs only they needed.
-
-By default the snapshots `xin store gc` no longer keeps the outputs of (see --days), or with
---before those made before a date. HEAD, bookmarks and snapshots a result view is named after
-(`results@<snapshot>/`) stay. With them go the recipes, execution records and logs of jobs no
-remaining snapshot has and whose result is gone from the store, and the failed runs of every job
-that succeeded later, and the pins in the project's `xin.lock` that only pruned snapshots used. The
-history says where snapshots were pruned. `xin store gc` afterwards collects the objects only they
-needed.
-
-Usage: xin store prune [OPTIONS]
-
-Options:
-  -n, --dry-run
-          Only show what would be pruned
-
-      --store <STORE>
-          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
-          current directory]
-
-      --color <COLOR>
-          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-          
-          [default: auto]
-          [possible values: auto, always, never]
-
-  -y, --yes
-          Don't ask for confirmation
-
-      --days <DAYS>
-          How many earlier days with changes keep their earliest and median build (as in `xin store
-          gc`; default: the program's `xin.retention`, else 30)
-
-      --no-status
-          No status line at the bottom of the terminal (`build`, `watch`, `check`)
-
-      --before <DATE>
-          Instead: prune every snapshot made before this local date or time (`2026-11-30`,
-          `2026-11-30 14:00`)
-
-  -v, --verbose
-          List every kept snapshot
-
-      --keep-pins
-          Leave `xin.lock` as it is (else the pins only pruned snapshots used go too)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1605,22 +1609,41 @@ Options:
 ### xin store rm {#xin-store-rm}
 
 ```text
-Remove a store and everything in it (at PATH, or at --store)
+Remove a store and everything in it (at PATH, or at --store).
+
+Only says what it would remove, unless given --yes.
 
 Usage: xin store rm [OPTIONS] [PATH]
 
 Arguments:
-  [PATH]  
+  [PATH]
+          
 
 Options:
-      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
-                       `build`) or in the current directory]
-  -y, --yes            Don't ask for confirmation
-      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-                       [default: auto] [possible values: auto, always, never]
-      --force          Remove even if other processes hold a lease on the store
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
-  -h, --help           Print help
+  -n, --dry-run
+          Only show what would be removed
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -y, --yes
+          Remove it
+
+      --force
+          Remove even if other processes hold a lease on the store
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## xin failed {#xin-failed}
@@ -1632,7 +1655,7 @@ Usage: xin failed [OPTIONS] <COMMAND>
 
 Commands:
   list  List kept failed attempts with their reason
-  gc    Delete kept failures
+  gc    Delete the kept failed attempts (in a shared store, your own)
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1663,18 +1686,34 @@ Options:
 ### xin failed gc {#xin-failed-gc}
 
 ```text
-Delete kept failures
+Delete the kept failed attempts (in a shared store, your own).
+
+Only says how many it would delete, unless given --yes.
 
 Usage: xin failed gc [OPTIONS]
 
 Options:
-      --keep <KEEP>    Keep the newest N attempts per job [default: 0]
-      --store <STORE>  The store to operate on [default: `.xin/store` in the project root (for
-                       `build`) or in the current directory]
-      --color <COLOR>  Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
-                       [default: auto] [possible values: auto, always, never]
-      --no-status      No status line at the bottom of the terminal (`build`, `watch`, `check`)
-  -h, --help           Print help
+  -n, --dry-run
+          Only show what would be deleted
+
+      --store <STORE>
+          The store to operate on [default: `.xin/store` in the project root (for `build`) or in the
+          current directory]
+
+      --color <COLOR>
+          Colour in the output: `auto` on a terminal, unless `NO_COLOR` is set
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -y, --yes
+          Delete them
+
+      --no-status
+          No status line at the bottom of the terminal (`build`, `watch`, `check`)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## xin serve {#xin-serve}

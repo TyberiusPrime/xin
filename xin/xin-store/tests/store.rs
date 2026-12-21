@@ -542,16 +542,24 @@ fn trash_and_owner_sweep() {
     let s = Store::open(&tmp.path().join("store"), None).unwrap();
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
 
-    // `xin store gc --sweep` removes all trash (whoever owns it, given the rights) and says how much.
+    // `xin store sweep` removes all trash (whoever owns it, given the rights) and says how much.
     let c = s
         .commit(&stage_dir(&s, "doomed too"), &ScanSpec::default())
         .unwrap();
     assert!(s.trash(&c.oh).unwrap());
-    let r = s.sweep_all_trash();
+    let shard = s.object_path(&c.oh).parent().unwrap().to_owned();
+    let dry = s.sweep_all_trash(true);
+    assert_eq!((dry.removed, dry.left.len()), (1, 0));
+    assert_eq!(
+        fs::read_dir(&shard).unwrap().count(),
+        1,
+        "a dry run removes nothing"
+    );
+    let r = s.sweep_all_trash(false);
     assert_eq!((r.removed, r.left.len()), (1, 0));
     assert!(r.bytes > 0);
     assert_eq!(fs::read_dir(&shard).unwrap().count(), 0);
-    assert_eq!(s.sweep_all_trash().removed, 0);
+    assert_eq!(s.sweep_all_trash(false).removed, 0);
 }
 
 #[test]
@@ -1167,7 +1175,6 @@ fn gc_keeps_what_snapshots_need() {
         r.nix_released,
         vec!["0123456789abcdfghijklmnpqrsvwxyz-unused".to_owned()]
     );
-    assert_eq!(r.failed_removed, 1);
     assert!(!s.has_object(&old) && !s.object_path(&old).exists());
     assert!(
         s.has_object(&live)
@@ -1176,6 +1183,15 @@ fn gc_keeps_what_snapshots_need() {
             && s.has_object(&ingested)
     );
     assert!(fs::symlink_metadata(&nix_root).is_err());
+    // Failed attempts are not GC's: `gc_failed` deletes them.
+    assert_eq!(s.list_failed().unwrap().len(), 1);
+    assert_eq!(s.gc_failed(true).unwrap(), 1);
+    assert_eq!(
+        s.list_failed().unwrap().len(),
+        1,
+        "a dry run deletes nothing"
+    );
+    assert_eq!(s.gc_failed(false).unwrap(), 1);
     assert!(s.list_failed().unwrap().is_empty());
     assert!(!s.root().join(xin_store::gc::GC_LOCK).exists());
     // The realisation survives: a later build of `old` is a rebuild, not a new job.
@@ -1183,7 +1199,7 @@ fn gc_keeps_what_snapshots_need() {
 
     let r = s
         .gc(&GcOptions {
-            remove_ingested: true,
+            snapshots: xin_store::Snapshots::Prune(Default::default()),
             ..Default::default()
         })
         .unwrap();
@@ -1627,8 +1643,21 @@ fn clones_have_their_own_history() {
     c.delete_bookmark("from-clone").unwrap();
     drop(c);
 
-    // GC from the project keeps what the clone's HEAD needs.
+    // GC from the project keeps what the clone's HEAD needs, trimmed too.
     let r = s.gc(&GcOptions::default()).unwrap();
+    assert!(r.deleted.is_empty(), "{:?}", r.deleted);
+    let r = s
+        .gc(&GcOptions {
+            snapshots: xin_store::Snapshots::Trim(xin_store::Policy {
+                retention: xin_store::Retention {
+                    days: None,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
     assert!(r.deleted.is_empty(), "{:?}", r.deleted);
     assert!(s.has_object(&only_clone));
     assert!(
@@ -1687,8 +1716,8 @@ fn failed_dirs_are_short() {
     assert_eq!(stderr_content, "oops\n");
     assert_eq!(s.list_failed().unwrap().len(), 3, "logs are not attempts");
 
-    assert_eq!(s.gc_failed(1).unwrap(), 1);
-    assert_eq!(s.gc_failed(0).unwrap(), 2);
+    assert_eq!(s.gc_failed(true).unwrap(), 3);
+    assert_eq!(s.gc_failed(false).unwrap(), 3);
     assert!(
         s.root()
             .join("l")

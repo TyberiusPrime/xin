@@ -528,7 +528,7 @@ entry `refs/history/<ms, 15 digits>-<snap hex>` and `refs/HEAD` are written.
   points to the current snapshot. A rollback writes a new HEAD that points at an old snapshot. A diff
   is computed *by job id* (stable across changes), then by IH, then by file-level manifest diff.
 - Snapshots, recipes, realisations, execution records, logs and *source/config objects* are
-  **precious**: GC does not delete them by default. Only `xin store prune` does (D-105).
+  **precious**: GC does not delete them by default. Only `xin store gc --prune` does (D-105, D-148).
 - **Bookmarks:** `refs/bookmarks/<name>` → snapshot hash. They are user-created, named and mutable (like git
   tags). Rollback and diff accept bookmark names.
 - **Keeping a snapshot ≠ keeping its outputs alive (D-21).** Every snapshot is kept as metadata
@@ -1047,6 +1047,7 @@ into, a delegated scope (`systemd-run --user --scope -p Delegate=yes`). For each
   on each side), plus `captures_total`.
 - **`xin failed list`** shows each kept attempt with its status. **`xin failed gc [--keep N]`** deletes
   all but the newest N per IH (default: all of them). Failed attempts are disposable for the main GC as well.
+  (D-148: no `--keep`, only with `--yes`; the main GC leaves them to `xin store gc --failed`.)
 - **`xin job enter <job | attempt | ih-prefix>`** rebuilds the attempt's sandbox from its stored recipe:
   - the same inputs at the same relative paths, the same environment and profile, and a new nonce;
   - the kept outputs mounted **writable** as the cwd, and the job's command in `/etc/xin/rerun`;
@@ -1159,7 +1160,8 @@ Ingest creates `p/<sh>/<oh>/ingest-<hash of the path>.json` with `{path, first_s
   the object entirely later.
 
 **D-41. `xin store gc`, first version: reachability from an activity-based window** (implemented:
-`xin-store/src/gc.rs`; project stores only, no ranking yet).
+`xin-store/src/gc.rs`; project stores only, no ranking yet). Since D-148 this is `xin store gc
+--trim`; plain `xin store gc` keeps the outputs of every snapshot.
 - **Kept snapshots (resolves Q-14):** HEAD and bookmarks; *all* snapshots of today; *all* of the
   last earlier day with changes; and for each of the 30 (`--days`) earlier days with changes,
   that day's earliest and median changing snapshot (the upper median of an even count, since
@@ -3324,9 +3326,9 @@ What a run used (D-32) was in its execution record only.
 
 **D-104. `xin gc` is `xin store gc`** (refines D-41, D-72). Collecting garbage is something
 done to a store, like `pruned-clone`, `forget` and `rm`, so it lives with them. Same
-options, `--sweep` included. The old name is gone, without an alias (as in D-70, D-72).
+options, `--sweep` included (D-148: now `xin store sweep`). The old name is gone, without an alias (as in D-70, D-72).
 
-**D-105. `xin store prune` forgets old snapshots** (implemented: `xin-store/src/history_prune.rs`,
+**D-105. `xin store prune` forgets old snapshots** (D-148: now `xin store gc --prune`; implemented: `xin-store/src/history_prune.rs`,
 `xin-cli/src/store/prune.rs`, `xin-cli/src/snapshot.rs` `prune_notes`; refines D-21,
 D-41). GC never shrinks the history: snapshots, recipes, execution records and logs stay
 forever, and `xin watch` makes a snapshot per change. A pruned clone (D-100) drops history,
@@ -3616,6 +3618,7 @@ used (D-100), and prune decides which snapshots stay.
 - D-23's "never pruned" stays true of builds: nothing else removes entries.
 
 **D-114. Older snapshots keep their targets' runtime closure, not their build closure**
+(superseded by D-148: a snapshot keeps its build closure or nothing)
 (implemented: `full` in `xin-store/src/keep.rs`, `snapshot_roots` in `xin-store/src/gc.rs`, `target_outputs` in
 `xin-graph/src/snapshot.rs`; refines D-41, D-53, D-61). GC kept, for every snapshot in its window, the outputs of every job
 and every job's recipe inputs: the whole build closure. Under `xin watch` every save is a
@@ -4396,10 +4399,10 @@ object, and listing it under a warning taught users to ignore the warning.
   object's OH. Any recorded source path will do.
 - **Conservative:** a `touch`, a copy back, a source never ingested into this store's cache (or
   whose stat changed while it was ingested) counts as changed. The object is then kept and
-  listed, as before; `--remove-ingested` still deletes it.
+  listed, as before; `--remove-ingested` still deletes it (D-148: not listed; `--prune` deletes it).
 - **Output:** `xin store gc` counts the collected ones (`ingested:  N unused object(s) deleted:
   still unchanged at their source`); the warning lists only those whose source changed or is
-  gone.
+  gone. (D-148: neither line; only `--prune` counts what it deletes.)
 
 **D-144. A pruned clone can leave out job outputs: what checking a build needs, without the
 build's outputs** (implemented: `leave_out` in `Store::pruned_clone`, `xin-store/src/prune.rs`;
@@ -4665,3 +4668,44 @@ run, every IH waits for that job's outputs, so the rest is unknown until it runs
   download (scripted), and upstream content that changed (the job then fails, and so does
   what needed it). Making the plan ignore remote hits fails the scenarios ("would run, but
   didn't").
+
+**D-148. `xin store gc` deletes only what no snapshot reaches; trimming, pruning and failed
+runs are asked for** (implemented: `Snapshots` and `Policy` in `xin-store/src/gc.rs` and
+`keep.rs`, `Store::gc_failed`, `xin-cli/src/store/gc.rs`, `prune.rs`, `failed.rs`; the tests
+`trim_deletes_the_outputs_of_snapshots_outside_the_window`, `deleting_failed_attempts_needs_yes`;
+supersedes D-114, refines D-34, D-41, D-104, D-105, D-143). `xin store gc` deleted the outputs
+of every snapshot outside D-41's window, all intermediates of the snapshots inside it but HEAD,
+bookmarks and the latest of each target set (D-114), and every failed attempt. `xin store
+prune` was a command of its own that asked on a terminal, `--remove-ingested` a flag of gc's,
+`--sweep` a mode of gc's. A user couldn't run a GC of what they no longer cared about without
+losing something they might.
+- **Plain `xin store gc`** deletes what no snapshot in a history reaches: ephemeral outputs
+  (D-115), objects of forgotten or pruned snapshots, unused Nix roots, unused ingested data
+  still unchanged at its source (D-143). Every snapshot keeps its build closure. Nothing a
+  snapshot has is lost, so it needs no confirmation; `-n` says what it would do. Failed attempts
+  stay. Ingested data whose source changed or is gone stays too, unmentioned: a changing source
+  is how a program evolves, and D-143's warning was noise; so was its count of deleted ingests
+  still at their source, which are just objects. `--prune`, which deletes the others, counts
+  them in one line.
+- **`--trim`**: the snapshots outside the retention window lose their outputs (they keep
+  graph, lock and sources, so they can be built again). Inside the window: HEADs, bookmarks,
+  snapshots a result view is named after (as for prune), D-41's activity window and D-116's
+  rules, or with `--before DATE` the snapshots made since. Three levels, no more: HEAD and
+  bookmarks, inside, outside. Every snapshot inside keeps its build closure: D-114's
+  targets-only snapshots are gone, as hard to explain.
+- **`--prune`**: D-105's prune of the snapshots outside the same window, then the collection
+  `--trim` does. Since both use one window, `--prune --trim` is `--prune`. Ingested data whose
+  source changed or is gone goes too (it was `--remove-ingested`), also what was unreachable
+  before. `--keep-pins` only with it. A dry run of the collection leaves out the graph, lock
+  and sources of the snapshots the prune would forget, so it says what the real run does.
+- **`--failed`**: what `xin failed gc` does (already its name), which loses `--keep`. In a
+  shared store, the user's own attempts.
+- **Order:** prune, trim (the collection), failed. They combine; the plain collection always runs.
+- **Confirmation:** harmless or specific requests (plain gc, `xin store forget`, `xin store
+  sweep`) do it and take `-n`. The others (`--trim`, `--prune`, `--failed`, `xin failed gc`, `xin
+  store rm`) default to a dry run and do it with `-y/--yes`; a combination is a dry run if any
+  part is. No interactive question. A dry run by default ends with `dry run: nothing was
+  deleted; add --yes to do it`; an explicit `-n` wins over `--yes`. `--force` stays only on
+  `xin store rm`, for leases.
+- **`xin store sweep [-n]`** replaces `xin store gc --sweep`; `xin store prune` and
+  `--remove-ingested` are gone, without aliases (as in D-70, D-72).

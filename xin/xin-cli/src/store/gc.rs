@@ -1,56 +1,114 @@
-//! `xin store gc` (D-41, D-104), and the retention rules (D-116) it shares with `xin store
-//! prune`.
+//! `xin store gc` (D-41, D-104, D-148): collect what no snapshot reaches; with `--trim` also
+//! the outputs of snapshots outside the retention window, with `--prune` those snapshots
+//! themselves (`prune.rs`), with `--failed` the kept failed attempts. And the retention rules
+//! (D-116) these share.
 
 use std::process::ExitCode;
 
+use clap::ArgGroup;
 use fs_err as fs;
-use xin_store::{Oh, Pass, Store, Value};
+use xin_store::{Oh, Pass, Policy, Snapshots, Store, Value};
 
+use super::prune;
 use crate::Res;
 use crate::context::Ctx;
 use crate::format::human;
+use crate::util::dry_run_hint;
 
 /// `xin store gc`'s options.
 #[derive(clap::Args)]
+#[command(group(ArgGroup::new("window").args(["trim", "prune"]).multiple(true)))]
 pub(crate) struct GcArgs {
+    /// Also delete the outputs of the snapshots outside the retention window: they can be
+    /// built again. Needs --yes.
+    #[arg(long)]
+    trim: bool,
+    /// Also forget the snapshots outside the retention window, with the records and logs
+    /// only they needed and the pins only they used, and delete ingested data whose source
+    /// has changed or is gone. Can't be undone. Needs --yes.
+    #[arg(long)]
+    prune: bool,
+    /// Also delete the kept failed attempts (in a shared store, your own), as `xin failed gc`.
+    /// Needs --yes.
+    #[arg(long)]
+    failed: bool,
     /// Only show what would be deleted.
     #[arg(short = 'n', long)]
     dry_run: bool,
-    /// Also delete unused objects that were copied in by `ingest` whose source has changed
-    /// or is gone, so they can be irreplaceable. (Those still unchanged at their source are
-    /// always deleted.)
-    #[arg(long)]
-    remove_ingested: bool,
-    /// How many earlier days with changes keep their earliest and median build (default:
-    /// the program's `xin.retention`, else 30).
-    #[arg(long)]
+    /// Do what --trim, --prune and --failed would do (without it, they only show it).
+    #[arg(short, long)]
+    yes: bool,
+    /// The retention window of --trim and --prune: how many earlier days with changes keep
+    /// their earliest and median build (default: the program's `xin.retention`, else 30).
+    #[arg(long, requires = "window", conflicts_with = "before")]
     days: Option<usize>,
-    /// List every kept snapshot.
+    /// Instead of the retention window: the snapshots made before this local date or time
+    /// (`2026-11-30`, `2026-11-30 14:00`) are outside it.
+    #[arg(long, value_name = "DATE", requires = "window")]
+    before: Option<String>,
+    /// With --prune: leave `xin.lock` as it is (else the pins only pruned snapshots used go).
+    #[arg(long, requires = "prune")]
+    keep_pins: bool,
+    /// List every snapshot inside the retention window.
     #[arg(short, long)]
     verbose: bool,
     /// Report project roots (of a shared store) not refreshed for this many days.
     #[arg(long, default_value_t = 90)]
     stale_days: i64,
-    /// Don't collect: only delete the trash of earlier collections, whoever owns it.
-    /// Other users' trash needs root (e.g. a cron job for a shared store).
-    #[arg(long, conflicts_with_all = ["dry_run", "remove_ingested"])]
-    sweep: bool,
 }
 
-/// `xin store gc` (D-41, D-104).
+/// `xin store gc` (D-41, D-104, D-148).
 pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
     let s = &cx.open()?;
-    if a.sweep {
-        return sweep(s);
+    // Plain gc deletes nothing a snapshot has: it needs no --yes.
+    let asked = a.trim || a.prune || a.failed;
+    let dry_run = a.dry_run || (asked && !a.yes);
+    let declared = declared_retention(s);
+    let retention = retention_with(declared, a.days);
+    let policy = if a.trim || a.prune {
+        let p = Policy {
+            retention,
+            before_ms: a.before.as_deref().map(prune::local_time_ms).transpose()?,
+            views: prune::view_snapshots(cx, s)?,
+        };
+        match &a.before {
+            Some(b) => println!("retention: the snapshots made since {b}"),
+            None => println!("retention: {}", retention_words(&retention)),
+        }
+        Some(p)
+    } else {
+        None
+    };
+    if a.prune {
+        let keep_pins = a.keep_pins || declared.is_some_and(|d| !d.prune_pins);
+        let p = policy.clone().expect("--prune has a policy");
+        prune::prune(cx, s, p, dry_run, a.verbose, keep_pins)?;
     }
-    let GcArgs {
-        dry_run,
-        remove_ingested,
-        days,
-        verbose,
-        stale_days,
-        sweep: _,
-    } = *a;
+    let snapshots = match policy {
+        Some(p) if a.prune => Snapshots::Prune(p),
+        Some(p) => Snapshots::Trim(p),
+        None => Snapshots::All,
+    };
+    collect(cx, s, a, snapshots, dry_run, &retention)?;
+    if a.failed {
+        crate::failed::gc(s, dry_run)?;
+    }
+    if dry_run && !a.dry_run {
+        dry_run_hint();
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The objects part of `xin store gc`.
+fn collect(
+    cx: &Ctx,
+    s: &Store,
+    a: &GcArgs,
+    snapshots: Snapshots,
+    dry_run: bool,
+    retention: &xin_store::Retention,
+) -> Res<()> {
+    let all = matches!(snapshots, Snapshots::All);
     // Every working directory's result links (D-55): the project's and its clones' (D-68).
     let mut extra_roots = Vec::new();
     match xin_graph::results::project_root(&fs::canonicalize(&cx.store_path).pass()?) {
@@ -76,40 +134,36 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
             ),
         }
     }
-    let declared = declared_retention(s);
-    let retention = retention_with(declared, days);
-    if declared.is_some() || days.is_some() {
-        println!("retention: {}", retention_words(&retention));
-    }
     let r = s
         .gc(&xin_store::GcOptions {
             dry_run,
-            remove_ingested,
-            retention,
+            snapshots,
             extra_roots,
-            stale_days,
+            stale_days: a.stale_days,
             only: None,
         })
         .pass()?;
     let would = if dry_run { "would be " } else { "" };
-    println!(
-        "snapshots: {} in the history, keeping the outputs of {}",
-        r.snapshots,
-        r.kept.len()
-    );
-    if verbose {
-        for (t, snap, why) in &r.kept {
-            let what = if r.full.contains(snap) {
-                "build closure"
-            } else {
-                "targets"
-            };
-            println!(
-                "  {} UTC  {}  {} ({what})",
-                crate::format::utc(*t),
-                &snap.to_string()[..17],
-                keep_words(why, &retention)
-            );
+    if all {
+        println!(
+            "snapshots: {} in the history, all keeping their outputs",
+            r.snapshots
+        );
+    } else {
+        println!(
+            "snapshots: {} in the history, {} inside the retention window keeping their outputs",
+            r.snapshots,
+            r.kept.len()
+        );
+        if a.verbose {
+            for (t, snap, why) in &r.kept {
+                println!(
+                    "  {} UTC  {}  {}",
+                    crate::format::utc(*t),
+                    &snap.to_string()[..17],
+                    keep_words(why, retention)
+                );
+            }
         }
     }
     println!(
@@ -118,44 +172,15 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
         r.deleted.len(),
         human(r.freed_bytes())
     );
-    if r.ingests_at_source > 0 {
-        println!(
-            "ingested:  {} unused object(s) {would}deleted: still unchanged at their source",
-            r.ingests_at_source
-        );
-    }
-    if !r.dead_ingests.is_empty() {
+    // Ingested data is how a program evolves: not worth a word (what is still at its source
+    // counts among the objects), unless a prune deletes what isn't.
+    if a.prune && !r.dead_ingests.is_empty() {
         let total: u64 = r.dead_ingests.iter().map(|d| d.bytes).sum();
-        if remove_ingested {
-            println!("ingested data {would}deleted ({}):", human(total));
-        } else {
-            println!(
-                "\nWARNING: {} ingested object(s) ({}) are no longer used, and their source has changed or is gone:\n\
-                 this may be the only copy. Kept; --remove-ingested deletes them.",
-                r.dead_ingests.len(),
-                human(total)
-            );
-        }
-        for d in &r.dead_ingests {
-            let (path, first) = d
-                .sources
-                .iter()
-                .max_by_key(|(_, t)| *t)
-                .cloned()
-                .unwrap_or_default();
-            println!(
-                "  {}  {:>9}  {} (ingested {} UTC{})",
-                &d.oh.to_string()[..15],
-                human(d.bytes),
-                String::from_utf8_lossy(&path),
-                crate::format::utc(first * 1000),
-                if d.sources.len() > 1 {
-                    format!(", +{} more source(s)", d.sources.len() - 1)
-                } else {
-                    String::new()
-                }
-            );
-        }
+        println!(
+            "ingested:  {} unused object(s) whose source changed or is gone {would}deleted ({})",
+            r.dead_ingests.len(),
+            human(total)
+        );
     }
     if !r.nix_released.is_empty() {
         println!(
@@ -166,11 +191,6 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
             println!("  /nix/store/{n}");
         }
     }
-    println!(
-        "failed:    {} {}attempt(s) {would}removed",
-        r.failed_removed,
-        if s.header().shared { "of your " } else { "" }
-    );
     if r.partials_removed > 0 {
         println!(
             "partial:   {} unfinished download(s) removed",
@@ -186,8 +206,9 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
         );
         if !stale.is_empty() {
             println!(
-                "\n{} project root(s) not refreshed for {stale_days} days; still honoured. `xin store unroot <id>` drops one:",
-                stale.len()
+                "\n{} project root(s) not refreshed for {} days; still honoured. `xin store unroot <id>` drops one:",
+                stale.len(),
+                a.stale_days
             );
             for x in stale {
                 println!(
@@ -208,7 +229,7 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("xin: can't refresh this project's roots in its other stores: {e}");
-                return Ok(ExitCode::SUCCESS);
+                return Ok(());
             }
         };
         let attached = project.open_stores(s)?;
@@ -216,14 +237,15 @@ pub(super) fn gc(cx: &Ctx, a: &GcArgs) -> Res<ExitCode> {
             println!("roots:     refreshed in store {name} ({n} object(s))");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-/// `xin store gc --sweep`: only the trash of earlier collections.
-fn sweep(s: &Store) -> Res<ExitCode> {
-    let r = s.sweep_all_trash();
+/// `xin store sweep` (D-148): only the trash of earlier collections, whoever owns it.
+pub(super) fn sweep(s: &Store, dry_run: bool) -> Res<ExitCode> {
+    let r = s.sweep_all_trash(dry_run);
     println!(
-        "swept {} trash entr{} ({})",
+        "{} {} trash entr{} ({})",
+        if dry_run { "would sweep" } else { "swept" },
         r.removed,
         if r.removed == 1 { "y" } else { "ies" },
         human(r.bytes)

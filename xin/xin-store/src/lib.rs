@@ -31,7 +31,9 @@ pub const USER_AGENT: &str = concat!("xin/", env!("CARGO_PKG_VERSION"));
 
 pub use canon::{CanonError, Value};
 pub use codec::{CanonBytes, from_slice, from_value, to_value};
-pub use gc::{GcLock, GcOptions, GcReport, Keep, Retention, RootStatus, SweepReport};
+pub use gc::{
+    GcLock, GcOptions, GcReport, Keep, Policy, Retention, RootStatus, Snapshots, SweepReport,
+};
 pub use hash::{Blob, Digest, HashKind, Id, IdError, Ih, Lock, Log, Oh, Snap, TypedId};
 pub use history::{HistoryEntry, Worktree};
 pub use history_prune::{PruneMarker, PruneOptions, PruneReport};

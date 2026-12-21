@@ -215,7 +215,7 @@ fn references_stay_references_unless_ingested() {
     assert!(!dir.join("late").exists());
 }
 
-/// D-113: `xin store prune` removes the pins only pruned snapshots used, and says so; a dry run
+/// D-113: `xin store gc --prune` removes the pins only pruned snapshots used, and says so; a dry run
 /// changes nothing.
 #[test]
 fn prune_forgets_pins_only_pruned_snapshots_used() {
@@ -259,7 +259,7 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     let lock = fs::read_to_string(dir.join("xin.lock")).unwrap();
     assert!(lock.contains("b.txt") && lock.contains("a.txt"), "{lock}");
 
-    let o = xin(dir, &["store", "prune", "-n", "-v", "--before", &cut]);
+    let o = xin(dir, &["store", "gc", "--prune", "-v", "--before", &cut]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
@@ -274,28 +274,44 @@ fn prune_forgets_pins_only_pruned_snapshots_used() {
     // --keep-pins: the history goes, the lock stays.
     let o = xin(
         dir,
-        &["store", "prune", "-y", "--keep-pins", "--before", &cut],
+        &[
+            "store",
+            "gc",
+            "--prune",
+            "-y",
+            "--keep-pins",
+            "--before",
+            &cut,
+        ],
     );
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
-        out.contains("pins:      kept (--keep-pins)") && out.contains("0 pin(s)"),
+        out.contains("pins:      kept (--keep-pins)")
+            && out.contains("pruned:    1 of 2 snapshot(s) forgotten")
+            && !out.contains("dry run"),
         "{out}"
     );
     assert_eq!(fs::read_to_string(dir.join("xin.lock")).unwrap(), lock);
 
     // Without: the pins that only the pruned snapshot used go too, also when it is gone already.
-    let o = xin(dir, &["store", "prune", "-y", "--before", &cut]);
+    let o = xin(dir, &["store", "gc", "--prune", "-y", "--before", &cut]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("1 pin(s)"), "{out}");
+    assert!(
+        out.contains("pins:      2 in xin.lock, 1 removed (used only by pruned snapshots)"),
+        "{out}"
+    );
     let after = fs::read_to_string(dir.join("xin.lock")).unwrap();
     assert!(
         after.contains("a.txt") && !after.contains("b.txt"),
         "{after}"
     );
     // Nothing more to forget.
-    let out = text(&xin(dir, &["store", "prune", "-n", "--before", &cut]));
+    let out = text(&xin(
+        dir,
+        &["store", "gc", "--prune", "-n", "--before", &cut],
+    ));
     assert!(
         out.contains("pins:      1 in xin.lock, 0 would be removed"),
         "{out}"

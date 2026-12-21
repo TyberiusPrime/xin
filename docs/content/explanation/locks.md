@@ -44,8 +44,8 @@ mistake would be re-pinned silently to whatever the source serves then, which is
 a pin is there to prevent.
 
 The history knows more than the graph: every snapshot records which pins its jobs used. So
-`xin store prune`, when it forgets old snapshots, also removes the pins that only they used,
-lists them, and asks first. What you tried and dropped goes; what any kept build used stays.
+`xin store gc --prune`, when it forgets old snapshots, also removes the pins that only they used,
+and lists them; like the rest of a prune, only with `--yes`. What you tried and dropped goes; what any kept build used stays.
 
 What leaves the project is different: a [pruned clone](../../how-to/publish/) keeps only the
 pins its jobs used.

@@ -230,29 +230,34 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
     assert_eq!(logs(dir), 4);
 
     // The default keeps all of today, but the failed run has a later success.
-    let o = xin(dir, &["store", "prune", "-n"]);
+    let o = xin(dir, &["store", "gc", "--prune"]);
     let out = text(&o);
     assert!(
-        o.status.success() && out.contains("4 in the history, 0 would be pruned, 4 kept"),
+        o.status.success() && out.contains("pruned:    0 of 4 snapshot(s) would be forgotten"),
         "{out}"
     );
+    assert!(out.contains("dry run: nothing was deleted"), "{out}");
     assert!(out.contains("1 execution record(s) (1 of failed runs that later succeeded) and 0 recipe(s) would be removed"), "{out}");
     assert!(out.contains("logs:      1 would be removed"), "{out}");
     assert_eq!(records(dir), 3, "a dry run changes nothing");
     assert_eq!(logs(dir), 4, "a dry run changes nothing");
 
     // Everything before a date in the future: HEAD and the bookmark stay.
-    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    let o = xin(
+        dir,
+        &["store", "gc", "--prune", "--before", "2099-01-01", "--yes"],
+    );
     let out = text(&o);
     assert!(
-        o.status.success() && out.contains("4 in the history, 2 would be pruned"),
+        o.status.success() && out.contains("pruned:    2 of 4 snapshot(s) forgotten"),
         "{out}"
     );
-    assert!(out.contains("pruned 2 snapshot(s), 1 record(s)"), "{out}");
+    assert!(!out.contains("dry run"), "{out}");
+    assert!(out.contains("records:   1 execution record(s)"), "{out}");
     // Version 1's result is still in the store, so its record stays; the failed one goes.
     assert_eq!(records(dir), 2);
     // The failed run's log goes with its record.
-    assert!(out.contains("1 record(s), 1 log(s) (13 B)"), "{out}");
+    assert!(out.contains("logs:      1 removed (13 B)"), "{out}");
     assert_eq!(logs(dir), 3);
     let o = xin(dir, &["snapshot", "list"]);
     let (stdout, stderr) = (
@@ -280,15 +285,22 @@ fn prune_forgets_snapshots_and_failed_runs_that_later_succeeded() {
         text(&o)
     );
     // Nothing more to do.
-    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
-    assert!(text(&o).contains("nothing to prune"), "{}", text(&o));
+    let o = xin(
+        dir,
+        &["store", "gc", "--prune", "--before", "2099-01-01", "--yes"],
+    );
+    assert!(
+        text(&o).contains("pruned:    0 of 2 snapshot(s) forgotten"),
+        "{}",
+        text(&o)
+    );
 }
 
-/// D-114: HEAD keeps its build closure; an older snapshot only its targets' runtime closure.
-/// Here every version of `mid` but the last goes, `top` (the target, which doesn't refer to
-/// `mid`) stays.
+/// D-148: plain GC keeps the outputs of every snapshot; `--trim` deletes those of snapshots
+/// outside the retention window, only with `--yes`. Here every version of `mid` but HEAD's
+/// goes, `top` (the target, the same output each time) stays.
 #[test]
-fn older_snapshots_keep_only_what_their_targets_need() {
+fn trim_deletes_the_outputs_of_snapshots_outside_the_window() {
     if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
         return;
     }
@@ -305,15 +317,42 @@ fn older_snapshots_keep_only_what_their_targets_need() {
         let o = xin(dir, &["build"]);
         assert!(o.status.success(), "{}", text(&o));
     }
-    let o = xin(dir, &["store", "gc", "-n", "-v"]);
+    let o = xin(dir, &["store", "gc", "-n"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("HEAD, today (build closure)"), "{out}");
-    assert_eq!(out.matches("today (targets)").count(), 2, "{out}");
+    assert!(
+        out.contains("3 in the history, all keeping their outputs"),
+        "{out}"
+    );
+    assert!(out.contains(" live, 0 would be deleted"), "{out}");
+    // Today is inside the default window.
+    let o = xin(dir, &["store", "gc", "--trim", "-v"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.ends_with("today")).count(),
+        3,
+        "{out}"
+    );
+    assert!(out.contains(" live, 0 would be deleted"), "{out}");
+    // Before a date in the future: only HEAD is inside. Without --yes, a dry run.
+    let trim = ["store", "gc", "--trim", "-v", "--before", "2099-01-01"];
+    let o = xin(dir, &trim);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("1 inside the retention window"), "{out}");
     assert!(out.contains(" live, 2 would be deleted"), "{out}");
-    // HEAD~1's result is still there, and its intermediate is rebuilt on demand.
-    let o = xin(dir, &["store", "gc"]);
-    assert!(o.status.success(), "{}", text(&o));
+    assert!(out.contains("dry run: nothing was deleted"), "{out}");
+    let o = xin(dir, &[&trim[..], &["--yes"]].concat());
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains(" live, 2 deleted"),
+        "{out}"
+    );
+    // The history stays, and an intermediate is rebuilt on demand.
+    let o = xin(dir, &["snapshot", "list"]);
+    let listed = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(listed.lines().count(), 4, "a header and three: {listed}");
     let o = xin(dir, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
@@ -442,9 +481,8 @@ fn gc_keeps_manifests_and_prune_removes_them() {
     let v2 = output_of(&text(&o), "j");
 
     // Version 1's snapshot goes, then its output: its manifest stays.
-    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
-    assert!(o.status.success(), "{}", text(&o));
-    let o = xin(dir, &["store", "gc"]);
+    let prune = ["store", "gc", "--prune", "--before", "2099-01-01", "--yes"];
+    let o = xin(dir, &prune);
     assert!(o.status.success(), "{}", text(&o));
     assert!(has_manifest(dir, &v1) && has_manifest(dir, &v2));
 
@@ -465,11 +503,13 @@ fn gc_keeps_manifests_and_prune_removes_them() {
     // pruned snapshots named it) once its output is gone.
     project(dir, &[("j", "r1", "echo two > f")]);
     assert!(xin(dir, &["build"]).status.success());
-    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    let o = xin(dir, &prune);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(xin(dir, &["store", "gc"]).status.success());
-    assert!(has_manifest(dir, &v1), "GC keeps it");
-    let o = xin(dir, &["store", "prune", "--before", "2099-01-01", "--yes"]);
+    assert!(
+        has_manifest(dir, &v1),
+        "its output was still here when pruning"
+    );
+    let o = xin(dir, &prune);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     // Also those of what else only pruned snapshots had (their graphs).
@@ -477,7 +517,7 @@ fn gc_keeps_manifests_and_prune_removes_them() {
     assert!(!has_manifest(dir, &v1) && has_manifest(dir, &v2));
 }
 
-/// D-116: the program's `xin.retention` decides which snapshots GC and prune keep: here the
+/// D-116: the program's `xin.retention` decides which snapshots trimming and pruning keep: here the
 /// last two, no activity window; prune follows it.
 #[test]
 fn the_program_declares_its_retention() {
@@ -495,17 +535,17 @@ fn the_program_declares_its_retention() {
         let o = xin(dir, &["build"]);
         assert!(o.status.success(), "{}", text(&o));
     }
-    let o = xin(dir, &["store", "gc", "-n", "-v"]);
+    let o = xin(dir, &["store", "gc", "--trim", "-v"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(
-        out.contains("4 in the history, keeping the outputs of 2"),
+        out.contains("4 in the history, 2 inside the retention window keeping their outputs"),
         "{out}"
     );
     assert!(out.contains("HEAD, last 2"), "{out}");
-    let o = xin(dir, &["store", "prune", "-n"]);
+    let o = xin(dir, &["store", "gc", "--prune"]);
     assert!(
-        text(&o).contains("4 in the history, 2 would be pruned"),
+        text(&o).contains("pruned:    2 of 4 snapshot(s) would be forgotten"),
         "{}",
         text(&o)
     );

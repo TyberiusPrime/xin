@@ -40,7 +40,7 @@ design doc or the code, those win.
 ├── s/<sh>/<hex>.result.json              what happened to a snapshot's jobs (pretty JSON)
 ├── refs/HEAD                            the latest snapshot
 ├── refs/history/<ms>-<snap-hex>         dated history, one empty file per entry
-├── refs/history/<ms>-pruned-<rand>.json where `xin store prune` removed entries (D-105)
+├── refs/history/<ms>-pruned-<rand>.json where `xin store gc --prune` removed entries (D-105)
 ├── refs/bookmarks/<name>                named snapshots (shared by all working directories)
 ├── refs/worktrees/<id>/                 a clone's HEAD, history/ and root (D-68)
 ├── refs/checks/<ms>-<session>.json      reproducibility checks: one record per `xin check` (D-93)
@@ -100,7 +100,7 @@ the IH, so a rebuild that produces the same bytes stops there (early cutoff).
   leftover from a crash, and the next writer of the same object repairs it. A manifest without
   its object is not an object: it describes one that GC or `xin store forget` removed (they keep
   manifests, so what it referred to stays known, D-146), or that a pruned clone left out
-  (D-144). `xin store prune` removes those no kept snapshot names;
+  (D-144). `xin store gc --prune` removes those no kept snapshot names;
   `xin store forget --include-manifests` removes them at once.
 - The manifest is deterministic: a pure function of the object's bytes and the scan rules.
   ```json
@@ -272,7 +272,7 @@ execution records.
 - **`failed/<ih-prefix>/<attempt>/<output>`**: the outputs of a failed attempt, made writable
   again. The directory is named by the IH's shortest prefix (8 hex digits or more) no other
   job of the store shares, chosen at its first failure; `failed/<ih-prefix>/ih` holds the full
-  IH (D-79). `xin failed list | gc [--keep N]`, `xin job enter <job | attempt>` (D-34).
+  IH (D-79). `xin failed list | gc [-n] [--yes]`, `xin job enter <job | attempt>` (D-34).
 
 - **`cache/ingest/`** maps an ingested path to its OH, with the stat data (size, mtime, ctime,
   inode, device, mode) and `blob_` hash of every file (D-62):
@@ -344,33 +344,36 @@ These directories are created by `xin store init` but nothing writes to them yet
 
 ## Removing things
 
-Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH]`; it refuses while
-other processes hold leases. Use `xin failed gc` for kept failures. `xin store forget <job|export|glob>` removes their outputs as GC does, keeping their manifests
+Objects are read-only by design, so `rm -rf` fails. Use `xin store rm [PATH] --yes`; it refuses
+while other processes hold leases (`--force` doesn't). Use `xin failed gc --yes` for kept
+failures. `xin store forget <job|export|glob>` removes their outputs as GC does, keeping their manifests
 (D-92, D-146); a build brings them back when it needs them, from a remote or by running the job
 again. `--include-manifests` removes the manifests too. An object deleted by hand counts as
-absent and is put back by the next build that makes it.
+absent and is put back by the next build that makes it. `xin store rm`, `xin failed gc` and
+`xin store gc` with `--trim`, `--prune` or `--failed` only say what they would do without
+`--yes` (D-148).
 
-`xin store gc [--dry-run] [--remove-ingested] [--days N] [-v]` (D-41) deletes the objects that no kept
-snapshot, result link or snapshot graph/lock needs. Kept are the snapshots of HEAD, bookmarks,
-today, the last earlier day with changes, and the earliest and median build of each of the
-30 days with changes before that. HEADs, bookmarks, the latest snapshot of each `targets` in each
-history and snapshots without `target_outputs` keep their build closure: every job's outputs,
-Nix path and recipe inputs and base. The other kept snapshots keep only their
-`target_outputs` (and Nix paths of those jobs), closed over `refs` and `nix_refs` (D-114). It removes unused `roots/nix` links and all of `failed/`, and
-lists unused *ingested* objects whose source has changed or is gone (possibly the only copy)
-without deleting them unless asked; those whose source still holds them (by the ingest stat
-cache, nothing read) are deleted (D-143).
+`xin store gc [-n] [--trim] [--prune] [--failed] [--yes] [--days N | --before DATE] [-v]`
+(D-41, D-148) deletes the objects that no snapshot in a history, result link or snapshot
+graph/lock needs. A snapshot keeps its build closure: every job's outputs (but those of
+ephemeral jobs its view doesn't link, D-115), Nix path and recipe inputs and base. With
+`--trim`, only the snapshots inside the retention window do: HEADs, bookmarks, snapshots named
+by a `results@<snap>/` view, today, the last earlier day with changes, and the earliest and
+median build of each of the 30 days with changes before that (or with `--before`, those made
+since DATE); the others keep their graph, lock and sources. It removes unused `roots/nix`
+links, and keeps unused *ingested* objects whose source has changed or is gone (possibly the
+only copy), unless pruning; those whose source still holds them (by the
+ingest stat cache, nothing read) are deleted (D-143). `--failed` empties `failed/`.
 Deletion is two-phase: the manifest goes, the object is renamed to `.trash-*` within its shard,
-then the owner sweeps it (also on every open); `xin store gc --sweep` (as root, e.g. from cron) sweeps
-all trash, for users who never come back. Realisations and all records stay (until
-`xin store prune`, below). GC of a project
+then the owner sweeps it (also on every open); `xin store sweep` (as root, e.g. from cron)
+sweeps all trash, for users who never come back. Realisations and all records stay (until
+`--prune`, below). GC of a project
 store needs the store to itself: it refuses while other processes have it open, and builds that
 start meanwhile wait for it.
 
-`xin store prune [-n] [-y] [--days N | --before DATE]` (D-105) is the only thing that deletes
-snapshots. It removes the history entries and `s/` files of the snapshots GC doesn't keep (with
-`--before`: those made before DATE; HEAD, bookmarks and snapshots named by a
-`results@<snap>/` view stay), then the `d/` recipes, `x/` records and kept failed attempts
+`xin store gc --prune` (D-105, D-148) is the only thing that deletes snapshots. Before
+collecting as `--trim` does, it removes the history entries and `s/` files of the snapshots
+outside the retention window, then the `d/` recipes, `x/` records and kept failed attempts
 of every IH that no kept snapshot has and whose realisation's outputs are gone, the failed
 records of a job (by `job_id`) that has a later successful one, and every `l/` log no remaining
 record names, and from the project's `xin.lock` the entries no kept snapshot used that were
@@ -382,4 +385,4 @@ GC also honours the project roots (`roots/*.json`) of every store, and the temp 
 other lease. In a **shared store** it doesn't need the store to itself: it takes `gc.lock`, then
 reads the temp roots, while users write their temp root, then check the lock (D-42). Roots not
 refreshed for `--stale-days` (90) are reported but honoured; `xin store unroot` drops one. Of
-`failed/`, a shared store's GC removes only the user's own attempts.
+`failed/`, a shared store's `xin failed gc` removes only the user's own attempts.

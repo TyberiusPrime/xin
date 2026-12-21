@@ -1,8 +1,9 @@
-//! Pruning the history of a project store (D-105): forget the snapshots that `gc` no longer
-//! keeps the outputs of (or those before a cut-off), and with them the recipes, execution
-//! records and logs no remaining snapshot needs. Failed runs of a job that later succeeded go
-//! too. Each gap left in a history gets a marker, `refs/…/history/<ms>-pruned-<rand>.json`,
-//! which readers of entries skip (its name has no snapshot hash).
+//! Pruning the history of a project store (D-105, D-148: `xin store gc --prune`): forget the
+//! snapshots that `gc --trim` no longer keeps the outputs of (or those before a cut-off), and
+//! with them the recipes, execution records and logs no remaining snapshot needs. Failed runs
+//! of a job that later succeeded go too. Each gap left in a history gets a marker,
+//! `refs/…/history/<ms>-pruned-<rand>.json`, which readers of entries skip (its name has no
+//! snapshot hash).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -28,12 +29,8 @@ type Record = (String, BTreeMap<String, Value>);
 pub struct PruneOptions {
     /// Only report.
     pub dry_run: bool,
-    /// What `gc` keeps (D-41, D-116). Ignored with `before_ms`.
-    pub retention: crate::Retention,
-    /// Instead of the window: keep the snapshots made at or after this time (Unix ms).
-    pub before_ms: Option<i64>,
-    /// More snapshots to keep (those a result view in the project is named after).
-    pub keep: Vec<Snap>,
+    /// The snapshots that stay: those `gc --trim` keeps the outputs of (D-148).
+    pub policy: Policy,
 }
 
 /// What [`Store::prune_history`] did (or, dry run, would do).
@@ -177,17 +174,12 @@ impl Store {
             }
         };
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        let policy = Policy {
-            retention: opts.retention,
-            before_ms: opts.before_ms,
-            views: opts.keep.clone(),
-        };
         let Window {
             histories,
             snaps,
             keep,
             ..
-        } = self.window(&policy, now_ms)?;
+        } = self.window(&opts.policy, now_ms)?;
         let mut report = PruneReport {
             snapshots: snaps.len(),
             ..Default::default()

@@ -1,4 +1,5 @@
-//! A failed job, through the `xin` binary: what `xin build` says about it, and its logs.
+//! A failed job, through the `xin` binary: what `xin build` says about it, its logs, and
+//! deleting what failed runs left.
 //!
 //! Needs the sandbox, as `snapshot.rs` does: set `XIN_SKIP_SANDBOX_TESTS=1` where that's not
 //! available.
@@ -223,4 +224,99 @@ fn a_path_into_the_store_names_its_job() {
             "{path}: {out}"
         );
     }
+}
+
+/// D-148: plain `xin store gc` leaves failed attempts alone; `xin failed gc` and `xin store gc
+/// --failed` only say what they would delete unless given `--yes`. And `xin store sweep`, `xin
+/// store rm`: a dry run unless told otherwise.
+#[test]
+fn deleting_failed_attempts_needs_yes() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    project(dir, &[("j", "r1", "echo oops >&2; exit 1")]);
+    assert!(!xin(dir, &["build"]).status.success());
+    let attempts = || {
+        let o = xin(dir, &["failed", "list"]);
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.starts_with("failed/"))
+            .count()
+    };
+    assert_eq!(attempts(), 1);
+
+    let o = xin(dir, &["store", "gc"]);
+    let out = text(&o);
+    assert!(o.status.success() && !out.contains("failed"), "{out}");
+    assert!(!out.contains("dry run"), "{out}");
+    assert_eq!(attempts(), 1, "plain gc keeps failed attempts");
+
+    for cmd in [&["failed", "gc"][..], &["store", "gc", "--failed"]] {
+        let o = xin(dir, cmd);
+        let out = text(&o);
+        assert!(o.status.success(), "{cmd:?}: {out}");
+        assert!(
+            out.contains("failed:    1 attempt(s) would be removed")
+                && out.contains("dry run: nothing was deleted; add --yes to do it"),
+            "{cmd:?}: {out}"
+        );
+        assert_eq!(attempts(), 1, "{cmd:?}");
+    }
+    // An explicit dry run needs no hint, even with --yes.
+    let o = xin(dir, &["failed", "gc", "-n", "--yes"]);
+    let out = text(&o);
+    assert!(
+        out.contains("would be removed") && !out.contains("dry run"),
+        "{out}"
+    );
+    let o = xin(dir, &["failed", "gc", "--keep", "1"]);
+    assert!(!o.status.success(), "--keep is gone: {}", text(&o));
+    let o = xin(dir, &["store", "gc", "--failed", "--yes"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("failed:    1 attempt(s) removed"),
+        "{out}"
+    );
+    assert_eq!(attempts(), 0);
+
+    // The window's options need --trim or --prune; --keep-pins needs --prune.
+    for cmd in [
+        &["store", "gc", "--days", "3"][..],
+        &["store", "gc", "--before", "2026-01-01"],
+        &["store", "gc", "--trim", "--keep-pins"],
+        &[
+            "store",
+            "gc",
+            "--trim",
+            "--days",
+            "3",
+            "--before",
+            "2026-01-01",
+        ],
+    ] {
+        let o = xin(dir, cmd);
+        assert!(!o.status.success(), "{cmd:?}: {}", text(&o));
+    }
+
+    let o = xin(dir, &["store", "sweep", "-n"]);
+    let out = text(&o);
+    assert!(
+        o.status.success() && out.contains("would sweep 0 trash entries"),
+        "{out}"
+    );
+
+    let store = dir.join(".xin/store");
+    let o = xin(dir, &["store", "rm"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("would remove store") && out.contains("add --yes to do it"),
+        "{out}"
+    );
+    assert!(store.exists());
+    let o = xin(dir, &["store", "rm", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!store.exists());
 }

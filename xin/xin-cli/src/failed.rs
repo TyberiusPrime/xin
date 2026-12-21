@@ -1,4 +1,4 @@
-//! `xin failed list|gc` (D-34): kept failed attempts; and finding one from what a person
+//! `xin failed list|gc` (D-34, D-148): kept failed attempts; and finding one from what a person
 //! gives `xin job enter` (D-79).
 
 use std::process::ExitCode;
@@ -14,11 +14,16 @@ use crate::{Res, err};
 pub(crate) enum FailedCmd {
     /// List kept failed attempts with their reason.
     List,
-    /// Delete kept failures.
+    /// Delete the kept failed attempts (in a shared store, your own).
+    ///
+    /// Only says how many it would delete, unless given --yes.
     Gc {
-        /// Keep the newest N attempts per job.
-        #[arg(long, default_value_t = 0)]
-        keep: usize,
+        /// Only show what would be deleted.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Delete them.
+        #[arg(short, long)]
+        yes: bool,
     },
 }
 
@@ -36,11 +41,25 @@ pub(crate) fn run(cx: &Ctx, cmd: FailedCmd) -> Res<ExitCode> {
                 println!("{rel}  {why}");
             }
         }
-        FailedCmd::Gc { keep } => {
-            println!("removed {} failed attempt(s)", s.gc_failed(keep).pass()?);
+        FailedCmd::Gc { dry_run, yes } => {
+            gc(&s, dry_run || !yes)?;
+            if !dry_run && !yes {
+                crate::util::dry_run_hint();
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `xin failed gc`, `xin store gc --failed` (D-148): delete the kept failed attempts.
+pub(crate) fn gc(s: &Store, dry_run: bool) -> Res<()> {
+    let n = s.gc_failed(dry_run).pass()?;
+    println!(
+        "failed:    {n} {}attempt(s) {}removed",
+        if s.header().shared { "of your " } else { "" },
+        if dry_run { "would be " } else { "" }
+    );
+    Ok(())
 }
 
 /// The store-relative directory of a kept attempt (D-79), from what a person gives

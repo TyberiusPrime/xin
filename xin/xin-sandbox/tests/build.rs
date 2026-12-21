@@ -458,12 +458,12 @@ fn enter_failed_attempt_and_gc() {
     );
     assert_eq!(fs::read_to_string(dir.join("fixed")).unwrap(), "fixed\n");
 
-    // gc failed: keep the newest N per IH.
+    // gc failed: every attempt goes.
     run_build(&e.store, &e.sup, &job, &Hints::default()).unwrap();
     assert_eq!(e.store.list_failed().unwrap().len(), 2);
-    assert_eq!(e.store.gc_failed(1).unwrap(), 1);
-    assert_eq!(e.store.list_failed().unwrap().len(), 1);
-    assert_eq!(e.store.gc_failed(0).unwrap(), 1);
+    assert_eq!(e.store.gc_failed(true).unwrap(), 2);
+    assert_eq!(e.store.list_failed().unwrap().len(), 2);
+    assert_eq!(e.store.gc_failed(false).unwrap(), 2);
     assert!(e.store.list_failed().unwrap().is_empty());
 }
 

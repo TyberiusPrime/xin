@@ -1,46 +1,18 @@
-//! `xin store prune` (D-105): forget old snapshots, the records and logs only they needed, and
-//! the pins only they used (D-113).
+//! `xin store gc --prune` (D-105, D-148): forget old snapshots, the records and logs only they
+//! needed, and the pins only they used (D-113).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use fs_err as fs;
-use xin_store::{Lock, LockFile, Oh, Pass, Snap, Store};
+use xin_store::{Lock, LockFile, Oh, Pass, Policy, Snap, Store};
 
-use super::gc::{declared_retention, keep_words, retention_with};
 use crate::context::Ctx;
 use crate::format::human;
-use crate::util::confirm;
 use crate::{Res, err};
 
-/// `xin store prune`'s options.
-#[derive(clap::Args)]
-pub(crate) struct PruneArgs {
-    /// Only show what would be pruned.
-    #[arg(short = 'n', long)]
-    dry_run: bool,
-    /// Don't ask for confirmation.
-    #[arg(short, long)]
-    yes: bool,
-    /// How many earlier days with changes keep their earliest and median build (as in
-    /// `xin store gc`; default: the program's `xin.retention`, else 30).
-    #[arg(long, conflicts_with = "before")]
-    days: Option<usize>,
-    /// Instead: prune every snapshot made before this local date or time
-    /// (`2026-11-30`, `2026-11-30 14:00`).
-    #[arg(long, value_name = "DATE")]
-    before: Option<String>,
-    /// List every kept snapshot.
-    #[arg(short, long)]
-    verbose: bool,
-    /// Leave `xin.lock` as it is (else the pins only pruned snapshots used go too).
-    #[arg(long)]
-    keep_pins: bool,
-}
-
 /// A local date or date and time (`2026-11-30`, `2026-11-30 14:00`) as Unix ms.
-fn local_time_ms(s: &str) -> Res<i64> {
+pub(super) fn local_time_ms(s: &str) -> Res<i64> {
     let t = s.trim().replace(' ', "T");
     let dt = match t.parse::<jiff::civil::DateTime>() {
         Ok(dt) => dt,
@@ -59,7 +31,7 @@ fn local_time_ms(s: &str) -> Res<i64> {
 
 /// The snapshots the result views of the project and its clones are named after
 /// (`results@<8 hex>/`; bookmarks are kept anyway).
-fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
+pub(super) fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
     let mut roots: Vec<PathBuf> = cx.root().into_iter().collect();
     roots.extend(s.worktrees().pass()?.into_iter().filter_map(|w| w.root));
     let all = s.all_history().pass()?;
@@ -85,30 +57,22 @@ fn view_snapshots(cx: &Ctx, s: &Store) -> Res<Vec<Snap>> {
     Ok(out)
 }
 
-/// `xin store prune` (D-105).
-pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
-    let s = &cx.open()?;
-    let PruneArgs {
-        dry_run,
-        yes,
-        days,
-        ref before,
-        verbose,
-        keep_pins,
-    } = *a;
-    let before = before.as_deref();
-    let declared = declared_retention(s);
-    let retention = retention_with(declared, days);
-    let keep_pins = keep_pins || declared.is_some_and(|d| !d.prune_pins);
+/// `xin store gc --prune` (D-105, D-148): forget the snapshots outside `policy`'s window.
+pub(super) fn prune(
+    cx: &Ctx,
+    s: &Store,
+    policy: Policy,
+    dry_run: bool,
+    verbose: bool,
+    keep_pins: bool,
+) -> Res<()> {
     let opts = xin_store::PruneOptions {
         dry_run: true,
-        retention,
-        before_ms: before.map(local_time_ms).transpose()?,
-        keep: view_snapshots(cx, s)?,
+        policy,
     };
-    // First what it would do; then, confirmed, do it.
+    // First what it would do (the pins are judged by what stays); then do it.
     let r = s.prune_history(&opts).pass()?;
-    let would = "would be ";
+    let would = if dry_run { "would be " } else { "" };
     let span = match (r.pruned.first(), r.pruned.last()) {
         (Some((a, _)), Some((b, _))) => format!(
             " ({} to {} UTC)",
@@ -118,23 +82,10 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
         _ => String::new(),
     };
     println!(
-        "snapshots: {} in the history, {} {would}pruned{span}, {} kept",
-        r.snapshots,
+        "pruned:    {} of {} snapshot(s) {would}forgotten{span}",
         r.pruned.len(),
-        r.kept.len()
+        r.snapshots
     );
-    if verbose {
-        let all = s.all_history().pass()?;
-        for e in all.iter().filter(|e| r.kept.contains_key(&e.snap)) {
-            let why: Vec<xin_store::Keep> = r.kept[&e.snap].iter().copied().collect();
-            println!(
-                "  {} UTC  {}  {}",
-                crate::format::utc(e.time_ms),
-                &e.snap.to_string()[..17],
-                keep_words(&why, &retention)
-            );
-        }
-    }
     let failed = match r.failed_records {
         0 => String::new(),
         n => format!(" ({n} of failed runs that later succeeded)"),
@@ -179,31 +130,14 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
         }
         None => None,
     };
-    let no_pins = pins.as_ref().is_none_or(|(_, p)| p.gone.is_empty());
-    if r.pruned.is_empty()
-        && r.records == 0
-        && r.logs == 0
-        && r.attempts == 0
-        && r.manifests == 0
-        && no_pins
-    {
-        println!("nothing to prune");
-        return Ok(ExitCode::SUCCESS);
-    }
     if dry_run {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(());
     }
-    if !yes && !confirm("prune them? This can't be undone")? {
-        println!("not pruned");
-        return Ok(ExitCode::FAILURE);
-    }
-    let r = s
-        .prune_history(&xin_store::PruneOptions {
-            dry_run: false,
-            ..opts
-        })
-        .pass()?;
-    let mut forgot = 0;
+    s.prune_history(&xin_store::PruneOptions {
+        dry_run: false,
+        ..opts
+    })
+    .pass()?;
     if let Some((lock, p)) = pins
         && !p.gone.is_empty()
     {
@@ -213,17 +147,10 @@ pub(super) fn prune(cx: &Ctx, a: &PruneArgs) -> Res<ExitCode> {
             .map(|(k, _)| *k)
             .filter(|k| !p.gone.contains_key(k))
             .collect();
-        forgot = l.retain_keys(&keep);
+        l.retain_keys(&keep);
         l.save().pass()?;
     }
-    println!(
-        "pruned {} snapshot(s), {} record(s), {} log(s) ({}), {forgot} pin(s); `xin store gc` collects the objects only they needed",
-        r.pruned.len(),
-        r.records,
-        r.logs,
-        human(r.log_bytes)
-    );
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// The entries of a project's lock that only pruned snapshots used (D-113).
