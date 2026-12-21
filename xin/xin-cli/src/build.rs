@@ -1,7 +1,7 @@
 //! `xin build`, `xin watch` (D-36, D-53, D-60, D-61), `xin eval` and `xin init` (D-74): run the
 //! graph program, evaluate its graph, and say what each job did.
 
-use crate::format::{Block, human, outs, short, status};
+use crate::format::{Block, duration, human, outs, short, status};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1063,6 +1063,7 @@ impl Progress<'_> {
                 pin,
                 from,
                 into,
+                download,
                 ..
             } => {
                 let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
@@ -1082,6 +1083,17 @@ impl Progress<'_> {
                     (xin_sandbox::fetch::How::Pinned, None) => {
                         format!("downloaded{placed}, pinned in xin.lock")
                     }
+                };
+                // Like a build: how long it took; and what came over the wire (compressed, as
+                // sent), how fast.
+                let (took, rate) = match download {
+                    Some(d) => (
+                        format!("  {}", duration(d.wall)),
+                        d.received
+                            .map(|(bytes, t)| format!(", {}", crate::format::rate(bytes, t)))
+                            .unwrap_or_default(),
+                    ),
+                    None => Default::default(),
                 };
                 // D-111: a git fetch without a commit was just frozen at one: say which, and how
                 // to move on.
@@ -1105,7 +1117,7 @@ impl Progress<'_> {
                 status(
                     "fetched",
                     &format!(
-                        "{id}  {}  ({how}; {}){frozen}",
+                        "{id}  {}{took}{rate}  ({how}; {}){frozen}",
                         short(oh),
                         &pin[..pin.len().min(12)]
                     ),

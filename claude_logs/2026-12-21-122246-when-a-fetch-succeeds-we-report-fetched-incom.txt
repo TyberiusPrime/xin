@@ -1,0 +1,514 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ when a fetch succeeds, we report "fetched   incoming/ensembl/release-115/fast 
+  a/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz             
+            9e2b6ed140cb  (downloaded into store shared; d8c3af0094a7)".        
+  But for a build we report how long it took. Do the same for fetch. and add in 
+  the download rate (take care to use the pre-unzip size)                       
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+  ⎿  Loaded CLAUDE.md
+
+● I'm reading the fetch code to see where the download size and its duration can
+  be captured.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Now the sandbox side: record how long the fetch took and how many bytes curl
+  received, and how long the transfer took.
+
+● Bash(python3 - <<'EOF'
+      import re…)
+  ⎿  437:    let res = download(
+     580:    let res = download(target, &st, spec, Some(pin), false, &mut l
+     og);
+     … +62 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +29 -6
+      14  use std::collections::{BTreeMap, BTreeSet};
+      15  use std::io::{self, Read};
+      16  use std::process::Command;
+      17 -use std::time::Instant;                                        
+      17 +use std::time::{Duration, Instant};                            
+      18 
+      19  use jiff::Timestamp;
+      20 
+     ...
+      189      pub pin: String,
+      190      /// The attached store it was glued in from, if it was (D-
+           42).
+      191      pub from: Option<String>,
+      192 +    /// Downloaded from its source: how long that took.       
+      193 +    pub download: Option<Download>,                           
+      194 +}                                                             
+      195 +                                                              
+      196 +/// How a download went.                                      
+      197 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]                  
+      198 +pub struct Download {                                         
+      199 +    /// The whole fetch: transfer, check, unpacking and commit
+          +.                                                             
+      200 +    pub wall: Duration,                                       
+      201 +    /// The bytes received, as sent (before unpacking), and ho
+          +w long receiving them took.                                   
+      202 +    /// `None` for git, which doesn't say.                    
+      203 +    pub received: Option<(u64, Duration)>,                    
+      204  }
+      205 
+      206  /// The server a URL names (D-121): its host, lowercase, witho
+           ut user or port. git's
+     ...
+      404                  how: How::Cached,
+      405                  pin: pin.clone(),
+      406                  from: None,
+      407 +                download: None,                               
+      408              });
+      409          }
+      410          let only_out =
+     ...
+      421                      how: How::Cached,
+      422                      pin: pin.clone(),
+      423                      from: Some(from),
+      424 +                    download: None,                           
+      425                  });
+      426              }
+      427              // A conflict elsewhere doesn't stop us: the downl
+           oad is checked against the pin.
+     … +75 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin/xin-sandbox/src/fetch.rs'…)
+  ⎿  error: manifest path `/home/finkernagel/upstream/xin2/xin/xin/Cargo.to
+     ml` does not exist
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +2 -2
+      589          t0,
+      590          stderr,
+      591          res.as_ref()
+      592 -            .map(|(_, oh)| oh)                                
+      592 +            .map(|(_, oh, _)| oh)                             
+      593              .map_err(Report::current_context),
+      594      )
+      595      .map_err(plain)?;
+      596 -    let (_, oh) = res.map_err(|error| RefetchError {          
+      596 +    let (_, oh, _) = res.map_err(|error| RefetchError {       
+      597          error,
+      598          record: Some(rec.clone()),
+      599      })?;
+  ⎿  Updated xin/xin-sandbox/src/lib.rs +1 -1
+      20      Arg, ArgPart, BuildJob, Failure, ForkHint, Hints, Input, Ou
+          tcome, Ref, Status, enter_built,
+      21      enter_failed, ingest_busybox, run_build, run_build_into, sp
+          lit_script, stored_job,
+      22  };
+      23 -pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack, f
+         -etch, fetch_from, url_host};                                   
+      23 +pub use fetch::{Download, FetchError, FetchSpec, Fetched, Http,
+         + Unpack, fetch, fetch_from, url_host};                         
+      24  pub use nix::{
+      25      ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Sele
+          ct, resolve, resolve_expr,
+      26  };
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now carrying it through Status::Fetched in xin-graph (also covering downloads
+  from a xin remote, using its compressed byte count).
+
+● Bash(python3 - <<'EOF'
+      p='xin-graph/src/eval/mod.rs'…)
+  ⎿                  },
+                     Status::Written { oh, .. } => Status::Written { oh, ne
+     w: false },
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +3
+      82          pin: String,
+      83          from: Option<String>,
+      84          into: Option<String>,
+      85 +        /// Downloaded (from upstream or a remote) in this run:
+         + how long it took, and how                                     
+      86 +        /// much came over the wire.                           
+      87 +        download: Option<xin_sandbox::fetch::Download>,        
+      88      },
+      89      /// A realisation existed and all its outputs are present; 
+          `from` names the attached
+      90      /// store or remote it was found in (an attached store's ou
+          tputs are glued into the
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +10 -3
+      179                          how: f.how,
+      180                          pin: f.pin,
+      181                          from: f.from,
+      182 +                        download: f.download,                 
+      183                      },
+      184                      out(Ref::Object(f.oh)),
+      185                  )),
+     ...
+      347                  pin: pin.clone(),
+      348                  from,
+      349                  into,
+      350 +                download: None,                               
+      351              },
+      352              out(Ref::Object(oh)),
+      353          ))
+     ...
+      524              continue;
+      525          }
+      526          // Downloaded where it is placed (D-43), and claimed t
+           here.
+      525 -        match remote.fetch_closure(target, oh) {              
+      526 -            Ok(_) => {}                                       
+      527 +        let t0 = std::time::Instant::now();                   
+      528 +        let received = match remote.fetch_closure(target, oh) 
+          +{                                                             
+      529 +            Ok(f) => (f.received, t0.elapsed()),              
+      530              Err(e) if matches!(e.current_context(), xin_remote
+           ::FetchError::Store(_)) => {
+      531                  return Err(passed_as::<StoreError, _, _>(e));
+      532              }
+      533              // The next remote, else upstream.
+      534              Err(_) => continue,
+      532 -        }                                                     
+      535 +        };                                                    
+      536          if place.is_some() && !cx.store.glue_closure(target, &
+           [oh]).pass()? {
+      537              // Its GC took it as it came: the next remote, els
+           e upstream.
+      538              continue;
+     ...
+      549                  pin,
+      550                  from: Some(remote.name().to_owned()),
+      551                  into: place.clone(),
+      552 +                download: Some(xin_sandbox::fetch::Download { 
+      553 +                    wall: t0.elapsed(),                       
+      554 +                    received: Some(received),                 
+      555 +                }),                                           
+      556              },
+     … +2 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/eval/run.rs +1
+      297                      pin,
+      298                      from,
+      299                      into,
+      300 +                    download: None,                           
+      301                  },
+      302                  s => s,
+      303              };
+
+● Compiles. Now the CLI line.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  4:use crate::format::{Block, duration, human, outs, short, status};
+     1091:                        format!("  {}", duration(d.wall)),
+     1277:            b.field("time-till-failure", &crate::format::duration
+     (wall));
+  ⎿  Updated xin/xin-cli/src/build.rs +14 -2
+      1  //! `xin build`, `xin watch` (D-36, D-53, D-60, D-61), `xin eval
+         ` and `xin init` (D-74): run the
+      2  //! graph program, evaluate its graph, and say what each job did
+         .
+      3 
+      4 -use crate::format::{Block, human, outs, short, status};         
+      4 +use crate::format::{Block, duration, human, outs, short, status}
+        +;                                                               
+      5  use std::cell::{Cell, RefCell};
+      6  use std::collections::{BTreeMap, BTreeSet};
+      7  use std::path::{Path, PathBuf};
+     ...
+      1063                  pin,
+      1064                  from,
+      1065                  into,
+      1066 +                download,                                    
+      1067                  ..
+      1068              } => {
+      1069                  let pinned_now = from.is_none() && *how == xi
+            n_sandbox::fetch::How::Pinned;
+     ...
+      1084                          format!("downloaded{placed}, pinned i
+            n xin.lock")
+      1085                      }
+      1086                  };
+      1087 +                // Like a build: how long it took; and what c
+           +ame over the wire (compressed, as                            
+      1088 +                // sent), how fast.                          
+      1089 +                let (took, rate) = match download {          
+      1090 +                    Some(d) => (                             
+      1091 +                        format!("  {}", duration(d.wall)),   
+      1092 +                        d.received                           
+      1093 +                            .map(|(bytes, t)| format!(", {}",
+           + crate::format::rate(bytes, t)))                             
+      1094 +                            .unwrap_or_default(),            
+      1095 +                    ),                                       
+      1096 +                    None => Default::default(),              
+      1097 +                };                                           
+      1098                  // D-111: a git fetch without a commit was ju
+            st frozen at one: say which, and how
+      1099                  // to move on.
+      1100                  let frozen = match self.current.borrow().node
+            s.get(id) {
+     ...
+      1117                  status(
+      1118                      "fetched",
+      1119                      &format!(
+      1108 -                        "{id}  {}  ({how}; {}){frozen}",     
+      1120 +                        "{id}  {}{took}  ({how}{rate}; {}){fr
+           +ozen}",                                                      
+      1121                          short(oh),
+      1122                          &pin[..pin.len().min(12)]
+      1123                      ),
+  ⎿  Updated xin/xin-cli/src/format.rs +6
+      210      }
+      211  }
+      212 
+      213 +/// A transfer: its size and speed, `881.2 MiB at 3.6 MiB/s`. 
+      214 +pub(crate) fn rate(bytes: u64, took: Duration) -> String {    
+      215 +    let per_s = bytes as f64 / took.as_secs_f64().max(1e-3);  
+      216 +    format!("{} at {}/s", human(bytes), human(per_s as u64))  
+      217 +}                                                             
+      218 +                                                              
+      219  /// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`
+           .
+      220  pub(crate) fn duration(d: Duration) -> String {
+      221      let s = d.as_secs();
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  warning: very complex type used. Consider factoring parts into `type`
+     definitions
+        --> xin-sandbox/src/fetch.rs:764:6
+     … +27 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      1117                  status(
+      1118                      "fetched",
+      1119                      &format!(
+      1120 -                        "{id}  {}{took}  ({how}{rate}; {}){fr
+           -ozen}",                                                      
+      1120 +                        "{id}  {}{took}{rate}  ({how}; {}){fr
+           +ozen}",                                                      
+      1121                          short(oh),
+      1122                          &pin[..pin.len().min(12)]
+      1123                      ),
+  ⎿  Updated xin/xin-cli/src/format.rs +10
+      246      use super::*;
+      247 
+      248      #[test]
+      249 +    fn rates() {                                              
+      250 +        assert_eq!(                                           
+      251 +            rate(3 << 20, Duration::from_secs(2)),            
+      252 +            "3.0 MiB at 1.5 MiB/s"                            
+      253 +        );                                                    
+      254 +        // Too fast to time: no division by zero.             
+      255 +        assert_eq!(rate(1000, Duration::ZERO), "1000 B at 976.
+          +6 KiB/s");                                                    
+      256 +    }                                                         
+      257 +                                                              
+      258 +    #[test]                                                   
+      259      fn status_lines() {
+      260          assert_eq!(status("built", "a  0.1s"), "built     a  0
+           .1s");
+      261          assert_eq!(status("referenced", "a"), "referenced a");
+  ⎿  Updated xin/xin-sandbox/src/lib.rs +3 -1
+      20      Arg, ArgPart, BuildJob, Failure, ForkHint, Hints, Input, Ou
+          tcome, Ref, Status, enter_built,
+      21      enter_failed, ingest_busybox, run_build, run_build_into, sp
+          lit_script, stored_job,
+      22  };
+      23 -pub use fetch::{Download, FetchError, FetchSpec, Fetched, Http,
+         - Unpack, fetch, fetch_from, url_host};                         
+      23 +pub use fetch::{                                               
+      24 +    Download, FetchError, FetchSpec, Fetched, Http, Unpack, fet
+         +ch, fetch_from, url_host,                                      
+      25 +};                                                             
+      26  pub use nix::{
+      27      ExprInput, ExprSpec, How, NixError, NixSpec, Resolved, Sele
+          ct, resolve, resolve_expr,
+      28  };
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2785,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3030,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3152,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2623,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2959,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3182,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2444,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3077,"n
+         +ew":null,"old":null}                                           
+
+● Bash(python3 - <<'EOF'
+      p='xin-sandbox/src/fetch.rs'…)
+  ⎿       Summary [  28.938s] 363 tests run: 363 passed, 2 skipped
+     Warning: Per-repo config not found. Generating an empty one.
+     Per-repo config is stored in the same directory as your user config fo
+     … +13 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +4 -1
+      752      Ok(out.stdout)
+      753  }
+      754 
+      755 +/// The bytes a download received (before unpacking) and how l
+          +ong that took.                                                
+      756 +type Received = Option<(u64, Duration)>;                      
+      757 +                                                              
+      758  /// Download into the stage and commit. Returns the pin, the o
+           bject, and for a URL the bytes
+      759  /// received (before unpacking) and how long receiving them to
+           ok.
+      760  fn download(
+     ...
+      764      expected: Option<&str>,
+      765      from_lock: bool,
+      766      log: &mut Vec<u8>,
+      764 -) -> Result<(String, Oh, Option<(u64, Duration)>)> {          
+      767 +) -> Result<(String, Oh, Received)> {                         
+      768      match spec {
+      769          FetchSpec::Url {
+      770              url,
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      49  {"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2444,"n
+          ew":null,"old":null}
+      50  {"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2895,"n
+          ew":null,"old":null}
+      51  {"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3077,"n
+          ew":null,"old":null}
+      52 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2785,"n
+         +ew":null,"old":null}                                           
+      53 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3030,"n
+         +ew":null,"old":null}                                           
+      54 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3117,"n
+         +ew":null,"old":null}                                           
+      55 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3152,"n
+         +ew":null,"old":null}                                           
+      56 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2465,"n
+         +ew":null,"old":null}                                           
+      57 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2959,"n
+         +ew":null,"old":null}                                           
+      58 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2623,"n
+         +ew":null,"old":null}                                           
+      59 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3182,"n
+         +ew":null,"old":null}                                           
+      60 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2444,"n
+         +ew":null,"old":null}                                           
+      61 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3214,"n
+         +ew":null,"old":null}                                           
+      62 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2895,"n
+         +ew":null,"old":null}                                           
+      63 +{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3077,"n
+         +ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(jj restore xin/xin-graph/src/.format.rs.pending-snap && jj commit -m
+      "Fetch lines say how long a download took, and its size and rate…)
+  ⎿  Working copy  (@) now at: lvuvkmqk 3905e6f0 (no description set)
+     Parent commit (@-)      : ozkwrlvt 42ce9ed7 claude log
+     Added 0 files, modified 1 files, removed 0 files
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -24
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2785,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3030,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3117,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3152,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2465,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2623,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2959,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3182,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2444,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"cb67d1be-519d-4058-b493-1cf3a3937f69","line":3077,"n
+         -ew":null,"old":null}                                           
+      52 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2785,"n
+         -ew":null,"old":null}                                           
+      53 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3030,"n
+         -ew":null,"old":null}                                           
+      54 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3117,"n
+         -ew":null,"old":null}                                           
+      55 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3152,"n
+         -ew":null,"old":null}                                           
+      56 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2465,"n
+         -ew":null,"old":null}                                           
+      57 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2959,"n
+         -ew":null,"old":null}                                           
+      58 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2623,"n
+         -ew":null,"old":null}                                           
+      59 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3182,"n
+         -ew":null,"old":null}                                           
+      60 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2444,"n
+         -ew":null,"old":null}                                           
+      61 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3214,"n
+         -ew":null,"old":null}                                           
+      62 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":2895,"n
+         -ew":null,"old":null}                                           
+      63 -{"run_id":"eceb0e4e-e998-453b-900b-4a5e669642cf","line":3077,"n
+         -ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A fetch line now shows how long the download took and how fast it went, the
+  same way a build line shows its time:
+
+  fetched   incoming/…/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz
+            9e2b6ed140cb  4m05s, 881.2 MiB at 3.6 MiB/s  (downloaded into store 
+  shared; d8c3af0094a7)
+
+  The numbers above are made up for illustration. I haven't run a real download
+  to see the line printed. cargo nextest run passes (363 tests) and cargo clippy
+  --all-targets gives no warnings.
+
+  - Size: it's the downloaded file as curl saved it, measured before any
+    unpacking (tar, zip or gunzip). So for your .fa.gz it's the compressed size.
+  - Rate: it divides that size by the time curl spent downloading only. The time
+    shown is the whole fetch: download, checksum check, unpacking and storing.
+  - Fetches from a xin remote: these get the same treatment. The size is the
+    compressed bytes received.
+  - Git fetches: these show only the time, because there's no single downloaded
+    file to measure.
+  - Nothing downloaded: fetches that were already in the store or glued in from
+    another store look the same as before.
+
+  I put the time and rate after the hash, as builds do, so the text in
+  parentheses is unchanged and the existing tests that check it still pass. I
+  also added a unit test for the rate formatting.
+
+  It's committed with jj. A test run had modified
+  xin-graph/src/.format.rs.pending-snap, so I restored that file and left it out
+  of the commit. The main change is in xin/xin-sandbox/src/fetch.rs and
+  xin/xin-cli/src/build.rs.
+
+✻ Cooked for 2m 54s · done 12:20 PM

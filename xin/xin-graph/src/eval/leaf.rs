@@ -179,6 +179,7 @@ pub(super) fn eval_leaf(
                         how: f.how,
                         pin: f.pin,
                         from: f.from,
+                        download: f.download,
                     },
                     out(Ref::Object(f.oh)),
                 )),
@@ -346,6 +347,7 @@ fn plan_fetch(
                 pin: pin.clone(),
                 from,
                 into,
+                download: None,
             },
             out(Ref::Object(oh)),
         ))
@@ -522,14 +524,15 @@ fn from_remotes(
             continue;
         }
         // Downloaded where it is placed (D-43), and claimed there.
-        match remote.fetch_closure(target, oh) {
-            Ok(_) => {}
+        let t0 = std::time::Instant::now();
+        let received = match remote.fetch_closure(target, oh) {
+            Ok(f) => (f.received, t0.elapsed()),
             Err(e) if matches!(e.current_context(), xin_remote::FetchError::Store(_)) => {
                 return Err(passed_as::<StoreError, _, _>(e));
             }
             // The next remote, else upstream.
             Err(_) => continue,
-        }
+        };
         if place.is_some() && !cx.store.glue_closure(target, &[oh]).pass()? {
             // Its GC took it as it came: the next remote, else upstream.
             continue;
@@ -546,6 +549,10 @@ fn from_remotes(
                 pin,
                 from: Some(remote.name().to_owned()),
                 into: place.clone(),
+                download: Some(xin_sandbox::fetch::Download {
+                    wall: t0.elapsed(),
+                    received: Some(received),
+                }),
             },
             out(Ref::Object(oh)),
         )));

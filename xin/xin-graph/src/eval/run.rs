@@ -297,6 +297,7 @@ pub(super) fn supersede(
                     pin,
                     from,
                     into,
+                    download: None,
                 },
                 s => s,
             };

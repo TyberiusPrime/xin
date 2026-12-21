@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
@@ -189,6 +189,18 @@ pub struct Fetched {
     pub pin: String,
     /// The attached store it was glued in from, if it was (D-42).
     pub from: Option<String>,
+    /// Downloaded from its source: how long that took.
+    pub download: Option<Download>,
+}
+
+/// How a download went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Download {
+    /// The whole fetch: transfer, check, unpacking and commit.
+    pub wall: Duration,
+    /// The bytes received, as sent (before unpacking), and how long receiving them took.
+    /// `None` for git, which doesn't say.
+    pub received: Option<(u64, Duration)>,
 }
 
 /// The server a URL names (D-121): its host, lowercase, without user or port. git's
@@ -392,6 +404,7 @@ pub fn fetch_into(
                 how: How::Cached,
                 pin: pin.clone(),
                 from: None,
+                download: None,
             });
         }
         let only_out =
@@ -408,6 +421,7 @@ pub fn fetch_into(
                     how: How::Cached,
                     pin: pin.clone(),
                     from: Some(from),
+                    download: None,
                 });
             }
             // A conflict elsewhere doesn't stop us: the download is checked against the pin.
@@ -429,7 +443,7 @@ pub fn fetch_into(
         &mut log,
     );
     let stderr = store.put_log(&log).pass()?;
-    let (pin, oh) = match res {
+    let (pin, oh, received) = match res {
         Ok(x) => x,
         Err(e) => {
             if let Some(pin) = &known {
@@ -466,6 +480,10 @@ pub fn fetch_into(
         },
         pin,
         from: None,
+        download: Some(Download {
+            wall: t0.elapsed(),
+            received,
+        }),
     })
 }
 
@@ -571,11 +589,11 @@ pub fn refetch_into(
         t0,
         stderr,
         res.as_ref()
-            .map(|(_, oh)| oh)
+            .map(|(_, oh, _)| oh)
             .map_err(Report::current_context),
     )
     .map_err(plain)?;
-    let (_, oh) = res.map_err(|error| RefetchError {
+    let (_, oh, _) = res.map_err(|error| RefetchError {
         error,
         record: Some(rec.clone()),
     })?;
@@ -734,7 +752,11 @@ fn run(cmd: &mut Command, log: &mut Vec<u8>) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// Download into the stage and commit. Returns (pin, oh).
+/// The bytes a download received (before unpacking) and how long that took.
+type Received = Option<(u64, Duration)>;
+
+/// Download into the stage and commit. Returns the pin, the object, and for a URL the bytes
+/// received (before unpacking) and how long receiving them took.
 fn download(
     store: &Store,
     st: &Stage,
@@ -742,7 +764,7 @@ fn download(
     expected: Option<&str>,
     from_lock: bool,
     log: &mut Vec<u8>,
-) -> Result<(String, Oh)> {
+) -> Result<(String, Oh, Received)> {
     match spec {
         FetchSpec::Url {
             url,
@@ -755,6 +777,7 @@ fn download(
             // either way, not a reason to try the next.
             let mut failures = Vec::new();
             let mut url = url;
+            let mut took = Duration::ZERO;
             for u in std::iter::once(url).chain(mirrors) {
                 let mut curl = Command::new("curl");
                 curl.args([
@@ -770,8 +793,10 @@ fn download(
                 .arg(&file)
                 .arg("--")
                 .arg(u);
+                let t0 = Instant::now();
                 match run(&mut curl, log) {
                     Ok(_) => {
+                        took = t0.elapsed();
                         url = u;
                         failures.clear();
                         break;
@@ -792,6 +817,7 @@ fn download(
                     ))),
                 });
             }
+            let size = fs::metadata(&file).pass()?.len();
             let got = sha256_file(&file)?;
             if let Some(exp) = expected
                 && exp != got
@@ -830,7 +856,7 @@ fn download(
                 }
             }
             let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
-            Ok((got, oh))
+            Ok((got, oh, Some((size, took))))
         }
         FetchSpec::Git {
             url,
@@ -917,7 +943,7 @@ fn download(
             }
             remove_git_dirs(&dir)?;
             let oh = store.commit(st, &ScanSpec::default()).pass()?.oh;
-            Ok((commit, oh))
+            Ok((commit, oh, None))
         }
     }
 }

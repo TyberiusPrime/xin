@@ -82,6 +82,9 @@ pub enum Status {
         pin: String,
         from: Option<String>,
         into: Option<String>,
+        /// Downloaded (from upstream or a remote) in this run: how long it took, and how
+        /// much came over the wire.
+        download: Option<xin_sandbox::fetch::Download>,
     },
     /// A realisation existed and all its outputs are present; `from` names the attached
     /// store or remote it was found in (an attached store's outputs are glued into the

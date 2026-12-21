@@ -210,6 +210,12 @@ pub(crate) fn human(bytes: u64) -> String {
     }
 }
 
+/// A transfer: its size and speed, `881.2 MiB at 3.6 MiB/s`.
+pub(crate) fn rate(bytes: u64, took: Duration) -> String {
+    let per_s = bytes as f64 / took.as_secs_f64().max(1e-3);
+    format!("{} at {}/s", human(bytes), human(per_s as u64))
+}
+
 /// How long something took: `0.4s`, `12.3s`, `4m05s`, `2h03m`.
 pub(crate) fn duration(d: Duration) -> String {
     let s = d.as_secs();
@@ -238,6 +244,16 @@ pub(crate) fn secs(us: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rates() {
+        assert_eq!(
+            rate(3 << 20, Duration::from_secs(2)),
+            "3.0 MiB at 1.5 MiB/s"
+        );
+        // Too fast to time: no division by zero.
+        assert_eq!(rate(1000, Duration::ZERO), "1000 B at 976.6 KiB/s");
+    }
 
     #[test]
     fn status_lines() {
