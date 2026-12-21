@@ -1,6 +1,6 @@
 //! Where jobs' results are, and getting them where the graph wants them (D-45).
 //!
-//! A build node's `meta.store` says where its outputs belong (D-43): one of the graph's
+//! A build or fetch node's `meta.store` says where its outputs belong (D-43): one of the graph's
 //! `stores`, or the project store. Placement applies when a job is built; a result built
 //! or found elsewhere stays there. `verify` lists jobs whose latest result isn't held and
 //! claimed by their wanted store; `make_it_so` copies it there (up, down or across), and
@@ -115,7 +115,7 @@ fn store_of<'a>(
     }
 }
 
-/// The locations of the graph's build jobs that have been built (or found) before.
+/// The locations of the graph's build and fetch jobs that have been made (or found) before.
 pub fn locations(
     project: &Store,
     stores: &[(String, Store)],
@@ -132,7 +132,9 @@ pub fn locations(
         .collect();
     let mut out = Vec::new();
     for (job, node) in &graph.nodes {
-        let Node::Build(b) = node else { continue };
+        if !matches!(node, Node::Build(_) | Node::Fetch { .. }) {
+            continue;
+        }
         let Some((ih, outputs)) = latest.get(job) else {
             continue;
         };
@@ -168,7 +170,7 @@ pub fn locations(
             job: job.clone(),
             ih: *ih,
             outputs: outputs.clone(),
-            wanted: b.store.clone(),
+            wanted: node.placed().map(str::to_owned),
             holders,
             claimed,
             used_from,
@@ -185,7 +187,7 @@ pub fn wanted_in(project: &Store, graph: &Graph, name: &str) -> Result<BTreeSet<
     Ok(graph
         .nodes
         .iter()
-        .filter(|(_, n)| matches!(n, Node::Build(b) if b.store.as_deref() == Some(name)))
+        .filter(|(_, n)| n.placed() == Some(name))
         .filter_map(|(job, _)| latest.get(job))
         .flat_map(|(_, outs)| outs.values().copied())
         .collect())

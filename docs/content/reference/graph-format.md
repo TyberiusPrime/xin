@@ -88,7 +88,7 @@ result: resources, placement). Editing `meta` never causes a rebuild (D-44), exc
 | `fetch` | optional | how fetches (and netbuilds with `meta.hosts`) ask servers: `{"hosts": {"example.org": {"concurrent": 2, "delay": "2s"}}}`, each optional. `concurrent`: how many one host gets at once (default 1; at most 4 fetches run in all); `delay`: each starts that long after the last one to the host started and ended (default none). A host as its URLs name it: lowercase, no port (D-121) |
 | `retention` | optional | which snapshots `xin store gc --trim` keeps the results of and `--prune` keeps: `{"days": 30, "last": 10, "last_per_target": 3, "prune_pins": true}`, each optional; `days: null` turns the activity window off (D-116). Read from HEAD's graph |
 | `locations` | optional | job id → where the node was declared, `"<file>:<line>"` each, outermost call first: messages about the node name them. Not part of any recipe |
-| `defaults.meta.store` | optional | the store for build nodes that don't name one (D-43) |
+| `defaults.meta.store` | optional | the store for build, netbuild and fetch nodes that don't name one (D-43) |
 
 **Stores** are an array because the order is the lookup order. `name` is `[A-Za-z0-9._-]+`;
 `path` is relative to the project root or absolute; `id` (optional, recommended) is the store's
@@ -230,9 +230,12 @@ content. A job that read it fails if it changed while the job ran. Output: `out`
   result view links it; once it is collected, a build counts the fetch as known and downloads
   it again (checked against its pin) only when a job that uses it has to run and no server has
   it (D-115, D-146). Not part of the identity.
+- `meta.store`: one of `stores`, where a download goes (default: `defaults.meta.store`, else
+  the project store; D-43), as a build's. Content found elsewhere is used where it is.
+  Not part of the identity.
 
-The fields in this section's tables are those of `drv`. Of these kinds only `fetch` has a
-`meta` field, `ephemeral`.
+The fields in this section's tables are those of `drv`. Of these kinds only `fetch` has `meta`
+fields: `ephemeral` and `store`.
 
 ### `netbuild`: a computation with network (D-83)
 ```json

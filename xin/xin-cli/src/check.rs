@@ -364,7 +364,7 @@ impl Kinds {
                 if b.net { Kind::Netbuilds } else { Kind::Builds },
                 b.store.is_some(),
             ),
-            Node::Fetch { .. } => (Kind::Fetches, false),
+            Node::Fetch { store, .. } => (Kind::Fetches, store.is_some()),
             Node::Ingest { .. } => (Kind::Ingests, false),
             Node::Reference { .. } => (Kind::References, false),
             _ => return None,
@@ -421,7 +421,7 @@ impl Scope {
 
     /// The store `id`'s outputs are placed in (D-43).
     fn placed(&self, id: &str) -> Option<&str> {
-        self.build(id).and_then(|b| b.store.as_deref())
+        self.graph.nodes[id].placed()
     }
 
     /// The store `id`'s result is claimed in: the project's, or the one it is placed in.
@@ -532,11 +532,7 @@ fn scope(
     }
     ids.sort();
     let attached = match project_of(store_path) {
-        Some(root)
-            if ids
-                .iter()
-                .any(|id| matches!(&graph.nodes[id], Node::Build(b) if b.store.is_some())) =>
-        {
+        Some(root) if ids.iter().any(|id| graph.nodes[id].placed().is_some()) => {
             graph.open_stores(&root, store).pass()?
         }
         _ => vec![],

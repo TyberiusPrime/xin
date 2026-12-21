@@ -1258,13 +1258,17 @@ and the GC that goes with it.
 **D-43. Placement** (implemented: `xin-sandbox/src/exec.rs` `run_build_into`,
 `xin-store/src/shared.rs`). Which store a build's outputs go to (§6.1, D-12). It is not part
 of IH (D-2).
-- **In the graph:** a build node's `meta.store`, or `defaults.meta.store`, names one of the
+- **In the graph:** a build, netbuild or fetch node's `meta.store`, or `defaults.meta.store`
+  (for all three), names one of the
   graph's `stores` (D-42, D-44; an undeclared name is a parse error). Not writable for us: the
   node fails and says so. Without it, outputs go to the project store.
 - **Changing `meta.store` moves nothing by itself;** `xin store locations` verifies and fixes (D-45).
 - **Snapshots record where each job's outputs are:** `store` in every job entry with outputs,
   the store's name or null for the project store (built into, or found in, D-38).
-- **Only a build places, and demanded bytes** (Q-23, D-146): a result whose bytes are
+- **Fetches place too:** a download is staged in the target and claimed there, the execution
+  record and log stay home, and the project store gets a glue stub: a big download goes to
+  the big disk. `xin check` downloads a placed fetch again there, against that claim.
+- **Only a job that makes its result places, and demanded bytes** (Q-23, D-146): a result whose bytes are
   downloaded or made again goes where its job is placed. A result that already exists (in the project store or an attached
   one) is used where it is; placement doesn't move it.
 - **The job runs as usual** against the project store: inputs, mounts, logs, execution

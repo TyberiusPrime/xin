@@ -681,7 +681,11 @@ impl Transfers {
 
     /// A pinned fetch known without its bytes (D-146): downloading it again gives `oh`, and
     /// its IH is what a remote is asked for it.
-    pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: Oh) {
+    /// `place`: the attached store it is placed in (D-43), where a download of it goes.
+    pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: Oh, place: Option<&str>) {
+        if let Some(name) = place {
+            self.placed.insert(oh, name.to_owned());
+        }
         add_maker(
             self.makers.entry(oh).or_default(),
             Maker::Fetch {

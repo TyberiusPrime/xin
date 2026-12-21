@@ -266,7 +266,12 @@ fn refetch(cx: &Context, c: &Check, lock: &mut LockFile, id: &str, node: &Node) 
     if xin_sandbox::fetch::ih_of(spec, &pin) != c.jobs[id].ih {
         return skipped("not checked: its pin isn't the one checked (changed since that build?)");
     }
-    match xin_sandbox::fetch::refetch(cx.store, spec, &pin, Some(id), &c.session) {
+    // A placed fetch (D-43) is downloaded and claimed where its result is.
+    let target = match cx.target(c.jobs[id].placed.as_deref()) {
+        Ok(s) => s,
+        Err(why) => return failed(why),
+    };
+    match xin_sandbox::fetch::refetch_into(cx.store, target, spec, &pin, Some(id), &c.session) {
         Ok(f) => {
             let value = match f.claim {
                 ClaimOutcome::Conflict { .. } => None,

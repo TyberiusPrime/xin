@@ -242,6 +242,9 @@ pub enum Node {
         /// `meta.ephemeral` (D-115): no snapshot keeps its output; downloaded again (and
         /// checked against its pin) only when needed. Not hashed.
         ephemeral: bool,
+        /// `meta.store` (D-43): the attached store the download goes to; `None`: the project
+        /// store. Not hashed.
+        store: Option<String>,
     },
     Build(Box<BuildNode>),
 }
@@ -362,7 +365,8 @@ impl BuildNode {
     }
 }
 
-/// The graph's `defaults` for build nodes: `meta.store`. (Every build names its base, D-16.)
+/// The graph's `defaults` for build, netbuild and fetch nodes: `meta.store`. (Every build
+/// names its base, D-16.)
 #[derive(Default)]
 struct Defaults {
     store: Option<String>,
@@ -586,6 +590,16 @@ impl Graph {
 }
 
 impl Node {
+    /// The attached store its outputs are placed in (`meta.store`, D-43); `None`: the project
+    /// store. Builds, netbuilds and fetches are placed.
+    pub fn placed(&self) -> Option<&str> {
+        match self {
+            Node::Build(b) => b.store.as_deref(),
+            Node::Fetch { store, .. } => store.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn outputs(&self) -> Vec<String> {
         match self {
             Node::Build(b) => b.outputs.clone(),
@@ -598,6 +612,7 @@ impl Node {
     pub fn same_recipe(&self, other: &Node) -> bool {
         match (self, other) {
             (Node::Build(a), Node::Build(b)) => a.same_recipe(b),
+            (Node::Fetch { spec: a, .. }, Node::Fetch { spec: b, .. }) => a == b,
             (a, b) => a == b,
         }
     }
@@ -899,6 +914,8 @@ struct ArgInputRaw {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FetchMeta {
+    /// D-43: the attached store the download goes to.
+    store: Option<String>,
     /// D-115: its output is downloaded again when needed, so GC needn't keep it.
     #[serde(default)]
     ephemeral: bool,
@@ -1572,9 +1589,17 @@ fn parse_node(
         }
         "fetch" => {
             let (d, m): (FetchDrv, FetchMeta) = node_parts(id, drv, raw.meta)?;
+            let store = parse_store_name(
+                &format!("{id}.meta.store"),
+                m.store.as_deref(),
+                stores,
+                remotes,
+            )?
+            .or_else(|| defaults.store.clone());
             Node::Fetch {
                 spec: parse_fetch(id, d)?,
                 ephemeral: m.ephemeral,
+                store,
             }
         }
         "build" => {
@@ -2435,7 +2460,7 @@ mod tests {
             .collect();
         insta::assert_snapshot!(table.join("\n"), @r"
         build: drv script argv args base inputs path outputs env salt list_env | meta resources store group trace fork ephemeral
-        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta ephemeral
+        fetch: drv url git sha256 unpack strip rev submodules user_agent headers | meta store ephemeral
         ingest: drv path | meta 
         literal: drv files executable | meta 
         netbuild: drv script argv args base inputs path oh env salt list_env secrets | meta resources store group trace ephemeral hosts
@@ -2794,16 +2819,20 @@ mod tests {
         let g = parse(
             r#"{"xin":1,"stores":[{"name":"lab","path":"lab","id":"x"},{"name":"archive","path":"/a"}],
                 "defaults":{"meta":{"store":"lab"}},"nodes":{"b":{"kind":"ingest","drv":{"path":"x"}},
-                "a":{"kind":"build","drv":{"base": "b", "script":"x"}},"c":{"kind":"build","drv":{"base": "b", "script":"x"},"meta":{"store":"archive"}}}}"#,
+                "a":{"kind":"build","drv":{"base": "b", "script":"x"}},"c":{"kind":"build","drv":{"base": "b", "script":"x"},"meta":{"store":"archive"}},
+                "f":{"kind":"fetch","drv":{"url":"https://a/f"}},"g":{"kind":"fetch","drv":{"url":"https://a/g"},"meta":{"store":"archive"}}}}"#,
         )
         .unwrap();
-        let store = |id: &str| match &g.nodes[id] {
-            Node::Build(b) => b.store.clone(),
-            _ => panic!(),
-        };
+        let store = |id: &str| g.nodes[id].placed();
         assert_eq!(
-            (store("a"), store("c")),
-            (Some("lab".into()), Some("archive".into()))
+            [store("a"), store("c"), store("f"), store("g"), store("b")],
+            [
+                Some("lab"),
+                Some("archive"),
+                Some("lab"),
+                Some("archive"),
+                None
+            ]
         );
         let names: Vec<&str> = g.stores.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(

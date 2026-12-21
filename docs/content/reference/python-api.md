@@ -93,6 +93,7 @@ def fetch(
     user_agent: str | None = None,
     headers: Mapping[str, str] | None = None,
     ephemeral: bool | None = None,
+    store: str | Store | None = None,
     export: Export = False,
 ) -> Node
 ```
@@ -125,6 +126,10 @@ They are in the graph and the job log: no secrets.
 `xin store gc` collects it even for the latest build, unless a result view links it, and it
 is downloaded again (and checked against its pin) only when a job that uses it has to run.
 Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
+
+`store`: which of the project's stores the download goes to (`xin.store`), as for `build`;
+default: the project store, or the one declared with `default=True`. Content found
+elsewhere stays where it is; `xin store locations` moves it.
 
 ### `xin.literal` {#literal}
 
@@ -1133,7 +1138,7 @@ def Node.set(
 ```
 
 Change fields of this node; takes the keyword arguments of `build` (of a fetch:
-`ephemeral`).
+`ephemeral` and `store`).
 
 A field that was already given (in `build` or another `set`) can only be changed with
 `override=True`; otherwise it is an error naming both lines. A node whose output was
@@ -1331,7 +1336,7 @@ def Selection.set(
 ```
 
 Change fields of every matching node; takes the keyword arguments of `build` (of a
-fetch: `ephemeral`).
+fetch: `ephemeral` and `store`).
 
 The pattern is matched when the graph is written, so nodes declared later are included.
 A pattern that matches nothing is an error. As for `Node.set`, changing a field that is

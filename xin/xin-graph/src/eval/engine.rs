@@ -672,15 +672,16 @@ impl<'a, 'f> Engine<'a, 'f> {
         if cx.plan.is_none() {
             cx.store.put_recipe(&spec.identity(&pin)).pass()?;
         }
-        self.transfers.can_fetch(id, ih, oh);
+        let place = self.run.graph().nodes[id].placed().map(str::to_owned);
+        self.transfers.can_fetch(id, ih, oh, place.as_deref());
         let outputs: BTreeMap<String, Oh> = [("out".to_owned(), oh)].into();
         Ok(Some((
-            // Not placed: downloaded again, its bytes go to the project store.
+            // Downloaded (again), its bytes go where it is placed (D-43).
             Status::Cached {
                 ih,
                 outputs,
                 from,
-                into: None,
+                into: place,
             },
             Some([("out".to_owned(), Ref::Object(oh))].into()),
         )))

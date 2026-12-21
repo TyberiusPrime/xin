@@ -284,6 +284,25 @@ impl Evaluation {
     }
 }
 
+impl<'a> Context<'a> {
+    /// The store a job's outputs go to (placement, D-43): the project store, or the attached
+    /// store `place` names if we can write there. `Err`: why not, for the job's failure.
+    pub(super) fn target(&self, place: Option<&str>) -> Result<&'a Store, String> {
+        let Some(name) = place else {
+            return Ok(self.store);
+        };
+        match self.attached.iter().find(|(n, _)| n == name) {
+            Some((_, s)) if s.writable() => Ok(s),
+            Some(_) => Err(format!(
+                "store {name} is read-only for us; can't place outputs there"
+            )),
+            None => Err(format!(
+                "store {name} is not open (is it in the graph's `stores`?)"
+            )),
+        }
+    }
+}
+
 pub struct Context<'a> {
     pub store: &'a Store,
     /// Runs builds: the sandbox's [`xin_sandbox::Supervisor`], or a simulator's.

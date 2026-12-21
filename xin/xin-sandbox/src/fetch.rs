@@ -351,6 +351,20 @@ pub fn fetch_from(
     spec: &FetchSpec,
     job_id: Option<&str>,
 ) -> Result<Fetched> {
+    fetch_into(store, store, attached, lock, spec, job_id)
+}
+
+/// [`fetch_from`], but a download goes to `target`, an attached store (placement, D-43): it is
+/// staged and claimed there, and `store` gets a glue stub for it. The execution record and
+/// log stay in `store`. Content found in `store` or an attached store is used where it is.
+pub fn fetch_into(
+    store: &Store,
+    target: &Store,
+    attached: &[(String, Store)],
+    lock: &mut LockFile,
+    spec: &FetchSpec,
+    job_id: Option<&str>,
+) -> Result<Fetched> {
     let key = spec.lock_key();
     let locked = match lock.get(&key) {
         Some(e) => Some(parse_pin(spec, &e.pin)?),
@@ -401,19 +415,17 @@ pub fn fetch_from(
     // Download. The record and stderr log are kept for failures too (`xin job log`).
     let start = Timestamp::now();
     let t0 = Instant::now();
-    let st = store.stage().pass()?;
+    let st = target.stage().pass()?;
     let mut log = Vec::new();
     let res = download(
-        store,
+        target,
         &st,
         spec,
         known.as_deref(),
         explicit.is_none() && locked.is_some(),
         &mut log,
     );
-    let log_path = st.payload().with_file_name("stderr");
-    fs::write(&log_path, &log).pass()?;
-    let stderr = store.put_log_file(&log_path).pass()?;
+    let stderr = store.put_log(&log).pass()?;
     let (pin, oh) = match res {
         Ok(x) => x,
         Err(e) => {
@@ -437,9 +449,7 @@ pub fn fetch_from(
     let ih = spec.identity(&pin).encode_with_id::<Ih>().1;
     store.put_recipe(&spec.identity(&pin)).pass()?;
     let rec = record(store, &ih, job_id, None, spec, start, t0, stderr, Ok(&oh))?;
-    store
-        .claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec))
-        .pass()?;
+    claim_into(store, target, spec, &pin, &ih, oh, Some(&rec))?;
     if explicit.is_none() {
         lock.pin(&key, pin_value(spec, &pin), job_id);
     }
@@ -454,6 +464,33 @@ pub fn fetch_from(
         pin,
         from: None,
     })
+}
+
+/// Claim `ih` → `oh` (an object of `target`) in `target`, with its recipe. Placed (another
+/// store than `store`, D-43): without the record, which stays in `store`, and `store` gets a
+/// glue stub for it.
+fn claim_into(
+    store: &Store,
+    target: &Store,
+    spec: &FetchSpec,
+    pin: &str,
+    ih: &Ih,
+    oh: Oh,
+    rec: Option<&str>,
+) -> Result<xin_store::ClaimOutcome> {
+    let outputs = [("out".to_owned(), oh)].into();
+    if target.header().store_id == store.header().store_id {
+        return store.claim(ih, &outputs, rec).pass();
+    }
+    target.put_recipe(&spec.identity(pin)).pass()?;
+    let claim = target.claim(ih, &outputs, None).pass()?;
+    if !store.glue_closure(target, &[oh]).pass()? {
+        return Err(Report::new(FetchError::Invalid(format!(
+            "the download placed into {} vanished",
+            target.root().display()
+        ))));
+    }
+    Ok(claim)
 }
 
 /// The pin of `spec`: in the graph, or in `lock`. `None` if it was never fetched.
@@ -497,6 +534,19 @@ pub fn refetch(
     job_id: Option<&str>,
     session: &str,
 ) -> Result<Refetched, RefetchError> {
+    refetch_into(store, store, spec, pin, job_id, session)
+}
+
+/// [`refetch`] of a fetch placed in `target` (D-43): downloaded there and claimed there, where
+/// its result is.
+pub fn refetch_into(
+    store: &Store,
+    target: &Store,
+    spec: &FetchSpec,
+    pin: &str,
+    job_id: Option<&str>,
+    session: &str,
+) -> Result<Refetched, RefetchError> {
     let ih = ih_of(spec, pin);
     let start = Timestamp::now();
     let t0 = Instant::now();
@@ -504,14 +554,10 @@ pub fn refetch(
         error,
         record: None,
     };
-    let st = store.stage().map_err(|e| plain(passed(e)))?;
+    let st = target.stage().map_err(|e| plain(passed(e)))?;
     let mut log = Vec::new();
-    let res = download(store, &st, spec, Some(pin), false, &mut log);
-    let log_path = st.payload().with_file_name("stderr");
-    fs::write(&log_path, &log).map_err(|e| plain(passed(e)))?;
-    let stderr = store
-        .put_log_file(&log_path)
-        .map_err(|e| plain(passed(e)))?;
+    let res = download(target, &st, spec, Some(pin), false, &mut log);
+    let stderr = store.put_log(&log).map_err(|e| plain(passed(e)))?;
     let rec = record(
         store,
         &ih,
@@ -533,9 +579,7 @@ pub fn refetch(
     store
         .put_recipe(&spec.identity(pin))
         .map_err(|e| plain(passed(e)))?;
-    let claim = store
-        .claim(&ih, &[("out".to_owned(), oh)].into(), Some(&rec))
-        .map_err(|e| plain(passed(e)))?;
+    let claim = claim_into(store, target, spec, pin, &ih, oh, Some(&rec)).map_err(plain)?;
     Ok(Refetched {
         ih,
         oh,

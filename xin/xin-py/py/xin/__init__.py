@@ -482,6 +482,7 @@ def fetch(
     user_agent: str | None = None,
     headers: Mapping[str, str] | None = None,
     ephemeral: bool | None = None,
+    store: str | Store | None = None,
     export: Export = False,
 ) -> Node:
     """A download, done by xin outside the sandbox (jobs have no network).
@@ -512,8 +513,12 @@ def fetch(
     `xin store gc` collects it even for the latest build, unless a result view links it, and it
     is downloaded again (and checked against its pin) only when a job that uses it has to run.
     Changing it never downloads again; `node.set(ephemeral=True)` sets it later.
+
+    `store`: which of the project's stores the download goes to (`xin.store`), as for `build`;
+    default: the project store, or the one declared with `default=True`. Content found
+    elsewhere stays where it is; `xin store locations` moves it.
     """
-    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers), "ephemeral": ephemeral}
+    f = {"url": url if url is None or isinstance(url, str) else list(url), "git": git, "sha256": sha256, "unpack": unpack, "strip": strip, "rev": rev, "submodules": submodules, "user_agent": user_agent, "headers": None if headers is None else dict(headers), "ephemeral": ephemeral, "store": store}
     return _core.export_as(STATE.declare(id, "fetch", f, user_stack()), export)
 
 

@@ -986,16 +986,29 @@ impl Progress<'_> {
             ),
             Status::Resolved { path, how } => status("nix", &format!("{id}  {path} ({how:?})")),
             Status::Fetched {
-                oh, how, pin, from, ..
+                oh,
+                how,
+                pin,
+                from,
+                into,
+                ..
             } => {
                 let pinned_now = from.is_none() && *how == xin_sandbox::fetch::How::Pinned;
+                // Placed (D-43): where the download went.
+                let placed = into
+                    .as_ref()
+                    .filter(|i| from.as_ref() != Some(*i))
+                    .map(|s| format!(" into store {s}"))
+                    .unwrap_or_default();
                 let how = match (how, from) {
-                    (_, Some(s)) if self.remotes.contains(s) => format!("from remote {s}"),
+                    (_, Some(s)) if self.remotes.contains(s) => {
+                        format!("from remote {s}{placed}")
+                    }
                     (_, Some(s)) => format!("from store {s}"),
                     (xin_sandbox::fetch::How::Cached, None) => "in store".to_owned(),
-                    (xin_sandbox::fetch::How::Downloaded, None) => "downloaded".to_owned(),
+                    (xin_sandbox::fetch::How::Downloaded, None) => format!("downloaded{placed}"),
                     (xin_sandbox::fetch::How::Pinned, None) => {
-                        "downloaded, pinned in xin.lock".to_owned()
+                        format!("downloaded{placed}, pinned in xin.lock")
                     }
                 };
                 // D-111: a git fetch without a commit was just frozen at one: say which, and how

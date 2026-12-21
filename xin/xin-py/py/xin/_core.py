@@ -259,7 +259,7 @@ class Node:
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> Node:
         """Change fields of this node; takes the keyword arguments of `build` (of a fetch:
-        `ephemeral`).
+        `ephemeral` and `store`).
 
         A field that was already given (in `build` or another `set`) can only be changed with
         `override=True`; otherwise it is an error naming both lines. A node whose output was
@@ -1390,6 +1390,16 @@ def _drv(kind: str) -> tuple[str, ...]:
     return NET_DRV if kind == "netbuild" else DRV
 
 
+def _placed(meta: dict[str, Any]) -> dict[str, Any]:
+    """`meta.store` as the graph names it (D-43): a store by its name; none for the project
+    store (D-129), whose outputs go there as those naming no store."""
+    if isinstance(meta.get("store"), (Store, Remote)):
+        meta["store"] = meta["store"].name
+    if isinstance(name := meta.get("store"), str) and isinstance(s := STATE.stores.get(name), Store) and s.local:
+        del meta["store"]
+    return meta
+
+
 def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
     if n.kind not in BUILDS:
         kmeta = KIND_META[n.kind]
@@ -1397,16 +1407,11 @@ def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
         if isinstance(f := vals.get("flake"), Flake) and f.override_inputs:
             drv["override_inputs"] = STATE.flake_overrides(f)
         node: dict[str, Any] = {"kind": n.kind, "drv": drv}
-        if meta := {k: vals[k] for k in kmeta if k in vals}:
+        if meta := _placed({k: vals[k] for k in kmeta if k in vals}):
             node["meta"] = meta
         return node
     drv = {k: vals[k] for k in _drv(n.kind) if k in vals}
-    meta: dict[str, Any] = {k: vals[k] for k in META if k in vals}
-    if isinstance(meta.get("store"), (Store, Remote)):
-        meta["store"] = meta["store"].name
-    # A name for the project store (D-129): its outputs go there, as those naming no store.
-    if isinstance(name := meta.get("store"), str) and isinstance(s := STATE.stores.get(name), Store) and s.local:
-        del meta["store"]
+    meta: dict[str, Any] = _placed({k: vals[k] for k in META if k in vals})
     if "hosts" in meta:  # D-121: one may be given as a str; matched as URLs name them
         hosts = [meta["hosts"]] if isinstance(meta["hosts"], str) else meta["hosts"]
         if isinstance(hosts, (list, tuple)):  # anything else: the format says what it expects
@@ -1562,7 +1567,7 @@ class Selection:
 
     def set(self, *, override: bool = False, **fields: Unpack[Fields]) -> None:
         """Change fields of every matching node; takes the keyword arguments of `build` (of a
-        fetch: `ephemeral`).
+        fetch: `ephemeral` and `store`).
 
         The pattern is matched when the graph is written, so nodes declared later are included.
         A pattern that matches nothing is an error. As for `Node.set`, changing a field that is

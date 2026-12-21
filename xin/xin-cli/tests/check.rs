@@ -19,6 +19,95 @@ fn xin(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// D-43 for a fetch: its download goes to the store it is placed in, is claimed there, and
+/// the project store glues it in; `xin store locations` sees it placed, and a check downloads
+/// it again there.
+#[test]
+fn placed_fetches() {
+    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("p");
+    fs::create_dir(dir).unwrap();
+    let lab = tmp.path().join("lab");
+    let o = xin(
+        tmp.path(),
+        &["store", "init", "--shared", lab.to_str().unwrap()],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let served = tmp.path().join("served");
+    fs::write(&served, "version 1").unwrap();
+    project_with(
+        dir,
+        &[("here", &[("s", "src")], "cat $in_s > f", "")],
+        &[format!(
+            r#""src": {{"kind": "fetch", "drv": {{"url": "file://{}"}}, "meta": {{"store": "lab"}}}}"#,
+            served.display()
+        )],
+        &format!(
+            r#""stores": [{{"name": "lab", "path": "{}"}}], "#,
+            lab.display()
+        ),
+    );
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("(downloaded into store lab, pinned in xin.lock;"),
+        "{out}"
+    );
+    let o = xin(dir, &["store", "locations", "verify"]);
+    assert!(
+        text(&o).contains("every job is where the graph wants it"),
+        "{}",
+        text(&o)
+    );
+    // Found there the next time.
+    let o = xin(dir, &["build"]);
+    let out = text(&o);
+    assert!(out.contains("(from store lab;"), "{out}");
+    // A check downloads it again into lab, and compares it with lab's claim.
+    let o = xin(dir, &["check", "--include", "fetches"]);
+    let out = text(&o);
+    assert!(o.status.success() && out.contains("same      src"), "{out}");
+    let o = xin(
+        dir,
+        &["check", "--include", "fetches", "--exclude", "placed"],
+    );
+    assert!(
+        text(&o).contains("1 job in another store left out (--include placed)"),
+        "{}",
+        text(&o)
+    );
+
+    // Wanted in the project store now: `xin store locations` moves it home.
+    let graph = fs::read_to_string(dir.join("xin.json")).unwrap();
+    fs::write(
+        dir.join("xin.json"),
+        graph.replace(r#", "meta": {"store": "lab"}"#, ""),
+    )
+    .unwrap();
+    let o = xin(dir, &["store", "locations", "verify"]);
+    assert!(
+        text(&o).contains("MISPLACED src  wants (project)  held by: lab"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["store", "locations", "makeitso"]);
+    assert!(
+        text(&o).contains("placed    src  lab -> (project)"),
+        "{}",
+        text(&o)
+    );
+    let o = xin(dir, &["store", "locations", "verify"]);
+    assert!(
+        text(&o).contains("every job is where the graph wants it"),
+        "{}",
+        text(&o)
+    );
+}
+
 fn text(o: &Output) -> String {
     format!(
         "{}{}",

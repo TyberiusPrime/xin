@@ -229,23 +229,9 @@ fn run_build_inner(
 ) -> NodeResult {
     let ih = r.ih;
     // Placement (D-43): the outputs go to an attached store.
-    let target = match &b.store {
-        None => cx.store,
-        Some(name) => match cx.attached.iter().find(|(n, _)| n == name) {
-            Some((_, s)) if s.writable() => s,
-            Some(_) => {
-                return failed_ih(
-                    Some(ih),
-                    format!("store {name} is read-only for us; can't place outputs there"),
-                );
-            }
-            None => {
-                return failed_ih(
-                    Some(ih),
-                    format!("store {name} is not open (is it in the graph's `stores`?)"),
-                );
-            }
-        },
+    let target = match cx.target(b.store.as_deref()) {
+        Ok(s) => s,
+        Err(why) => return failed_ih(Some(ih), why),
     };
     let hints_check = hints.check.is_some();
     let o = match cx.sup.run_build_into(cx.store, target, &r.job, &hints) {

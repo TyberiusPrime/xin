@@ -1562,10 +1562,10 @@ xin.follow("nixpkgs", "github:NixOS/nixpkgs/ccc")
     }
 }
 
-/// D-115: a fetch can be ephemeral, where it is declared or later with `set` (as a build can);
-/// it takes no build hints.
+/// D-115, D-43: a fetch can be ephemeral and placed, where it is declared or later with `set`
+/// (as a build can); it takes no other build hints.
 #[test]
-fn ephemeral_fetches() {
+fn fetch_hints() {
     if !sandbox_tests() {
         return;
     }
@@ -1581,6 +1581,11 @@ b.set(ephemeral=True)
 xin.fetch("c/d", url="https://example.org/d")
 xin.tree["c/*"].set(ephemeral=True)
 xin.fetch("e", url="https://example.org/e")
+lab = xin.store("lab", "/srv/lab")
+xin.fetch("p", url="https://example.org/p", store=lab)
+xin.fetch("q", url="https://example.org/q").set(store="lab")
+xin.fetch("r", url="https://example.org/r", store="here")
+xin.store("here", local=True)
 "#,
     )
     .unwrap();
@@ -1589,6 +1594,12 @@ xin.fetch("e", url="https://example.org/e")
     let json = fs::read_to_string(dir.join("xin.json")).unwrap();
     let graph = xin_graph::parse(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
     assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{json}");
+    let placed = |id: &str| graph.nodes[id].placed();
+    assert_eq!(
+        [placed("p"), placed("q"), placed("r"), placed("a")],
+        [Some("lab"), Some("lab"), None, None],
+        "{json}"
+    );
 
     fs::write(
         dir.join("xinfile.py"),

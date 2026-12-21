@@ -1,0 +1,2632 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project/xin
+
+
+❯ Currently, I can not set a fetch node to ephemeral. And I can't change a node 
+  to be ephemeral after creation. fix that                                      
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+● Looking at how ephemeral is wired (build-only today) and how Node.set and
+  xin.fetch work, so I can extend both.
+
+  Searched for 3 patterns, ran 4 shell commands (ctrl+o to expand)
+  ⎿  Loaded ../../../../CLAUDE.md
+
+● The engine already re-downloads collected pinned fetches on demand, so
+  ephemeral fetches mostly need a format, GC and Python API change. I'm checking
+  what node.set(ephemeral=True) does today. · summary
+
+  Searched for 2 patterns, listed 2 directories (ctrl+o to expand)
+
+● Let me try both cases with the real binary.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Build nodes already accept set(ephemeral=True). The failure is on fetch nodes,
+  both at declaration and through set. Now looking at the graph format's fetch
+  parsing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the node parsing (RawNode and parse_node):
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll make Node::Fetch a struct variant carrying ephemeral. First, checking
+  that GC treats the snapshot's ephemeral list independent of node kind:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Implementing the Rust side now.
+
+● Bash(python3 - <<'EOF'
+      import re,pathlib…)
+  ⎿          insta::assert_snapshot!(errors.join("\n"), @r#"
+             j.meta.fork: doesn't describe the job's script (it renders to
+     another one)
+     … +38 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +30 -6
+      237          inputs: BTreeMap<String, RefExpr>,
+      238      },
+      239      /// A download or git checkout (D-39). Output: `out`.
+      240 -    Fetch(FetchSpec),                                         
+      240 +    Fetch {                                                   
+      241 +        spec: FetchSpec,                                      
+      242 +        /// `meta.ephemeral` (D-115): no snapshot keeps its ou
+          +tput; downloaded again (and                                   
+      243 +        /// checked against its pin) only when needed. Not has
+          +hed.                                                          
+      244 +        ephemeral: bool,                                      
+      245 +    },                                                        
+      246      Build(Box<BuildNode>),
+      247  }
+      248 
+     ...
+      427              Some(Node::Build(b)) => b.group(id),
+      428              n => {
+      429                  let kind = match n {
+      425 -                    Some(Node::Fetch(_)) => "fetch",          
+      430 +                    Some(Node::Fetch { .. }) => "fetch",      
+      431                      _ => "leaf",
+      432                  };
+      433                  match id.rsplit_once('/') {
+     ...
+      499          let mut v: Vec<String> = self
+      500              .nodes
+      501              .iter()
+      497 -            .filter(|(_, n)| matches!(n, Node::Build(b) if b.e
+          -phemeral))                                                    
+      502 +            .filter(|(_, n)| match n {                        
+      503 +                Node::Build(b) => b.ephemeral,                
+      504 +                Node::Fetch { ephemeral, .. } => *ephemeral,  
+      505 +                _ => false,                                   
+      506 +            })                                                
+      507              .map(|(id, _)| id.clone())
+      508              .collect();
+      509          v.sort();
+     ...
+      895      path: Option<String>,
+      896  }
+      897 
+      898 +/// A fetch's `meta`.                                         
+      899 +#[derive(Default, Deserialize)]                               
+      900 +#[serde(deny_unknown_fields)]                                 
+      901 +struct FetchMeta {                                            
+     … +32 lines (ctrl+o to expand)
+
+● Now the other match sites:
+
+● Bash(sed -i 's/Node::Fetch(xin_sandbox::fetch::FetchSpec::\(Url\|Git\)
+      {\([^}]*\)})/Node::Fetch {\n            spec:
+      xin_sandbox::fetch::FetchSpec::\1 {\2},\n…)
+  ⎿                  };
+                     // D-111: a git fetch without a commit was just frozen
+      at one: say which, and how
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +8 -2
+      2623              r#""f":{"kind":"fetch","drv":{"url":["https://a/x
+            ","https://b/x"]}}"#,
+      2624          ))
+      2625          .unwrap();
+      2626 -        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Url { 
+           -url, mirrors, .. }) = &g.nodes["f"]                          
+      2626 +        let Node::Fetch {                                    
+      2627 +            spec: xin_sandbox::fetch::FetchSpec::Url { url, m
+           +irrors, .. },                                                
+      2628 +            ..                                               
+      2629 +        } = &g.nodes["f"]                                    
+      2630          else {
+      2631              panic!()
+      2632          };
+     ...
+      2639              r#""f":{"kind":"fetch","drv":{"git":"https://a/r"
+            ,"user_agent":"Mozilla/5.0","headers":{"Referer":"https://a/"
+            }}}"#,
+      2640          ))
+      2641          .unwrap();
+      2639 -        let Node::Fetch(xin_sandbox::fetch::FetchSpec::Git { 
+           -http, .. }) = &g.nodes["f"] else {                           
+      2642 +        let Node::Fetch {                                    
+      2643 +            spec: xin_sandbox::fetch::FetchSpec::Git { http, 
+           +.. },                                                        
+      2644 +            ..                                               
+      2645 +        } = &g.nodes["f"] else {                             
+      2646              panic!()
+      2647          };
+      2648          assert_eq!(http.user_agent.as_deref(), Some("Mozilla/
+            5.0"));
+  ⎿  Updated xin/xin-cli/src/plan.rs +1 -1
+      256              }
+      257          }
+      258          for (id, st) in &eval.nodes {
+      259 -            let fetch = matches!(graph.nodes.get(id), Some(xin
+          -_graph::Node::Fetch(_)));                                     
+      259 +            let fetch = matches!(graph.nodes.get(id), Some(xin
+          +_graph::Node::Fetch { .. }));                                 
+      260              if let Some((what, text)) = r.node(store, id, fetc
+           h, st, sources, walls) {
+      261                  r.lines.push(status(what, &text));
+      262              }
+  ⎿  Updated xin/xin-cli/src/check.rs +2 -2
+      364                  if b.net { Kind::Netbuilds } else { Kind::Buil
+           ds },
+      365                  b.store.is_some(),
+      366              ),
+      367 -            Node::Fetch(_) => (Kind::Fetches, false),         
+      367 +            Node::Fetch { .. } => (Kind::Fetches, false),     
+      368              Node::Ingest { .. } => (Kind::Ingests, false),
+      369              Node::Reference { .. } => (Kind::References, false
+           ),
+      370              _ => return None,
+     ...
+      1132          differing
+      1133              .into_iter()
+      1134              .partition(|id| match &sc.graph.nodes[id.as_str()
+            ] {
+      1135 -                Node::Fetch(_) => true,                      
+      1135 +                Node::Fetch { .. } => true,                  
+      1136                  Node::Build(b) => b.net,
+      1137                  _ => false,
+      1138              });
+  ⎿  Updated xin/xin-graph/src/eval/run.rs +1 -1
+      54          let lazy = order
+      55              .iter()
+      56              .filter(|id| {
+      57 -                matches!(&graph.nodes[*id], Node::Build(_) | No
+         -de::Fetch(_))                                                  
+      57 +                matches!(&graph.nodes[*id], Node::Build(_) | No
+         +de::Fetch { .. })                                              
+      58                      && !wanted.contains(*id)
+      59              })
+      60              .filter(|id| {
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +3 -3
+      486      /// The servers a queued fetch or netbuild asks (D-121).
+      487      fn hosts_of(&self, id: &str) -> BTreeSet<String> {
+      488          match &self.run.graph().nodes[id] {
+      489 -            Node::Fetch(spec) => spec.hosts(),                
+      489 +            Node::Fetch { spec, .. } => spec.hosts(),         
+      490              Node::Build(b) => b.hosts.clone(),
+      491              _ => BTreeSet::new(),
+      492          }
+     ...
+      581      fn queue_leaves(&mut self) {
+      582          while let Some(id) = self.run.sched.leaves.pop_front()
+            {
+      583              let reserve = match &self.run.graph().nodes[&id] {
+      584 -                Node::Fetch(spec) => {                        
+      584 +                Node::Fetch { spec, .. } => {                 
+      585                      let spec = spec.clone();
+      586                      match self.known_fetch(&id, &spec) {
+      587                          Ok(Some((s, v))) => self.finish(id, s,
+            v),
+     ...
+      1546          let Some(f) = self.cx.load else { return };
+      1547          let run = &self.run;
+      1548          let graph = run.graph();
+      1549 -        let is_fetch = |id: &String| matches!(graph.nodes.get
+           -(id), Some(Node::Fetch(_)));                                 
+      1549 +        let is_fetch = |id: &String| matches!(graph.nodes.get
+           +(id), Some(Node::Fetch { .. }));                             
+      1550          let is_netbuild =
+      1551              |id: &String| matches!(graph.nodes.get(id), Some(
+            Node::Build(b)) if b.net);
+      1552          let fetching = run.tasks.values().filter(|id| is_fetc
+            h(id)).count();
+  ⎿  … +3 files changed
+     xin/xin-graph/src/eval/leaf.rs
+     xin/xin-graph/src/eval/check.rs
+     xin/xin-graph/src/sim/mod.rs
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  Updated xin/xin-cli/src/build.rs +3 -3
+      1001                  // D-111: a git fetch without a commit was ju
+            st frozen at one: say which, and how
+      1002                  // to move on.
+      1003                  let frozen = match self.current.borrow().node
+            s.get(id) {
+      1004 -                    Some(xin_graph::Node::Fetch(xin_sandbox::
+           -fetch::FetchSpec::Git {                                      
+      1005 -                        rev,                                 
+      1004 +                    Some(xin_graph::Node::Fetch {            
+      1005 +                        spec: xin_sandbox::fetch::FetchSpec::
+           +Git { rev, .. },                                             
+      1006                          ..
+      1007 -                    })) if pinned_now => {                   
+      1007 +                    }) if pinned_now => {                    
+      1008                          let what = rev.as_ref().map_or_else(
+      1009                              || "the default branch's head now
+            ".to_owned(),
+      1010                              |r| format!("what {r} names now")
+            ,
+
+● Builds cleanly. Now the Python side: xin.fetch(…, ephemeral=) and
+  set(ephemeral=) on fetch nodes.
+
+  Searched for 1 pattern, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● The Python package is embedded at build time and wasn't rebuilt. Checking how
+  it's embedded:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I ran a stale binary: the build output goes to xin/target_claude, not the
+  repo-root target_claude. Rerunning with the right one:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All three ways now work, and other build-only fields are still rejected on
+  fetches. I'm writing an end-to-end test next, modelled on the existing D-115
+  test, covering GC and re-fetching. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `test` profile [unoptimized + debuginfo] target(s) in 6.0
+     9s
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +60
+      436      );
+      437  }
+      438 
+      439 +/// D-115 for a fetch: GC collects an ephemeral download even 
+          +for HEAD; the next build                                      
+      440 +/// downloads it again only when a job that uses it has to run
+          +.                                                             
+      441 +#[test]                                                       
+      442 +fn ephemeral_fetches_are_downloaded_again_only_when_needed() {
+      443 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      444 +        return;                                               
+      445 +    }                                                         
+      446 +    let tmp = tempfile::tempdir().unwrap();                   
+      447 +    let dir = tmp.path();                                     
+      448 +    project(dir, &[]);                                        
+      449 +    let data: String = (1..=3000).map(|i| format!("{i}\n")).co
+          +llect();                                                      
+      450 +    fs::write(dir.join("big.txt"), data).unwrap();            
+      451 +    let url = format!("file://{}", dir.join("big.txt").display
+          +());                                                          
+      452 +    let graph = |top: &str| {                                 
+      453 +        let text = fs::read_to_string(dir.join("xin.json")).un
+          +wrap();                                                       
+      454 +        let (head, _) = text.rsplit_once("}}").unwrap();      
+      455 +        let nodes = format!(                                  
+      456 +            r#",                                              
+      457 +"dl": {{"kind": "fetch", "drv": {{"url": "{url}"}}, "meta": {{
+          +"ephemeral": true}}}},                                        
+      458 +"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {
+          +{"r": "dl"}}, "script": "{top}"}}}}"#                         
+      459 +        );                                                    
+      460 +        fs::write(dir.join("xin.json"), format!("{head}{nodes}
+          +}}}}")).unwrap();                                             
+      461 +    };                                                        
+      462 +    graph("cat $in_r > f");                                   
+      463 +    let o = xin(dir, &["build"]);                             
+      464 +    assert!(o.status.success(), "{}", text(&o));              
+      465 +                                                              
+      466 +    // HEAD's own download goes.                              
+      467 +    let o = xin(dir, &["store", "gc", "-n"]);                 
+      468 +    assert!(                                                  
+      469 +        text(&o).contains(" live, 1 would be deleted"),       
+      470 +        "{}",                                                 
+      471 +        text(&o)                                              
+      472 +    );                                                        
+      473 +    assert!(xin(dir, &["store", "gc"]).status.success());     
+      474 +    // Nothing needs it: it isn't downloaded again.           
+      475 +    let o = xin(dir, &["build"]);                             
+     … +26 lines (ctrl+o to expand)
+
+● The download now gets dropped by GC and re-fetched only when top needs it, and
+  I'm tightening the assertions and adding a Python-side program test next. 
+  · summary
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  1589:    let graph: serde_json::Value =
+     1590:        serde_json::from_str(&fs::read_to_string(dir.join("xin.js
+     on")).unwrap()).unwrap();
+     1594:            serde_json::json!({"ephemeral": true}),
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +5 -1
+      486      let o = xin(dir, &["build"]);
+      487      let out = text(&o);
+      488      assert!(o.status.success(), "{out}");
+      489 +    assert!(                                                  
+      490 +        out.lines()                                           
+      491 +            .any(|l| l.starts_with("fetched   dl ") && l.conta
+          +ins("(downloaded")),                                          
+      492 +        "{out}"                                               
+      493 +    );                                                        
+      494      assert_eq!(
+      495          fs::read_to_string(dir.join("results/top/f"))
+      496              .unwrap()
+     ...
+      498              .count(),
+      499          3000
+      500      );
+      496 -    println!("{out}");                                        
+      501  }
+      502 
+      503  /// Whether the project store has a manifest for the object wh
+           ose short hash is `short`.
+  ⎿  Updated xin/xin-cli/tests/program.rs +49
+      1562      }
+      1563  }
+      1564 
+      1565 +/// D-115: a fetch can be ephemeral, where it is declared or 
+           +later with `set` (as a build can);                           
+      1566 +/// it takes no build hints.                                 
+      1567 +#[test]                                                      
+      1568 +fn ephemeral_fetches() {                                     
+      1569 +    if !sandbox_tests() {                                    
+      1570 +        return;                                              
+      1571 +    }                                                        
+      1572 +    let tmp = tempfile::tempdir().unwrap();                  
+      1573 +    let dir = tmp.path();                                    
+      1574 +    fs::write(                                               
+      1575 +        dir.join("xinfile.py"),                              
+      1576 +        r#"import xin                                        
+      1577 +                                                             
+      1578 +xin.fetch("a", url="https://example.org/a", ephemeral=True)  
+      1579 +b = xin.fetch("b", url="https://example.org/b")              
+      1580 +b.set(ephemeral=True)                                        
+      1581 +xin.fetch("c/d", url="https://example.org/d")                
+      1582 +xin.tree["c/*"].set(ephemeral=True)                          
+      1583 +xin.fetch("e", url="https://example.org/e")                  
+      1584 +"#,                                                          
+      1585 +    )                                                        
+      1586 +    .unwrap();                                               
+      1587 +    let o = xin(dir, &["eval"]);                             
+      1588 +    assert!(o.status.success(), "{}", text(&o));             
+      1589 +    let graph: serde_json::Value =                           
+      1590 +        serde_json::from_str(&fs::read_to_string(dir.join("xi
+           +n.json")).unwrap()).unwrap();                                
+      1591 +    for id in ["a", "b", "c/d"] {                            
+      1592 +        assert_eq!(                                          
+      1593 +            graph["nodes"][id]["meta"],                      
+      1594 +            serde_json::json!({"ephemeral": true}),          
+      1595 +            "{id}: {graph}"                                  
+      1596 +        );                                                   
+      1597 +        assert!(graph["nodes"][id]["drv"].get("ephemeral").is
+           +_none(), "{graph}");                                         
+      1598 +    }                                                        
+      1599 +    assert!(graph["nodes"]["e"].get("meta").is_none(), "{grap
+           +h}");                                                        
+      1600 +                                                             
+      1601 +    fs::write(                                               
+     … +15 lines (ctrl+o to expand)
+
+● serde_json isn't a dependency of xin-cli. I'll parse with the project's own
+  Value instead:
+
+  Listed 1 directory (ctrl+o to expand)
+● Simplest is to parse with xin_graph and check ephemeral_jobs(), which tests
+  the Python and Rust sides together:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -n 20,32p xin-graph/src/lib.rs && python3 - <<'EOF'
+      import pathlib…)
+  ⎿  }
+
+     pub use eval::{
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +3 -11
+      1586      .unwrap();
+      1587      let o = xin(dir, &["eval"]);
+      1588      assert!(o.status.success(), "{}", text(&o));
+      1589 -    let graph: serde_json::Value =                           
+      1590 -        serde_json::from_str(&fs::read_to_string(dir.join("xi
+           -n.json")).unwrap()).unwrap();                                
+      1591 -    for id in ["a", "b", "c/d"] {                            
+      1592 -        assert_eq!(                                          
+      1593 -            graph["nodes"][id]["meta"],                      
+      1594 -            serde_json::json!({"ephemeral": true}),          
+      1595 -            "{id}: {graph}"                                  
+      1596 -        );                                                   
+      1597 -        assert!(graph["nodes"][id]["drv"].get("ephemeral").is
+           -_none(), "{graph}");                                         
+      1598 -    }                                                        
+      1599 -    assert!(graph["nodes"]["e"].get("meta").is_none(), "{grap
+           -h}");                                                        
+      1589 +    let text = fs::read_to_string(dir.join("xin.json")).unwra
+           +p();                                                         
+      1590 +    let graph = xin_graph::parse(&text).unwrap_or_else(|e| pa
+           +nic!("{e:?}\n{text}"));                                      
+      1591 +    assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{t
+           +ext}");                                                      
+      1592 
+      1593      fs::write(
+      1594          dir.join("xinfile.py"),
+  ⎿  Updated xin/xin-graph/src/format.rs +2 -1
+      2642          let Node::Fetch {
+      2643              spec: xin_sandbox::fetch::FetchSpec::Git { http,
+            .. },
+      2644              ..
+      2645 -        } = &g.nodes["f"] else {                             
+      2645 +        } = &g.nodes["f"]                                    
+      2646 +        else {                                               
+      2647              panic!()
+      2648          };
+      2649          assert_eq!(http.user_agent.as_deref(), Some("Mozilla/
+            5.0"));
+
+● Bash(sed -i 's/    let text =
+      fs::read_to_string(dir.join("xin.json")).unwrap();\n    let graph =
+      xin_graph/X/' xin-cli/tests/program.rs && python3 - <<'EOF'
+      import…)
+  ⎿   Nextest run ID ac0b43db-7d3f-4ba9-a339-844bd7c8cb22 with nextest prof
+     ile: default
+         Starting 4 tests across 10 binaries (102 tests skipped)
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +3 -3
+      1586      .unwrap();
+      1587      let o = xin(dir, &["eval"]);
+      1588      assert!(o.status.success(), "{}", text(&o));
+      1589 -    let text = fs::read_to_string(dir.join("xin.json")).unwra
+           -p();                                                         
+      1590 -    let graph = xin_graph::parse(&text).unwrap_or_else(|e| pa
+           -nic!("{e:?}\n{text}"));                                      
+      1591 -    assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{t
+           -ext}");                                                      
+      1589 +    let json = fs::read_to_string(dir.join("xin.json")).unwra
+           +p();                                                         
+      1590 +    let graph = xin_graph::parse(&json).unwrap_or_else(|e| pa
+           +nic!("{e:?}\n{json}"));                                      
+      1591 +    assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{j
+           +son}");                                                      
+      1592 
+      1593      fs::write(
+      1594          dir.join("xinfile.py"),
+
+● New tests pass. Running the full suite and clippy, and updating the docs
+  meanwhile.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿          PASS [   0.387s] (134/354) xin-graph::graph a_collected_fetch_
+     is_downloaded_again_only_when_needed
+             PASS [   0.502s] (135/354) xin-graph::graph builds_are_placed_
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/graph-format.md +7 -1
+      225  - Without `sha256` (or with a branch or tag), the first build
+           pins what it got in `xin.lock`
+      226    (trust on first use). Later downloads must match the pin: a
+           mismatch is an error.
+      227    `xin lock update <job id>` forgets the pin; `xin lock list`
+           shows the pins.
+      228 +- `meta.ephemeral`: `true` for a download too big to keep (`{"
+          +kind": "fetch", "drv": {…},                                   
+      229 +  "meta": {"ephemeral": true}}`): no snapshot keeps its output
+          + in `xin store gc` unless the                                 
+      230 +  result view links it; once it is collected, a build counts t
+          +he fetch as known and downloads                               
+      231 +  it again (checked against its pin) only when a job that uses
+          + it has to run and no server has                              
+      232 +  it (D-115, D-146). Not part of the identity.                
+      233 
+      229 -The fields in this section's tables are those of `drv`. These 
+          -kinds have no `meta` fields yet.                              
+      234 +The fields in this section's tables are those of `drv`. Of the
+          +se kinds only `fetch` has a                                   
+      235 +`meta` field, `ephemeral`.                                    
+      236 
+      237  ### `netbuild`: a computation with network (D-83)
+      238  ```json
+  ⎿  Updated docs/content/how-to/free-space.md +5
+      74  result view links them. A build doesn't make them again just be
+          cause they're gone, only when
+      75  a job that uses them has to run.
+      76 
+      77 +The same goes for a download too big to keep, such as an archiv
+         +e a job only unpacks:                                          
+      78 +`xin.fetch(…, ephemeral=True)`. Once collected, it is downloade
+         +d again (and checked against its                               
+      79 +pin) only when a job that uses it has to run. Either kind can b
+         +e marked later, too:                                           
+      80 +`node.set(ephemeral=True)`, or `xin.tree["downloads/*"].set(eph
+         +emeral=True)`.                                                 
+      81 +                                                               
+      82  ## Ingested data
+      83 
+      84  Ingested data that nothing uses any more is deleted when its so
+          urce is still there and unchanged
+  ⎿  Updated docs/design.md +4
+      3647  not anything needs it, so the next `xin build` would run the
+            job again.
+      3648  - **Declared:** `xin.build(…, ephemeral=True)`, `meta.ephemer
+            al` in the graph. Not hashed: it
+      3649    changes no recipe. Not for netbuilds, whose output is their
+             pin.
+      3650 +- **Fetches too:** `xin.fetch(…, ephemeral=True)`, `meta.ephe
+           +meral` of a fetch node: a big                                
+      3651 +  download only a job unpacks. A collected pinned fetch is do
+           +wnloaded again when demanded                                 
+      3652 +  (D-146), checked against its pin, so it needs only the GC h
+           +alf. `node.set(ephemeral=True)`                              
+      3653 +  works on both kinds (not a recipe change, so also after a `
+           +read`).                                                      
+      3654  - **GC:** an ephemeral job's outputs are no root of any snaps
+            hot, HEAD and bookmarks included,
+      3655    unless they are among its `target_outputs` (a view links th
+            em). Nor are they kept as a recipe
+      3656    input of the jobs that use them. What a kept output refers
+            to (`refs`) stays, as always.
+
+● Bash(cd /project/xin/xin && cargo nextest run -p xin-graph field_tables 2>&1 |
+      grep -B5 -A30 "panicked" | head -50)
+  ⎿      test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 40
+      filtered out; finished in 0.02s
+     … +14 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +1
+      1  {"run_id":"89b04a95-6a04-4c80-babb-4456b956aaa3","line":2442,"ne
+         w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+         eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+         rtion_line":2442,"expression":"table.join(\"\\n\")"},"snapshot":
+         "build: drv script argv args base inputs path outputs env salt l
+         ist_env | meta resources store group trace fork ephemeral\nfetch
+         : drv url git sha256 unpack strip rev submodules user_agent head
+         ers | meta ephemeral\ningest: drv path | meta \nliteral: drv fil
+         es executable | meta \nnetbuild: drv script argv args base input
+         s path oh env salt list_env secrets | meta resources store group
+          trace hosts\nnix: drv flake attr expr inputs override_inputs |
+         meta \nreference: drv path | meta"},"old":{"module_name":"xin_gr
+         aph__format__tests","metadata":{},"snapshot":"build: drv script
+         argv args base inputs path outputs env salt list_env | meta reso
+         urces store group trace fork ephemeral\nfetch: drv url git sha25
+         6 unpack strip rev submodules user_agent headers | meta \ningest
+         : drv path | meta \nliteral: drv files executable | meta \nnetbu
+         ild: drv script argv args base inputs path oh env salt list_env
+         secrets | meta resources store group trace hosts\nnix: drv flake
+          attr expr inputs override_inputs | meta \nreference: drv path |
+          meta"}}
+      2 +{"run_id":"bc32be88-ac84-4f67-be86-e39f1e93dacf","line":2442,"ne
+        +w":{"module_name":"xin_graph__format__tests","snapshot_name":"fi
+        +eld_tables","metadata":{"source":"xin-graph/src/format.rs","asse
+        +rtion_line":2442,"expression":"table.join(\"\\n\")"},"snapshot":
+        +"build: drv script argv args base inputs path outputs env salt l
+        +ist_env | meta resources store group trace fork ephemeral\nfetch
+        +: drv url git sha256 unpack strip rev submodules user_agent head
+        +ers | meta ephemeral\ningest: drv path | meta \nliteral: drv fil
+        +es executable | meta \nnetbuild: drv script argv args base input
+        +s path oh env salt list_env secrets | meta resources store group
+        + trace hosts\nnix: drv flake attr expr inputs override_inputs | 
+        +meta \nreference: drv path | meta"},"old":{"module_name":"xin_gr
+        +aph__format__tests","metadata":{},"snapshot":"build: drv script 
+        +argv args base inputs path outputs env salt list_env | meta reso
+        +urces store group trace fork ephemeral\nfetch: drv url git sha25
+        +6 unpack strip rev submodules user_agent headers | meta \ningest
+        +: drv path | meta \nliteral: drv files executable | meta \nnetbu
+        +ild: drv script argv args base inputs path oh env salt list_env 
+        +secrets | meta resources store group trace hosts\nnix: drv flake
+        + attr expr inputs override_inputs | meta \nreference: drv path |
+        + meta"}}                                                        
+
+● An inline snapshot of the field tables, expected to change. Updating it:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(sed -i 's/        fetch: drv url git sha256 unpack strip rev submodules
+      user_agent headers | meta $/        fetch: drv url git sha256 unpack strip
+      rev submodule…)
+  ⎿  1008:/// a netbuild no `outputs`, `fork` or `ephemeral`, a build no `h
+     osts` (`parse_node` says why
+             PASS [   3.919s] (351/354) xin-graph::sim a_new_version_at_any
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +1 -1
+      2441              .collect();
+      2442          insta::assert_snapshot!(table.join("\n"), @r"
+      2443          build: drv script argv args base inputs path outputs
+            env salt list_env | meta resources store group trace fork eph
+            emeral
+      2444 -        fetch: drv url git sha256 unpack strip rev submodules
+           - user_agent headers | meta                                   
+      2444 +        fetch: drv url git sha256 unpack strip rev submodules
+           + user_agent headers | meta ephemeral                         
+      2445          ingest: drv path | meta
+      2446          literal: drv files executable | meta
+      2447          netbuild: drv script argv args base inputs path oh en
+            v salt list_env secrets | meta resources store group trace ho
+            sts
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +11
+       1  {"run_id":"89b04a95-6a04-4c80-babb-4456b956aaa3","line":2442,"n
+          ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+          field_tables","metadata":{"source":"xin-graph/src/format.rs","a
+          ssertion_line":2442,"expression":"table.join(\"\\n\")"},"snapsh
+          ot":"build: drv script argv args base inputs path outputs env s
+          alt list_env | meta resources store group trace fork ephemeral\
+          nfetch: drv url git sha256 unpack strip rev submodules user_age
+          nt headers | meta ephemeral\ningest: drv path | meta \nliteral:
+           drv files executable | meta \nnetbuild: drv script argv args b
+          ase inputs path oh env salt list_env secrets | meta resources s
+          tore group trace hosts\nnix: drv flake attr expr inputs overrid
+          e_inputs | meta \nreference: drv path | meta"},"old":{"module_n
+          ame":"xin_graph__format__tests","metadata":{},"snapshot":"build
+          : drv script argv args base inputs path outputs env salt list_e
+          nv | meta resources store group trace fork ephemeral\nfetch: dr
+          v url git sha256 unpack strip rev submodules user_agent headers
+           | meta \ningest: drv path | meta \nliteral: drv files executab
+          le | meta \nnetbuild: drv script argv args base inputs path oh
+          env salt list_env secrets | meta resources store group trace ho
+          sts\nnix: drv flake attr expr inputs override_inputs | meta \nr
+          eference: drv path | meta"}}
+       2  {"run_id":"bc32be88-ac84-4f67-be86-e39f1e93dacf","line":2442,"n
+          ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+          field_tables","metadata":{"source":"xin-graph/src/format.rs","a
+          ssertion_line":2442,"expression":"table.join(\"\\n\")"},"snapsh
+          ot":"build: drv script argv args base inputs path outputs env s
+          alt list_env | meta resources store group trace fork ephemeral\
+          nfetch: drv url git sha256 unpack strip rev submodules user_age
+          nt headers | meta ephemeral\ningest: drv path | meta \nliteral:
+           drv files executable | meta \nnetbuild: drv script argv args b
+          ase inputs path oh env salt list_env secrets | meta resources s
+          tore group trace hosts\nnix: drv flake attr expr inputs overrid
+          e_inputs | meta \nreference: drv path | meta"},"old":{"module_n
+          ame":"xin_graph__format__tests","metadata":{},"snapshot":"build
+          : drv script argv args base inputs path outputs env salt list_e
+          nv | meta resources store group trace fork ephemeral\nfetch: dr
+          v url git sha256 unpack strip rev submodules user_agent headers
+           | meta \ningest: drv path | meta \nliteral: drv files executab
+          le | meta \nnetbuild: drv script argv args base inputs path oh
+          env salt list_env secrets | meta resources store group trace ho
+          sts\nnix: drv flake attr expr inputs override_inputs | meta \nr
+          eference: drv path | meta"}}
+       3 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2762,"n
+         +ew":null,"old":null}                                           
+       4 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3003,"n
+         +ew":null,"old":null}                                           
+       5 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3090,"n
+         +ew":null,"old":null}                                           
+       6 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2442,"n
+         +ew":null,"old":null}                                           
+       7 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2600,"n
+         +ew":null,"old":null}                                           
+       8 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2932,"n
+         +ew":null,"old":null}                                           
+       9 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3124,"n
+         +ew":null,"old":null}                                           
+      10 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3156,"n
+         +ew":null,"old":null}                                           
+      11 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2421,"n
+         +ew":null,"old":null}                                           
+      12 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3050,"n
+         +ew":null,"old":null}                                           
+      13 +{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2868,"n
+         +ew":null,"old":null}                                           
+
+● All 354 tests pass and clippy is clean. Regenerating the reference pages, then
+  committing with jj.
+
+● Bash(cd /project/xin && python3 docs/gen_reference.py
+      xin/target_claude/debug/xin 2>&1 | tail -3; jj status 2>&1 | head -20)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     Warning: Per-repo config not found. Generating an empty one.
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/reference/python-api.md +10 -2
+      92      submodules: bool | None = None,
+      93      user_agent: str | None = None,
+      94      headers: Mapping[str, str] | None = None,
+      95 +    ephemeral: bool | None = None,                             
+      96      export: Export = False,
+      97  ) -> Node
+      98  ```
+     ...
+      121  request headers: `headers={"Referer": "https://example.org/"}`
+           . They don't change the pin.
+      122  They are in the graph and the job log: no secrets.
+      123 
+      124 +`ephemeral`: a download too big to keep (a large archive only 
+          +unpacked by a job):                                           
+      125 +`xin store gc` collects it even for the latest build, unless a
+          + result view links it, and it                                 
+      126 +is downloaded again (and checked against its pin) only when a 
+          +job that uses it has to run.                                  
+      127 +Changing it never downloads again; `node.set(ephemeral=True)` 
+          +sets it later.                                                
+      128 +                                                              
+      129  ### `xin.literal` {#literal}
+      130 
+      131  ```python
+     ...
+      1125  ) -> Node
+      1126  ```
+      1127 
+      1122 -Change fields of this node; takes the keyword arguments of `b
+           -uild`.                                                       
+      1128 +Change fields of this node; takes the keyword arguments of `b
+           +uild` (of a fetch:                                           
+      1129 +`ephemeral`).                                                
+      1130 
+      1131  A field that was already given (in `build` or another `set`)
+            can only be changed with
+      1132  `override=True`; otherwise it is an error naming both lines.
+            A node whose output was
+     ...
+      1322  ) -> None
+      1323  ```
+      1324 
+      1318 -Change fields of every matching node; takes the keyword argum
+           -ents of `build`.                                             
+      1325 +Change fields of every matching node; takes the keyword argum
+           +ents of `build` (of a                                        
+      1326 +fetch: `ephemeral`).                                         
+      1327 
+      1328  The pattern is matched when the graph is written, so nodes de
+            clared later are included.
+      1329  A pattern that matches nothing is an error. As for `Node.set`
+            , changing a field that is
+
+● Bash(rm xin/xin-graph/src/.format.rs.pending-snap && jj diff --stat
+      2>/dev/null | tail -3 && jj diff docs/content/reference/python-api.md
+      2>/dev/null | head -30)
+  ⎿  xin/xin-py/py/xin/__init__.py          |  8 +++-
+     xin/xin-py/py/xin/_core.py             | 20 +++++++----
+     17 files changed, 206 insertions(+), 33 deletions(-)
+     … +30 lines (ctrl+o to expand)
+  ⎿  Deleted xin/xin-graph/src/.format.rs.pending-snap -13
+       1 -{"run_id":"89b04a95-6a04-4c80-babb-4456b956aaa3","line":2442,"n
+         -ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+         -field_tables","metadata":{"source":"xin-graph/src/format.rs","a
+         -ssertion_line":2442,"expression":"table.join(\"\\n\")"},"snapsh
+         -ot":"build: drv script argv args base inputs path outputs env s
+         -alt list_env | meta resources store group trace fork ephemeral\
+         -nfetch: drv url git sha256 unpack strip rev submodules user_age
+         -nt headers | meta ephemeral\ningest: drv path | meta \nliteral:
+         - drv files executable | meta \nnetbuild: drv script argv args b
+         -ase inputs path oh env salt list_env secrets | meta resources s
+         -tore group trace hosts\nnix: drv flake attr expr inputs overrid
+         -e_inputs | meta \nreference: drv path | meta"},"old":{"module_n
+         -ame":"xin_graph__format__tests","metadata":{},"snapshot":"build
+         -: drv script argv args base inputs path outputs env salt list_e
+         -nv | meta resources store group trace fork ephemeral\nfetch: dr
+         -v url git sha256 unpack strip rev submodules user_agent headers
+         - | meta \ningest: drv path | meta \nliteral: drv files executab
+         -le | meta \nnetbuild: drv script argv args base inputs path oh 
+         -env salt list_env secrets | meta resources store group trace ho
+         -sts\nnix: drv flake attr expr inputs override_inputs | meta \nr
+         -eference: drv path | meta"}}                                   
+       2 -{"run_id":"bc32be88-ac84-4f67-be86-e39f1e93dacf","line":2442,"n
+         -ew":{"module_name":"xin_graph__format__tests","snapshot_name":"
+         -field_tables","metadata":{"source":"xin-graph/src/format.rs","a
+         -ssertion_line":2442,"expression":"table.join(\"\\n\")"},"snapsh
+         -ot":"build: drv script argv args base inputs path outputs env s
+         -alt list_env | meta resources store group trace fork ephemeral\
+         -nfetch: drv url git sha256 unpack strip rev submodules user_age
+         -nt headers | meta ephemeral\ningest: drv path | meta \nliteral:
+         - drv files executable | meta \nnetbuild: drv script argv args b
+         -ase inputs path oh env salt list_env secrets | meta resources s
+         -tore group trace hosts\nnix: drv flake attr expr inputs overrid
+         -e_inputs | meta \nreference: drv path | meta"},"old":{"module_n
+         -ame":"xin_graph__format__tests","metadata":{},"snapshot":"build
+         -: drv script argv args base inputs path outputs env salt list_e
+         -nv | meta resources store group trace fork ephemeral\nfetch: dr
+         -v url git sha256 unpack strip rev submodules user_agent headers
+         - | meta \ningest: drv path | meta \nliteral: drv files executab
+         -le | meta \nnetbuild: drv script argv args base inputs path oh 
+         -env salt list_env secrets | meta resources store group trace ho
+         -sts\nnix: drv flake attr expr inputs override_inputs | meta \nr
+         -eference: drv path | meta"}}                                   
+       3 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2762,"n
+         -ew":null,"old":null}                                           
+       4 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3003,"n
+         -ew":null,"old":null}                                           
+       5 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3090,"n
+         -ew":null,"old":null}                                           
+       6 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2442,"n
+         -ew":null,"old":null}                                           
+       7 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2600,"n
+         -ew":null,"old":null}                                           
+       8 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2932,"n
+         -ew":null,"old":null}                                           
+       9 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3124,"n
+         -ew":null,"old":null}                                           
+      10 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3156,"n
+         -ew":null,"old":null}                                           
+      11 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2421,"n
+         -ew":null,"old":null}                                           
+      12 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":3050,"n
+         -ew":null,"old":null}                                           
+      13 -{"run_id":"2d9e8b6d-81cf-4d2c-b466-99e6194815f5","line":2868,"n
+         -ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Fetch nodes can now be ephemeral, either when they're declared or later. It's
+  committed with jj as fd72dc7b.
+
+  xin.fetch("raw", url=…, ephemeral=True)
+  raw.set(ephemeral=True)
+  xin.tree["downloads/*"].set(ephemeral=True)
+
+  What it does: xin store gc deletes an ephemeral download even for the latest
+  build, unless a result view links it. After that, a build treats the fetch as
+  known and downloads it again only when a job that uses it has to run. The new
+  copy is checked against the pin. The code that downloads a deleted fetch again
+  on demand already existed, so this change only had to cover declaring it and
+  GC. Changing ephemeral never triggers a new download, and it isn't treated as
+  a recipe change, so it still works after the node has been read.
+
+  Changing a node after creation: for build nodes, set(ephemeral=True) already
+  worked. The error you saw ("unknown field 'ephemeral' for a node of kind
+  fetch") came only from fetch nodes. Netbuilds still refuse ephemeral, because
+  their pinned output is what identifies them.
+
+  Changes:
+  - Graph format: fetch nodes accept meta.ephemeral. Node::Fetch now carries an
+    ephemeral flag, and ephemeral_jobs() lists ephemeral fetches, so snapshots
+    and GC pick them up without other changes.
+  - Python: xin.fetch has a new ephemeral= argument. set and emit know that
+    fetch nodes have meta fields.
+  - Tests: two new ones.
+    - ephemeral_fetches checks the three ways to set it, and that build-only
+      fields like cpus are still rejected on fetches.
+    - ephemeral_fetches_are_downloaded_again_only_when_needed runs a build, GC
+      and a rebuild, and checks the file is downloaded again only once a job
+      needs it.
+  - Docs: D-115 in design.md, graph-format.md and how-to/free-space.md, and the
+    regenerated python-api.md.
+
+  cargo nextest run passes (354 of 354) and cargo clippy --all-targets gives no
+  warnings.
+
+  There are two target_claude folders. Cargo builds into xin/target_claude/, but
+  /project/xin/target_claude/debug/xin (the path CLAUDE.md gives for
+  gen_reference.py) is an older binary from Dec 18. If you run that one, you
+  won't see this change.
+
+✻ Baked for 3m 45s · done 10:50 AM
+
+❯ that netbuild logic is off.                                                   
+
+● I take "off" to mean that refusing ephemeral on netbuilds is wrong for the
+  same reason it was wrong for fetches: a netbuild is pinned by its output, so a
+  deleted one can be run again and checked against its pin. Before allowing it,
+  I'll check whether the engine can actually re-run a netbuild whose output GC
+  deleted.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The engine already handles re-running a pinned netbuild, so only the refusal
+  blocks it. I'm finding an existing netbuild test to model a new one on. 
+  · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Lifting the restriction in the format and its error test, then adding a
+  GC/rebuild test for an ephemeral netbuild.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  2441:        netbuild: drv script argv args base inputs path oh env sa
+     lt list_env secrets | meta resources store group trace ephemeral hosts
+     242:        /// `meta.ephemeral` (D-115): no snapshot keeps its output
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +4 -10
+      919      trace: bool,
+      920      /// Only a build's (D-91).
+      921      fork: Option<ForkMeta>,
+      922 -    /// Only a build's (D-115).                               
+      922 +    /// D-115: a netbuild's too, run again when needed and che
+          +cked against its pin.                                         
+      923      #[serde(default)]
+      924      ephemeral: bool,
+      925      /// Only a netbuild's (D-121).
+     ...
+      1005 
+      1006  /// The fields of `kind`'s `drv` and `meta`; `None` for an un
+            known kind. A build has no `oh`
+      1007  /// or `secrets`,
+      1008 -/// a netbuild no `outputs`, `fork` or `ephemeral`, a build n
+           -o `hosts` (`parse_node` says why                             
+      1008 +/// a netbuild no `outputs` or `fork`, a build no `hosts` (`p
+           +arse_node` says why                                          
+      1009  /// when it meets them).
+      1010  pub fn kind_fields(kind: &str) -> Option<KindFields> {
+      1011      let without = |fields: &'static [&'static str], drop: &[&
+            str]| {
+     ...
+      1022          ),
+      1023          "netbuild" => (
+      1024              without(fields_of::<BuildDrv>(), &["outputs"]),
+      1025 -            without(fields_of::<BuildMeta>(), &["fork", "ephe
+           -meral"]),                                                    
+      1025 +            without(fields_of::<BuildMeta>(), &["fork"]),    
+      1026          ),
+      1027          "ingest" | "reference" => (fields_of::<PathDrv>().to_
+            vec(), vec![]),
+      1028          "literal" => (fields_of::<LiteralDrv>().to_vec(), vec
+            ![]),
+     ...
+      1621                      "a netbuild has no prelude: it always run
+            s in a sandbox of its own",
+      1622                  );
+      1623              }
+      1624 -            if b.ephemeral {                                 
+      1625 -                return invalid(                              
+      1626 -                    format!("{id}.meta.ephemeral"),          
+      1627 -                    "a netbuild's output is its pin: it can't
+           - be ephemeral",                                              
+      1628 -                );                                           
+      1629 -            }                                                
+      1624              Node::Build(Box::new(BuildNode {
+      1625                  net: true,
+      1626                  expect,
+     ...
+      2438          fetch: drv url git sha256 unpack strip rev submodules
+             user_agent headers | meta ephemeral
+      2439          ingest: drv path | meta
+      2440          literal: drv files executable | meta
+      2447 -        netbuild: drv script argv args base inputs path oh en
+           -v salt list_env secrets | meta resources store group trace ho
+           -sts                                                          
+     … +4 lines (ctrl+o to expand)
+
+● The format had no test for that error. Now the Python side: NetbuildFields
+  doesn't take ephemeral, so I'll move it into the shared job fields.
+
+● Bash(cd /project/xin/xin/xin-py/py/xin && python3 - <<'EOF'
+      import pathlib…)
+  ⎿  /project/xin/xin/xin-cli/tests/program.rs:374:fn job_fields_match_the_
+     graph_format() {
+  ⎿  Updated xin/xin-py/py/xin/_core.py +1 -1
+      821      store: str | Store
+      822      group: str
+      823      trace: bool
+      824 +    ephemeral: bool                                           
+      825 
+      826 
+      827  class BuildFields(_JobFields, total=False):
+      828      """The keyword arguments of `xin.build` and `Builder.build
+           `."""
+      829 
+      830      outputs: Sequence[str]
+      830 -    ephemeral: bool                                           
+      831 
+      832 
+      833  class NetbuildFields(_JobFields, total=False):
+  ⎿  Updated xin/xin-py/py/xin/__init__.py +4
+      614      `secrets`: the secrets it reads (`xin.secret`), each a rea
+           d-only file `/run/secrets/<name>`;
+      615      those written into the script (`{token}`) need not be name
+           d here. Their names are part of
+      616      the recipe, their values aren't.
+      617 +                                                              
+      618 +    `ephemeral`: as for `build`, an output too big to keep: `x
+          +in store gc` collects it even for                             
+      619 +    the latest build, and it is made again (and checked agains
+          +t its pin) only when a job that                               
+      620 +    uses it has to run.                                       
+      621      """
+      622      _core.check_kwargs("netbuild", fields, NetbuildFields.__op
+           tional_keys__)
+      623      return _build(id, {k: v for k, v in fields.items() if v is
+            not None}, export, None, kind="netbuild")
+
+● Now a CLI test: an ephemeral netbuild whose output GC deletes is re-run (and
+  checked against the pin) only when a downstream job has to run.
+
+● Bash(cd /project/xin/xin && python3 - <<'EOF'
+      import pathlib…)
+  ⎿          PASS [   0.095s] (1/8) xin-cli::program ephemeral_fetches
+             PASS [   0.063s] (2/8) xin-cli::program job_fields_match_the_g
+     raph_format
+     … +11 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +61
+      500      );
+      501  }
+      502 
+      503 +/// D-115 for a netbuild: GC collects its output even for HEAD
+          +; the next build runs it again                                
+      504 +/// only when a job that uses it has to run, and its pin still
+          + holds.                                                       
+      505 +#[test]                                                       
+      506 +fn ephemeral_netbuilds_are_made_again_only_when_needed() {    
+      507 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      508 +        return;                                               
+      509 +    }                                                         
+      510 +    let tmp = tempfile::tempdir().unwrap();                   
+      511 +    let dir = tmp.path();                                     
+      512 +    project(dir, &[]);                                        
+      513 +    let graph = |top: &str| {                                 
+      514 +        let text = fs::read_to_string(dir.join("xin.json")).un
+          +wrap();                                                       
+      515 +        let (head, _) = text.rsplit_once("}}").unwrap();      
+      516 +        let nodes = format!(                                  
+      517 +            r#",                                              
+      518 +"net": {{"kind": "netbuild", "drv": {{"base": "base", "script"
+          +: "seq 1 3000 > big"}}, "meta": {{"ephemeral": true}}}},      
+      519 +"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {
+          +{"r": "net"}}, "script": "{top}"}}}}"#                        
+      520 +        );                                                    
+      521 +        fs::write(dir.join("xin.json"), format!("{head}{nodes}
+          +}}}}")).unwrap();                                             
+      522 +    };                                                        
+      523 +    graph("cat $in_r/big > f");                               
+      524 +    let o = xin(dir, &["build"]);                             
+      525 +    assert!(o.status.success(), "{}", text(&o));              
+      526 +                                                              
+      527 +    // HEAD's own netbuild output goes.                       
+      528 +    let o = xin(dir, &["store", "gc", "-n"]);                 
+      529 +    assert!(                                                  
+      530 +        text(&o).contains(" live, 1 would be deleted"),       
+      531 +        "{}",                                                 
+      532 +        text(&o)                                              
+      533 +    );                                                        
+      534 +    assert!(xin(dir, &["store", "gc"]).status.success());     
+      535 +    // Nothing needs it: it doesn't run again.                
+      536 +    let o = xin(dir, &["build"]);                             
+      537 +    let out = text(&o);                                       
+      538 +    assert!(o.status.success(), "{out}");                     
+      539 +    assert!(                                                  
+     … +27 lines (ctrl+o to expand)
+
+● The happy path works. A netbuild that gives a different output when re-run
+  should also fail loudly. Adding a test for that and checking the message:
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin/xin-cli)
+         Finished `test` profile [unoptimized + debuginfo] target(s) in 0.2
+     0s
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +30
+      561      );
+      562  }
+      563 
+      564 +/// D-115: an ephemeral netbuild that gives another output whe
+          +n made again fails against its                                
+      565 +/// pin, and the job that needed it fails with it.            
+      566 +#[test]                                                       
+      567 +fn an_ephemeral_netbuild_that_changes_its_output_fails_loudly(
+          +) {                                                           
+      568 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() { 
+      569 +        return;                                               
+      570 +    }                                                         
+      571 +    let tmp = tempfile::tempdir().unwrap();                   
+      572 +    let dir = tmp.path();                                     
+      573 +    project(dir, &[]);                                        
+      574 +    let graph = |top: &str| {                                 
+      575 +        let text = fs::read_to_string(dir.join("xin.json")).un
+          +wrap();                                                       
+      576 +        let (head, _) = text.rsplit_once("}}").unwrap();      
+      577 +        let nodes = format!(                                  
+      578 +            r#",                                              
+      579 +"net": {{"kind": "netbuild", "drv": {{"base": "base", "script"
+          +: "od -An -N16 -tx1 /dev/urandom > big"}}, "meta": {{"ephemera
+          +l": true}}}},                                                 
+      580 +"top": {{"kind": "build", "drv": {{"base": "base", "inputs": {
+          +{"r": "net"}}, "script": "{top}"}}}}"#                        
+      581 +        );                                                    
+      582 +        fs::write(dir.join("xin.json"), format!("{head}{nodes}
+          +}}}}")).unwrap();                                             
+      583 +    };                                                        
+      584 +    graph("cat $in_r/big > f");                               
+      585 +    assert!(xin(dir, &["build"]).status.success());           
+      586 +    assert!(xin(dir, &["store", "gc"]).status.success());     
+      587 +    graph("echo v2; cat $in_r/big > f");                      
+      588 +    let o = xin(dir, &["build"]);                             
+      589 +    let out = text(&o);                                       
+      590 +    assert!(!o.status.success(), "{out}");                    
+      591 +    println!("{out}");                                        
+      592 +}                                                             
+      593 +                                                              
+      594  /// Whether the project store has a manifest for the object wh
+           ose short hash is `short`.
+      595  fn has_manifest(dir: &Path, short: &str) -> bool {
+      596      fn find(p: &Path, short: &str) -> bool {
+
+● The first build failed before reaching the interesting part. Printing its
+  output:
+
+● Bash(sed -i 's|    assert!(xin(dir, \&\["build"\]).status.success());\n
+      assert!(xin(dir, \&\["store", "gc"\]).status.success());\n    graph("echo
+      v2|X|' xin-cli/t…)
+  ⎿         START [         ] (1/1) xin-cli::snapshot an_ephemeral_netbuild
+     _that_changes_its_output_fails_loudly
+     running 1 test
+     … +29 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +2 -1
+      582          fs::write(dir.join("xin.json"), format!("{head}{nodes}
+           }}}}")).unwrap();
+      583      };
+      584      graph("cat $in_r/big > f");
+      585 -    assert!(xin(dir, &["build"]).status.success());           
+      585 +    let o = xin(dir, &["build"]);                             
+      586 +    assert!(o.status.success(), "{}", text(&o));              
+      587      assert!(xin(dir, &["store", "gc"]).status.success());
+      588      graph("echo v2; cat $in_r/big > f");
+      589      let o = xin(dir, &["build"]);
+
+● od isn't in this test project's base. I'll use the kernel's random UUID file
+  instead:
+
+● Bash(sed -i 's|"script": "od -An -N16 -tx1 /dev/urandom > big"}}, "meta":
+      {{"ephemeral": true}}}},\n"top"|X|; /kind": "netbuild", "drv": {{"base":
+      "base", "script":…)
+  ⎿         START [         ] (1/1) xin-cli::snapshot an_ephemeral_netbuild
+     _that_changes_its_output_fails_loudly
+     running 1 test
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +1 -1
+      576          let (head, _) = text.rsplit_once("}}").unwrap();
+      577          let nodes = format!(
+      578              r#",
+      579 -"net": {{"kind": "netbuild", "drv": {{"base": "base", "script"
+          -: "od -An -N16 -tx1 /dev/urandom > big"}}, "meta": {{"ephemera
+          -l": true}}}},                                                 
+      579 +"net": {{"kind": "netbuild", "drv": {{"base": "base", "script"
+          +: "cat /proc/sys/kernel/random/uuid > big"}}, "meta": {{"ephem
+          +eral": true}}}},                                              
+      580  "top": {{"kind": "build", "drv": {{"base": "base", "inputs": {
+           {"r": "net"}}, "script": "{top}"}}}}"#
+      581          );
+      582          fs::write(dir.join("xin.json"), format!("{head}{nodes}
+           }}}}")).unwrap();
+
+● The failure is loud and points to xin lock update. I'll turn that into an
+  assertion, then update docs and run everything.
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿          PASS [  25.740s] (356/356) xin-graph::sim fuzz_small_worlds
+     ────────────
+          Summary [  28.884s] 356 tests run: 356 passed, 2 skipped
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/snapshot.rs +6 -1
+      589      let o = xin(dir, &["build"]);
+      590      let out = text(&o);
+      591      assert!(!o.status.success(), "{out}");
+      592 -    println!("{out}");                                        
+      592 +    assert!(                                                  
+      593 +        out.contains("its input net had to run again")        
+      594 +            && out.contains("its output is not the expected on
+          +e")                                                           
+      595 +            && out.contains("xin lock update 'net'"),         
+      596 +        "{out}"                                               
+      597 +    );                                                        
+      598  }
+      599 
+      600  /// Whether the project store has a manifest for the object wh
+           ose short hash is `short`.
+  ⎿  Updated docs/content/reference/graph-format.md +1 -1
+      279  | `group` | optional | which jobs are alike (job id syntax), f
+           or time and memory estimates (D-53). Set it for the jobs one p
+           arameterized definition makes. Default: the job id's parent pa
+           th plus the recipe's shape (base, script or command, input/out
+           put/env names), shown as `<parent>/*~<hex>` |
+      280  | `trace` | optional | `true`: record which input objects the
+           job uses and which files it opens (D-57), shown by `xin job ac
+           cessed <job>`. A job already built runs once more to get a tra
+           ce |
+      281  | `hosts` | optional | a netbuild's servers, `["example.org"]`
+            (not for a build): it waits for them as a fetch does, one fet
+           ch or netbuild per server at a time unless the top-level `fetc
+           h.hosts` allows more (D-121) |
+      282 -| `ephemeral` | optional | `true` (not for a netbuild): no sna
+          -pshot keeps the outputs in `xin store gc` unless the result vi
+          -ew links them; once they are collected, a build counts the job
+          - as known and runs it again only when a job that uses it has t
+          -o run and no server has them (D-115, D-146) |                 
+      282 +| `ephemeral` | optional | `true`: no snapshot keeps the outpu
+          +ts in `xin store gc` unless the result view links them; once t
+          +hey are collected, a build counts the job as known and runs it
+          + again only when a job that uses it has to run and no server h
+          +as them (D-115, D-146). A netbuild run again must give its pin
+          + |                                                            
+      283  | `fork` | optional | the parts of a job with a prelude, so th
+           at it can run in a fork host (D-91): `{"host": <id>, "lang": "
+           python", "interpreter": <shell path>, "prelude": [part, …], "b
+           ody": part, "inputs": [<the prelude's inputs>], "env": [<the p
+           relude's variables>]}`, where a part is `{"text": <code>}` or
+           `{"file": <shell path, e.g. "$in_lib">}`. Written by `builder.
+           prelude(…)`. The script rendered from it (its body followed by
+            `"$@"` when the job has `args`) must be byte-identical to `dr
+           v.script` (an error otherwise); the host id can't be a job's.
+           Not for a netbuild. Whenever a host isn't used, the job runs c
+           old, with the same meaning |
+      284 
+      285  **Resources and parallel builds (D-46).** Builds run in parall
+           el within a budget: the CPUs
+  ⎿  Updated docs/design.md +7 -5
+      3646  BAM. Leaving them to GC alone is not enough: a build makes a
+            collected output again whether or
+      3647  not anything needs it, so the next `xin build` would run the
+            job again.
+      3648  - **Declared:** `xin.build(…, ephemeral=True)`, `meta.ephemer
+            al` in the graph. Not hashed: it
+      3649 -  changes no recipe. Not for netbuilds, whose output is their
+           - pin.                                                        
+      3650 -- **Fetches too:** `xin.fetch(…, ephemeral=True)`, `meta.ephe
+           -meral` of a fetch node: a big                                
+      3651 -  download only a job unpacks. A collected pinned fetch is do
+           -wnloaded again when demanded                                 
+      3652 -  (D-146), checked against its pin, so it needs only the GC h
+           -alf. `node.set(ephemeral=True)`                              
+      3653 -  works on both kinds (not a recipe change, so also after a `
+           -read`).                                                      
+      3649 +  changes no recipe.                                         
+      3650 +- **Fetches and netbuilds too:** `xin.fetch(…, ephemeral=True
+           +)`, `meta.ephemeral` of a fetch                              
+      3651 +  node: a big download only a job unpacks; `xin.netbuild(…, e
+           +phemeral=True)` likewise. Both are                           
+      3652 +  identified by their pinned output, so a collected one is ma
+           +de again when demanded (D-146) and                           
+      3653 +  checked against its pin: a different answer fails the job t
+           +hat needed it, naming                                        
+      3654 +  `xin lock update`. `node.set(ephemeral=True)` works on all 
+           +three kinds (not a recipe change,                            
+      3655 +  so also after a `read`).                                   
+      3656  - **GC:** an ephemeral job's outputs are no root of any snaps
+            hot, HEAD and bookmarks included,
+      3657    unless they are among its `target_outputs` (a view links th
+            em). Nor are they kept as a recipe
+      3658    input of the jobs that use them. What a kept output refers
+            to (`refs`) stays, as always.
+  ⎿  Updated docs/content/how-to/free-space.md +2 -1
+      76 
+      77  The same goes for a download too big to keep, such as an archiv
+          e a job only unpacks:
+      78  `xin.fetch(…, ephemeral=True)`. Once collected, it is downloade
+          d again (and checked against its
+      79 -pin) only when a job that uses it has to run. Either kind can b
+         -e marked later, too:                                           
+      79 +pin) only when a job that uses it has to run; a netbuild's outp
+         +ut likewise                                                    
+      80 +(`xin.netbuild(…, ephemeral=True)`). Any of them can be marked 
+         +later, too:                                                    
+      81  `node.set(ephemeral=True)`, or `xin.tree["downloads/*"].set(eph
+          emeral=True)`.
+      82 
+      83  ## Ingested data
+  ⎿  Updated docs/content/reference/python-api.md +12 -4
+      376      store: str | Store | None = None,
+      377      group: str | None = None,
+      378      trace: bool | None = None,
+      379 -    outputs: Sequence[str] | None = None,                     
+      379      ephemeral: bool | None = None,
+      380 +    outputs: Sequence[str] | None = None,                     
+      381  ) -> Node
+      382  ```
+      383 
+     ...
+      452      store: str | Store | None = None,
+      453      group: str | None = None,
+      454      trace: bool | None = None,
+      455 +    ephemeral: bool | None = None,                            
+      456      oh: str | None = None,
+      457      hosts: str | Sequence[str] | None = None,
+      458      secrets: Secret | str | Sequence[Secret | str] | None = No
+           ne,
+     ...
+      479  those written into the script (`{token}`) need not be named he
+           re. Their names are part of
+      480  the recipe, their values aren't.
+      481 
+      482 +`ephemeral`: as for `build`, an output too big to keep: `xin s
+          +tore gc` collects it even for                                 
+      483 +the latest build, and it is made again (and checked against it
+          +s pin) only when a job that                                   
+      484 +uses it has to run.                                           
+      485 +                                                              
+      486  ### `xin.with_base` {#with_base}
+      487 
+      488  ```python
+     ...
+      789      store: str | Store | None = None,
+      790      group: str | None = None,
+      791      trace: bool | None = None,
+      787 -    outputs: Sequence[str] | None = None,                     
+      792      ephemeral: bool | None = None,
+      793 +    outputs: Sequence[str] | None = None,                     
+      794  ) -> Node
+      795  ```
+      796 
+     ...
+      827      store: str | Store | None = None,
+      828      group: str | None = None,
+      829      trace: bool | None = None,
+      830 +    ephemeral: bool | None = None,                            
+      831      oh: str | None = None,
+     … +34 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● You were right: the refusal was wrong. A netbuild is identified by its pinned
+  output, just like a fetch, so a deleted one can be run again and checked
+  against its pin. The engine already handled this. Re-running jobs whose
+  outputs were deleted is generic in D-146 and covers pinned netbuilds, so the
+  only thing stopping it was a check in the graph format. I removed that check,
+  and it's committed with jj as fd631dbe.
+
+  What changed:
+  - Graph format: netbuilds now accept meta.ephemeral.
+  - Python: ephemeral moved into the fields builds and netbuilds share, so both
+    xin.netbuild(…, ephemeral=True) and node.set(ephemeral=True) work.
+  - Tests: two new ones.
+    - ephemeral_netbuilds_are_made_again_only_when_needed: after xin store gc
+      the netbuild is known and doesn't run. It runs again only once top has to,
+      and top gets the right data.
+    - an_ephemeral_netbuild_that_changes_its_output_fails_loudly: if the re-run
+      gives a different output, top fails with "its input net had to run again …
+      its output is not the expected one", plus the xin lock update 'net' hint.
+  - Docs: D-115 in design.md, graph-format.md, how-to/free-space.md and the
+    regenerated python-api.md.
+
+  cargo nextest run passes (356 of 356) and cargo clippy --all-targets gives no
+  warnings.
+
+✻ Crunched for 1m 53s · done 10:57 AM
+
+❯ Uh, fetch also doesn't accept store?!                                         
+
+● Right, fetches have no store either, so a large download always goes into the
+  project store. I'll look at how builds are placed in another store and how
+  fetch outputs get stored.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Placement (D-43) is more than a format field, since it also governs where
+  outputs, claims and stubs live, and several commands depend on it. Next I'll
+  check how much of the fetches can be reused. · summary
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Fetch outputs reference nothing, so they're simpler to place than builds: I'll
+  stage downloads in the target store, commit and claim them there, then link
+  them into the project store. Next I'm finding every reader of build placement
+  so fetches can get the same handling. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● This touches more than the format: how a fetch runs, re-downloads of deleted
+  fetches, xin store locations, and xin check. Reading those pieces:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Status::Fetched already has an into field, so the reporting side expects this.
+  Now looking at how a lazily-resolved pinned fetch (known, not yet downloaded)
+  is handled in the engine:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Builds already fetch into and re-make in their placed store, and
+  Status::Fetched has an into field, but fetches lack that field and a commit
+  into the target store. I'm reading locations.rs and the relevant parts of
+  check.rs next. · summary
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Placement affects many places, so before editing I'll read how a lazy fetch
+  gets re-made and how downloads are routed to the store a job is placed in:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I have enough to implement. Starting with the graph format: a store field on
+  fetch nodes, falling back to defaults.meta.store as builds do, plus a
+  Node::placed() helper.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● same_recipe currently compares fetch nodes in full, so changing only ephemeral
+  or store would wrongly count as a recipe change; I'm fixing that to compare
+  only the spec. · summary
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿          graph.xin: expected format version 1
+             invalid JSON: EOF while parsing an object at line 1 column 20
+             a.meta.store: no store "archive" in `stores` (declared: lab)
+     … +29 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/format.rs +27 -2
+      242          /// `meta.ephemeral` (D-115): no snapshot keeps its ou
+           tput; downloaded again (and
+      243          /// checked against its pin) only when needed. Not has
+           hed.
+      244          ephemeral: bool,
+      245 +        /// `meta.store` (D-43): the attached store the downlo
+          +ad goes to; `None`: the project                               
+      246 +        /// store. Not hashed.                                
+      247 +        store: Option<String>,                                
+      248      },
+      249      Build(Box<BuildNode>),
+      250  }
+     ...
+      365      }
+      366  }
+      367 
+      365 -/// The graph's `defaults` for build nodes: `meta.store`. (Eve
+          -ry build names its base, D-16.)                               
+      368 +/// The graph's `defaults` for build, netbuild and fetch nodes
+          +: `meta.store`. (Every build                                  
+      369 +/// names its base, D-16.)                                    
+      370  #[derive(Default)]
+      371  struct Defaults {
+      372      store: Option<String>,
+     ...
+      590  }
+      591 
+      592  impl Node {
+      593 +    /// The attached store its outputs are placed in (`meta.st
+          +ore`, D-43); `None`: the project                              
+      594 +    /// store. Builds, netbuilds and fetches are placed.      
+      595 +    pub fn placed(&self) -> Option<&str> {                    
+      596 +        match self {                                          
+      597 +            Node::Build(b) => b.store.as_deref(),             
+      598 +            Node::Fetch { store, .. } => store.as_deref(),    
+      599 +            _ => None,                                        
+      600 +        }                                                     
+      601 +    }                                                         
+      602 +                                                              
+      603      pub fn outputs(&self) -> Vec<String> {
+      604          match self {
+      605              Node::Build(b) => b.outputs.clone(),
+     ...
+      612      pub fn same_recipe(&self, other: &Node) -> bool {
+      613          match (self, other) {
+      614              (Node::Build(a), Node::Build(b)) => a.same_recipe(
+           b),
+      615 +            (Node::Fetch { spec: a, .. }, Node::Fetch { spec: 
+          +b, .. }) => a == b,                                           
+      616              (a, b) => a == b,
+      617          }
+     … +34 lines (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  Updated xin/xin-graph/src/format.rs +5 -7
+      2819          let g = parse(
+      2820              r#"{"xin":1,"stores":[{"name":"lab","path":"lab",
+            "id":"x"},{"name":"archive","path":"/a"}],
+      2821                  "defaults":{"meta":{"store":"lab"}},"nodes":{
+            "b":{"kind":"ingest","drv":{"path":"x"}},
+      2822 -                "a":{"kind":"build","drv":{"base": "b", "scri
+           -pt":"x"}},"c":{"kind":"build","drv":{"base": "b", "script":"x
+           -"},"meta":{"store":"archive"}}}}"#,                          
+      2822 +                "a":{"kind":"build","drv":{"base": "b", "scri
+           +pt":"x"}},"c":{"kind":"build","drv":{"base": "b", "script":"x
+           +"},"meta":{"store":"archive"}},                              
+      2823 +                "f":{"kind":"fetch","drv":{"url":"https://a/f
+           +"}},"g":{"kind":"fetch","drv":{"url":"https://a/g"},"meta":{"
+           +store":"archive"}}}}"#,                                      
+      2824          )
+      2825          .unwrap();
+      2825 -        let store = |id: &str| match &g.nodes[id] {          
+      2826 -            Node::Build(b) => b.store.clone(),               
+      2827 -            _ => panic!(),                                   
+      2828 -        };                                                   
+      2826 +        let store = |id: &str| g.nodes[id].placed();         
+      2827          assert_eq!(
+      2830 -            (store("a"), store("c")),                        
+      2831 -            (Some("lab".into()), Some("archive".into()))     
+      2828 +            [store("a"), store("c"), store("f"), store("g"), 
+           +store("b")],                                                 
+      2829 +            [Some("lab"), Some("archive"), Some("lab"), Some(
+           +"archive"), None]                                            
+      2830          );
+      2831          let names: Vec<&str> = g.stores.iter().map(|s| s.name
+            .as_str()).collect();
+      2832          assert_eq!(
+
+● The format compiles; next I'm writing the sandbox-side fetch_into and
+  refetch_into, which download into the target store and glue into the project
+  store the way run_build_into does. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  error[E0425]: cannot find type `Record` in crate `xin_store`
+        --> xin-sandbox/src/fetch.rs:479:29
+         |
+     … +26 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +45 -8
+      351      spec: &FetchSpec,
+      352      job_id: Option<&str>,
+      353  ) -> Result<Fetched> {
+      354 +    fetch_into(store, store, attached, lock, spec, job_id)    
+      355 +}                                                             
+      356 +                                                              
+      357 +/// [`fetch_from`], but a download goes to `target`, an attach
+          +ed store (placement, D-43): it is                             
+      358 +/// staged and claimed there, and `store` gets a glue stub for
+          + it. The execution record and                                 
+      359 +/// log stay in `store`. Content found in `store` or an attach
+          +ed store is used where it is.                                 
+      360 +pub fn fetch_into(                                            
+      361 +    store: &Store,                                            
+      362 +    target: &Store,                                           
+      363 +    attached: &[(String, Store)],                             
+      364 +    lock: &mut LockFile,                                      
+      365 +    spec: &FetchSpec,                                         
+      366 +    job_id: Option<&str>,                                     
+      367 +) -> Result<Fetched> {                                        
+      368      let key = spec.lock_key();
+      369      let locked = match lock.get(&key) {
+      370          Some(e) => Some(parse_pin(spec, &e.pin)?),
+     ...
+      415      // Download. The record and stderr log are kept for failur
+           es too (`xin job log`).
+      416      let start = Timestamp::now();
+      417      let t0 = Instant::now();
+      404 -    let st = store.stage().pass()?;                           
+      418 +    let st = target.stage().pass()?;                          
+      419      let mut log = Vec::new();
+      420      let res = download(
+      407 -        store,                                                
+      421 +        target,                                               
+      422          &st,
+      423          spec,
+      424          known.as_deref(),
+      425          explicit.is_none() && locked.is_some(),
+      426          &mut log,
+      427      );
+      414 -    let log_path = st.payload().with_file_name("stderr");     
+      415 -    fs::write(&log_path, &log).pass()?;                       
+      416 -    let stderr = store.put_log_file(&log_path).pass()?;       
+      428 +    let stderr = store.put_log(&log).pass()?;                 
+      429      let (pin, oh) = match res {
+     … +45 lines (ctrl+o to expand)
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(sed -i 's/    rec: Option<&xin_store::Record>,/    rec: Option<\&str>,/;
+      s/    claim_into(store, target, spec, &pin, &ih, oh, Some(&rec)).pass()?;/
+         claim_int…)
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +2 -2
+      449      let ih = spec.identity(&pin).encode_with_id::<Ih>().1;
+      450      store.put_recipe(&spec.identity(&pin)).pass()?;
+      451      let rec = record(store, &ih, job_id, None, spec, start, t0
+           , stderr, Ok(&oh))?;
+      452 -    claim_into(store, target, spec, &pin, &ih, oh, Some(&rec))
+          -.pass()?;                                                     
+      452 +    claim_into(store, target, spec, &pin, &ih, oh, Some(&rec))
+          +?;                                                            
+      453      if explicit.is_none() {
+      454          lock.pin(&key, pin_value(spec, &pin), job_id);
+      455      }
+     ...
+      476      pin: &str,
+      477      ih: &Ih,
+      478      oh: Oh,
+      479 -    rec: Option<&xin_store::Record>,                          
+      479 +    rec: Option<&str>,                                        
+      480  ) -> Result<xin_store::ClaimOutcome> {
+      481      let outputs = [("out".to_owned(), oh)].into();
+      482      if target.header().store_id == store.header().store_id {
+
+● Now refetch (used by xin check) gets the same target-store treatment:
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  23:pub use fetch::{FetchError, FetchSpec, Fetched, Http, Unpack, fetch
+     , fetch_from, url_host};
+  ⎿  Updated xin/xin-sandbox/src/fetch.rs +17 -10
+      534      job_id: Option<&str>,
+      535      session: &str,
+      536  ) -> Result<Refetched, RefetchError> {
+      537 +    refetch_into(store, store, spec, pin, job_id, session)    
+      538 +}                                                             
+      539 +                                                              
+      540 +/// [`refetch`] of a fetch placed in `target` (D-43): download
+          +ed there and claimed there, where                             
+      541 +/// its result is.                                            
+      542 +pub fn refetch_into(                                          
+      543 +    store: &Store,                                            
+      544 +    target: &Store,                                           
+      545 +    spec: &FetchSpec,                                         
+      546 +    pin: &str,                                                
+      547 +    job_id: Option<&str>,                                     
+      548 +    session: &str,                                            
+      549 +) -> Result<Refetched, RefetchError> {                        
+      550      let ih = ih_of(spec, pin);
+      551      let start = Timestamp::now();
+      552      let t0 = Instant::now();
+     ...
+      554          error,
+      555          record: None,
+      556      };
+      544 -    let st = store.stage().map_err(|e| plain(passed(e)))?;    
+      557 +    let st = target.stage().map_err(|e| plain(passed(e)))?;   
+      558      let mut log = Vec::new();
+      546 -    let res = download(store, &st, spec, Some(pin), false, &mu
+          -t log);                                                       
+      547 -    let log_path = st.payload().with_file_name("stderr");     
+      548 -    fs::write(&log_path, &log).map_err(|e| plain(passed(e)))?;
+      549 -    let stderr = store                                        
+      550 -        .put_log_file(&log_path)                              
+      551 -        .map_err(|e| plain(passed(e)))?;                      
+      559 +    let res = download(target, &st, spec, Some(pin), false, &m
+          +ut log);                                                      
+      560 +    let stderr = store.put_log(&log).map_err(|e| plain(passed(
+          +e)))?;                                                        
+      561      let rec = record(
+      562          store,
+      563          &ih,
+     ...
+      579      store
+      580          .put_recipe(&spec.identity(pin))
+      581          .map_err(|e| plain(passed(e)))?;
+      573 -    let claim = store                                         
+     … +6 lines (ctrl+o to expand)
+
+● The sandbox side builds. Now the evaluator. I'll pull the build's "find the
+  target store" logic into a shared helper so fetches can use it:
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  Updated xin/xin-graph/src/eval/mod.rs +19
+      284      }
+      285  }
+      286 
+      287 +impl<'a> Context<'a> {                                        
+      288 +    /// The store a job's outputs go to (placement, D-43): the
+          + project store, or the attached                               
+      289 +    /// store `place` names if we can write there. `Err`: why 
+          +not, for the job's failure.                                   
+      290 +    pub(super) fn target(&self, place: Option<&str>) -> Result
+          +<&'a Store, String> {                                         
+      291 +        let Some(name) = place else {                         
+      292 +            return Ok(self.store);                            
+      293 +        };                                                    
+      294 +        match self.attached.iter().find(|(n, _)| n == name) { 
+      295 +            Some((_, s)) if s.writable() => Ok(s),            
+      296 +            Some(_) => Err(format!(                           
+      297 +                "store {name} is read-only for us; can't place
+          + outputs there"                                               
+      298 +            )),                                               
+      299 +            None => Err(format!(                              
+      300 +                "store {name} is not open (is it in the graph'
+          +s `stores`?)"                                                 
+      301 +            )),                                               
+      302 +        }                                                     
+      303 +    }                                                         
+      304 +}                                                             
+      305 +                                                              
+      306  pub struct Context<'a> {
+      307      pub store: &'a Store,
+      308      /// Runs builds: the sandbox's [`xin_sandbox::Supervisor`]
+           , or a simulator's.
+  ⎿  Updated xin/xin-graph/src/eval/build.rs +3 -17
+      229  ) -> NodeResult {
+      230      let ih = r.ih;
+      231      // Placement (D-43): the outputs go to an attached store.
+      232 -    let target = match &b.store {                             
+      233 -        None => cx.store,                                     
+      234 -        Some(name) => match cx.attached.iter().find(|(n, _)| n
+          - == name) {                                                   
+      235 -            Some((_, s)) if s.writable() => s,                
+      236 -            Some(_) => {                                      
+      237 -                return failed_ih(                             
+      238 -                    Some(ih),                                 
+      239 -                    format!("store {name} is read-only for us;
+          - can't place outputs there"),                                 
+      240 -                );                                            
+      241 -            }                                                 
+      242 -            None => {                                         
+      243 -                return failed_ih(                             
+      244 -                    Some(ih),                                 
+      245 -                    format!("store {name} is not open (is it i
+          -n the graph's `stores`?)"),                                   
+      246 -                );                                            
+      247 -            }                                                 
+      248 -        },                                                    
+      232 +    let target = match cx.target(b.store.as_deref()) {        
+      233 +        Ok(s) => s,                                           
+      234 +        Err(why) => return failed_ih(Some(ih), why),          
+      235      };
+      236      let hints_check = hints.check.is_some();
+      237      let o = match cx.sup.run_build_into(cx.store, target, &r.j
+           ob, &hints) {
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +27 -9
+      148                  Err(e) => failed(e.to_string()),
+      149              }
+      150          }
+      151 -        Node::Fetch { spec, .. } => {                         
+      152 -            if let Some(found) = from_remotes(cx, lock, spec)?
+          - {                                                            
+      151 +        Node::Fetch { spec, store, .. } => {                  
+      152 +            // Placement (D-43): a download goes to an attache
+          +d store.                                                      
+      153 +            let target = match cx.target(store.as_deref()) {  
+      154 +                Ok(s) => s,                                   
+      155 +                Err(why) => return failed(why),               
+      156 +            };                                                
+      157 +            if let Some(found) = from_remotes(cx, lock, spec, 
+          +target, store)? {                                             
+      158                  return Ok(found);
+      159              }
+      155 -            match xin_sandbox::fetch_from(cx.store, cx.attache
+          -d, lock, spec, Some(id)) {                                    
+      160 +            match xin_sandbox::fetch::fetch_into(cx.store, tar
+          +get, cx.attached, lock, spec, Some(id))                       
+      161 +            {                                                 
+      162                  Ok(f) => Ok((
+      163                      Status::Fetched {
+      164                          oh: f.oh,
+      165                          ih: f.ih,
+      166 +                        // Glued in from an attached store: it
+          +s bytes are there. Downloaded:                                
+      167 +                        // where it is placed. Found here: her
+          +e.                                                            
+      168 +                        into: match (&f.from, &f.how) {       
+      169 +                            (Some(from), _) => Some(from.clone
+          +()),                                                          
+      170 +                            (None, xin_sandbox::fetch::How::Ca
+          +ched) => None,                                                
+      171 +                            (None, _) => store.clone(),       
+      172 +                        },                                    
+      173                          how: f.how,
+      174                          pin: f.pin,
+      162 -                        // Glued in from an attached store: it
+          -s bytes are there.                                            
+      163 -                        into: f.from.clone(),                 
+      175                          from: f.from,
+      176                      },
+      177                      out(Ref::Object(f.oh)),
+     ...
+      478      cx: &Context,
+      479      lock: &LockFile,
+      480      spec: &xin_sandbox::fetch::FetchSpec,
+      481 +    target: &Store,                                           
+      482 +    place: &Option<String>,                                   
+     … +34 lines (ctrl+o to expand)
+
+● Next, the engine's lazy pinned fetch: report where its bytes would go, and
+  register the placement so a re-download lands in the right store.
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  Updated xin/xin-graph/src/eval/transfers.rs +5 -1
+      681 
+      682      /// A pinned fetch known without its bytes (D-146): downlo
+           ading it again gives `oh`, and
+      683      /// its IH is what a remote is asked for it.
+      684 -    pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: O
+          -h) {                                                          
+      684 +    /// `place`: the attached store it is placed in (D-43), wh
+          +ere a download of it goes.                                    
+      685 +    pub(super) fn can_fetch(&mut self, id: &str, ih: Ih, oh: O
+          +h, place: Option<&str>) {                                     
+      686 +        if let Some(name) = place {                           
+      687 +            self.placed.insert(oh, name.to_owned());          
+      688 +        }                                                     
+      689          add_maker(
+      690              self.makers.entry(oh).or_default(),
+      691              Maker::Fetch {
+  ⎿  Updated xin/xin-graph/src/eval/engine.rs +4 -3
+      672          if cx.plan.is_none() {
+      673              cx.store.put_recipe(&spec.identity(&pin)).pass()?;
+      674          }
+      675 -        self.transfers.can_fetch(id, ih, oh);                 
+      675 +        let place = self.run.graph().nodes[id].placed().map(st
+          +r::to_owned);                                                 
+      676 +        self.transfers.can_fetch(id, ih, oh, place.as_deref())
+          +;                                                             
+      677          let outputs: BTreeMap<String, Oh> = [("out".to_owned()
+           , oh)].into();
+      678          Ok(Some((
+      678 -            // Not placed: downloaded again, its bytes go to t
+          -he project store.                                             
+      679 +            // Downloaded (again), its bytes go where it is pl
+          +aced (D-43).                                                  
+      680              Status::Cached {
+      681                  ih,
+      682                  outputs,
+      683                  from,
+      683 -                into: None,                                   
+      684 +                into: place,                                  
+      685              },
+      686              Some([("out".to_owned(), Ref::Object(oh))].into())
+           ,
+      687          )))
+
+● Now xin check (refetching a placed fetch should claim in its store), plus xin 
+  store locations and the CLI's check scope:
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  Updated xin/xin-graph/src/eval/check.rs +6 -1
+      266      if xin_sandbox::fetch::ih_of(spec, &pin) != c.jobs[id].ih
+           {
+      267          return skipped("not checked: its pin isn't the one che
+           cked (changed since that build?)");
+      268      }
+      269 -    match xin_sandbox::fetch::refetch(cx.store, spec, &pin, So
+          -me(id), &c.session) {                                         
+      269 +    // A placed fetch (D-43) is downloaded and claimed where i
+          +ts result is.                                                 
+      270 +    let target = match cx.target(c.jobs[id].placed.as_deref())
+          + {                                                            
+      271 +        Ok(s) => s,                                           
+      272 +        Err(why) => return failed(why),                       
+      273 +    };                                                        
+      274 +    match xin_sandbox::fetch::refetch_into(cx.store, target, s
+          +pec, &pin, Some(id), &c.session) {                            
+      275          Ok(f) => {
+      276              let value = match f.claim {
+      277                  ClaimOutcome::Conflict { .. } => None,
+  ⎿  Updated xin/xin-graph/src/locations.rs +7 -5
+      1  //! Where jobs' results are, and getting them where the graph wa
+         nts them (D-45).
+      2  //!
+      3 -//! A build node's `meta.store` says where its outputs belong (D
+        --43): one of the graph's                                        
+      3 +//! A build or fetch node's `meta.store` says where its outputs 
+        +belong (D-43): one of the graph's                               
+      4  //! `stores`, or the project store. Placement applies when a job
+          is built; a result built
+      5  //! or found elsewhere stays there. `verify` lists jobs whose la
+         test result isn't held and
+      6  //! claimed by their wanted store; `make_it_so` copies it there 
+         (up, down or across), and
+     ...
+      115      }
+      116  }
+      117 
+      118 -/// The locations of the graph's build jobs that have been bui
+          -lt (or found) before.                                         
+      118 +/// The locations of the graph's build and fetch jobs that hav
+          +e been made (or found) before.                                
+      119  pub fn locations(
+      120      project: &Store,
+      121      stores: &[(String, Store)],
+     ...
+      132          .collect();
+      133      let mut out = Vec::new();
+      134      for (job, node) in &graph.nodes {
+      135 -        let Node::Build(b) = node else { continue };          
+      135 +        if !matches!(node, Node::Build(_) | Node::Fetch { .. }
+          +) {                                                           
+      136 +            continue;                                         
+      137 +        }                                                     
+      138          let Some((ih, outputs)) = latest.get(job) else {
+      139              continue;
+      140          };
+     ...
+      170              job: job.clone(),
+      171              ih: *ih,
+      172              outputs: outputs.clone(),
+      171 -            wanted: b.store.clone(),                          
+      173 +            wanted: node.placed().map(str::to_owned),         
+      174              holders,
+      175              claimed,
+      176              used_from,
+     ...
+      187      Ok(graph
+      188          .nodes
+      189          .iter()
+      188 -        .filter(|(_, n)| matches!(n, Node::Build(b) if b.store
+          -.as_deref() == Some(name)))                                   
+      190 +        .filter(|(_, n)| n.placed() == Some(name))            
+      191          .filter_map(|(job, _)| latest.get(job))
+      192          .flat_map(|(_, outs)| outs.values().copied())
+     … +1 line (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/check.rs +3 -3
+      364                  if b.net { Kind::Netbuilds } else { Kind::Buil
+           ds },
+      365                  b.store.is_some(),
+      366              ),
+      367 -            Node::Fetch { .. } => (Kind::Fetches, false),     
+      367 +            Node::Fetch { store, .. } => (Kind::Fetches, store
+          +.is_some()),                                                  
+      368              Node::Ingest { .. } => (Kind::Ingests, false),
+      369              Node::Reference { .. } => (Kind::References, false
+           ),
+      370              _ => return None,
+     ...
+      421 
+      422      /// The store `id`'s outputs are placed in (D-43).
+      423      fn placed(&self, id: &str) -> Option<&str> {
+      424 -        self.build(id).and_then(|b| b.store.as_deref())       
+      424 +        self.graph.nodes[id].placed()                         
+      425      }
+      426 
+      427      /// The store `id`'s result is claimed in: the project's, 
+           or the one it is placed in.
+     ...
+      535          Some(root)
+      536              if ids
+      537                  .iter()
+      538 -                .any(|id| matches!(&graph.nodes[id], Node::Bui
+          -ld(b) if b.store.is_some())) =>                               
+      538 +                .any(|id| graph.nodes[id].placed().is_some()) 
+          +=>                                                            
+      539          {
+      540              graph.open_stores(&root, store).pass()?
+      541          }
+
+● Checking that copy_result (used by xin store locations --fix) handles a
+  fetch's recipe, since it was written for builds:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The Rust side is finished; I'm now moving to the Python fetch and set store
+  handling, matching how builds treat store names. · summary
+
+● Bash(cd /project/xin/xin/xin-py/py/xin && python3 - <<'EOF'
+      import pathlib…)
+  ⎿  36:from __future__ import annotations
+     38:import json
+     39:import os
+     … +19 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-py/py/xin/_core.py +14 -9
+      259 
+      260      def set(self, *, override: bool = False, **fields: Unpack[
+           Fields]) -> Node:
+      261          """Change fields of this node; takes the keyword argum
+           ents of `build` (of a fetch:
+      262 -        `ephemeral`).                                         
+      262 +        `ephemeral` and `store`).                             
+      263 
+      264          A field that was already given (in `build` or another
+           `set`) can only be changed with
+      265          `override=True`; otherwise it is an error naming both
+           lines. A node whose output was
+     ...
+      1390      return NET_DRV if kind == "netbuild" else DRV
+      1391 
+      1392 
+      1393 +def _placed(meta: dict[str, Any]) -> dict[str, Any]:         
+      1394 +    """`meta.store` as the graph names it (D-43): a store by 
+           +its name; none for the project                               
+      1395 +    store (D-129), whose outputs go there as those naming no 
+           +store."""                                                    
+      1396 +    if isinstance(meta.get("store"), (Store, Remote)):       
+      1397 +        meta["store"] = meta["store"].name                   
+      1398 +    if isinstance(name := meta.get("store"), str) and isinsta
+           +nce(s := STATE.stores.get(name), Store) and s.local:         
+      1399 +        del meta["store"]                                    
+      1400 +    return meta                                              
+      1401 +                                                             
+      1402 +                                                             
+      1403  def emit(n: NodeDef, vals: dict[str, Any]) -> dict[str, Any]:
+      1404      if n.kind not in BUILDS:
+      1405          kmeta = KIND_META[n.kind]
+     ...
+      1407          if isinstance(f := vals.get("flake"), Flake) and f.ov
+            erride_inputs:
+      1408              drv["override_inputs"] = STATE.flake_overrides(f)
+      1409          node: dict[str, Any] = {"kind": n.kind, "drv": drv}
+      1400 -        if meta := {k: vals[k] for k in kmeta if k in vals}: 
+      1410 +        if meta := _placed({k: vals[k] for k in kmeta if k in
+           + vals}):                                                     
+      1411              node["meta"] = meta
+      1412          return node
+      1413      drv = {k: vals[k] for k in _drv(n.kind) if k in vals}
+      1404 -    meta: dict[str, Any] = {k: vals[k] for k in META if k in 
+           -vals}                                                        
+      1405 -    if isinstance(meta.get("store"), (Store, Remote)):       
+      1406 -        meta["store"] = meta["store"].name                   
+      1407 -    # A name for the project store (D-129): its outputs go th
+           -ere, as those naming no store.                               
+      1408 -    if isinstance(name := meta.get("store"), str) and isinsta
+           -nce(s := STATE.stores.get(name), Store) and s.local:         
+      1409 -        del meta["store"]                                    
+      1414 +    meta: dict[str, Any] = _placed({k: vals[k] for k in META 
+           +if k in vals})                                               
+      1415      if "hosts" in meta:  # D-121: one may be given as a str; 
+            matched as URLs name them
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-py/py/xin/__init__.py +6 -1
+      482      user_agent: str | None = None,
+      483      headers: Mapping[str, str] | None = None,
+      484      ephemeral: bool | None = None,
+      485 +    store: str | Store | None = None,                         
+      486      export: Export = False,
+      487  ) -> Node:
+      488      """A download, done by xin outside the sandbox (jobs have 
+           no network).
+     ...
+      513      `xin store gc` collects it even for the latest build, unle
+           ss a result view links it, and it
+      514      is downloaded again (and checked against its pin) only whe
+           n a job that uses it has to run.
+      515      Changing it never downloads again; `node.set(ephemeral=Tru
+           e)` sets it later.
+      516 +                                                              
+      517 +    `store`: which of the project's stores the download goes t
+          +o (`xin.store`), as for `build`;                              
+      518 +    default: the project store, or the one declared with `defa
+          +ult=True`. Content found                                      
+      519 +    elsewhere stays where it is; `xin store locations` moves i
+          +t.                                                            
+      520      """
+      516 -    f = {"url": url if url is None or isinstance(url, str) els
+          -e list(url), "git": git, "sha256": sha256, "unpack": unpack, "
+          -strip": strip, "rev": rev, "submodules": submodules, "user_age
+          -nt": user_agent, "headers": None if headers is None else dict(
+          -headers), "ephemeral": ephemeral}                             
+      521 +    f = {"url": url if url is None or isinstance(url, str) els
+          +e list(url), "git": git, "sha256": sha256, "unpack": unpack, "
+          +strip": strip, "rev": rev, "submodules": submodules, "user_age
+          +nt": user_agent, "headers": None if headers is None else dict(
+          +headers), "ephemeral": ephemeral, "store": store}             
+      522      return _core.export_as(STATE.declare(id, "fetch", f, user_
+           stack()), export)
+      523 
+      524 
+
+● Checking how the graph program validates the stores nodes name, in case that
+  only looks at builds:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● That check is generic, so it covers fetches. Now an end-to-end test. Looking
+  for an existing placement test to model it on:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I'm adding a test to check.rs that covers a fetch placed in the lab store: its
+  download, its reported location, and its check against the lab claim. I'll
+  print the outputs first. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  BUILD
+     ingested  base  a31ab07cd616
+     fetched   src  84b6e33e52f2  (downloaded, pinned in xin.lock; b19f8eda
+     … +44 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/check.rs +40
+      19          .unwrap()
+      20  }
+      21 
+      22 +/// D-43 for a fetch: its download goes to the store it is plac
+         +ed in, is claimed there, and                                   
+      23 +/// the project store glues it in; `xin store locations` sees i
+         +t placed, and a check downloads                                
+      24 +/// it again there.                                            
+      25 +#[test]                                                        
+      26 +fn placed_fetches() {                                          
+      27 +    if std::env::var_os("XIN_SKIP_SANDBOX_TESTS").is_some() {  
+      28 +        return;                                                
+      29 +    }                                                          
+      30 +    let tmp = tempfile::tempdir().unwrap();                    
+      31 +    let dir = &tmp.path().join("p");                           
+      32 +    fs::create_dir(dir).unwrap();                              
+      33 +    let lab = tmp.path().join("lab");                          
+      34 +    let o = xin(                                               
+      35 +        tmp.path(),                                            
+      36 +        &["store", "init", "--shared", lab.to_str().unwrap()], 
+      37 +    );                                                         
+      38 +    assert!(o.status.success(), "{}", text(&o));               
+      39 +    let served = tmp.path().join("served");                    
+      40 +    fs::write(&served, "version 1").unwrap();                  
+      41 +    project_with(                                              
+      42 +        dir,                                                   
+      43 +        &[("here", &[("s", "src")], "cat $in_s > f", "")],     
+      44 +        &[format!(                                             
+      45 +            r#""src": {{"kind": "fetch", "drv": {{"url": "file:
+         +//{}"}}, "meta": {{"store": "lab"}}}}"#,                       
+      46 +            served.display()                                   
+      47 +        )],                                                    
+      48 +        &format!(r#""stores": [{{"name": "lab", "path": "{}"}}]
+         +, "#, lab.display()),                                          
+      49 +    );                                                         
+      50 +    let o = xin(dir, &["build"]);                              
+      51 +    let out = text(&o);                                        
+      52 +    println!("BUILD\n{out}");                                  
+      53 +    let o = xin(dir, &["store", "locations"]);                 
+      54 +    println!("LOC\n{}", text(&o));                             
+      55 +    let o = xin(dir, &["check", "--include", "fetches"]);      
+      56 +    println!("CHECK\n{}", text(&o));                           
+      57 +    let o = xin(dir, &["build"]);                              
+      58 +    println!("BUILD2\n{}", text(&o));                          
+     … +6 lines (ctrl+o to expand)
+
+● Placement works: the second build finds the download in lab, and the check
+  passes. But the first build's line doesn't say where the download went.
+  Checking how the CLI prints into for fetches:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll have the line say where the download went, as a placed build's line does:
+  "downloaded into store lab".
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  LOC
+     every job is where the graph wants it
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs +17 -4
+       986              ),
+       987              Status::Resolved { path, how } => status("nix", &
+            format!("{id}  {path} ({how:?})")),
+       988              Status::Fetched {
+       989 -                oh, how, pin, from, ..                       
+       989 +                oh,                                          
+       990 +                how,                                         
+       991 +                pin,                                         
+       992 +                from,                                        
+       993 +                into,                                        
+       994 +                ..                                           
+       995              } => {
+       996                  let pinned_now = from.is_none() && *how == xi
+            n_sandbox::fetch::How::Pinned;
+       997 +                // Placed (D-43): where the download went.   
+       998 +                let placed = into                            
+       999 +                    .as_ref()                                
+      1000 +                    .filter(|i| from.as_ref() != Some(*i))   
+      1001 +                    .map(|s| format!(" into store {s}"))     
+      1002 +                    .unwrap_or_default();                    
+      1003                  let how = match (how, from) {
+       993 -                    (_, Some(s)) if self.remotes.contains(s) 
+           -=> format!("from remote {s}"),                               
+      1004 +                    (_, Some(s)) if self.remotes.contains(s) 
+           +=> {                                                         
+      1005 +                        format!("from remote {s}{placed}")   
+      1006 +                    }                                        
+      1007                      (_, Some(s)) => format!("from store {s}")
+            ,
+      1008                      (xin_sandbox::fetch::How::Cached, None) =
+            > "in store".to_owned(),
+       996 -                    (xin_sandbox::fetch::How::Downloaded, Non
+           -e) => "downloaded".to_owned(),                               
+      1009 +                    (xin_sandbox::fetch::How::Downloaded, Non
+           +e) => format!("downloaded{placed}"),                         
+      1010                      (xin_sandbox::fetch::How::Pinned, None) =
+            > {
+       998 -                        "downloaded, pinned in xin.lock".to_o
+           -wned()                                                       
+      1011 +                        format!("downloaded{placed}, pinned i
+           +n xin.lock")                                                 
+      1012                      }
+      1013                  };
+      1014                  // D-111: a git fetch without a commit was ju
+            st frozen at one: say which, and how
+  ⎿  Updated xin/xin-cli/tests/check.rs +15 -5
+      49      );
+      50      let o = xin(dir, &["build"]);
+      51      let out = text(&o);
+      52 -    println!("BUILD\n{out}");                                  
+      53 -    let o = xin(dir, &["store", "locations"]);                 
+      52 +    assert!(o.status.success(), "{out}");                      
+      53 +    assert!(                                                   
+      54 +        out.contains("(downloaded into store lab, pinned in xin
+         +.lock;"),                                                      
+      55 +        "{out}"                                                
+      56 +    );                                                         
+      57 +    let o = xin(dir, &["store", "locations", "verify"]);       
+      58      println!("LOC\n{}", text(&o));
+      55 -    let o = xin(dir, &["check", "--include", "fetches"]);      
+      56 -    println!("CHECK\n{}", text(&o));                           
+      59 +    // Found there the next time.                              
+      60      let o = xin(dir, &["build"]);
+      58 -    println!("BUILD2\n{}", text(&o));                          
+      61 +    let out = text(&o);                                        
+      62 +    assert!(out.contains("(from store lab;"), "{out}");        
+      63 +    // A check downloads it again into lab, and compares it wit
+         +h lab's claim.                                                 
+      64 +    let o = xin(dir, &["check", "--include", "fetches"]);      
+      65 +    let out = text(&o);                                        
+      66 +    assert!(o.status.success() && out.contains("same      src")
+         +, "{out}");                                                    
+      67 +    let o = xin(dir, &["check", "--include", "fetches", "--excl
+         +ude", "placed"]);                                              
+      68 +    println!("EXCL\n{}", text(&o));                            
+      69      panic!();
+      70  }
+      71 
+
+● xin store locations verify reports everything as placed, but that doesn't
+  prove it checks fetches, so I'm moving the fetch's placement to the project
+  store to test whether it flags and fixes src. · summary
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  VERIFY
+     MISPLACED src  wants (project)  held by: lab  (copies elsewhere)
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/check.rs +24 -2
+      55          "{out}"
+      56      );
+      57      let o = xin(dir, &["store", "locations", "verify"]);
+      58 -    println!("LOC\n{}", text(&o));                             
+      58 +    assert!(                                                   
+      59 +        text(&o).contains("every job is where the graph wants i
+         +t"),                                                           
+      60 +        "{}",                                                  
+      61 +        text(&o)                                               
+      62 +    );                                                         
+      63      // Found there the next time.
+      64      let o = xin(dir, &["build"]);
+      65      let out = text(&o);
+     ...
+      69      let out = text(&o);
+      70      assert!(o.status.success() && out.contains("same      src")
+          , "{out}");
+      71      let o = xin(dir, &["check", "--include", "fetches", "--excl
+          ude", "placed"]);
+      68 -    println!("EXCL\n{}", text(&o));                            
+      72 +    assert!(                                                   
+      73 +        text(&o).contains("1 job in another store left out (--i
+         +nclude placed)"),                                              
+      74 +        "{}",                                                  
+      75 +        text(&o)                                               
+      76 +    );                                                         
+      77 +                                                               
+      78 +    // Wanted in the project store now: `xin store locations` m
+         +oves it home.                                                  
+      79 +    let graph = fs::read_to_string(dir.join("xin.json")).unwrap
+         +();                                                            
+      80 +    fs::write(                                                 
+      81 +        dir.join("xin.json"),                                  
+      82 +        graph.replace(r#", "meta": {"store": "lab"}"#, ""),    
+      83 +    )                                                          
+      84 +    .unwrap();                                                 
+      85 +    let o = xin(dir, &["store", "locations", "verify"]);       
+      86 +    println!("VERIFY\n{}", text(&o));                          
+      87 +    let o = xin(dir, &["store", "locations", "makeitso"]);     
+      88 +    println!("MAKE\n{}", text(&o));                            
+      89 +    let o = xin(dir, &["store", "locations", "verify"]);       
+      90 +    println!("VERIFY2\n{}", text(&o));                         
+      91      panic!();
+      92  }
+      93 
+
+● Locations handle fetches both ways. Turning those prints into assertions, then
+  the full suite and clippy:
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿       Summary [  29.861s] 357 tests run: 357 passed, 2 skipped
+  ⎿  Updated xin/xin-cli/tests/check.rs +23 -6
+      45              r#""src": {{"kind": "fetch", "drv": {{"url": "file:
+          //{}"}}, "meta": {{"store": "lab"}}}}"#,
+      46              served.display()
+      47          )],
+      48 -        &format!(r#""stores": [{{"name": "lab", "path": "{}"}}]
+         -, "#, lab.display()),                                          
+      48 +        &format!(                                              
+      49 +            r#""stores": [{{"name": "lab", "path": "{}"}}], "#,
+      50 +            lab.display()                                      
+      51 +        ),                                                     
+      52      );
+      53      let o = xin(dir, &["build"]);
+      54      let out = text(&o);
+     ...
+      71      let o = xin(dir, &["check", "--include", "fetches"]);
+      72      let out = text(&o);
+      73      assert!(o.status.success() && out.contains("same      src")
+          , "{out}");
+      71 -    let o = xin(dir, &["check", "--include", "fetches", "--excl
+         -ude", "placed"]);                                              
+      74 +    let o = xin(                                               
+      75 +        dir,                                                   
+      76 +        &["check", "--include", "fetches", "--exclude", "placed
+         +"],                                                            
+      77 +    );                                                         
+      78      assert!(
+      79          text(&o).contains("1 job in another store left out (--i
+          nclude placed)"),
+      80          "{}",
+     ...
+       89      )
+       90      .unwrap();
+       91      let o = xin(dir, &["store", "locations", "verify"]);
+       86 -    println!("VERIFY\n{}", text(&o));                         
+       92 +    assert!(                                                  
+       93 +        text(&o).contains("MISPLACED src  wants (project)  hel
+          +d by: lab"),                                                  
+       94 +        "{}",                                                 
+       95 +        text(&o)                                              
+       96 +    );                                                        
+       97      let o = xin(dir, &["store", "locations", "makeitso"]);
+       88 -    println!("MAKE\n{}", text(&o));                           
+       98 +    assert!(                                                  
+       99 +        text(&o).contains("placed    src  lab -> (project)"), 
+      100 +        "{}",                                                 
+      101 +        text(&o)                                              
+      102 +    );                                                        
+      103      let o = xin(dir, &["store", "locations", "verify"]);
+       90 -    println!("VERIFY2\n{}", text(&o));                        
+     … +9 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/check.rs +1 -5
+      532      }
+      533      ids.sort();
+      534      let attached = match project_of(store_path) {
+      535 -        Some(root)                                            
+      536 -            if ids                                            
+      537 -                .iter()                                       
+      538 -                .any(|id| graph.nodes[id].placed().is_some()) 
+          -=>                                                            
+      539 -        {                                                     
+      535 +        Some(root) if ids.iter().any(|id| graph.nodes[id].plac
+          +ed().is_some()) => {                                          
+      536              graph.open_stores(&root, store).pass()?
+      537          }
+      538          _ => vec![],
+  ⎿  Updated xin/xin-graph/src/eval/leaf.rs +8 -2
+      157              if let Some(found) = from_remotes(cx, lock, spec,
+           target, store)? {
+      158                  return Ok(found);
+      159              }
+      160 -            match xin_sandbox::fetch::fetch_into(cx.store, tar
+          -get, cx.attached, lock, spec, Some(id))                       
+      161 -            {                                                 
+      160 +            match xin_sandbox::fetch::fetch_into(             
+      161 +                cx.store,                                     
+      162 +                target,                                       
+      163 +                cx.attached,                                  
+      164 +                lock,                                         
+      165 +                spec,                                         
+      166 +                Some(id),                                     
+      167 +            ) {                                               
+      168                  Ok(f) => Ok((
+      169                      Status::Fetched {
+      170                          oh: f.oh,
+  ⎿  Updated xin/xin-graph/src/format.rs +7 -1
+      2826          let store = |id: &str| g.nodes[id].placed();
+      2827          assert_eq!(
+      2828              [store("a"), store("c"), store("f"), store("g"),
+            store("b")],
+      2829 -            [Some("lab"), Some("archive"), Some("lab"), Some(
+           -"archive"), None]                                            
+      2829 +            [                                                
+      2830 +                Some("lab"),                                 
+      2831 +                Some("archive"),                             
+      2832 +                Some("lab"),                                 
+      2833 +                Some("archive"),                             
+      2834 +                None                                         
+      2835 +            ]                                                
+      2836          );
+      2837          let names: Vec<&str> = g.stores.iter().map(|s| s.name
+            .as_str()).collect();
+      2838          assert_eq!(
+● All 357 pass and clippy is clean. I'll also cover the Python side, store= on
+  xin.fetch and through set, by extending the program test from the first
+  change:
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿          PASS [   0.111s] (1/1) xin-cli::program fetch_hints
+     ────────────
+          Summary [   0.112s] 1 test run: 1 passed, 108 skipped
+  ⎿  Updated xin/xin-cli/tests/program.rs +14 -3
+      1562      }
+      1563  }
+      1564 
+      1565 -/// D-115: a fetch can be ephemeral, where it is declared or 
+           -later with `set` (as a build can);                           
+      1566 -/// it takes no build hints.                                 
+      1565 +/// D-115, D-43: a fetch can be ephemeral and placed, where i
+           +t is declared or later with `set`                            
+      1566 +/// (as a build can); it takes no other build hints.         
+      1567  #[test]
+      1568 -fn ephemeral_fetches() {                                     
+      1568 +fn fetch_hints() {                                           
+      1569      if !sandbox_tests() {
+      1570          return;
+      1571      }
+     ...
+      1581  xin.fetch("c/d", url="https://example.org/d")
+      1582  xin.tree["c/*"].set(ephemeral=True)
+      1583  xin.fetch("e", url="https://example.org/e")
+      1584 +lab = xin.store("lab", "/srv/lab")                           
+      1585 +xin.fetch("p", url="https://example.org/p", store=lab)       
+      1586 +xin.fetch("q", url="https://example.org/q").set(store="lab") 
+      1587 +xin.fetch("r", url="https://example.org/r", store="here")    
+      1588 +xin.store("here", local=True)                                
+      1589  "#,
+      1590      )
+      1591      .unwrap();
+     ...
+      1594      let json = fs::read_to_string(dir.join("xin.json")).unwra
+            p();
+      1595      let graph = xin_graph::parse(&json).unwrap_or_else(|e| pa
+            nic!("{e:?}\n{json}"));
+      1596      assert_eq!(graph.ephemeral_jobs(), ["a", "b", "c/d"], "{j
+            son}");
+      1597 +    let placed = |id: &str| graph.nodes[id].placed();        
+      1598 +    assert_eq!(                                              
+      1599 +        [placed("p"), placed("q"), placed("r"), placed("a")],
+      1600 +        [Some("lab"), Some("lab"), None, None],              
+      1601 +        "{json}"                                             
+      1602 +    );                                                       
+      1603 
+      1604      fs::write(
+      1605          dir.join("xinfile.py"),
+
+● Now the docs: D-43 in the design, the graph format reference, and the
+  regenerated Python reference.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      import pathlib…)
+  ⎿  wrote /project/xin/docs/content/reference/cli.md and /project/xin/docs
+     /content/reference/python-api.md
+     M docs/content/reference/graph-format.md
+     … +17 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +6 -2
+      1258  **D-43. Placement** (implemented: `xin-sandbox/src/exec.rs` `
+            run_build_into`,
+      1259  `xin-store/src/shared.rs`). Which store a build's outputs go
+            to (§6.1, D-12). It is not part
+      1260  of IH (D-2).
+      1261 -- **In the graph:** a build node's `meta.store`, or `defaults
+           -.meta.store`, names one of the                               
+      1261 +- **In the graph:** a build, netbuild or fetch node's `meta.s
+           +tore`, or `defaults.meta.store`                              
+      1262 +  (for all three), names one of the                          
+      1263    graph's `stores` (D-42, D-44; an undeclared name is a parse
+             error). Not writable for us: the
+      1264    node fails and says so. Without it, outputs go to the proje
+            ct store.
+      1265  - **Changing `meta.store` moves nothing by itself;** `xin sto
+            re locations` verifies and fixes (D-45).
+      1266  - **Snapshots record where each job's outputs are:** `store`
+            in every job entry with outputs,
+      1267    the store's name or null for the project store (built into,
+             or found in, D-38).
+      1267 -- **Only a build places, and demanded bytes** (Q-23, D-146): 
+           -a result whose bytes are                                     
+      1268 +- **Fetches place too:** a download is staged in the target a
+           +nd claimed there, the execution                              
+      1269 +  record and log stay home, and the project store gets a glue
+           + stub: a big download goes to                                
+      1270 +  the big disk. `xin check` downloads a placed fetch again th
+           +ere, against that claim.                                     
+      1271 +- **Only a job that makes its result places, and demanded byt
+           +es** (Q-23, D-146): a result whose bytes are                 
+      1272    downloaded or made again goes where its job is placed. A re
+            sult that already exists (in the project store or an attached
+      1273    one) is used where it is; placement doesn't move it.
+      1274  - **The job runs as usual** against the project store: inputs
+            , mounts, logs, execution
+  ⎿  Updated docs/content/reference/graph-format.md +6 -3
+      88  | `fetch` | optional | how fetches (and netbuilds with `meta.ho
+          sts`) ask servers: `{"hosts": {"example.org": {"concurrent": 2,
+           "delay": "2s"}}}`, each optional. `concurrent`: how many one h
+          ost gets at once (default 1; at most 4 fetches run in all); `de
+          lay`: each starts that long after the last one to the host star
+          ted and ended (default none). A host as its URLs name it: lower
+          case, no port (D-121) |
+      89  | `retention` | optional | which snapshots `xin store gc --trim
+          ` keeps the results of and `--prune` keeps: `{"days": 30, "last
+          ": 10, "last_per_target": 3, "prune_pins": true}`, each optiona
+          l; `days: null` turns the activity window off (D-116). Read fro
+          m HEAD's graph |
+      90  | `locations` | optional | job id → where the node was declared
+          , `"<file>:<line>"` each, outermost call first: messages about
+          the node name them. Not part of any recipe |
+      91 -| `defaults.meta.store` | optional | the store for build nodes 
+         -that don't name one (D-43) |                                   
+      91 +| `defaults.meta.store` | optional | the store for build, netbu
+         +ild and fetch nodes that don't name one (D-43) |               
+      92 
+      93  **Stores** are an array because the order is the lookup order.
+          `name` is `[A-Za-z0-9._-]+`;
+      94  `path` is relative to the project root or absolute; `id` (optio
+          nal, recommended) is the store's
+     ...
+      230    result view links it; once it is collected, a build counts t
+           he fetch as known and downloads
+      231    it again (checked against its pin) only when a job that uses
+            it has to run and no server has
+      232    it (D-115, D-146). Not part of the identity.
+      233 +- `meta.store`: one of `stores`, where a download goes (defaul
+          +t: `defaults.meta.store`, else                                
+      234 +  the project store; D-43), as a build's. Content found elsewh
+          +ere is used where it is.                                      
+      235 +  Not part of the identity.                                   
+      236 
+      234 -The fields in this section's tables are those of `drv`. Of the
+          -se kinds only `fetch` has a                                   
+      235 -`meta` field, `ephemeral`.                                    
+      237 +The fields in this section's tables are those of `drv`. Of the
+          +se kinds only `fetch` has `meta`                              
+      238 +fields: `ephemeral` and `store`.                              
+      239 
+      240  ### `netbuild`: a computation with network (D-83)
+      241  ```json
+  ⎿  Updated docs/content/reference/python-api.md +7 -2
+      93      user_agent: str | None = None,
+      94      headers: Mapping[str, str] | None = None,
+      95      ephemeral: bool | None = None,
+      96 +    store: str | Store | None = None,                          
+      97      export: Export = False,
+      98  ) -> Node
+      99  ```
+     ...
+      127  is downloaded again (and checked against its pin) only when a
+           job that uses it has to run.
+      128  Changing it never downloads again; `node.set(ephemeral=True)`
+           sets it later.
+      129 
+      130 +`store`: which of the project's stores the download goes to (`
+          +xin.store`), as for `build`;                                  
+      131 +default: the project store, or the one declared with `default=
+          +True`. Content found                                          
+      132 +elsewhere stays where it is; `xin store locations` moves it.  
+      133 +                                                              
+      134  ### `xin.literal` {#literal}
+      135 
+      136  ```python
+     ...
+      1138  ```
+      1139 
+      1140  Change fields of this node; takes the keyword arguments of `b
+            uild` (of a fetch:
+      1136 -`ephemeral`).                                                
+      1141 +`ephemeral` and `store`).                                    
+      1142 
+      1143  A field that was already given (in `build` or another `set`)
+            can only be changed with
+      1144  `override=True`; otherwise it is an error naming both lines.
+            A node whose output was
+     ...
+      1336  ```
+      1337 
+      1338  Change fields of every matching node; takes the keyword argum
+            ents of `build` (of a
+      1334 -fetch: `ephemeral`).                                         
+      1339 +fetch: `ephemeral` and `store`).                             
+      1340 
+      1341  The pattern is matched when the graph is written, so nodes de
+            clared later are included.
+      1342  A pattern that matches nothing is an error. As for `Node.set`
+            , changing a field that is
+
+● Before committing, I'll check the CLI for anything else that only asks builds
+  about placement (pruned clones, store roots):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The remaining sites are about builds only. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Fetches now accept store, so a download can go into any of the project's
+  stores, the same way a build's outputs can. It's committed with jj as
+  00a6a098.
+
+  xin.fetch("raw", url=…, store=lab)
+  raw.set(store="lab")
+  xin.tree["downloads/*"].set(store="lab")
+
+  Decision for you: defaults.meta.store (the store declared with default=True)
+  now applies to fetches too, not just builds. I did this because a project with
+  a default store usually wants its big data there. In such a project, fetches
+  that haven't been downloaded yet will go to that store; ones already
+  downloaded stay where they are. If you'd rather fetches ignore the default and
+  need an explicit store=, it's a one-line change.
+
+  How it works:
+  - Downloads: a placed fetch is downloaded into its target store and recorded
+    there. The download log and record stay in the project store, which gets a
+    link to the download, the same as for a placed build. Downloads from a
+    remote, and re-downloads of an ephemeral fetch that GC deleted, also go to
+    the target store.
+  - Build output: says where it went, e.g. fetched src … (downloaded into store 
+    lab, pinned in xin.lock; …). The next build shows (from store lab; …).
+  - xin check --include fetches: downloads a placed fetch again into its store
+    and compares it with what that store recorded. --exclude placed leaves it
+    out.
+  - xin store locations verify / makeitso: now report and move misplaced fetches
+    as well as builds.
+
+  Fixed along the way: changing only ephemeral or store on a fetch was treated
+  as a recipe change. That came from my first change in this session. Now only
+  changes to the download itself count.
+
+  Tests:
+  - placed_fetches: the download lands in lab, is found there on the next build,
+    passes xin check, and locations moves it home once the graph wants it in
+    the project store.
+  - fetch_hints: store= from Python (a store object, a store's name, or the name
+    of the project store itself), and through set.
+
+  cargo nextest run passes (357 of 357) and clippy gives no warnings. I updated
+  D-43 in design.md and graph-format.md, and regenerated python-api.md.
+
+✻ Baked for 5m 23s · done 11:04 AM

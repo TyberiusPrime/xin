@@ -148,19 +148,36 @@ pub(super) fn eval_leaf(
                 Err(e) => failed(e.to_string()),
             }
         }
-        Node::Fetch { spec, .. } => {
-            if let Some(found) = from_remotes(cx, lock, spec)? {
+        Node::Fetch { spec, store, .. } => {
+            // Placement (D-43): a download goes to an attached store.
+            let target = match cx.target(store.as_deref()) {
+                Ok(s) => s,
+                Err(why) => return failed(why),
+            };
+            if let Some(found) = from_remotes(cx, lock, spec, target, store)? {
                 return Ok(found);
             }
-            match xin_sandbox::fetch_from(cx.store, cx.attached, lock, spec, Some(id)) {
+            match xin_sandbox::fetch::fetch_into(
+                cx.store,
+                target,
+                cx.attached,
+                lock,
+                spec,
+                Some(id),
+            ) {
                 Ok(f) => Ok((
                     Status::Fetched {
                         oh: f.oh,
                         ih: f.ih,
+                        // Glued in from an attached store: its bytes are there. Downloaded:
+                        // where it is placed. Found here: here.
+                        into: match (&f.from, &f.how) {
+                            (Some(from), _) => Some(from.clone()),
+                            (None, xin_sandbox::fetch::How::Cached) => None,
+                            (None, _) => store.clone(),
+                        },
                         how: f.how,
                         pin: f.pin,
-                        // Glued in from an attached store: its bytes are there.
-                        into: f.from.clone(),
                         from: f.from,
                     },
                     out(Ref::Object(f.oh)),
@@ -467,6 +484,8 @@ fn from_remotes(
     cx: &Context,
     lock: &LockFile,
     spec: &xin_sandbox::fetch::FetchSpec,
+    target: &Store,
+    place: &Option<String>,
 ) -> Result<Option<super::Settled>, Report<EvalError>> {
     if cx.remotes.is_empty() {
         return Ok(None);
@@ -502,7 +521,8 @@ fn from_remotes(
         if mine.is_some_and(|m| m != oh) {
             continue;
         }
-        match remote.fetch_closure(cx.store, oh) {
+        // Downloaded where it is placed (D-43), and claimed there.
+        match remote.fetch_closure(target, oh) {
             Ok(_) => {}
             Err(e) if matches!(e.current_context(), xin_remote::FetchError::Store(_)) => {
                 return Err(passed_as::<StoreError, _, _>(e));
@@ -510,8 +530,12 @@ fn from_remotes(
             // The next remote, else upstream.
             Err(_) => continue,
         }
-        cx.store.put_recipe(&spec.identity(&pin)).pass()?;
-        cx.store
+        if place.is_some() && !cx.store.glue_closure(target, &[oh]).pass()? {
+            // Its GC took it as it came: the next remote, else upstream.
+            continue;
+        }
+        target.put_recipe(&spec.identity(&pin)).pass()?;
+        target
             .claim(&ih, &[("out".to_owned(), oh)].into(), None)
             .pass()?;
         return Ok(Some((
@@ -521,7 +545,7 @@ fn from_remotes(
                 how: xin_sandbox::fetch::How::Cached,
                 pin,
                 from: Some(remote.name().to_owned()),
-                into: None,
+                into: place.clone(),
             },
             out(Ref::Object(oh)),
         )));
