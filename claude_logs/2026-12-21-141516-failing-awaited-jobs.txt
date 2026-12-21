@@ -1,0 +1,2123 @@
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   /project
+
+
+❯ I have an interesting bug. I have a job (A) that I await read_text(), and     
+  another job (B) that constructs it's fetch url from that result. Now I        
+  changed A: a to print something, b it's no longer returning something         
+  sensible (got an additional newline), so (B) now has an invalid id. Now, 'xin 
+  job log show A' still shows me the original A, not the changed one.           
+  Presumably because we never got to writing the 2nd snapshot...                
+  same behaviour if I change A to fail, I still can't get to it's stdout        
+
+● I'll start by looking at how job log show finds its log, and where logs get
+  written relative to snapshots.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● find resolves a job id through the snapshots (snapshot::latest_job). Let me
+  check what a build writes when the graph program fails mid-way (after A ran
+  but B's construction blew up).
+
+  Searched for 2 patterns, ran 1 shell command (ctrl+o to expand)
+
+● The key is D-139/D-145: jobs built for the graph program while it runs are
+  recorded only in the snapshot of the graph the program eventually writes. Let
+  me see what happens when the program fails.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Confirmed the mechanism. Let me check Rounds and what the design says about
+  program builds when the program fails.
+
+  Searched for 1 pattern, ran 4 shell commands (ctrl+o to expand)
+
+● I found the cause. It's not a lost write. It's a gap that D-145 decided on
+  purpose, and it fits what you saw:
+
+  ▎ No snapshot, no record: a program that fails or is stopped writes no graph 
+  ▎ and so no snapshot, as before; its jobs' runs are in x/.
+
+  What happens:
+
+  1. While xinfile.py runs, await A.read_text() builds A through Rounds
+     (xin-cli/src/build.rs:160). The new A runs, and its run record and log are
+     written to x/<new ih>/ as usual.
+  2. What those builds settled waits in Rounds::built. It only goes into history
+     through hand_builds_to(snap), and that runs after the program has written
+     its graph and snapshot::begin has been called (build.rs:653-667).
+  3. B's URL is invalid, so the program fails. load(...) returns an error and
+     run exits at Err(e) => return Err(e.error) (build.rs:600). No snapshot is
+     written, and the program's builds are dropped.
+  4. xin job log A resolves the job id with snapshot::latest_job
+     (xin-cli/src/log.rs:56). That walks the snapshots, finds the last
+     successful build, and gets the old A's ih, so you see the old log.
+
+  The failing-A case works the same way: the failed run sits in x/ (and xin 
+  failed list), but no snapshot ties the id A to it. Right now the only way to
+  reach it by name is xin job log ih_<prefix>, and a quiet build line for a read
+  doesn't print that ih.
+
+  Ways to fix it:
+
+  1. A failed program run still writes a snapshot (my recommendation). It would
+     use the last graph the program handed over for reads (the graph so far,
+     which always contains A), with the read export as its target. Its result
+     would record the program's builds plus the program's error. Then job log,
+     show, history and snapshot list all just work, and D-53 holds ("every job
+     knows where it comes from"). This reverses the "no snapshot, no record"
+     bullet of D-145. HEAD would move to a partial graph, and xin watch would
+     write one of these for each failed run.
+  2. A separate record of the last program run. This is not a snapshot: a small
+     per-project file mapping job id to ih, which job log, show and history
+     check before the history when it's newer. It's smaller, but it's a second
+     history with its own rules.
+  3. A hint only. When the program fails, print xin job log ih_… for each job
+     its reads built (or that failed). It's very little code, but xin job log A
+     itself still shows the stale run.
+
+  Which one do you want? If it's 1, I'll record it as a new D-n that refines
+  D-145, implement it, add a test (one program run that reads a job, then
+  fails), and regenerate the reference pages if any output changes.
+
+✻ Brewed for 58s · done 1:29 PM
+
+❯ I think it's enough if we adjust the error output: from                       
+  FAILED    ensembl/Homo_sapiens/115/assembly                                   
+            exit code 127                                                       
+            time-till-failure: 0.0s                                             
+            stderr: all 1 line(s)                                               
+            │ /etc/xin/script: line 3: aoeu: command not found                  
+            stdout: 2 line(s): "xin job log 'ensembl/Homo_sapiens/115/assembly' 
+  --stdout"                                                                     
+            outputs: .xin/store/failed/6b8516f4/1797856041-3e54aa39/            
+            script: "xin job show 'ensembl/Homo_sapiens/115/assembly'"          
+            inspect: "xin job enter 'ensembl/Homo_sapiens/115/assembly'"        
+  to                                                                            
+  FAILED    ensembl/Homo_sapiens/115/assembly (ih_<hash>)                       
+            exit code 127                                                       
+            time-till-failure: 0.0s                                             
+            stderr: all 1 line(s)                                               
+            │ /etc/xin/script: line 3: aoeu: command not found                  
+            stdout: 2 line(s): "xin job log 'ih_<hash>' --stdout"               
+            outputs: .xin/store/failed/6b8516f4/1797856041-3e54aa39/            
+            script: "xin job show 'ih_<hash>'"                                  
+            inspect: "xin job enter 'ih_<hash>'"                                
+  (technically the outputs were already hidden in the outputs line, but it's    
+  still very confusing if the job log we mention isn't the job log the command  
+  gives afterwards                                                              
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The failed job's ih is available, so before switching I'll confirm that job
+  show, job enter and job log each accept an ih_ value for a job with no
+  snapshot, which is the program-failure case. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● job enter goes through resolve_attempt and job log reads x/ directly, but job 
+  show fails in the program-failure case because job_of_ih needs a snapshot that
+  doesn't exist there. I'm checking what show needs. · summary
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● show depends on a snapshot entry for its producers, graph, declaration site
+  and state, so I'm checking whether an execution record alone (job id, state,
+  snapshot) can serve as a fallback for job show ih_…. · summary
+
+  Searched for 4 patterns, ran 1 shell command (ctrl+o to expand)
+
+● Execution records store job_id and sometimes a snapshot, so job show can fall
+  back to the latest run record when no snapshot matches; I'm checking how much
+  of show depends on the snapshot. · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● I'm adding a hash-based header for failed runs and a fallback so xin job show 
+  ih_… works when no snapshot exists. Next I'll check the other callers of
+  job_of_path and the Block helper. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now the edit to the FAILED block:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  19:use xin_store::{Oh, Pass, Report, Snap, Store};
+  ⎿  Updated xin/xin-cli/src/build.rs +17 -8
+      1230              } => self.failed(
+      1231                  id,
+      1232                  why,
+      1233 -                ih.is_some(),                                
+      1233 +                ih.as_ref(),                                 
+      1234                  kept.as_deref(),
+      1235                  record.as_deref(),
+      1236                  *wall,
+     ...
+      1257      }
+      1258 
+      1259      /// The `FAILED` block of a job: the error under the job 
+            id, how long it ran, where it was
+      1260 -    /// declared, the end of its stderr, its stdout, then whe
+           -re to look further. `ran`: it has                            
+      1261 -    /// an ih (without one nothing ran: a nix node, an input 
+           -that failed to resolve, and the                              
+      1262 -    /// error is all there is).                              
+      1260 +    /// declared, the end of its stderr, its stdout, then whe
+           +re to look further. `ih`: what ran                           
+      1261 +    /// (without one nothing ran: a nix node, an input that f
+           +ailed to resolve, and the error is                           
+      1262 +    /// all there is).                                       
+      1263      fn failed(
+      1264          &self,
+      1265          id: &str,
+      1266          why: &str,
+      1267 -        ran: bool,                                           
+      1267 +        ih: Option<&Ih>,                                     
+      1268          kept: Option<&str>,
+      1269          record: Option<&str>,
+      1270          wall: std::time::Duration,
+      1271      ) -> String {
+      1272 -        // D-78: each command in double quotes, the job id sh
+           -ell-quoted in it.                                            
+      1273 -        let q = xin_graph::shell_word(id);                   
+      1274 -        let mut b = Block::new("FAILED", id);                
+      1272 +        let ran = ih.is_some();                              
+      1273 +        // D-78: each command in double quotes. They name the
+           + run by its ih, not the job id                               
+      1274 +        // (D-153): a job built for the program's reads befor
+           +e the program failed is in no                                
+      1275 +        // snapshot, and the job id would find an older run. 
+      1276 +        let (q, head) = match ih {                           
+      1277 +            Some(ih) => {                                    
+      1278 +                let at = format!("ih_{}", short(ih));        
+      1279 +                (at.clone(), format!("{id} ({at})"))         
+      1280 +            }                                                
+      1281 +            None => (xin_graph::shell_word(id), id.to_owned()
+           +),                                                           
+     … +5 lines (ctrl+o to expand)
+
+● Bash(sed -i '19s/use xin_store::{Oh, Pass, Report, Snap, Store};/use
+      xin_store::{Ih, Oh, Pass, Report, Snap, Store};/' xin-cli/src/build.rs &&
+      grep -n "D-153" ../doc…)
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -1
+      16  use xin_graph::results::Live;
+      17  use xin_graph::snapshot::ProgramBuilds;
+      18  use xin_graph::{Evaluation, Graph, Status};
+      19 -use xin_store::{Oh, Pass, Report, Snap, Store};                
+      19 +use xin_store::{Ih, Oh, Pass, Report, Snap, Store};            
+      20 
+      21  use crate::context::{Ctx, LOCK, refresh_roots};
+      22  use crate::error::Wrap;
+
+● That builds. Now the job show ih_… fallback. Here is the History arm, which
+  also matches on PathIs:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll add a PathIs::Run variant for an ih that has runs but no snapshot. show
+  turns into show_entry with Option<&Snap>, and job history gets a clear error
+  for this case.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/log.rs'…)
+  ⎿  error[E0308]: mismatched types
+        --> xin-cli/src/job.rs:767:19
+         |
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/log.rs +8 -1
+      241      Job { job: String, snap: Snap },
+      242      /// One of a snapshot's own objects, not a job's output.
+      243      Snapshot(SnapshotPart),
+      244 +    /// A job that ran but that no snapshot has (D-153): built
+          + for the graph program's reads                                
+      245 +    /// before the program failed or was stopped. Its runs are
+          + all there is.                                                
+      246 +    Run(Ih),                                                  
+      247  }
+      248 
+      249  /// For commands that take a job id: when `what` is not a job 
+           of the history (nor a glob) but a
+     ...
+      302      ))
+      303  }
+      304 
+      302 -/// The job with ih `ih`, as the latest snapshot that has it r
+          -ecords it.                                                    
+      305 +/// The job with ih `ih`, as the latest snapshot that has it r
+          +ecords it; a job no snapshot has                              
+      306 +/// when it only has runs (D-153).                            
+      307  fn job_of_ih(store: &Store, what: &str, ih: &Ih) -> Res<PathIs
+           > {
+      308      let mut seen = std::collections::BTreeSet::new();
+      309      for e in store.history().pass()?.iter().rev() {
+     ...
+      324              }
+      325          }
+      326      }
+      327 +    if !store.exec_records(ih).pass()?.is_empty() {           
+      328 +        return Ok(PathIs::Run(*ih));                          
+      329 +    }                                                         
+      330      Err(err!(
+      331          "{what} is job ih_{}, but no snapshot in the history h
+           as it (`xin job log {what}` shows its runs)",
+      332          short(ih)
+  ⎿  Updated xin/xin-cli/src/job.rs +79 -15
+      152                      eprintln!("{job}: job {id}");
+      153                      (id, Some(snap))
+      154                  }
+      155 +                // A run no snapshot has (D-153): as its lates
+          +t run record has it.                                          
+      156 +                Some(log::PathIs::Run(ih)) => {               
+      157 +                    show_run(&s, &ih, how)?;                  
+      158 +                    return Ok(ExitCode::SUCCESS);             
+      159 +                }                                             
+      160                  // Not a job's: what it is, in a job's place.
+      161                  Some(log::PathIs::Snapshot(part)) => {
+      162                      match how {
+     ...
+      233                      print_lines(&part.lines(&s));
+      234                      return Ok(ExitCode::SUCCESS);
+      235                  }
+      236 +                Some(log::PathIs::Run(ih)) => {               
+      237 +                    return Err(err!(                          
+      238 +                        "{job} is job ih_{}, which ran but is 
+          +in no snapshot (built for the graph \                         
+      239 +                         program's reads before it failed?): `
+          +xin job log {job}` shows its runs",                           
+      240 +                        crate::format::short(&ih)             
+      241 +                    ));                                       
+      242 +                }                                             
+      243                  None => job,
+      244              };
+      245              snapshot::history(&s, Some(&job), limit)?;
+     ...
+      454  }
+      455 
+      456  /// The `state` line: the state, why, the snapshot, and whethe
+           r the job is ephemeral.
+      445 -fn state_line(j: &Entry, snap: &Snap, ephemeral: bool) {      
+      457 +fn state_line(j: &Entry, snap: Option<&Snap>, ephemeral: bool)
+          + {                                                            
+      458      let why = s(j, "why").lines().next().unwrap_or("");
+      459      println!(
+      448 -        "state    {}{}  (snapshot {}{})",                     
+      460 +        "state    {}{}  ({}{})",                              
+      461          s(j, "state"),
+      462          if why.is_empty() {
+      463              String::new()
+      464          } else {
+      465              format!(": {why}")
+      466          },
+      455 -        snap8(snap),                                          
+     … +113 lines (ctrl+o to expand)
+
+● Bash(sed -i '767s/state_line(j, snap, ephemeral)/state_line(j, Some(snap),
+      ephemeral)/' xin-cli/src/job.rs && sed -n 765,768p xin-cli/src/job.rs &&
+      grep -n "^use cra…)
+  ⎿      }
+         println!("job      {job}");
+         state_line(j, Some(snap), ephemeral);
+     … +5 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/job.rs +1 -1
+      764          return Ok(());
+      765      }
+      766      println!("job      {job}");
+      767 -    state_line(j, snap, ephemeral);                           
+      767 +    state_line(j, Some(snap), ephemeral);                     
+      768      let mut col = Column::new();
+      769      let trace = declared.iter().map(String::as_str).collect::<
+           Vec<_>>();
+      770      for l in xin_graph::format::trace_lines(&trace) {
+
+● Bash(sed -i '6s/use crate::error::Wrap;/use crate::error::{Context, Wrap};/'
+      xin-cli/src/job.rs && cargo build -p xin-cli 2>&1 | grep -E
+      "^(error|warning)" -A9 | hea…)
+  ⎿  Updated xin/xin-cli/src/job.rs +1 -1
+      3  //! `snapshot.rs`.)
+      4 
+      5  use crate::err;
+      6 -use crate::error::Wrap;                                         
+      6 +use crate::error::{Context, Wrap};                              
+      7  use std::collections::BTreeMap;
+      8  use std::path::{Path, PathBuf};
+      9  use std::process::ExitCode;
+
+● It builds. Next, the tests that check the FAILED block text:
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I'll update failed.rs for the new header and hints, and have it run the
+  printed commands. Then I'll add a test for your exact case. Let me find the
+  existing tests for a program's reads.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now I'll update the existing test and add the new one:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/failed.rs'…)
+  ⎿          ),
+         )
+         .unwrap();
+     … +65 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/failed.rs +18 -6
+      33          ),
+      34          "{out}"
+      35      );
+      36 -    // The end of a long one, saying it is the end and how to s
+         -ee all of it.                                                  
+      37 -    let long = &out[out.find("FAILED    long").expect(&out)..];
+      36 +    // The end of a long one, saying it is the end and how to s
+         +ee all of it. The run is named                                 
+      37 +    // by its ih, after the job id and in each command (D-153).
+      38 +    let long = &out[out.find("FAILED    long (ih_").expect(&out
+         +)..];                                                          
+      39 +    let ih = &long["FAILED    long (".len()..][..15];          
+      40      assert!(
+      39 -        long.contains(                                         
+      40 -            "stderr: last 10 of 30 lines; all: \"xin job log 'l
+         -ong' --stderr\"\n          │ 21\n"                             
+      41 -        ),                                                     
+      41 +        long.contains(&format!(                                
+      42 +            "stderr: last 10 of 30 lines; all: \"xin job log {i
+         +h} --stderr\"\n          │ 21\n"                               
+      43 +        )),                                                    
+      44          "{out}"
+      45      );
+      46 +    let o = xin(dir, &["job", "log", ih, "--stderr"]);         
+      47 +    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count
+         +(), 30, "{}", text(&o));                                       
+      48 +    let o = xin(dir, &["job", "show", ih]);                    
+      49 +    assert!(                                                   
+      50 +        o.status.success() && text(&o).contains("job      long\
+         +n"),                                                           
+      51 +        "{}",                                                  
+      52 +        text(&o)                                               
+      53 +    );                                                         
+      54      assert!(long.contains("│ 30\n") && !long.contains("│ 20\n")
+          , "{out}");
+      55      // A job id that is almost one: the commands name the ones 
+          it may have meant.
+      56      for cmd in [
+     ...
+      74      );
+      75      // Each command on a line of its own, under the job id.
+      76      assert!(
+      67 -        long.contains("\n          script: \"xin job show 'long
+         -'\"\n          inspect: \"xin job enter 'long'\"\n"),          
+      77 +        long.contains(&format!(                                
+      78 +            "\n          script: \"xin job show {ih}\"\n       
+         +   inspect: \"xin job enter {ih}\"\n"                          
+      79 +        )),                                                    
+      80          "{out}"
+      81      );
+      82  }
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin-cli)
+         Finished `test` profile [unoptimized + debuginfo] target(s) in 2.1
+     9s
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +80
+      2079      );
+      2080  }
+      2081 
+      2082 +/// A job built for a read fails, and so does the program: no
+           + snapshot records that run (D-145),                          
+      2083 +/// so the `FAILED` block names it by its ih, which the comma
+           +nds it gives take (D-153). The job                           
+      2084 +/// id would find the earlier run, the one the last snapshot 
+           +has.                                                         
+      2085 +#[test]                                                      
+      2086 +fn a_failed_read_names_its_run_by_ih() {                     
+      2087 +    if !sandbox_tests() {                                    
+      2088 +        return;                                              
+      2089 +    }                                                        
+      2090 +    let tmp = tempfile::tempdir().unwrap();                  
+      2091 +    let dir = tmp.path().join("p");                          
+      2092 +    fs::create_dir(&dir).unwrap();                           
+      2093 +    busybox_base(&dir);                                      
+      2094 +    let program = |script: &str| {                           
+      2095 +        fs::write(                                           
+      2096 +            dir.join("xinfile.py"),                          
+      2097 +            format!(                                         
+      2098 +                r#"import xin                                
+      2099 +                                                             
+      2100 +sh = xin.with_base(xin.ingest("base"))                       
+      2101 +a = sh.build("a", script="{script}")                         
+      2102 +                                                             
+      2103 +                                                             
+      2104 +async def main() -> None:                                    
+      2105 +    xin.literal("note", await xin.read_text(a, "out.txt"), ex
+           +port=True)                                                   
+      2106 +"#                                                           
+      2107 +            ),                                               
+      2108 +        )                                                    
+      2109 +        .unwrap();                                           
+      2110 +    };                                                       
+      2111 +    program("echo first; echo 1 > out.txt");                 
+      2112 +    let o = xin(&dir, &["build"]);                           
+      2113 +    assert!(o.status.success(), "{}", text(&o));             
+      2114 +    program("echo second; exit 1");                          
+      2115 +    let o = xin(&dir, &["build"]);                           
+      2116 +    let out = text(&o);                                      
+      2117 +    assert!(!o.status.success(), "{out}");                   
+      2118 +    let failed = &out[out.find("FAILED    a (ih_").expect(&ou
+           +t)..];                                                       
+     … +46 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/job.rs +8 -2
+      858      let ok = s(r, "status") == "ok";
+      859      let mut j = Entry::from([
+      860          ("ih".to_owned(), Value::id(*ih)),
+      861 -        ("state".to_owned(), Value::str(if ok { "built" } else
+          - { "failed" })),                                              
+      861 +        (                                                     
+      862 +            "state".to_owned(),                               
+      863 +            Value::str(if ok { "built" } else { "failed" }),  
+      864 +        ),                                                    
+      865      ]);
+      866      if !ok {
+      867          let why = match r.get("detail") {
+     ...
+      934          if !s(j, "why").is_empty() {
+      935              put("why", Value::str(s(j, "why")));
+      936          }
+      934 -        put("snapshot", snap.map_or(Value::Null, |s| Value::st
+          -r(s.to_string())));                                           
+      937 +        put(                                                  
+      938 +            "snapshot",                                       
+      939 +            snap.map_or(Value::Null, |s| Value::str(s.to_strin
+          +g())),                                                        
+      940 +        );                                                    
+      941          put("declared", strs(&declared));
+      942          put("exports", strs(&exports));
+      943          put("ephemeral", Value::Bool(ephemeral));
+  ⎿  Updated xin/xin-cli/tests/failed.rs +6 -1
+      44          "{out}"
+      45      );
+      46      let o = xin(dir, &["job", "log", ih, "--stderr"]);
+      47 -    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count
+         -(), 30, "{}", text(&o));                                       
+      47 +    assert_eq!(                                                
+      48 +        String::from_utf8_lossy(&o.stdout).lines().count(),    
+      49 +        30,                                                    
+      50 +        "{}",                                                  
+      51 +        text(&o)                                               
+      52 +    );                                                         
+      53      let o = xin(dir, &["job", "show", ih]);
+      54      assert!(
+      55          o.status.success() && text(&o).contains("job      long\
+          n"),
+
+● That passed in 0.57s, which is too fast for a sandbox test. Let me check
+  whether the sandbox tests are skipping here:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The sandbox is available, so the test really ran. The filter applied to both
+  binaries, though, so failed.rs didn't run. Running it now:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both pass. Next, the docs: a new D-153, a pointer from D-145, and any user
+  docs that show the old FAILED block.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The kept attempt's directory (failed/2fc9a945/) starts with the ih, so the doc
+  examples can use a matching ih_2fc9a945…:
+
+● Bash(python3 - <<'EOF'
+      for p in ["docs/content/how-to/debug-failed-job.md","docs/content/tutorial
+      s/history-and-failures.md"]:…)
+  ⎿  $ xin job log report            # stdout, then stderr, of the latest r
+     un
+     $ xin job log report --stderr   # only stderr, no header: for piping
+     … +28 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +3 -3
+       9  commands to go further:
+      10 
+      11  ```text
+      12 -FAILED    report                                               
+      12 +FAILED    report (ih_2fc9a945c41e)                             
+      13            exit code 1
+      14            time-till-failure: 0.1s
+      15            trace: xinfile.py:30
+     ...
+      17            │ cat: ../../08/088e2facb9ee…/size.tsv: No such file
+          or directory
+      18            stdout: (empty)
+      19            outputs: .xin/store/failed/2fc9a945/1797101951-8d5536
+          95/
+      20 -          script: "xin job show 'report'"                      
+      21 -          inspect: "xin job enter 'report'"                    
+      20 +          script: "xin job show ih_2fc9a945c41e"               
+      21 +          inspect: "xin job enter ih_2fc9a945c41e"             
+      22  ```
+      23 
+      24  Jobs that need its output are *skipped*; everything else is sti
+          ll built. The results that
+  ⎿  Updated docs/content/tutorials/history-and-failures.md +3 -3
+      111  nix       tools/base  /nix/store/658yx7hcmhshn6ip6c9cgfxfj9fiy
+           3zq-base (Pinned)
+      112  cached    means  e29be97667bb
+      113  cached    sizes  088e2facb9ee
+      114 -FAILED    report                                              
+      114 +FAILED    report (ih_2fc9a945c41e)                            
+      115            exit code 1
+      116            time-till-failure: 0.1s
+      117            trace: xinfile.py:30
+     ...
+      119            │ cat: ../../08/088e2facb9ee…/size.tsv: No such file
+            or directory
+      120            stdout: (empty)
+      121            outputs: .xin/store/failed/2fc9a945/1797101951-8d553
+           695/
+      122 -          script: "xin job show 'report'"                     
+      123 -          inspect: "xin job enter 'report'"                   
+      122 +          script: "xin job show ih_2fc9a945c41e"              
+      123 +          inspect: "xin job enter ih_2fc9a945c41e"            
+      124  --- graph done: ✘ 5 nodes (1 failed) in 0.4s; snapshot e45bcce
+           e
+      125      results-partial/: 0 of 1 entries; left out:
+      126        report: failed
+
+● Bash(python3 - <<'EOF'
+      p="docs/content/how-to/debug-failed-job.md"…)
+  ⎿  4351:**D-153. A `FAILED` block names the run by its ih** (implemented:
+      `Progress::failed` in
+     4617:  no graph and so no snapshot, as before; its jobs' runs are in `
+     x/` (D-153: the `FAILED` block
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +6
+      21            inspect: "xin job enter ih_2fc9a945c41e"
+      22  ```
+      23 
+      24 +The commands name the run by its ih, not by the job id: the job
+         + id finds the job as the latest                                
+      25 +snapshot has it, and a job built for a read of the graph progra
+         +m (`await xin.read_text(…)`)                                   
+      26 +whose failure stops the program is in no snapshot. There `xin j
+         +ob log report` would show an                                   
+      27 +earlier run; `xin job log`, `show` and `enter` take the ih (or 
+         +any prefix of 4 or more hex                                    
+      28 +digits) and find this one.                                     
+      29 +                                                               
+      30  Jobs that need its output are *skipped*; everything else is sti
+          ll built. The results that
+      31  could be made are in `results-partial/`; `results/` keeps the l
+          ast complete ones.
+      32 
+  ⎿  Updated docs/design.md +23 -1
+      4348  - ~~Q-24~~ Placed results are rooted before they are glued, a
+            nd a root is refreshed under a lock
+      4349    glueing takes too (D-152).
+      4350 
+      4351 +**D-153. A `FAILED` block names the run by its ih** (implemen
+           +ted: `Progress::failed` in                                   
+      4352 +`xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`
+           +, `show_run` in                                              
+      4353 +`xin-cli/src/job.rs`; the tests `a_failed_job_shows_the_end_o
+           +f_its_stderr`,                                               
+      4354 +`a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A 
+           +job built for a read of the                                  
+      4355 +graph program (`await xin.read_text(a)`) can fail, or give wh
+           +at makes the program fail (a URL                             
+      4356 +built from its output). Then the program writes no graph and 
+           +no snapshot (D-145), and                                     
+      4357 +`xin job log a` resolves the job id through the snapshots: it
+           + shows the run the last good                                 
+      4358 +build had, not the one the `FAILED` block was about.         
+      4359 +- **The header is `<job id> (ih_<12 hex>)`, and its commands 
+           +take the ih:** `xin job log                                  
+      4360 +  ih_… --stdout`/`--stderr`, `xin job show ih_…`, `xin job en
+           +ter ih_…`. Each finds exactly the                            
+      4361 +  run that failed, in a snapshot or not. A block without an i
+           +h (nothing ran: a nix node, an                               
+      4362 +  input that failed to resolve) keeps the job id.            
+      4363 +- **`xin job show ih_…` of a run no snapshot has** shows it f
+           +rom its latest run record: the job                           
+      4364 +  id, `failed: <status>` or `built`, its outputs and kept att
+           +empt; state says `in no snapshot:                            
+      4365 +  built for the graph program's reads`, and there is no trace
+           +, exports or producers of its                                
+      4366 +  inputs (they come from a snapshot's graph). `--json` has `"
+           +snapshot": null`. `xin job                                   
+      4367 +  history ih_…` says it is in no snapshot and points at `xin 
+           +job log`.                                                    
+      4368 +- **Not done:** writing a snapshot for a program that failed,
+           + so the job id would find the run.                           
+      4369 +  A partial graph would become HEAD, with views and GC to mat
+           +ch; the ih is enough to look at                              
+      4370 +  what failed.                                               
+      4371 +                                                             
+      4372  **D-138. `xin store attach` repairs the result views** (imple
+            mented: `repair_views` in
+      4373  `xin-graph/src/results.rs`, called by `attach` in `xin-cli/sr
+            c/store/mod.rs`; refines D-42, D-60,
+      4374  D-73). View links are relative between canonical paths, so th
+            ose that lead out of the project
+     ...
+      4614  - **Every run of the program starts afresh** (`xin watch`, an
+            d `xin build` waiting for a broken
+      4615    program): what an earlier run's reads built goes to no snap
+            shot.
+      4616  - **No snapshot, no record:** a program that fails or is stop
+            ped (Ctrl-C while it runs) writes
+      4596 -  no graph and so no snapshot, as before; its jobs' runs are 
+           -in `x/`. Ctrl-C once the program is                          
+      4617 +  no graph and so no snapshot, as before; its jobs' runs are 
+           +in `x/` (D-153: the `FAILED` block                           
+      4618 +  names them by ih). Ctrl-C once the program is              
+      4619    done stops the build, whose snapshot records them as above.
+      4620  - `xin job show` and `xin job history` take what `xin job log
+            ` takes: a path into the store,
+      4621    `oh_…`, `ih_…` or a bare hex prefix (one that matches nothi
+            ng is taken as a job id). `job
+
+● Now the full checks:
+
+● Bash(cd /project/xin && cargo fmt && cargo clippy --all-targets 2>&1 | grep -E
+      "^(warning|error)" -A6 | head -30; cargo nextest run 2>&1 | tail -15)
+  ⎿          PASS [   1.796s] (354/366) xin-sandbox::build deadlock_is_kill
+     ed
+             PASS [   2.828s] (355/366) xin-graph::graph references_are_pin
+     … +16 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2785,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3030,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3152,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2623,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2465,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2959,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3182,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2444,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3214,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● 366 passed, clippy clean. Next, the generated reference pages (the CLI help
+  didn't change, so this should be a no-op):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The reference pages came out unchanged. But
+  xin-graph/src/.format.rs.pending-snap changed, and I didn't touch it on
+  purpose. Let me look:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That's insta bookkeeping from the test run. The file is already tracked, so
+  I'll restore it rather than commit the noise. Then I'll commit with jj:
+
+● Bash(jj restore xin/xin-graph/src/.format.rs.pending-snap 2>&1 | grep -v
+      "config" ; jj commit -m "A FAILED block names the run by its ih; job show
+      takes a run no sna…)
+  ⎿  Working copy  (@) now at: xqkonqpm 0007e278 (no description set)
+     Parent commit (@-)      : pnxmlsnz f59ae40a Placed results are rooted
+     before they are glued; roots refresh under a lock (D-152)
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2785,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3030,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3117,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3152,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2623,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2465,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2959,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3182,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2444,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3214,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"024e71dd-56f4-401b-b897-235ea78ac06d","line":3077,"n
+         -ew":null,"old":null}                                           
+
+● The FAILED block now names the run by its ih, and each command in it finds
+  that exact run. Committed as xqkonqpm and recorded as D-153. All 366 tests
+  pass and clippy is clean.
+
+  FAILED    ensembl/Homo_sapiens/115/assembly (ih_6b8516f4xxxx)
+            …
+            stdout: 2 line(s): "xin job log ih_6b8516f4xxxx --stdout"
+            script: "xin job show ih_6b8516f4xxxx"
+            inspect: "xin job enter ih_6b8516f4xxxx"
+
+  xin job log ih_… and xin job enter ih_… already worked for a run that no
+  snapshot records. xin job show ih_… did not: it looks the ih up in the
+  snapshots, so the new script: hint would have failed in your exact case. So I
+  changed that too:
+
+  - job show: for a run no snapshot has, it now shows the latest run record
+    instead: job id, failed: exit 127, the script, outputs and the kept attempt.
+    The state line ends with (in no snapshot: built for the graph program's 
+    reads). It has no trace, exports or "made by" for the inputs, because those
+    come from a snapshot's graph. In --json, snapshot is null.
+  - job history ih_…: for such a run, it says the run is in no snapshot and
+    points to xin job log.
+
+  Tests: a_failed_read_names_its_run_by_ih in xin-cli/tests/program.rs is your
+  scenario. A good build is followed by a read whose job fails, which stops the
+  program. The test checks that job log ih_… --stdout gives the new output while
+  job log a still gives the old one, and that job show works. failed.rs now
+  checks the new header and runs the printed commands.
+
+  Docs: I added D-153 (with a pointer from D-145) and updated the FAILED
+  examples in the how-to and the tutorial. The how-to also gets a short
+  paragraph on why the hints use the ih. The generated reference pages didn't
+  change.
+
+  The first case you described is still open: A builds fine with an unexpected
+  output, and B (or the program) is what fails. A gets no FAILED block, and its
+  built line shows only the output hash, not the ih. So there's still no easy
+  way to see the new A by name. If you want that, adding the ih to the built
+  lines of builds for reads would be a small change.
+
+✻ Worked for 3m 39s · done 1:37 PM
+
+❯ So we do need a snapshot after all?                                           
+
+● Not necessarily. It depends on what you want xin job log A to do.
+
+  If you only need to get to the new run, no snapshot is needed. What's missing
+  is the ih of a read job that built fine, and that's an output change in the
+  same spirit as D-153:
+  - show the ih on the built lines of builds for reads, or
+  - when the program fails, list what its reads built or failed in this run (job
+    id plus ih).
+
+  That's small, and nothing about history changes.
+
+  If xin job log A by name should show the new run, then yes: the link from job
+  id to ih has to be stored somewhere. All the lookups by name (job log, show,
+  history, enter, check) go through the snapshots, so a snapshot is the natural
+  place to store it. A separate "last program run" file would be a second
+  history with its own rules, which is worse.
+
+  As it stands, the remaining problem is a stale answer, not a missing one.
+  After a failed program, xin job log A prints the old run and doesn't say it's
+  old. That misleads, and printing ihs elsewhere doesn't change it.
+
+  A snapshot for a failed program would look like this:
+  - Graph: the last graph the program handed over for reads. It always holds the
+    jobs it read.
+  - Target: the read export.
+  - Result: the program's builds, which finish_with_view can already record,
+    plus a new program_error field.
+  - Results view: no view. results/ keeps the last good build.
+
+  What that costs:
+  - HEAD becomes a partial graph. Anything that treats HEAD's graph as the whole
+    project has to skip these snapshots or handle them: snapshot diff, the GC
+    handling of an older snapshot's target_outputs, the "same output as before"
+    comparison, xin check.
+  - xin watch would write one of these for each failed run of the program.
+  - It replaces D-145's "no snapshot, no record" bullet, and reverses the "not
+    done" bullet I just wrote into D-153.
+
+  In return, every command that takes a job id gives the right answer, and GC
+  keeps A's new output while you look into why B broke.
+
+  I'd do the snapshot, and mark it so that the "is this the whole project?"
+  checks can skip it. The built-line ih alone only fixes the case where you
+  already know to go looking for a hash. Should I go ahead? If so, my first step
+  is to list every place that assumes HEAD's graph is complete.
+
+✻ Worked for 20s · done 1:40 PM
+
+❯ we'd also need gc to ignore such partial snapshots... and what would 'xin job 
+  log show <not-created-in-this-snapshot-due-to-eval-failuer> report...         
+
+● Both points apply, and together they change my recommendation.
+
+  GC. A partial snapshot would hold a graph that isn't the project. It needs its
+  own rule for what it keeps. If it keeps nothing, GC can collect A's new
+  output while you're still looking into why B failed, which removes much of the
+  reason to have the snapshot. If it keeps the outputs of its read jobs, then
+  every snapshot consumer (GC, snapshot diff, check, the "same output as before"
+  comparison, views) needs a "partial" case. Either way, the special case
+  spreads.
+
+  A job C that the failed run never reached. latest_job would walk back past the
+  partial snapshot and find C in the last full build. That answer is
+  technically true, since C hasn't run since. But it's the same kind of answer
+  you complained about for A: the old run, with nothing saying the program has
+  changed since. So the snapshot fixes A and leaves C exactly as misleading as
+  before. The underlying problem is that a lookup by job id can't know what the
+  program would have made of that id this time, because the program never
+  finished. No record can fix that for jobs the program didn't get to.
+
+  So I'd drop the snapshot idea and keep this all in what a build prints, since
+  that's the only place where the new ih is actually known:
+
+  1. built lines of builds for reads show the ih: built  A  oh_…  (ih_…). That
+     covers the case where A built fine but its output broke B.
+  2. When the program fails, list what its reads ran this time, each with a
+     ready command. Something like the program's reads ran: A (ih_…): "xin job 
+     log ih_… --stdout". It sits next to the Python traceback, which is where
+     you'll be looking.
+
+  D-145's "no snapshot, no record" then stays as it is, and D-153 already says
+  why. Should I do 1 and 2?
+
+✻ Churned for 21s · done 1:48 PM
+
+❯ Yeah, that, with the shortend ih_ please.                                     
+
+● I'll start with how Status::Built is printed and where the program's failure
+  gets reported.
+
+  Ran 2 shell commands (ctrl+o to expand)
+● The built line is built  <id>  <outputs>  <time>. For builds for reads I'll
+  make it <id> (ih_…), matching the FAILED header. Now program.rs::load and how
+  its failure is reported:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll put the summary in program::load, where the program's failure surfaces
+  for both xin build and xin watch. Here is what Rounds keeps per job:
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● The narrowest shared point is run_program_loaded, where the summary should
+  print on a program error when rounds is set. I'm checking the error variants
+  next, since Ctrl-C and xin watch saves shouldn't trigger it. · summary
+
+  Searched for 4 patterns (ctrl+o to expand)
+
+● I'll use ---  as a header, like the --- IFD: building … line, with one status
+  line per job that ran. Implementing it now:
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/build.rs'…)
+  ⎿  Updated xin/xin-cli/src/build.rs +43 -1
+      246          *guard(&self.built) = ProgramBuilds::default();
+      247      }
+      248 
+      249 +    /// After the program failed: what its builds ran in this 
+          +run, which no snapshot will have                              
+      250 +    /// (D-145), each with its ih and the command that shows i
+          +ts log (D-153). `None` if nothing ran.                        
+      251 +    pub(crate) fn ran_summary(&self) -> Option<String> {      
+      252 +        let built = guard(&self.built);                       
+      253 +        let ran: Vec<(&str, &str, &Ih)> = built               
+      254 +            .nodes                                            
+      255 +            .iter()                                           
+      256 +            .filter_map(|(id, st)| match st {                 
+      257 +                Status::Built { ih, .. } => Some((id.as_str(),
+          + "built", ih)),                                               
+      258 +                Status::Failed { ih: Some(ih), .. } => Some((i
+          +d.as_str(), "FAILED", ih)),                                   
+      259 +                _ => None,                                    
+      260 +            })                                                
+      261 +            .collect();                                       
+      262 +        if ran.is_empty() {                                   
+      263 +            return None;                                      
+      264 +        }                                                     
+      265 +        let width = ran.iter().map(|(id, ..)| id.len()).max().
+          +unwrap_or(0);                                                 
+      266 +        let mut out = style::header(                          
+      267 +            "--- the graph program failed: no snapshot has wha
+          +t its reads ran; their ih finds them",                        
+      268 +        );                                                    
+      269 +        for (id, state, ih) in ran {                          
+      270 +            let at = format!("ih_{}", short(ih));             
+      271 +            out.push('\n');                                   
+      272 +            out += &style::status(&status(                    
+      273 +                state,                                        
+      274 +                &format!("{id:<width$}  ({at})  \"xin job log 
+          +{at}\""),                                                     
+      275 +            ));                                               
+      276 +        }                                                     
+      277 +        Some(out)                                             
+      278 +    }                                                         
+      279 +                                                              
+      280      /// What was built for the program, for the snapshot `snap
+           `: only jobs of its graph.
+      281      fn builds_for(&self, snap: &Snap, graph: &Graph) -> Option
+           <ProgramBuilds> {
+      282          let mut built = guard(&self.built_for).remove(snap)?;
+     ...
+      435              current: RefCell::new(first.graph.clone()),
+      436              before: RefCell::new(snapshot::Before::new(store))
+           ,
+      437              rounds: None,
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs +9
+      310              ))
+      311          );
+      312      }
+      313 +    // What its reads ran is in no snapshot (D-145): say how t
+          +o find it (D-153). Not when it                                
+      314 +    // was stopped (Ctrl-C, a save under `xin watch`): it didn
+          +'t fail.                                                      
+      315 +    let stopped = crate::interrupt::interrupted() || builds.st
+          +opper.as_ref().is_some_and(|s| s.asked());                    
+      316 +    if r.is_err()                                             
+      317 +        && !stopped                                           
+      318 +        && let Some(summary) = rounds.and_then(build::Rounds::
+          +ran_summary)                                                  
+      319 +    {                                                         
+      320 +        println!("{summary}");                                
+      321 +    }                                                         
+      322      let mut loaded = host.loaded;
+      323      if loaded.is_empty() {
+      324          loaded.insert(
+
+● That builds. Let me confirm that Stopper::asked means "a stop was requested":
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now I'll extend the test with your first case: A builds fine with a new
+  output, then the program raises.
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿          FAIL [   0.204s] (1/1) xin-cli::program a_failed_read_names_it
+     s_run_by_ih
+       stdout ───
+     … +37 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +36 -4
+      2081 
+      2082  /// A job built for a read fails, and so does the program: no
+             snapshot records that run (D-145),
+      2083  /// so the `FAILED` block names it by its ih, which the comma
+            nds it gives take (D-153). The job
+      2084 -/// id would find the earlier run, the one the last snapshot 
+           -has.                                                         
+      2084 +/// id would find the earlier run, the one the last snapshot 
+           +has. A job built for a read names                            
+      2085 +/// its ih too, and a program that fails lists what its reads
+           + ran.                                                        
+      2086  #[test]
+      2087  fn a_failed_read_names_its_run_by_ih() {
+      2088      if !sandbox_tests() {
+     ...
+      2103 
+      2104 
+      2105  async def main() -> None:
+      2105 -    xin.literal("note", await xin.read_text(a, "out.txt"), ex
+           -port=True)                                                   
+      2106 +    got = await xin.read_text(a, "out.txt")                  
+      2107 +    if got != "1\\n":                                        
+      2108 +        raise ValueError("not what b needs: " + repr(got))   
+      2109 +    xin.literal("note", got, export=True)                    
+      2110  "#
+      2111              ),
+      2112          )
+     ...
+      2114      };
+      2115      program("echo first; echo 1 > out.txt");
+      2116      let o = xin(&dir, &["build"]);
+      2113 -    assert!(o.status.success(), "{}", text(&o));             
+      2117 +    let out = text(&o);                                      
+      2118 +    assert!(o.status.success(), "{out}");                    
+      2119 +    // Nothing failed: no list of what the reads ran.        
+      2120 +    assert!(!out.contains("the graph program failed"), "{out}
+           +");                                                          
+      2121 +    // A job that builds but gives what makes the program fai
+           +l: its line and the list name its                            
+      2122 +    // run by ih.                                            
+      2123 +    program("echo other; echo 2 > out.txt");                 
+      2124 +    let o = xin(&dir, &["build"]);                           
+      2125 +    let out = text(&o);                                      
+      2126 +    assert!(                                                 
+      2127 +        !o.status.success() && out.contains("not what b needs
+           +"),                                                          
+      2128 +        "{out}"                                              
+      2129 +    );                                                       
+      2130 +    let line = &out[out.find("built     a (ih_").expect(&out)
+           +..];                                                         
+      2131 +    let ih = &line["built     a (".len()..][..15];           
+      2132 +    assert!(                                                 
+     … +24 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs +2 -1
+      312      }
+      313      // What its reads ran is in no snapshot (D-145): say how t
+           o find it (D-153). Not when it
+      314      // was stopped (Ctrl-C, a save under `xin watch`): it didn
+           't fail.
+      315 -    let stopped = crate::interrupt::interrupted() || builds.st
+          -opper.as_ref().is_some_and(|s| s.asked());                    
+      315 +    let stopped =                                             
+      316 +        crate::interrupt::interrupted() || builds.stopper.as_r
+          +ef().is_some_and(|s| s.asked());                              
+      317      if r.is_err()
+      318          && !stopped
+      319          && let Some(summary) = rounds.and_then(build::Rounds::
+           ran_summary)
+
+● The output looks right. The failure is my test's escaping: the program
+  compares against a literal backslash-n instead of a newline. Fixing that:
+
+● Bash(grep -n 'if got != "1' xin-cli/tests/program.rs && sed -i 's|    if got
+      != "1\\\\n":|    if got != "1\\n":|' xin-cli/tests/program.rs && grep -n
+      'if got != "1'…)
+  ⎿  2107:    if got != "1\\n":
+     2107:    if got != "1\n":
+      Nextest run ID 27234253-5b05-4412-9f41-b831f66d5922 with nextest prof
+     … +6 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/tests/program.rs +1 -1
+      2104 
+      2105  async def main() -> None:
+      2106      got = await xin.read_text(a, "out.txt")
+      2107 -    if got != "1\\n":                                        
+      2107 +    if got != "1\n":                                         
+      2108          raise ValueError("not what b needs: " + repr(got))
+      2109      xin.literal("note", got, export=True)
+      2110  "#
+
+● That passes. Now the full suite and clippy, since other tests may match built
+  lines of builds for reads:
+
+● Bash(cargo clippy --all-targets 2>&1 | grep -E "^(warning|error)" -A6 | head
+      -30; cargo nextest run 2>&1 | grep -E "FAIL|Summary" | head -20)
+  ⎿       Summary [  28.947s] 366 tests run: 366 passed, 2 skipped
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3030,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2785,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3117,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2465,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3152,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2623,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3182,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2959,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2444,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● All 366 pass and clippy is clean. Next, D-153 and the user docs. Let me check
+  whether any doc shows the output of a build for reads:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p="docs/design.md"…)
+  ⎿  ```
+
+     The commands name the run by its ih, not by the job id: the job id fin
+     … +22 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +18 -4
+      4350 
+      4351  **D-153. A `FAILED` block names the run by its ih** (implemen
+            ted: `Progress::failed` in
+      4352  `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`
+            , `show_run` in
+      4353 -`xin-cli/src/job.rs`; the tests `a_failed_job_shows_the_end_o
+           -f_its_stderr`,                                               
+      4353 +`xin-cli/src/job.rs`, `Rounds::ran_summary` in `xin-cli/src/b
+           +uild.rs`; the tests                                          
+      4354 +`a_failed_job_shows_the_end_of_its_stderr`,                  
+      4355  `a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A
+            job built for a read of the
+      4356  graph program (`await xin.read_text(a)`) can fail, or give wh
+            at makes the program fail (a URL
+      4357  built from its output). Then the program writes no graph and
+            no snapshot (D-145), and
+     ...
+      4361    ih_… --stdout`/`--stderr`, `xin job show ih_…`, `xin job en
+            ter ih_…`. Each finds exactly the
+      4362    run that failed, in a snapshot or not. A block without an i
+            h (nothing ran: a nix node, an
+      4363    input that failed to resolve) keeps the job id.
+      4364 +- **A job built for the program names its ih too:** `built   
+           +  a (ih_…)  <outputs>  <time>`,                              
+      4365 +  for the builds for reads and for the editors (the build's o
+           +wn lines don't: a snapshot has                               
+      4366 +  them). A job that builds fine but gives what makes the prog
+           +ram fail (B's URL from A's                                   
+      4367 +  output) gets no `FAILED` block.                            
+      4368 +- **A program that fails lists what its reads ran** (built or
+           + failed, not cached), under                                  
+      4369 +  `--- the graph program failed: no snapshot has what its rea
+           +ds ran; their ih finds them`: one                            
+      4370 +  status line each, `<state>  <job id>  (ih_…)  "xin job log 
+           +ih_…"`. Not when it was stopped                              
+      4371 +  (Ctrl-C, a save under `xin watch`).                        
+      4372  - **`xin job show ih_…` of a run no snapshot has** shows it f
+            rom its latest run record: the job
+      4373    id, `failed: <status>` or `built`, its outputs and kept att
+            empt; state says `in no snapshot:
+      4374    built for the graph program's reads`, and there is no trace
+            , exports or producers of its
+      4375    inputs (they come from a snapshot's graph). `--json` has `"
+            snapshot": null`. `xin job
+      4376    history ih_…` says it is in no snapshot and points at `xin
+            job log`.
+      4368 -- **Not done:** writing a snapshot for a program that failed,
+           - so the job id would find the run.                           
+      4369 -  A partial graph would become HEAD, with views and GC to mat
+           -ch; the ih is enough to look at                              
+      4370 -  what failed.                                               
+      4377 +- **Not done: a snapshot for a program that failed**, so that
+           + the job id would find the run.                              
+      4378 +  Its graph would be partial (what the program declared befor
+           +e it failed): HEAD would be a                                
+      4379 +  graph that isn't the project, and GC, `snapshot diff`, `che
+           +ck` and the "same output as                                  
+      4380 +  before" comparison would each need a rule for it (keep what
+           + its reads made, or nothing: then                            
+      4381 +  GC can collect the output being debugged). And it would fix
+           + only the jobs the program                                   
+      4382 +  reached: a job declared after the failure would still be fo
+           +und, by its id, as the last full                             
+      4383 +  build had it, as unaware of the new program as before. Only
+           + the build knows the new ihs, so                             
+      4384 +  the build says them.                                       
+      4385 
+      4386  **D-138. `xin store attach` repairs the result views** (imple
+            mented: `repair_views` in
+      4387  `xin-graph/src/results.rs`, called by `attach` in `xin-cli/sr
+            c/store/mod.rs`; refines D-42, D-60,
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +8
+      27  earlier run; `xin job log`, `show` and `enter` take the ih (or
+          any prefix of 4 or more hex
+      28  digits) and find this one.
+      29 
+      30 +When the program itself fails after its reads ran jobs (a job b
+         +uilt fine, but what it gave                                    
+      31 +broke the program), the build lists those runs with their ih:  
+      32 +                                                               
+      33 +```text                                                        
+      34 +--- the graph program failed: no snapshot has what its reads ra
+         +n; their ih finds them                                         
+      35 +built     assembly  (ih_c40a5fa76788)  "xin job log ih_c40a5fa7
+         +6788"                                                          
+      36 +```                                                            
+      37 +                                                               
+      38  Jobs that need its output are *skipped*; everything else is sti
+          ll built. The results that
+      39  could be made are in `results-partial/`; `results/` keeps the l
+          ast complete ones.
+      40 
+
+● The paragraph "Jobs that need its output are skipped" refers to the failed job
+  in the first example. My insertions now separate it from that example, so
+  I'll move them after it:
+
+● Bash(python3 - <<'EOF'
+      p="docs/content/how-to/debug-failed-job.md"…)
+  ⎿            script: "xin job show ih_2fc9a945c41e"
+               inspect: "xin job enter ih_2fc9a945c41e"
+     ```
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +3 -3
+      21            inspect: "xin job enter ih_2fc9a945c41e"
+      22  ```
+      23 
+      24 +Jobs that need its output are *skipped*; everything else is sti
+         +ll built. The results that                                     
+      25 +could be made are in `results-partial/`; `results/` keeps the l
+         +ast complete ones.                                             
+      26 +                                                               
+      27  The commands name the run by its ih, not by the job id: the job
+           id finds the job as the latest
+      28  snapshot has it, and a job built for a read of the graph progra
+          m (`await xin.read_text(…)`)
+      29  whose failure stops the program is in no snapshot. There `xin j
+          ob log report` would show an
+     ...
+      38  built     assembly  (ih_c40a5fa76788)  "xin job log ih_c40a5fa7
+          6788"
+      39  ```
+      40 
+      38 -Jobs that need its output are *skipped*; everything else is sti
+         -ll built. The results that                                     
+      39 -could be made are in `results-partial/`; `results/` keeps the l
+         -ast complete ones.                                             
+      40 -                                                               
+      41  ## Read the log
+      42 
+      43  ```console
+
+● Good. Last, the formatting check, the restore of the insta bookkeeping file,
+  and the commit:
+
+● Bash(cd /project/xin && cargo fmt --check && cd /project && jj st 2>/dev/null;
+      jj restore xin/xin-graph/src/.format.rs.pending-snap 2>/dev/null; jj
+      commit -m "Builds…)
+  ⎿  Working copy changes:
+     M docs/content/how-to/debug-failed-job.md
+     M docs/design.md
+     … +10 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3030,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2785,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3117,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2465,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3152,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2623,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3182,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2959,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2444,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"654897d2-bd2d-43ff-acc5-1e62622299b4","line":3077,"n
+         -ew":null,"old":null}                                           
+
+● Both changes are done and committed as tostqtxq. All 366 tests pass and clippy
+  is clean.
+
+  The built line names the ih. This applies only to builds for the program's
+  reads and editors. Those are the runs that can end up in no snapshot, so the
+  main build's lines stay as they were.
+  --- IFD: building a
+  ingested  base  53f93ca61e32
+  built     a (ih_c40a5fa76788)  052fe6325b36  0.0s
+
+  A failed program lists what its reads ran. This includes jobs that built and
+  jobs that failed, but not cached ones:
+  --- the graph program failed: no snapshot has what its reads ran; their ih 
+  finds them
+  built     a  (ih_c40a5fa76788)  "xin job log ih_c40a5fa76788"
+  The list goes right before the Python traceback. It's skipped when the program
+  was stopped (Ctrl-C, or a save under xin watch) rather than failing.
+
+  Test: a_failed_read_names_its_run_by_ih now also covers your first case. A
+  builds fine with a new output and the program raises. The test checks the
+  built line, the list, and that xin job log ih_… --stdout shows the new run's
+  output.
+
+  Docs: D-153 now covers both changes. Its "Not done" note explains why a failed
+  program writes no snapshot: the partial graph would need its own GC rule, and
+  jobs the program never reached would still show the old run. The how-to on
+  failed jobs has an example of the list.
+
+  jj shows the commit on top of wtmwoutr ("disable github tests for now…"),
+  which is your commit from meanwhile. My earlier xqkonqpm is still below it.
+
+✻ Baked for 2m 12s · done 1:53 PM
+
+❯ the output for 2. looks way to close to the regular build results, not like   
+  the traceback it wants to be                                                  
+
+● The list should read as part of the error, not as more build output. So it
+  moves to stderr, after the traceback, in the style of an error note. Let me
+  see what style.rs offers for that:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll look at how the traceback itself is printed, so the note can match it:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The traceback's last line is the exception; Python's PEP 678 notes print just
+  below it, so the summary will go to stderr as an indented note: block. I'm
+  checking which colour constants exist next. · summary
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/style.rs'…)  ⎿  Traceback (most recent call last):
+       File "<stdin>", line 74, in <module>
+     AssertionError
+     … +18 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/style.rs +5
+      257      paint(Stream::Err, WARN, "warning:")
+      258  }
+      259 
+      260 +/// `note:` (stderr): more about the error above it, as Python
+          +'s notes follow an exception.                                 
+      261 +pub fn note() -> String {                                     
+      262 +    paint(Stream::Err, CYAN, "note:")                         
+      263 +}                                                             
+      264 +                                                              
+      265  #[cfg(test)]
+      266  mod tests {
+      267      use super::*;
+  ⎿  Updated xin/xin-cli/src/build.rs +12 -11
+      247      }
+      248 
+      249      /// After the program failed: what its builds ran in this 
+           run, which no snapshot will have
+      250 -    /// (D-145), each with its ih and the command that shows i
+          -ts log (D-153). `None` if nothing ran.                        
+      251 -    pub(crate) fn ran_summary(&self) -> Option<String> {      
+      250 +    /// (D-145), each with the command that shows its log by i
+          +h (D-153). A note to the program's                            
+      251 +    /// error (stderr), after its traceback. `None` if nothing
+          + ran.                                                         
+      252 +    pub(crate) fn ran_note(&self) -> Option<String> {         
+      253          let built = guard(&self.built);
+      254          let ran: Vec<(&str, &str, &Ih)> = built
+      255              .nodes
+      256              .iter()
+      257              .filter_map(|(id, st)| match st {
+      258                  Status::Built { ih, .. } => Some((id.as_str(),
+            "built", ih)),
+      258 -                Status::Failed { ih: Some(ih), .. } => Some((i
+          -d.as_str(), "FAILED", ih)),                                   
+      259 +                Status::Failed { ih: Some(ih), .. } => Some((i
+          +d.as_str(), "failed", ih)),                                   
+      260                  _ => None,
+      261              })
+      262              .collect();
+     ...
+      264              return None;
+      265          }
+      266          let width = ran.iter().map(|(id, ..)| id.len()).max().
+           unwrap_or(0);
+      266 -        let mut out = style::header(                          
+      267 -            "--- the graph program failed: no snapshot has wha
+          -t its reads ran; their ih finds them",                        
+      267 +        let mut out = format!(                                
+      268 +            "{} its reads ran these, which no snapshot has: `x
+          +in job log <job id>` shows an \                               
+      269 +             earlier run, their ih finds them",               
+      270 +            style::note()                                     
+      271          );
+      272          for (id, state, ih) in ran {
+      270 -            let at = format!("ih_{}", short(ih));             
+      271 -            out.push('\n');                                   
+      272 -            out += &style::status(&status(                    
+      273 -                state,                                        
+      274 -                &format!("{id:<width$}  ({at})  \"xin job log 
+          -{at}\""),                                                     
+      275 -            ));                                               
+      273 +            out += &format!(                                  
+      274 +                "\n  {id:<width$}  {state:<6}  \"xin job log i
+          +h_{}\"",                                                      
+      275 +                short(ih)                                     
+      276 +            );                                                
+     … +3 lines (ctrl+o to expand)
+
+● My script stopped because cargo fmt reformatted the stopped line in
+  program.rs, so the test edits never ran; I'm redoing those two from the
+  current text. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/program.rs'…)
+  ⎿     Compiling xin-cli v0.1.0 (/project/xin/xin-cli)
+         Finished `test` profile [unoptimized + debuginfo] target(s) in 1.5
+     3s
+     … +8 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs +4 -4
+      310              ))
+      311          );
+      312      }
+      313 -    // What its reads ran is in no snapshot (D-145): say how t
+          -o find it (D-153). Not when it                                
+      314 -    // was stopped (Ctrl-C, a save under `xin watch`): it didn
+          -'t fail.                                                      
+      313 +    // What its reads ran is in no snapshot (D-145): say how t
+          +o find it (D-153), under the                                  
+      314 +    // traceback. Not when it was stopped (Ctrl-C, a save unde
+          +r `xin watch`): it didn't fail.                               
+      315      let stopped =
+      316          crate::interrupt::interrupted() || builds.stopper.as_r
+           ef().is_some_and(|s| s.asked());
+      317      if r.is_err()
+      318          && !stopped
+      319 -        && let Some(summary) = rounds.and_then(build::Rounds::
+          -ran_summary)                                                  
+      319 +        && let Some(note) = rounds.and_then(build::Rounds::ran
+          +_note)                                                        
+      320      {
+      321 -        println!("{summary}");                                
+      321 +        eprintln!("{note}");                                  
+      322      }
+      323      let mut loaded = host.loaded;
+      324      if loaded.is_empty() {
+  ⎿  Updated xin/xin-cli/tests/program.rs +8 -5
+      2117      let out = text(&o);
+      2118      assert!(o.status.success(), "{out}");
+      2119      // Nothing failed: no list of what the reads ran.
+      2120 -    assert!(!out.contains("the graph program failed"), "{out}
+           -");                                                          
+      2120 +    assert!(!out.contains("its reads ran these"), "{out}");  
+      2121      // A job that builds but gives what makes the program fai
+            l: its line and the list name its
+      2122      // run by ih.
+      2123      program("echo other; echo 2 > out.txt");
+     ...
+      2129      );
+      2130      let line = &out[out.find("built     a (ih_").expect(&out)
+            ..];
+      2131      let ih = &line["built     a (".len()..][..15];
+      2132 +    // The note goes under the traceback, on stderr.         
+      2133 +    let err = String::from_utf8_lossy(&o.stderr);            
+      2134 +    let note = &err[err.find("ValueError: not what b needs").
+           +expect(&err)..];                                             
+      2135      assert!(
+      2133 -        out.contains(&format!(                               
+      2134 -            "--- the graph program failed: no snapshot has wh
+           -at its reads ran; their ih finds them\nbuilt     a  ({ih})  \
+           -"xin job log {ih}\"\n"                                       
+      2136 +        note.contains(&format!(                              
+      2137 +            "\nnote: its reads ran these, which no snapshot h
+           +as: `xin job log <job id>` shows an earlier run, their ih fin
+           +ds them\n  a  built   \"xin job log {ih}\"\n"                
+      2138          )),
+      2136 -        "{out}"                                              
+      2139 +        "{err}"                                              
+      2140      );
+      2141      let o = xin(&dir, &["job", "log", ih, "--stdout"]);
+      2142      assert_eq!(
+     ...
+      2153      let ih = &failed["FAILED    a (".len()..][..15];
+      2154      assert!(
+      2155          failed.contains(&format!("\"xin job log {ih} --stdout
+            \""))
+      2153 -            && out.contains(&format!("FAILED    a  ({ih})  \"
+           -xin job log {ih}\"\n")),                                     
+      2156 +            && out.contains(&format!("\n  a  failed  \"xin jo
+           +b log {ih}\"\n")),                                           
+      2157          "{out}"
+      2158      );
+      2159      // The run that failed, not the one the snapshot has.
+
+● That passes. Before showing you, I want to see the real stderr, so I'll run
+  the same scenario by hand in the scratchpad:
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● The output's waited … for reads line is landing between the traceback and the
+  note, so I'm printing the note first and shortening it. · summary
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/src/program.rs'…)
+  ⎿          profile: profile.then_some(root),
+             waited: None,
+         };
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/program.rs +10 -10
+      300      let r = std::env::current_exe()
+      301          .pass()
+      302          .and_then(|exe| xin_py::evaluate(program, &exe, &mut h
+           ost, &ReadBuilds(&builds)));
+      303 -    if let Some(waited) = host.waited {                       
+      304 -        println!(                                             
+      305 -            "{}",                                             
+      306 -            style::quiet(&format!(                            
+      307 -                "    waited {:.2}s for reads, of {:.2}s for th
+          -e program",                                                   
+      308 -                waited.as_secs_f64(),                         
+      309 -                start.elapsed().as_secs_f64()                 
+      310 -            ))                                                
+      311 -        );                                                    
+      312 -    }                                                         
+      303      // What its reads ran is in no snapshot (D-145): say how t
+           o find it (D-153), under the
+      304      // traceback. Not when it was stopped (Ctrl-C, a save unde
+           r `xin watch`): it didn't fail.
+      305      let stopped =
+     ...
+      310      {
+      311          eprintln!("{note}");
+      312      }
+      313 +    if let Some(waited) = host.waited {                       
+      314 +        println!(                                             
+      315 +            "{}",                                             
+      316 +            style::quiet(&format!(                            
+      317 +                "    waited {:.2}s for reads, of {:.2}s for th
+          +e program",                                                   
+      318 +                waited.as_secs_f64(),                         
+      319 +                start.elapsed().as_secs_f64()                 
+      320 +            ))                                                
+      321 +        );                                                    
+      322 +    }                                                         
+      323      let mut loaded = host.loaded;
+      324      if loaded.is_empty() {
+      325          loaded.insert(
+  ⎿  Updated xin/xin-cli/src/build.rs +1 -2
+      265          }
+      266          let width = ran.iter().map(|(id, ..)| id.len()).max().
+           unwrap_or(0);
+      267          let mut out = format!(
+      268 -            "{} its reads ran these, which no snapshot has: `x
+          -in job log <job id>` shows an \                               
+      269 -             earlier run, their ih finds them",               
+      268 +            "{} no snapshot has what its reads ran: by job id,
+          + `xin job log` finds an older run",                           
+      269              style::note()
+      270          );
+      271          for (id, state, ih) in ran {
+  ⎿  Updated xin/xin-cli/tests/program.rs +2 -2
+      2117      let out = text(&o);
+      2118      assert!(o.status.success(), "{out}");
+      2119      // Nothing failed: no list of what the reads ran.
+      2120 -    assert!(!out.contains("its reads ran these"), "{out}");  
+      2120 +    assert!(!out.contains("what its reads ran"), "{out}");   
+      2121      // A job that builds but gives what makes the program fai
+            l: its line and the list name its
+      2122      // run by ih.
+      2123      program("echo other; echo 2 > out.txt");
+     ...
+      2134      let note = &err[err.find("ValueError: not what b needs").
+            expect(&err)..];
+      2135      assert!(
+      2136          note.contains(&format!(
+      2137 -            "\nnote: its reads ran these, which no snapshot h
+           -as: `xin job log <job id>` shows an earlier run, their ih fin
+           -ds them\n  a  built   \"xin job log {ih}\"\n"                
+      2137 +            "\nnote: no snapshot has what its reads ran: by j
+           +ob id, `xin job log` finds an older run\n  a  built   \"xin j
+           +ob log {ih}\"\n"                                             
+      2138          )),
+      2139          "{err}"
+      2140      );
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the note sits directly under the exception line. Next I'll update the
+  D-153 bullet and the how-to example to match:
+
+● Bash(python3 - <<'EOF'
+      p="docs/design.md"…)
+  ⎿       Summary [  29.327s] 366 tests run: 366 passed, 2 skipped
+  ⎿  Updated docs/design.md +6 -5
+      4350 
+      4351  **D-153. A `FAILED` block names the run by its ih** (implemen
+            ted: `Progress::failed` in
+      4352  `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`
+            , `show_run` in
+      4353 -`xin-cli/src/job.rs`, `Rounds::ran_summary` in `xin-cli/src/b
+           -uild.rs`; the tests                                          
+      4353 +`xin-cli/src/job.rs`, `Rounds::ran_note` in `xin-cli/src/buil
+           +d.rs`; the tests                                             
+      4354  `a_failed_job_shows_the_end_of_its_stderr`,
+      4355  `a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A
+            job built for a read of the
+      4356  graph program (`await xin.read_text(a)`) can fail, or give wh
+            at makes the program fail (a URL
+     ...
+      4365    for the builds for reads and for the editors (the build's o
+            wn lines don't: a snapshot has
+      4366    them). A job that builds fine but gives what makes the prog
+            ram fail (B's URL from A's
+      4367    output) gets no `FAILED` block.
+      4368 -- **A program that fails lists what its reads ran** (built or
+           - failed, not cached), under                                  
+      4369 -  `--- the graph program failed: no snapshot has what its rea
+           -ds ran; their ih finds them`: one                            
+      4370 -  status line each, `<state>  <job id>  (ih_…)  "xin job log 
+           -ih_…"`. Not when it was stopped                              
+      4371 -  (Ctrl-C, a save under `xin watch`).                        
+      4368 +- **A program that fails lists what its reads ran** (built or
+           + failed, not cached) in a note                               
+      4369 +  to its error, on stderr right under the traceback (as Pytho
+           +n's exception notes follow the                               
+      4370 +  exception), not as build lines: `note: no snapshot has what
+           + its reads ran: by job id, `xin                              
+      4371 +  job log` finds an older run`, then `  <job id>  <built|fail
+           +ed>  "xin job log ih_…"` each.                               
+      4372 +  Not when it was stopped (Ctrl-C, a save under `xin watch`).
+      4373  - **`xin job show ih_…` of a run no snapshot has** shows it f
+            rom its latest run record: the job
+      4374    id, `failed: <status>` or `built`, its outputs and kept att
+            empt; state says `in no snapshot:
+      4375    built for the graph program's reads`, and there is no trace
+            , exports or producers of its
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +4 -3
+      31  digits) and find this one.
+      32 
+      33  When the program itself fails after its reads ran jobs (a job b
+          uilt fine, but what it gave
+      34 -broke the program), the build lists those runs with their ih:  
+      34 +broke the program), a note under the traceback lists those runs
+         + with their ih:                                                
+      35 
+      36  ```text
+      37 ---- the graph program failed: no snapshot has what its reads ra
+         -n; their ih finds them                                         
+      38 -built     assembly  (ih_c40a5fa76788)  "xin job log ih_c40a5fa7
+         -6788"                                                          
+      37 +ValueError: not a valid id: 'GRCh38\n'                         
+      38 +note: no snapshot has what its reads ran: by job id, `xin job l
+         +og` finds an older run                                         
+      39 +  assembly  built   "xin job log ih_c40a5fa76788"              
+      40  ```
+      41 
+      42  ## Read the log
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2785,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3152,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3030,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3117,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2623,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2959,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3182,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2444,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● Bash(cd /project && jj restore xin/xin-graph/src/.format.rs.pending-snap
+      2>/dev/null; jj st 2>/dev/null | head; jj commit -m "A failed program's
+      list of what its rea…)
+  ⎿  Working copy changes:
+     M docs/content/how-to/debug-failed-job.md
+     M docs/design.md
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2785,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3152,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3030,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3117,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2465,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2623,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2959,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3182,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2444,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"a5ee61f0-8b9e-4abb-b3a6-9dc4d42306ce","line":3077,"n
+         -ew":null,"old":null}                                           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The list is now a note on stderr, right under the traceback, the way Python
+  prints an exception's notes. This is the real output from a demo project in
+  the scratchpad:
+
+  ValueError: not what b needs: '3\n'
+  note: no snapshot has what its reads ran: by job id, `xin job log` finds an 
+  older run
+    a  built   "xin job log ih_d1da8cffeff6"
+      waited 0.07s for reads, of 0.18s for the program
+
+  When the read job itself fails, the same note appears after the error: 
+  building a for xin.read failed … message, as a  failed  "xin job log ih_…".
+
+  - Placement: the note used to come after the dimmed waited … for reads line
+    (stdout), which split it off from the error. Now it's printed first, so it
+    follows the exception line directly.
+  - Style: a new style::note() gives a cyan note:. The job lines are indented
+    with no status word in front, so they don't look like build lines. The built
+        a (ih_…) line shown during the read build is unchanged.
+
+  The test now checks that the note comes right after the exception line on
+  stderr. All 366 tests pass and clippy is clean. D-153 and the how-to example
+  are updated, and the change is committed as ytxvswsz.
+
+✻ Cooked for 1m 52s · done 1:58 PM
+
+❯ drop it completely, that's just confusing, and the initial 'build ... (ih_)'  
+  does cover it                                                                 
+
+● I'll remove the note: ran_note, its call in program.rs, style::note, the test
+  assertions, and the docs for it. The built     a (ih_…) line stays.
+
+● Bash(cd /project/xin && python3 - <<'EOF'
+      import re…)
+  ⎿  866:xin.literal("note", "n\n", export=True)
+     878:        r#""default": {"a.txt": ["out"], "f": ["out"], "nixpkgs/cu
+     rl": ["out"], "nixpkgs/hello": ["out"], "note": ["out"], "r": ["out"],
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-cli/src/build.rs -31
+      246          *guard(&self.built) = ProgramBuilds::default();
+      247      }
+      248 
+      249 -    /// After the program failed: what its builds ran in this 
+          -run, which no snapshot will have                              
+      250 -    /// (D-145), each with the command that shows its log by i
+          -h (D-153). A note to the program's                            
+      251 -    /// error (stderr), after its traceback. `None` if nothing
+          - ran.                                                         
+      252 -    pub(crate) fn ran_note(&self) -> Option<String> {         
+      253 -        let built = guard(&self.built);                       
+      254 -        let ran: Vec<(&str, &str, &Ih)> = built               
+      255 -            .nodes                                            
+      256 -            .iter()                                           
+      257 -            .filter_map(|(id, st)| match st {                 
+      258 -                Status::Built { ih, .. } => Some((id.as_str(),
+          - "built", ih)),                                               
+      259 -                Status::Failed { ih: Some(ih), .. } => Some((i
+          -d.as_str(), "failed", ih)),                                   
+      260 -                _ => None,                                    
+      261 -            })                                                
+      262 -            .collect();                                       
+      263 -        if ran.is_empty() {                                   
+      264 -            return None;                                      
+      265 -        }                                                     
+      266 -        let width = ran.iter().map(|(id, ..)| id.len()).max().
+          -unwrap_or(0);                                                 
+      267 -        let mut out = format!(                                
+      268 -            "{} no snapshot has what its reads ran: by job id,
+          - `xin job log` finds an older run",                           
+      269 -            style::note()                                     
+      270 -        );                                                    
+      271 -        for (id, state, ih) in ran {                          
+      272 -            out += &format!(                                  
+      273 -                "\n  {id:<width$}  {state:<6}  \"xin job log i
+          -h_{}\"",                                                      
+      274 -                short(ih)                                     
+      275 -            );                                                
+      276 -        }                                                     
+      277 -        Some(out)                                             
+      278 -    }                                                         
+      279 -                                                              
+      249      /// What was built for the program, for the snapshot `snap
+           `: only jobs of its graph.
+      250      fn builds_for(&self, snap: &Snap, graph: &Graph) -> Option
+           <ProgramBuilds> {
+      251          let mut built = guard(&self.built_for).remove(snap)?;
+  ⎿  Updated xin/xin-cli/src/program.rs -10
+      300      let r = std::env::current_exe()
+      301          .pass()
+      302          .and_then(|exe| xin_py::evaluate(program, &exe, &mut h
+           ost, &ReadBuilds(&builds)));
+      303 -    // What its reads ran is in no snapshot (D-145): say how t
+          -o find it (D-153), under the                                  
+      304 -    // traceback. Not when it was stopped (Ctrl-C, a save unde
+          -r `xin watch`): it didn't fail.                               
+      305 -    let stopped =                                             
+      306 -        crate::interrupt::interrupted() || builds.stopper.as_r
+          -ef().is_some_and(|s| s.asked());                              
+      307 -    if r.is_err()                                             
+      308 -        && !stopped                                           
+      309 -        && let Some(note) = rounds.and_then(build::Rounds::ran
+          -_note)                                                        
+      310 -    {                                                         
+      311 -        eprintln!("{note}");                                  
+      312 -    }                                                         
+      303      if let Some(waited) = host.waited {
+      304          println!(
+      305              "{}",
+  ⎿  Updated xin/xin-cli/src/style.rs -5
+      257      paint(Stream::Err, WARN, "warning:")
+      258  }
+      259 
+      260 -/// `note:` (stderr): more about the error above it, as Python
+          -'s notes follow an exception.                                 
+      261 -pub fn note() -> String {                                     
+      262 -    paint(Stream::Err, CYAN, "note:")                         
+      263 -}                                                             
+      264 -                                                              
+      260  #[cfg(test)]
+      261  mod tests {
+      262      use super::*;
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(python3 - <<'EOF'
+      p='xin-cli/tests/program.rs'…)
+  ⎿       Summary [  28.678s] 366 tests run: 366 passed, 2 skipped
+  ⎿  Updated xin/xin-cli/tests/program.rs +3 -16
+      2082  /// A job built for a read fails, and so does the program: no
+             snapshot records that run (D-145),
+      2083  /// so the `FAILED` block names it by its ih, which the comma
+            nds it gives take (D-153). The job
+      2084  /// id would find the earlier run, the one the last snapshot 
+            has. A job built for a read names
+      2085 -/// its ih too, and a program that fails lists what its reads
+           - ran.                                                        
+      2085 +/// its ih too.                                              
+      2086  #[test]
+      2087  fn a_failed_read_names_its_run_by_ih() {
+      2088      if !sandbox_tests() {
+     ...
+      2116      let o = xin(&dir, &["build"]);
+      2117      let out = text(&o);
+      2118      assert!(o.status.success(), "{out}");
+      2119 -    // Nothing failed: no list of what the reads ran.        
+      2120 -    assert!(!out.contains("what its reads ran"), "{out}");   
+      2121 -    // A job that builds but gives what makes the program fai
+           -l: its line and the list name its                            
+      2122 -    // run by ih.                                            
+      2119 +    // A job that builds but gives what makes the program fai
+           +l: its line names its run by ih.                             
+      2120      program("echo other; echo 2 > out.txt");
+      2121      let o = xin(&dir, &["build"]);
+      2122      let out = text(&o);
+     ...
+      2126      );
+      2127      let line = &out[out.find("built     a (ih_").expect(&out)
+            ..];
+      2128      let ih = &line["built     a (".len()..][..15];
+      2132 -    // The note goes under the traceback, on stderr.         
+      2133 -    let err = String::from_utf8_lossy(&o.stderr);            
+      2134 -    let note = &err[err.find("ValueError: not what b needs").
+           -expect(&err)..];                                             
+      2135 -    assert!(                                                 
+      2136 -        note.contains(&format!(                              
+      2137 -            "\nnote: no snapshot has what its reads ran: by j
+           -ob id, `xin job log` finds an older run\n  a  built   \"xin j
+           -ob log {ih}\"\n"                                             
+      2138 -        )),                                                  
+      2139 -        "{err}"                                              
+      2140 -    );                                                       
+      2129      let o = xin(&dir, &["job", "log", ih, "--stdout"]);
+      2130      assert_eq!(
+      2131          String::from_utf8_lossy(&o.stdout),
+     ...
+      2140      let failed = &out[out.find("FAILED    a (ih_").expect(&ou
+            t)..];
+      2141      let ih = &failed["FAILED    a (".len()..][..15];
+      2142      assert!(
+      2155 -        failed.contains(&format!("\"xin job log {ih} --stdout
+           -\""))                                                        
+      2156 -            && out.contains(&format!("\n  a  failed  \"xin jo
+           -b log {ih}\"\n")),                                           
+      2143 +        failed.contains(&format!("\"xin job log {ih} --stdout
+           +\"")),                                                       
+     … +3 lines (ctrl+o to expand)
+  ⎿  Updated docs/design.md +4 -7
+      4350 
+      4351  **D-153. A `FAILED` block names the run by its ih** (implemen
+            ted: `Progress::failed` in
+      4352  `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`
+            , `show_run` in
+      4353 -`xin-cli/src/job.rs`, `Rounds::ran_note` in `xin-cli/src/buil
+           -d.rs`; the tests                                             
+      4353 +`xin-cli/src/job.rs`; the tests                              
+      4354  `a_failed_job_shows_the_end_of_its_stderr`,
+      4355  `a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A
+            job built for a read of the
+      4356  graph program (`await xin.read_text(a)`) can fail, or give wh
+            at makes the program fail (a URL
+     ...
+      4364  - **A job built for the program names its ih too:** `built
+              a (ih_…)  <outputs>  <time>`,
+      4365    for the builds for reads and for the editors (the build's o
+            wn lines don't: a snapshot has
+      4366    them). A job that builds fine but gives what makes the prog
+            ram fail (B's URL from A's
+      4367 -  output) gets no `FAILED` block.                            
+      4368 -- **A program that fails lists what its reads ran** (built or
+           - failed, not cached) in a note                               
+      4369 -  to its error, on stderr right under the traceback (as Pytho
+           -n's exception notes follow the                               
+      4370 -  exception), not as build lines: `note: no snapshot has what
+           - its reads ran: by job id, `xin                              
+      4371 -  job log` finds an older run`, then `  <job id>  <built|fail
+           -ed>  "xin job log ih_…"` each.                               
+      4372 -  Not when it was stopped (Ctrl-C, a save under `xin watch`).
+      4367 +  output) gets no `FAILED` block: this line is where its ih i
+           +s. (A note under the program's                               
+      4368 +  traceback listing what its reads ran was tried and dropped:
+           + it only repeated these lines,                               
+      4369 +  and confused more than it helped.)                         
+      4370  - **`xin job show ih_…` of a run no snapshot has** shows it f
+            rom its latest run record: the job
+      4371    id, `failed: <status>` or `built`, its outputs and kept att
+            empt; state says `in no snapshot:
+      4372    built for the graph program's reads`, and there is no trace
+            , exports or producers of its
+  ⎿  Updated docs/content/how-to/debug-failed-job.md +4 -5
+      30  earlier run; `xin job log`, `show` and `enter` take the ih (or
+          any prefix of 4 or more hex
+      31  digits) and find this one.
+      32 
+      33 -When the program itself fails after its reads ran jobs (a job b
+         -uilt fine, but what it gave                                    
+      34 -broke the program), a note under the traceback lists those runs
+         - with their ih:                                                
+      33 +The same goes for a job that built fine for a read but gave wha
+         +t made the program fail: no                                    
+      34 +snapshot has that run either. Its line names the ih:           
+      35 
+      36  ```text
+      37 -ValueError: not a valid id: 'GRCh38\n'                         
+      38 -note: no snapshot has what its reads ran: by job id, `xin job l
+         -og` finds an older run                                         
+      39 -  assembly  built   "xin job log ih_c40a5fa76788"              
+      37 +--- IFD: building assembly                                     
+      38 +built     assembly (ih_c40a5fa76788)  0aff19355bd3  0.4s       
+      39  ```
+      40 
+      41  ## Read the log
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap +12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2785,"n
+         +ew":null,"old":null}                                           
+      41 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3117,"n
+         +ew":null,"old":null}                                           
+      42 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3030,"n
+         +ew":null,"old":null}                                           
+      43 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3152,"n
+         +ew":null,"old":null}                                           
+      44 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2465,"n
+         +ew":null,"old":null}                                           
+      45 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2959,"n
+         +ew":null,"old":null}                                           
+      46 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2623,"n
+         +ew":null,"old":null}                                           
+      47 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2444,"n
+         +ew":null,"old":null}                                           
+      48 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3214,"n
+         +ew":null,"old":null}                                           
+      49 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3182,"n
+         +ew":null,"old":null}                                           
+      50 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2895,"n
+         +ew":null,"old":null}                                           
+      51 +{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3077,"n
+         +ew":null,"old":null}                                           
+  ⎿  (timeout 10m)
+
+● Bash(cd /project && jj restore xin/xin-graph/src/.format.rs.pending-snap
+      2>/dev/null; jj st 2>/dev/null | head -8; jj commit -m "Drop the note
+      listing what a failed…)
+  ⎿  Working copy changes:
+     M docs/content/how-to/debug-failed-job.md
+     M docs/design.md
+     … +7 lines (ctrl+o to expand)
+  ⎿  Updated xin/xin-graph/src/.format.rs.pending-snap -12
+      37  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3214,"n
+          ew":null,"old":null}
+      38  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":3077,"n
+          ew":null,"old":null}
+      39  {"run_id":"eb44ed0b-1ace-4454-afbd-1c88bb96fba8","line":2895,"n
+          ew":null,"old":null}
+      40 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2785,"n
+         -ew":null,"old":null}                                           
+      41 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3117,"n
+         -ew":null,"old":null}                                           
+      42 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3030,"n
+         -ew":null,"old":null}                                           
+      43 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3152,"n
+         -ew":null,"old":null}                                           
+      44 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2465,"n
+         -ew":null,"old":null}                                           
+      45 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2959,"n
+         -ew":null,"old":null}                                           
+      46 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2623,"n
+         -ew":null,"old":null}                                           
+      47 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2444,"n
+         -ew":null,"old":null}                                           
+      48 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3214,"n
+         -ew":null,"old":null}                                           
+      49 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3182,"n
+         -ew":null,"old":null}                                           
+      50 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":2895,"n
+         -ew":null,"old":null}                                           
+      51 -{"run_id":"9b73142d-f61c-4a4d-89f8-23b6896346fa","line":3077,"n
+         -ew":null,"old":null}                                           
+
+● I've removed the note completely and committed that as nuopxpmz. All 366 tests
+  pass and clippy is clean.
+
+  - Removed: Rounds::ran_note, its call in program.rs, style::note, and the test
+    assertions about the note.
+  - Kept: the built     a (ih_…) line during the build for reads, the FAILED 
+    <id> (ih_…) block with its ih commands, and xin job show ih_… for a run that
+    no snapshot has.
+  - Test: a_failed_read_names_its_run_by_ih still checks the built line's ih and
+    that xin job log ih_… --stdout shows the new run.
+  - Docs: D-153 now says the built line is where such a job's ih shows up. It
+    also notes that the traceback note was tried and dropped because it only
+    repeated those lines. The how-to now shows the built … (ih_…) line instead
+    of the note.
+
+  One small thing: jj recorded this commit's author as "(no email set)". You
+  said to ignore missing author warnings, so I left it.
+
+✻ Sautéed for 53s · done 2:02 PM

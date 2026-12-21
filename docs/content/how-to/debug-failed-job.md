@@ -30,13 +30,12 @@ whose failure stops the program is in no snapshot. There `xin job log report` wo
 earlier run; `xin job log`, `show` and `enter` take the ih (or any prefix of 4 or more hex
 digits) and find this one.
 
-When the program itself fails after its reads ran jobs (a job built fine, but what it gave
-broke the program), a note under the traceback lists those runs with their ih:
+The same goes for a job that built fine for a read but gave what made the program fail: no
+snapshot has that run either. Its line names the ih:
 
 ```text
-ValueError: not a valid id: 'GRCh38\n'
-note: no snapshot has what its reads ran: by job id, `xin job log` finds an older run
-  assembly  built   "xin job log ih_c40a5fa76788"
+--- IFD: building assembly
+built     assembly (ih_c40a5fa76788)  0aff19355bd3  0.4s
 ```
 
 ## Read the log

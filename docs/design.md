@@ -4350,7 +4350,7 @@ Problems with Nix flakes (and Nix evaluation) that xin runs into, with what we k
 
 **D-153. A `FAILED` block names the run by its ih** (implemented: `Progress::failed` in
 `xin-cli/src/build.rs`, `PathIs::Run` in `xin-cli/src/log.rs`, `show_run` in
-`xin-cli/src/job.rs`, `Rounds::ran_note` in `xin-cli/src/build.rs`; the tests
+`xin-cli/src/job.rs`; the tests
 `a_failed_job_shows_the_end_of_its_stderr`,
 `a_failed_read_names_its_run_by_ih`; refines D-78, D-145). A job built for a read of the
 graph program (`await xin.read_text(a)`) can fail, or give what makes the program fail (a URL
@@ -4364,12 +4364,9 @@ build had, not the one the `FAILED` block was about.
 - **A job built for the program names its ih too:** `built     a (ih_…)  <outputs>  <time>`,
   for the builds for reads and for the editors (the build's own lines don't: a snapshot has
   them). A job that builds fine but gives what makes the program fail (B's URL from A's
-  output) gets no `FAILED` block.
-- **A program that fails lists what its reads ran** (built or failed, not cached) in a note
-  to its error, on stderr right under the traceback (as Python's exception notes follow the
-  exception), not as build lines: `note: no snapshot has what its reads ran: by job id, `xin
-  job log` finds an older run`, then `  <job id>  <built|failed>  "xin job log ih_…"` each.
-  Not when it was stopped (Ctrl-C, a save under `xin watch`).
+  output) gets no `FAILED` block: this line is where its ih is. (A note under the program's
+  traceback listing what its reads ran was tried and dropped: it only repeated these lines,
+  and confused more than it helped.)
 - **`xin job show ih_…` of a run no snapshot has** shows it from its latest run record: the job
   id, `failed: <status>` or `built`, its outputs and kept attempt; state says `in no snapshot:
   built for the graph program's reads`, and there is no trace, exports or producers of its

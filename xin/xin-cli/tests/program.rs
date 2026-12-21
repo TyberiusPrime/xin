@@ -2082,7 +2082,7 @@ async def main() -> None:
 /// A job built for a read fails, and so does the program: no snapshot records that run (D-145),
 /// so the `FAILED` block names it by its ih, which the commands it gives take (D-153). The job
 /// id would find the earlier run, the one the last snapshot has. A job built for a read names
-/// its ih too, and a program that fails lists what its reads ran.
+/// its ih too.
 #[test]
 fn a_failed_read_names_its_run_by_ih() {
     if !sandbox_tests() {
@@ -2116,10 +2116,7 @@ async def main() -> None:
     let o = xin(&dir, &["build"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    // Nothing failed: no list of what the reads ran.
-    assert!(!out.contains("what its reads ran"), "{out}");
-    // A job that builds but gives what makes the program fail: its line and the list name its
-    // run by ih.
+    // A job that builds but gives what makes the program fail: its line names its run by ih.
     program("echo other; echo 2 > out.txt");
     let o = xin(&dir, &["build"]);
     let out = text(&o);
@@ -2129,15 +2126,6 @@ async def main() -> None:
     );
     let line = &out[out.find("built     a (ih_").expect(&out)..];
     let ih = &line["built     a (".len()..][..15];
-    // The note goes under the traceback, on stderr.
-    let err = String::from_utf8_lossy(&o.stderr);
-    let note = &err[err.find("ValueError: not what b needs").expect(&err)..];
-    assert!(
-        note.contains(&format!(
-            "\nnote: no snapshot has what its reads ran: by job id, `xin job log` finds an older run\n  a  built   \"xin job log {ih}\"\n"
-        )),
-        "{err}"
-    );
     let o = xin(&dir, &["job", "log", ih, "--stdout"]);
     assert_eq!(
         String::from_utf8_lossy(&o.stdout),
@@ -2152,8 +2140,7 @@ async def main() -> None:
     let failed = &out[out.find("FAILED    a (ih_").expect(&out)..];
     let ih = &failed["FAILED    a (".len()..][..15];
     assert!(
-        failed.contains(&format!("\"xin job log {ih} --stdout\""))
-            && out.contains(&format!("\n  a  failed  \"xin job log {ih}\"\n")),
+        failed.contains(&format!("\"xin job log {ih} --stdout\"")),
         "{out}"
     );
     // The run that failed, not the one the snapshot has.
