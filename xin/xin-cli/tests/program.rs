@@ -1822,6 +1822,59 @@ async def main() -> None:
     }
 }
 
+/// D-149: a read without a path of an output holding one file reads that file; otherwise it
+/// says what the output has.
+#[test]
+fn reads_of_sole_files() {
+    if !sandbox_tests() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("base/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        std::env::var_os("XIN_BOOTSTRAP").expect("XIN_BOOTSTRAP"),
+        bin.join("busybox"),
+    )
+    .unwrap();
+    for a in ["sh", "echo", "mkdir", "true", "touch"] {
+        fs_err::os::unix::fs::symlink("busybox", bin.join(a)).unwrap();
+    }
+    fs::write(
+        dir.join("xinfile.py"),
+        r#"import xin
+
+sh = xin.with_base(xin.ingest("base"))
+one = sh.build("one", script=t"echo '[3]' > n.json")
+empty = sh.build("empty", script=t"true")
+two = sh.build("two", script=t"touch a.txt b.txt")
+sub = sh.build("sub", script=t"mkdir d")
+
+
+async def main() -> None:
+    print("GOT", (await xin.read_json(one))[0], repr(await xin.read(one)))
+    for n in [empty, two, sub]:
+        try:
+            await xin.read_text(n)
+        except xin.XinError as e:
+            print("ERR", e)
+"#,
+    )
+    .unwrap();
+    let o = xin(dir, &["eval"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for want in [
+        r#"GOT 3 '[3]\n'"#,
+        "xin.read empty:out: the output is an empty directory, so there is no file to read",
+        "xin.read two:out: the output is a directory, not a single file; name the file to read: it has a.txt, b.txt",
+        "xin.read sub:out: the output is a directory, not a single file; name the file to read: it has d/",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
 /// The build for reads is evaluated in the build's process and writes no snapshot: a build is
 /// one snapshot, whose lock before is the lock from before the program ran, so the pins made for
 /// reads are its changes.

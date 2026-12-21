@@ -673,7 +673,8 @@ def _target(target: Node | Output) -> tuple[str, str]:
 
 
 def read(target: Node | Output, path: str = "") -> Read[str]:
-    """The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
+    """The text of the file `path` in a node's output (`""`: the output itself, if it is a file,
+    or the one file in it, if it is a directory holding just that).
 
     Any node: an ingested sample sheet as well as a build's output. Awaited: `await
     xin.read(data)`. The read is asked when it is made; all reads made before the program waits

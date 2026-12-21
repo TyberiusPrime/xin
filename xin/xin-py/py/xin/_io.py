@@ -22,7 +22,8 @@ def _node(target: Node | Output) -> None:
 
 
 def read_text(target: Node | Output, path: str = "") -> Read[str]:
-    """The text of a file in a node's output (`path` inside it; `""`: the output itself):
+    """The text of a file in a node's output (`path` inside it; `""`: the output itself, or
+    the one file in it):
     `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited."""
     return _parsed(target, path, "read_text", str)
 

@@ -686,7 +686,8 @@ Awaited in `async def main()`: the graph can depend on data.
 def read(target: Node | Output, path: str = '') -> Read[str]
 ```
 
-The text of the file `path` in a node's output (`""`: the output itself, if it is a file).
+The text of the file `path` in a node's output (`""`: the output itself, if it is a file,
+or the one file in it, if it is a directory holding just that).
 
 Any node: an ingested sample sheet as well as a build's output. Awaited: `await
 xin.read(data)`. The read is asked when it is made; all reads made before the program waits
@@ -701,7 +702,8 @@ can't have their recipe changed: the graph would no longer match what was read.
 def read_text(target: Node | Output, path: str = '') -> Read[str]
 ```
 
-The text of a file in a node's output (`path` inside it; `""`: the output itself):
+The text of a file in a node's output (`path` inside it; `""`: the output itself, or
+the one file in it):
 `await xin.read_text(xin.ingest("notes.txt"))`. Any node, always awaited.
 
 ### `xin.read_tsv` {#read_tsv}

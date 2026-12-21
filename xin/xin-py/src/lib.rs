@@ -911,6 +911,15 @@ fn answer(a: &Asked, base: &Path) -> Value {
             )),
         }
     } else {
+        // No path and a directory holding exactly one file (D-149): that file.
+        let p = if path.is_empty() && p.is_dir() {
+            match sole_file(&p) {
+                Ok(f) => f,
+                Err(why) => return err(format!("xin.read {job}:{out}: {why}")),
+            }
+        } else {
+            p
+        };
         match fs::read_to_string(&p) {
             Ok(s) => ok(Value::Str(s)),
             Err(e) => err(format!(
@@ -919,6 +928,43 @@ fn answer(a: &Asked, base: &Path) -> Value {
             )),
         }
     }
+}
+
+/// The one file in the directory `dir`, or why there isn't one: a read without a path of an
+/// output that is a directory (D-149).
+fn sole_file(dir: &Path) -> Result<PathBuf, String> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if let [e] = entries.as_slice()
+        && e.path().is_file()
+    {
+        return Ok(e.path());
+    }
+    entries.sort_by_key(|e| e.file_name());
+    let mut names: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if e.path().is_dir() { n + "/" } else { n }
+        })
+        .collect();
+    if names.is_empty() {
+        return Err("the output is an empty directory, so there is no file to read".into());
+    }
+    const SHOWN: usize = 10;
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    let more = if more > 0 {
+        format!(", … ({more} more)")
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "the output is a directory, not a single file; name the file to read: it has {}{more}",
+        names.join(", ")
+    ))
 }
 
 /// `p` with `.` and `..` taken out, without asking the filesystem: what a path given as

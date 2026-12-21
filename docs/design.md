@@ -4137,6 +4137,18 @@ thing (*neither a .py file nor a directory*), far from the typo.
 - One request per declaration: cheap next to what a source costs anyway (fingerprinting,
   ingesting); a path that exists is not fingerprinted here.
 
+**D-149. A read without a path of a directory holding one file reads that file** (implemented:
+`answer` and `sole_file` in `xin-py/src/lib.rs`; the test `reads_of_sole_files`; refines D-67).
+A build's output is a directory, so a job that writes one file still needed its name at every
+read: `await xin.read_text(sorted_, "sorted.txt")`, the name repeated from the script.
+- **`read`, `read_text`, `read_tsv`, `read_csv`, `read_json`, `read_toml` with `path=""`**
+  read the output if it is a file (as before), and the file in it if it is a directory with
+  exactly one entry and that entry is a file. Hidden files count: an output with `.log` and
+  `x.txt` is ambiguous.
+- **Otherwise it is an error** that lists the entries (the empty directory, several entries, a
+  single subdirectory), as for a missing path: name the file. No guessing by suffix.
+- `ls` and `node.version` are unchanged: without a path they mean the output itself.
+
 ## 9. Parked topics
 Provenance export (W3C PROV / RO-Crate), cluster execution (SLURM), remote execution.
 
