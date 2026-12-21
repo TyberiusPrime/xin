@@ -48,7 +48,8 @@ xin.export("default", xin.tree["plots/*"])
 ```
 
 Without a `default` export, `xin build` builds every job, and `results/` shows the ones
-nothing else uses.
+nothing else uses. Ingested and referenced data nothing uses is left out: it is in the project
+already.
 
 Other exports are built by name: `xin build figures` builds the export `figures` into
 `results-figures/`. A job id or a pattern works too: `xin build 'align/*'`, into

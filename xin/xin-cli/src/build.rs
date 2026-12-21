@@ -38,7 +38,7 @@ pub(crate) struct BuildArgs {
     file: Option<PathBuf>,
     /// Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to
     /// build, with what they need. Default: the `default` export (without one, every node
-    /// nothing uses), in `results/`. One export: `results-<name>/`; else their
+    /// nothing uses, but not ingests and references), in `results/`. One export: `results-<name>/`; else their
     /// union, in `results-adhoc/`.
     #[arg(add = ArgValueCompleter::new(complete::jobs))]
     targets: Vec<String>,

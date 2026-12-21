@@ -333,7 +333,7 @@ end in `-live` or `-partial`; two names whose views collide (`a/b` and `a-b`) ar
 1. **Every build targets one export**, and evaluates its jobs and what they need, in
    dependency order:
    - `xin build`: the `default` export; without one, every node no other node uses, with all
-     its outputs (a prefix collision there, `a` and `a/b`, is an error that asks for a
+     its outputs, except ingest and reference nodes (their data is already in the project) (a prefix collision there, `a` and `a/b`, is an error that asks for a
      `default` export);
    - `xin build <export>`: that export;
    - `xin build <id> <id>…` with job ids or several exports: their union (a named job with all

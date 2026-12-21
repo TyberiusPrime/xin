@@ -185,8 +185,9 @@ Usage: xin build [OPTIONS] [TARGETS]...
 Arguments:
   [TARGETS]...
           Exports, job ids or globs (quoted: `'align/*'`, `'qc/**'`, as in `xin.tree`) to build,
-          with what they need. Default: the `default` export (without one, every node nothing uses),
-          in `results/`. One export: `results-<name>/`; else their union, in `results-adhoc/`
+          with what they need. Default: the `default` export (without one, every node nothing uses,
+          but not ingests and references), in `results/`. One export: `results-<name>/`; else their
+          union, in `results-adhoc/`
 
 Options:
   -f, --file <FILE>

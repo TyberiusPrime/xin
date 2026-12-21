@@ -1924,8 +1924,8 @@ outputs of each.
   `-partial`; two names whose views collide (`a/b`, `a-b`) are an error.
 - **Every build targets one export** (D-60's roots, live assembly and renaming stand):
   - no targets: `default`, in `xin-results/`. Without a `default` export, an implicit one of
-    every node nothing depends on (all of its outputs, nix nodes included): a graph without
-    exports builds everything. A prefix collision there is an error that asks for a `default`
+    every node nothing depends on (all of its outputs, nix nodes included; since D-156 not
+    ingests and references): a graph without exports builds everything. A prefix collision there is an error that asks for a `default`
     export;
   - one export: that export, in `xin-results-<name with / as ->/` (`default` in `xin-results/`);
   - anything else (job ids, several exports, a mix): the union in `xin-results-adhoc/`. A named
@@ -4401,6 +4401,18 @@ the more so as the build lists the read jobs again as `cached`. That line is now
 after a blank line, `--- IFD done: waited …s for reads, of …s for the program`, like the
 `--- IFD: building …` lines that open each round and the `--- graph done:` that ends the
 build. A program without reads prints nothing, as before.
+
+**D-156. The implicit `default` export leaves out ingests and references** (implemented:
+`Graph::target` in `xin-graph/src/format.rs`, its test `exports_and_targets`; refines D-61).
+Without a `default` export, a build exported every node nothing depends on, data nodes
+included. A program that only looks at a folder, `xin.ls(xin.reference("data/run7"))`, so
+built the reference: it hashed every file in the folder to pin it, though the `ls` was
+answered from the folder itself without a build (D-139), and all the program wanted was the
+names. An unused ingest was copied into the store the same way. Neither earns its place in
+`results/`: the data is the project's own and already where the user put it. So the implicit
+export leaves out ingest and reference nodes. Fetches stay, as a download is something the
+project doesn't have yet. Named as a target (`xin build data/run7`), or exported, a data node
+is built as before.
 
 **D-138. `xin store attach` repairs the result views** (implemented: `repair_views` in
 `xin-graph/src/results.rs`, called by `attach` in `xin-cli/src/store/mod.rs`; refines D-42, D-60,

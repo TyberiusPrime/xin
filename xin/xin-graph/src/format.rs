@@ -495,7 +495,8 @@ impl Graph {
     }
 
     /// What a build of `targets` (job ids or export names) targets (D-61): without targets, the
-    /// `default` export, else every node no other node uses; one export, that export;
+    /// `default` export, else every node no other node uses but ingests and references (D-156);
+    /// one export, that export;
     /// otherwise the union (a job named on its own with all its outputs), in
     /// `results-adhoc`.
     /// The ephemeral jobs (D-115), sorted.
@@ -527,17 +528,23 @@ impl Graph {
             }
             [] => {
                 let used: BTreeSet<&str> = self.nodes.values().flat_map(Node::deps).collect();
+                // Not ingests and references (D-156): their data is the project's own, and
+                // building one only copies or hashes it.
                 let export: Export = self
                     .nodes
-                    .keys()
-                    .filter(|id| !used.contains(id.as_str()))
+                    .iter()
+                    .filter(|(id, n)| {
+                        !used.contains(id.as_str())
+                            && !matches!(n, Node::Ingest { .. } | Node::Reference { .. })
+                    })
+                    .map(|(id, _)| id)
                     .map(|id| (id.clone(), all_outputs(id)))
                     .collect();
                 if let Err(why) = check_prefixes(&export) {
                     return invalid(
                         "graph",
                         format!(
-                            "{why}: without a `default` export, every node nothing uses is shown by its job id; declare one"
+                            "{why}: without a `default` export, every job nothing uses is shown by its job id; declare one"
                         ),
                     );
                 }
@@ -3005,6 +3012,16 @@ mod tests {
         // Without a default: every node nothing uses (`a` and `b` are used).
         let plain = g("").unwrap();
         assert_eq!(at(&plain.target(&[]).unwrap()), ["a/c", "u"]);
+        // But not an ingest or reference nothing uses (D-156): `xin.ls` of a folder alone.
+        let leaves = parse(
+            r#"{"xin":1,"nodes":{"i":{"kind":"ingest","drv":{"path":"x"}},
+            "r":{"kind":"reference","drv":{"path":"y"}},
+            "f":{"kind":"fetch","drv":{"url":"https://example.org/f","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(at(&leaves.target(&[]).unwrap()), ["f"]);
+        // Named, they are built.
+        assert_eq!(at(&leaves.target(&["r".into()]).unwrap()), ["r"]);
 
         let e = |exports: &str| {
             g(&format!(r#""exports":{{{exports}}},"#))
@@ -3038,7 +3055,7 @@ mod tests {
         exports.d-live: export names can't be `adhoc` or end in `-live` or `-partial` (their views' names are taken)
         exports.p/q: its view results-p-q is also "p-q"'s
         x.drv.inputs.i: "e" is an export: exports can't be inputs
-        graph: "a/c" lies inside "a", which is exported too: without a `default` export, every node nothing uses is shown by its job id; declare one
+        graph: "a/c" lies inside "a", which is exported too: without a `default` export, every job nothing uses is shown by its job id; declare one
         "#);
     }
 
